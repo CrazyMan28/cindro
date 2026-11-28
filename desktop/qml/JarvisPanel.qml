@@ -33,6 +33,31 @@ Item {
     // True while the model's turn is in flight (between a sent message / first live
     // event and the turn's "final"/"error"). Drives the composer's Stop button.
     property bool busy: false
+    // Whether the transcript should follow new output. True while the user is at
+    // (or near) the bottom; scrolling up (wheel, drag, flick, scrollbar) clears it
+    // so live tool calls / streamed text stop yanking the view back down. Scrolling
+    // back to the bottom, sending a message, or opening a session re-pins it.
+    property bool chatPinned: true
+
+    // Re-evaluate chatPinned from the CURRENT scroll position. Only called after a
+    // user-driven scroll, never after content growth, so a burst of new rows can't
+    // un-pin a user who is following along.
+    function updateChatPinned() {
+        var bottom = chatView.originY + chatView.contentHeight - chatView.height
+        panel.chatPinned = chatView.contentHeight <= chatView.height
+                           || chatView.contentY >= bottom - 48
+    }
+    // Auto-scroll for content the user didn't ask for (agent events, widgets,
+    // errors): only when pinned.
+    function followTail() {
+        if (panel.chatPinned)
+            chatView.positionViewAtEnd()
+    }
+    // Explicit jump to the bottom (user sent a message / opened a session).
+    function scrollChatToEnd() {
+        panel.chatPinned = true
+        chatView.positionViewAtEnd()
+    }
 
     // In-chat right-side panel: the model's PLAN/checklist (top) stacked ON TOP of
     // a live view of the nested agent desktop / chrome tab (below). It auto-opens
@@ -797,7 +822,7 @@ Item {
             // Restore the widgets THIS session rendered (they live on a separate bus,
             // not in the event history) so reopening a session brings them back.
             bridge.replaySessionWidgets(sessionId)
-            chatView.positionViewAtEnd()
+            panel.scrollChatToEnd()
             // A short page that doesn't fill the view: keep pulling older ones.
             Qt.callLater(panel.maybeLoadOlder)
         }
@@ -842,7 +867,7 @@ Item {
                 "callId": "", "toolName": "", "approvalId": "", "risk": "", "ok": true,
                 "streaming": false
             })
-            chatView.positionViewAtEnd()
+            panel.followTail()
         }
 
         // The model called ask_user (or present_plan, which is ask_user under the
@@ -863,7 +888,7 @@ Item {
                 "callId": "", "toolName": "", "approvalId": id, "risk": "", "ok": true,
                 "streaming": false
             })
-            chatView.positionViewAtEnd()
+            panel.followTail()
             // Mirror the plan text into the read-only peek-panel doc card (see
             // planDocText above); the chat card above remains the ONLY place
             // the Approve & Build / Request Changes decision is actually made.
@@ -933,7 +958,7 @@ Item {
                 "callId": wid, "toolName": title,
                 "approvalId": "", "risk": "", "ok": true, "streaming": false
             })
-            chatView.positionViewAtEnd()
+            panel.followTail()
         }
 
         // A canvas was deleted / all cleared — drop any inline copy in the chat too.
@@ -960,7 +985,7 @@ Item {
             panel.chatSessionId = bridge.sessionId
             // Live event from the ongoing turn -> stream assistant text + track busy.
             panel.appendEvent(ev, true)
-            chatView.positionViewAtEnd()
+            panel.followTail()
             // optional TTS read-back of the assistant's final message
             if (panel.ttsReadback && ev.kind === "message"
                 && (ev.role === undefined || ev.role === "assistant")
@@ -1514,7 +1539,14 @@ Item {
                 // Windowed history: reaching the top pulls the next older page.
                 // callLater = evaluate after the open's positionViewAtEnd(), so a
                 // fresh open doesn't immediately fetch a page it doesn't need.
-                onContentYChanged: Qt.callLater(panel.maybeLoadOlder)
+                onContentYChanged: {
+                    Qt.callLater(panel.maybeLoadOlder)
+                    // A user drag / flick / scrollbar drag moves contentY too; track
+                    // whether they've left the bottom. Programmatic jumps don't count.
+                    if (chatView.moving || chatScrollBar.pressed)
+                        panel.updateChatPinned()
+                }
+                onMovementEnded: panel.updateChatPinned()
 
                 header: Item {
                     width: chatView.width
@@ -1573,12 +1605,15 @@ Item {
                         } else {
                             chatView.contentY = target
                         }
+                        panel.updateChatPinned()
                         ev.accepted = true
                     }
                 }
 
                 ScrollBar.vertical: ScrollBar {
+                    id: chatScrollBar
                     policy: ScrollBar.AsNeeded
+                    onPressedChanged: if (!pressed) panel.updateChatPinned()
                     width: 5
                     background: Item {}
                     contentItem: Rectangle {
@@ -1649,9 +1684,8 @@ Item {
                     // Keep the transcript pinned to the bottom while a streaming
                     // assistant message types itself in (only if already at/near end).
                     onGrew: {
-                        if (chatView.atYEnd
-                            || chatView.contentHeight <= chatView.height)
-                            Qt.callLater(chatView.positionViewAtEnd)  // coalesce per-tick relayouts
+                        if (panel.chatPinned)
+                            Qt.callLater(panel.followTail)  // coalesce per-tick relayouts
                     }
                     // Typewriter finished → latch this row as no-longer-streaming, so a
                     // recycled delegate (reuseItems/cacheBuffer) can't replay the
@@ -2394,7 +2428,7 @@ Item {
         panel.busy = true
         panel.thinkingRowId = ""   // starting a fresh turn: any prior ref is stale
         bridge.sendMessage(t)
-        chatView.positionViewAtEnd()
+        panel.scrollChatToEnd()
     }
 
     // A button inside an inline widget (render_widget) fired an action. Same fixed
@@ -2433,7 +2467,7 @@ Item {
         panel.busy = true
         panel.thinkingRowId = ""   // starting a fresh turn: any prior ref is stale
         bridge.sendMessage(cmd)
-        chatView.positionViewAtEnd()
+        panel.scrollChatToEnd()
     }
 
     // ---- Slash commands ("/" palette) --------------------------------------
@@ -2542,7 +2576,7 @@ Item {
                 "callId": "", "toolName": "", "approvalId": "", "risk": "", "ok": false,
                 "streaming": false
             })
-            chatView.positionViewAtEnd()
+            panel.scrollChatToEnd()
             return
         }
         var img = bridge.pasteImage()
@@ -2600,7 +2634,7 @@ Item {
             bridge.sendMessage(t)
         }
         inputArea.text = ""
-        chatView.positionViewAtEnd()
+        panel.scrollChatToEnd()
     }
 
     // Cancel the model mid-turn (Stop button). Sends session.cancel and clears the
