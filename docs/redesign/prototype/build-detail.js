@@ -57,7 +57,7 @@ Object.assign(BUILD_DETAIL, {
    ['Graphical stack for per-bot desktops (headless nested Sway + KDE pieces per ADR) in the VM image','pkg','M','A bot desktop starts headless'],
    ['tailscale up --advertise-tags=tag:cindro-core + ACL template','pkg','S','Only tagged/paired devices reach cindro-core ports'],
    ['Codex device-code sign-in step (codex login --device-auth)','pkg','S','Install log shows Codex signed in'],
-   ['Config.role=server guard: ClaudeBrain refused + audited; CI guard script','core','S','server_no_claude_guard.sh passes in CI'],
+   ['Server Claude guard: only the pinned Claude Code 2.1.112 (sandboxed, auto-update off) may run on the server; any other version refused + audited','core','S','Guard script passes in CI'],
    ['Print laptop Outpost one-liner and phone QR (devices.pair_start) at the end; main bot wakes','pkg','S','Both pair successfully'],
    ['AppImage glibc baseline fix (older build image)','ci','M','AppImage runs unpatched on Debian trixie and Fedora'],
    ['Default sizing from the footprint spike','pkg','S','Installer applies documented vCPU/RAM/disk'],
@@ -166,7 +166,7 @@ Object.assign(BUILD_DETAIL, {
    ['Hub streaming frames + claude_session_* MCP tools (only operations the spike verified)','outpost','L','Contract tests pass against the real CLI'],
    ['Capability negotiation: claude --version, auth status, quota; advertised only when lend Claude Code is on','outpost','M','Lend off → start refused'],
    ['Daemon claude.* RPCs, durable follow-up queue, session map, reconcile on reconnect','daemon','L','Reconnect delivers queued follow-ups once; no duplicate session'],
-   ['Server guard: no Claude Code on the server; moving a Claude-only task to Codex needs approval','core','S','Guard test in CI'],
+   ['Server guard: only the pinned older Claude Code runs on the server; tasks needing newer Claude models go to the laptop; moving a Claude-only task to Codex needs approval','core','S','Guard test in CI'],
    ['Concurrency cap and queue; the next waiting issue starts when a slot frees','core','S','Cap test'],
    ['Assigned-issue watcher for chosen repos (e.g. the family business repo) with context pack','core','M','New assigned issue appears in the bot panel'],
    ['Panel “Claude Code on your laptop”: session cards with live CLI tail, assigned issues with Start; full-screen CLI with tabs, send and Stop (desktop, Android, web)','desktop','L','Same stream on every device'],
@@ -294,7 +294,7 @@ Object.assign(BUILD_DETAIL, {
    ['Desktop/web/TUI Approve forwards to the phone (waiting state, resend); no local execution path remains','desktop','M','Clients never execute approvals'],
    ['approval.respond without a valid proof is rejected on every channel; voice never approves','daemon','S','Test passes'],
    ['Recovery PIN (Argon2id, 3 tries / 30 min persisted, incident) + estop.trigger without fingerprint','core','M','Lockout survives restart; stop works with no phone'],
-   ['Decide minSdk (raise to 30) for the approval path','android','S','ADR + build.gradle change'],
+   ['Raise minSdk to 30 for the approval path (S25+, private install)','android','S','build.gradle minSdk 30'],
    ['No setting relaxes fingerprint-for-every-approval','core','S','Test asserts no such toggle'],
    ['approval_proof_check.py live smoke','scripts','S','Passes against a live jarvisd'],
   ]},
@@ -483,7 +483,7 @@ Object.assign(BUILD_DETAIL, {
   add:[['core/src/AppEngine.cpp','apps(id, owner_agent_id, version, source_dir, build_dir, manifest, state, last_good_version); build pipeline as TaskStore task type app_build run by a Codex worker without MCP injection (narrow sandbox)'],['App static server + broker','Separate origin from the dashboard; per-app short-lived scoped sessions; SDK calls go through policy.decide'],['desktop AppHost.qml (QtWebEngine), web AppFrame.tsx, Android AppWebView','Sandboxed isolated origins, no Cindro cookies/storage'],['RPCs','apps.list/get/versions/rollback/detach, app.build events (code stream, stages, preview)']],
   risks:['QtWebEngine adds size to AppImage/Flatpak/winget and needs its own sandbox review.','Windows builds glob desktop/qml non-recursively — new QML must stay flat or windows/CMakeLists.txt must change.'],
   issues:[
-   ['Implement AppHost per the E00 App Engine ADR (QtWebEngine on desktop + windows build, sandbox flags, packaging size)','desktop','M','Sandboxed origin loads; size measured'],
+   ['Implement AppHost with QtWebEngine embedded (decided: DECISIONS.md E00.08) on desktop + windows build: sandbox flags, packaging size','desktop','M','Sandboxed origin loads; size measured'],
    ['AppEngine project store + app_build task (Codex worker without MCP); lifecycle plan → code → isolated build → tests 390/1280 → dependency scan → manifest validation → preview → immutable publish → rollback','core','L','Failed test keeps the last good version live'],
    ['Manifest: IDs, version, routes, capability requests, exported summary widgets, backend needs; validated server-side, never grants','core','M','Manifest cannot widen scope'],
    ['Static app server on its own origin + per-app scoped sessions; CSP; no access to dashboard token/cookies','web','L','Sandbox escape tests'],
@@ -803,7 +803,7 @@ bdMerge(BUILD_DETAIL, {
    ['Test: rules survive memory compaction, model swaps and restarts (global rule 3)','scripts','S','Passes on a live jarvisd'],
  ]},
  E27: {extraIssues:[
-   ['LaptopClaudeBrain: Brain adapter that proxies a Claude-profile bot’s turns to claude-sessions; queues when the laptop is off; never falls back to the server','core','L','Claude-profile bot runs only on the laptop; offline → queued'],
+   ['LaptopClaudeBrain: Brain adapter that proxies a Claude-profile bot’s turns to claude-sessions on the laptop (newest Claude Code and models)','core','L','Claude bot can use the newest models when the laptop is on'],
    ['Laptop supervisor implements the blocking permission hook (policy.decide before execution), effort and skill materialization; server mode disables all Claude mirrors','outpost','M','Native tool denied before execution on the laptop; no ~/.claude on the server'],
    ['Remaining operations as supported: logs, artifacts, skills_sync; OS sandbox and output redaction in the supervisor; real-auth offline-recovery prototype','outpost','M','Contract tests cover every advertised operation'],
  ]},
@@ -843,7 +843,6 @@ bdMerge(BUILD_DETAIL, {
  E01: {extraIssues:[['Schema test: no surface or spec exposes animation, eye or head pickers','docs','S','Face-spec schema test passes']]},
  E28: {extraIssues:[['Finding → skill proposal; CI/PR outcome capture; cross-repo leak test','core','M','Unrelated repo receives nothing']]},
  E26: {extraIssues:[['Sync mappings/status UI on desktop, web and Android; laptop installer sets up the sync peer; project mirror-mode ADR','pkg','M','Mappings manageable from any device']]},
- E00: {extraIssues:[['Local models on enrolled inference devices: latency, accuracy and resource impact before choosing defaults','core','S','ADR with benchmark']]},
 });
 
 /* Opus review additions */
@@ -860,7 +859,7 @@ bdMerge(BUILD_DETAIL, {
    ['claude_session_approvals/respond_approval operations; diff and test tabs in the CLI big view (desktop, web, Android)','outpost','M','Phone and laptop see the same diffs and test results'],
  ]},
  E03: {extraIssues:[
-   ['Server role retires ClaudeBrain: no ~/.claude mirrors, no Claude config generation; guard runs after skills and MCP tests','core','S','server_no_claude_guard.sh passes after the full test run'],
+   ['Server role keeps ClaudeBrain only for the pinned Claude Code 2.1.112 (separate server login via setup-token; no ~/.claude mirrors from the laptop); guard runs after skills and MCP tests','core','S','Only the pinned version is ever launched on the server'],
    ['Migrate today’s laptop state (sessions, memories, skills, agents, schedules, secrets re-wrapped) to cindro-core, then disable the laptop jarvisd','pkg','M','One authority; store diff shows no data loss'],
  ]},
  E09: {extraIssues:[
@@ -884,6 +883,111 @@ bdMerge(BUILD_DETAIL, {
 });
 
 BUILD_DETAIL.E02.extraIssues.unshift(['CI runs outpost-mcp and proxmox-mcp pytest and go test ./outpost-agent/... (none run in CI today)','ci','S','Jobs green on every PR']);
+
+
+/* Decisions from the user (DECISIONS.md) turned into work */
+(function(){ const D=BUILD_DETAIL; const add=(id,iss)=>{ (D[id]=D[id]||{}).extraIssues=((D[id]||{}).extraIssues||[]).concat(iss); };
+ add('E27',[
+  ['PTY mode: claude-sessions runs the real interactive Claude Code in a hidden pseudo-terminal on the laptop and streams it to Cindro; keystrokes go back (subscription sign-in)','outpost','L','Full Claude Code TUI usable inside Cindro; nothing opens on the laptop screen'],
+  ['Terminal view on every surface for the full-screen CLI (desktop QML, web xterm, Android) with keyboard input, resize and copy','desktop','L','You can type, answer prompts and press keys in Cindro'],
+  ['Check current Claude Code terms and limits for subscription use driven this way; record in the ADR','docs','S','ADR states what is allowed'],
+ ]);
+ add('E04',[['Dual-boot Victus: one physical laptop with two OS identities (Fedora, Windows), never online together; per-OS lend settings and Claude Code; queued work runs on the first OS that can do it','core','M','Booting into Windows lends Windows tools; Linux-only work waits for Fedora']]);
+ add('E10',[['Validate fingerprint keys, notifications and lock-screen approvals on the Galaxy S25+ (One UI)','android','S','All approval flows pass on the S25+']]);
+ add('E34',[['S25+ side key: verify One UI long-press → Digital assistant opens Cindro; document the setting in setup','android','S','Side key opens the sheet on the S25+']]);
+ add('E23',[['CPU-budget defaults for a 4 vCPU VM (6 max): 2–3 awake desktops, low-fps thumbnails, capped live streams, per-desktop CPU quotas, background deferral under load','core','M','Seven bots run within 4 vCPU without starving chat']]);
+ add('E12',[['Vaultwarden integration: dedicated “Cindro” collection via a service login limited to it; per-site “log in by itself” vs “ask me each time” (fingerprint); un-sharing removes access','core','M','Cindro sees only the shared collection; whole vault never readable']]);
+ add('E09',[['Pluggable judge providers: Anthropic, OpenAI, Gemini, any OpenAI-compatible API, Codex CLI on the server, Claude Code CLI on the laptop (fails closed when offline); warn when judge = acting model','core','M','Any configured provider works; laptop-off Claude judge never allows']]);
+ add('E41',[
+  ['Termux package cindro-backup: nightly at a set time (termux-job-scheduler/Termux:Boot) plus catch-up when Termux opens; pulls the encrypted backup over Tailscale; verifies manifest + hashes; retention; storage check','pkg','L','A missed night is caught up on next Termux open; every copy verifies'],
+  ['Restore from the phone to a new cindro-core using the recovery passphrase (key never stored with the backup)','pkg','M','Clean-host restore from the phone copy brings everything back'],
+ ]);
+ add('E03',[['Installer targets Fedora KDE for the cindro-core VM (DECISIONS.md: Fedora KDE)','pkg','S','Installer runs on a fresh Fedora KDE VM']]);
+})();
+
+
+/* Round 3 decisions: memory vision (MEMORY_VISION.md), GitHub App, per-bot folders */
+(function(){ const D=BUILD_DETAIL; const add=(id,iss)=>{ (D[id]=D[id]||{}).extraIssues=((D[id]||{}).extraIssues||[]).concat(iss); };
+ add('E16',[
+  ['MemoryProvider abstraction over the four layers (working, episodic, semantic, procedural); replace the hand-wired Hermes hooks','core','L','Each layer has its own store, API and budget; no single text bucket'],
+  ['Per-bot private memory + permission-based shared memory; executive “life model” (responsibilities, preferences, projects, deadlines, goals) kept current','core','M','Each bot sees its own memory and only the shared memory it is allowed'],
+  ['Compaction contract: decisions, constraints, unfinished work and evidence references kept verbatim; compaction history recorded per session','core','M','Long-chat test keeps every decision and open item'],
+  ['history.expand / memory.expand tool: the model pulls the exact original turns or tool output when a summary is not enough','core','M','Model recovers an exact earlier detail after compaction'],
+  ['Per-provider context windows and capabilities (Claude, Codex, local, API models) drive the compiler’s budgets','core','S','Switching to a smaller model shrinks the injected context correctly'],
+  ['Session-start context for laptop Claude Code and Codex through the gateway; generated project instructions (CLAUDE.md / AGENTS.md sections) from scoped project memory only — never private memories','core','M','A new Claude session gets its project context; no private facts in project files'],
+  ['Capture memories from Claude Code and Codex: session events, hooks and task-completion reports become memory candidates','core','M','Something Claude Code learned on the laptop is recallable in Cindro'],
+  ['Credential guard: passwords, OAuth tokens and raw secrets can never be stored as memories (redactor on every write)','core','S','Secret-pattern test rejects the write'],
+  ['Deletion cascade: deleting a memory removes its search index rows, embeddings, graph edges, summaries and derived memories','core','M','No trace remains in any index'],
+  ['Migrate existing memories into the layered schema with provenance “imported”','core','S','All current memories preserved and typed'],
+  ['Memory UI: what each bot remembers, private vs shared, search/filter, edit/correct/pin/delete, sources and evidence (desktop, web, Android)','desktop','L','Matches MEMORY_VISION §10; default view stays clean'],
+  ['Memory UI: memories retrieved per conversation, context usage and compaction history, sharing controls between agents','desktop','M','“Why did it know that?” answerable from the chat'],
+  ['Memory acceptance suite: persistence across devices, conversations, server restarts and model changes; permission isolation; retrieval accuracy; outdated info; compaction; deletion','scripts','L','All pass on a live cindro-core'],
+  ['Token-efficiency benchmark: compiled context vs naive history injection on real sessions','scripts','M','Fewer tokens per turn with equal or better recall'],
+ ]);
+ add('E28',[
+  ['Schema covers race conditions, architectural limitations, where-to-look pointers (files, classes, functions, systems), unresolved problems and user corrections','core','S','Each kind recordable and searchable'],
+  ['Automatic capture from Claude Code (claude-sessions events and hooks) and Codex sessions, with verified vs hypothesis status','core','M','A Claude Code discovery becomes a finding without being asked'],
+  ['Revalidation when code changes: findings whose files or symbols changed are marked stale and rechecked before reuse','core','M','Changed code flags its findings'],
+  ['Acceptance: a collision edge case found in Voidcraft Prime is injected into the next collision task, which adds or runs its regression test','scripts','M','Next agent checks the edge case without being told'],
+ ]);
+ add('E40',[
+  ['Dreaming extracts lessons from successful and failed work and organizes related discoveries','core','M','Lessons appear with evidence links'],
+  ['Repeated-workflow detection proposes new skills (user approves)','core','M','A repeated procedure becomes a skill proposal'],
+  ['Connect knowledge across authorized agents and projects only','core','S','No cross-domain link without permission'],
+  ['Dreaming settings: schedule, event triggers, model and token budget per bot (desktop, web, Android)','desktop','M','Budget respected; can be paused'],
+  ['Guard: dreaming never overwrites user-stated preferences, verified facts or permanent security rules','core','S','Test with conflicting model suggestion keeps the user fact'],
+ ]);
+ add('E37',[['Graph-aware retrieval in the context compiler (relevant neighbours of the task’s entities, permission-filtered)','core','M','Deadline impact reaches the right bot without leaking other domains']]);
+ add('E45',[
+  ['Cindro GitHub App (its own identity): manifest setup, install on the user’s personal account and their dad’s org, per-repo permissions, installation tokens kept on the server','core','M','Installed on both; Cindro acts as the app, not as the user'],
+  ['GitHub App webhooks reach the private server (relay or funnel per ADR) with signature checks; polling fallback','core','M','Events arrive; webhook down → polling keeps working'],
+  ['First wave = GitHub App + personal Google; school Google and Canvas move to a later wave','docs','S','Plan and setup chat reflect the order'],
+ ]);
+ add('E21',[['Setup chat and “new bot” flow: pick the bot’s laptop folder (per OS on the dual-boot Victus); it syncs both ways with the bot’s server workspace','desktop','M','A new bot’s folder appears on both sides'],]);
+ add('E26',[['Bots request more folders through an approval (fingerprint); approved folders join the two-way sync automatically','core','S','Request → approve → syncing']]);
+})();
+
+
+/* E00 removed: decisions live in DECISIONS.md. Technical checks folded into the epics that need them; each epic lists the decisions it builds on. */
+(function(){ const D=BUILD_DETAIL; const add=(id,iss)=>{ (D[id]=D[id]||{}).extraIssues=((D[id]||{}).extraIssues||[]).concat(iss); }; const dec=(id,list)=>{ (D[id]=D[id]||{}).decisions=list; };
+ add('E27',[['Verify the Victus Claude Code CLI before building: version, PTY and stream output, resume by session ID, blocking permission hooks, interrupt, skills folders, `claude setup-token` sign-in','outpost','S','Checklist of supported operations recorded in DECISIONS.md']]);
+ add('E16',[['Research Claude Code memory, auto memory, compaction and context engineering, then benchmark FTS5 + local CPU embeddings and token estimators','core','M','Findings and numbers recorded; compiler budgets set from them']]);
+ add('E13',[['Design doc: private vs shared memory, inbox delivery, which permissions bots inherit, how schedules, notifications and budgets interact','docs','S','Doc merged before E13 build issues start']]);
+ add('E14',[['Find what each provider reports (usage, limits, resets) vs what must be estimated','core','S','Table per provider in the usage code docs']]);
+ add('E45',[['Register the Cindro GitHub App and personal Google OAuth client with minimum scopes','core','S','App and client exist; scopes documented']]);
+ dec('E03',['Server OS: Fedora with KDE','VM budget: 4 vCPU (6 max), RAM as needed','Codex sign-in on the server: under discussion (E00.04)']);
+ dec('E04',['Devices: Android Galaxy S25+ and one Victus laptop dual-booting Fedora and Windows (two OS identities, never online together)']);
+ dec('E09',['Judge: user-selectable — Anthropic, OpenAI, Gemini or any OpenAI-compatible API, Codex CLI on the server, Claude Code CLI on the laptop (fails closed when off); starts in shadow mode']);
+ dec('E10',['Phone: Galaxy S25+, private install (minSdk 30 is fine)']);
+ dec('E19',['Phone: Galaxy S25+, private install; Android only (no iOS)']);
+ dec('E34',['Phone: Galaxy S25+ — verify side key → Digital assistant; private build keeps the accessibility helper']);
+ dec('E12',['Passwords: existing self-hosted Vaultwarden, only a dedicated “Cindro” collection; per site “log in by itself” or “ask me each time” (fingerprint)']);
+ dec('E14',['Each bot picks its brain: ChatGPT subscription (Codex), Claude subscription (Claude Code), Gemini API, OpenAI API or Claude API','GPU only in the Victus; server runs embeddings on CPU']);
+ dec('E22',['“Windows PC” = the Victus booted into Windows']);
+ dec('E23',['VM budget 4 vCPU (6 max): 2–3 bot desktops awake at once']);
+ dec('E26',['Each bot’s laptop folder is chosen when the bot is created or set up; two-way sync; bots ask for more folders (approval); per-OS paths']);
+ dec('E21',['Setup chat picks each bot’s laptop folder','Phone setup on the Galaxy S25+ (private install)']);
+ dec('E27',['Claude Code runs on the user’s Claude subscription','Full interactive Claude Code CLI inside Cindro (hidden PTY on the laptop)','Whether Claude bots can also run on the server: under discussion (E00.04)']);
+ dec('E32',['Embed the web engine in the desktop app (apps open inside Cindro)']);
+ dec('E41',['Nightly encrypted backups to the phone through a custom Termux package; recovery passphrase kept by the user']);
+ dec('E45',['Cindro’s own GitHub App on the personal account and the dad’s org','Personal Google first; school Google and Canvas later']);
+ ['E16','E28','E29','E36','E37','E40'].forEach(id=>dec(id,['Memory vision is binding: MEMORY_VISION.md']));
+})();
+
+
+/* E00.04 decided: everything runs on the server */
+(function(){ const D=BUILD_DETAIL; const add=(id,iss)=>{ (D[id]=D[id]||{}).extraIssues=((D[id]||{}).extraIssues||[]).concat(iss); };
+ add('E14',[
+  ['ServerClaudeBrain: Claude-subscription bots run on cindro-core through pinned Claude Code 2.1.112 (last Node release; R710 has no AVX), signed in with `claude setup-token`, auto-update off, sandboxed','core','L','A Claude bot keeps working with the laptop off'],
+  ['Model picker per Claude bot shows only the models the pinned 2.1.112 supports on the server; newer Claude models are offered only when the laptop runs the newest Claude Code','core','S','No silent model failures'],
+  ['VM CPU type “host” so SSE4.2/POPCNT reach the guest (needed by Node and Claude Code 2.1.112)','pkg','S','claude --version runs in the VM'],
+  ['ChatGPT-subscription bots via the official Codex app-server / Sign in with ChatGPT inside Cindro (no full Codex CLI turn per message); verify current OpenAI terms for personal use','core','M','A Codex-subscription bot answers through app-server'],
+  ['Watch for an official non-AVX Claude Code build and move off 2.1.112 when one exists','docs','S','Tracked in DECISIONS.md'],
+ ]);
+ (D.E03=D.E03||{}).decisions=['Server OS: Fedora with KDE','VM budget: 4 vCPU (6 max), RAM as needed','Everything runs on the server, including Claude-subscription bots on pinned Claude Code 2.1.112 (older models)'];
+ (D.E14=D.E14||{}).decisions=['Each bot picks its brain: ChatGPT subscription (Codex), Claude subscription (Claude Code), Gemini API, OpenAI API or Claude API','Claude-subscription bots run on the server with pinned Claude Code 2.1.112 (older models); newest Claude models only via the laptop','ChatGPT subscription through the official Codex app-server / Sign in with ChatGPT','GPU only in the Victus; server runs embeddings on CPU'];
+ (D.E27=D.E27||{}).decisions=['Claude Code runs on the user’s Claude subscription','Full interactive Claude Code CLI inside Cindro (hidden PTY on the laptop)','Server bots use the pinned older Claude Code; the laptop runs the newest for coding sessions'];
+})();
 
 if(typeof module!=='undefined'){ module.exports={BUILD_DETAIL, bdApply}; }
 else bdApply(BUILD, BUILD_DETAIL);

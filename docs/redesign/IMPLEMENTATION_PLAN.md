@@ -2,7 +2,7 @@
 
 > Generated from `prototype/build-plan.js` by `gen-implementation-plan.js`. Edit the JS, then regenerate. The same data renders in the prototype’s **Build plan** tab.
 
-How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 46 epics, 413 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
+How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 45 epics, 445 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
 
 Issue sizes: **S** ≤ 2 days, **M** ≤ 1 week, **L** ≤ 3 weeks (split further when picked up). Areas map to repo folders:
 
@@ -43,14 +43,14 @@ Seven read-only audits of the repo (2026-11-29) grounded every epic below. The f
 
 ## Milestones
 
-### M0 — Decide and prepare
+### M0 — Prepare
 
-Close the open design questions with spikes and ADRs, lock the visual system and face spec, and turn the prototype scenarios into a real (pending) acceptance suite.
+Lock the visual system and face spec, and turn the prototype scenarios into a real (pending) acceptance suite. Design decisions are made with the user and recorded in DECISIONS.md — they are not issues; build issues reference them.
 
-Epics: [E00](#e00--spikes-and-decisions-adrs) Spikes and decisions (ADRs) · [E01](#e01--design-system-and-living-bot-faces) Design system and living bot faces · [E02](#e02--acceptance-harness-from-the-prototype) Acceptance harness from the prototype
+Epics: [E01](#e01--design-system-and-living-bot-faces) Design system and living bot faces · [E02](#e02--acceptance-harness-from-the-prototype) Acceptance harness from the prototype
 
 Exit criteria:
-- Every open question in CINDRO_PLAN.md has an ADR
+- Every decision a build epic needs is answered in DECISIONS.md
 - Design tokens and face spec v1 published for all renderers
 - Acceptance suite skeleton runs in CI (all pending)
 
@@ -177,34 +177,6 @@ Exit criteria:
 
 ## Epics and issues
 
-### E00 — Spikes and decisions (ADRs)
-
-**Milestone:** M0 · **Plan directions:** 009, 010, 011, 012, 013, 014, 005, 008, 023, 024, 026, 028, 030, 032, 033, 036, 037, 041, 003, 027, 029, 031 · **Builds on:** docs/ARCHITECTURE.md, AGENTS.md
-
-**Issues**
-
-| # | Issue | Area | Size | Done when |
-|---|---|---|---|---|
-| E00.01 | ADR process: docs/redesign/adr/ template and index; every spike ends in an ADR | `docs` | S | Template merged; each issue below links its ADR |
-| E00.02 | Server OS for cindro-core: Ubuntu vs Fedora, KDE components, nested Sway per-bot desktops, systemd service user | `pkg` | M | ADR picks the distribution; a test VM runs headless nested Sway + computer-use engine |
-| E00.03 | Claude Code CLI capability check on the laptop: version, stream/JSON output, resume by exact session ID, live steering, blocking permission hooks, interrupt, skills folders, auth status, terms/billing | `outpost` | M | ADR lists which 014/041 operations each CLI version supports; unsupported ones are marked, not faked |
-| E00.04 | Codex CLI on the server: headless device-code auth, non-interactive mode, usage/rate-limit signals, concurrency | `core` | M | Script proves an unattended Codex turn on a test VM; limits documented |
-| E00.05 | File sync engine: Syncthing over the tailnet (no public discovery/relay) vs alternatives; conflicts, ignores, versioning, Linux↔Windows | `pkg` | M | ADR; two-machine test shows keep-both conflicts and rejected path escape |
-| E00.06 | Memory: benchmark SQLite FTS5 + local embeddings, per-provider token estimators, compaction; identify the “Claude-style memory” reference the user meant | `core` | M | ADR with recall/latency numbers on a sample corpus; chosen embedding model runs locally |
-| E00.07 | Engineering-memory schema, evidence capture and promotion-to-skill rules; skill sync adapter, repo authority and conflict policy | `core` | M | ADR with schema, retrieval eval plan and Git-tracked skill rules |
-| E00.08 | App Engine runtime: framework, sandbox per surface (QML WebEngine, Android WebView, web iframe isolated origin), SDK contract, CSP, build/deploy model, per-agent budgets | `web` | L | Hello-world app loads sandboxed on desktop, Android and web with no access to Cindro cookies/storage |
-| E00.09 | Security judge candidates: providers/models for classifier and escalation, eval set v0, latency/cost, fail-closed behaviour, native CLI hook enforcement | `core` | M | ADR with false-allow/false-block rates on the eval set |
-| E00.10 | Android on the user’s real phone: RoleManager assistant role, VoiceInteractionService, side-key, BiometricPrompt class 3 + keystore signing, MediaProjection, AccessibilityService limits, Play policy, OEM background limits | `android` | L | ADR records exactly what works on the actual Samsung model/OS |
-| E00.11 | Per-bot desktop footprint: RAM/CPU idle vs active per nested desktop + CDP browser; default active cap; VM sizing | `cu` | M | Measured numbers; default cap and VM size chosen |
-| E00.12 | Vault: integrate an audited password manager vs own broker; autofill isolation from scripting/DOM/devtools | `core` | M | ADR; threat model reviewed |
-| E00.13 | Connectors wave 1: Google (Calendar, Gmail, Drive), GitHub, Canvas; OAuth client setup and minimum scopes | `core` | M | OAuth apps registered; scope list per connector; consent tested with the user’s own accounts |
-| E00.14 | Provider usage telemetry: what Codex, Claude Code and APIs report vs what must be estimated | `core` | S | Table per provider: reported / estimated / unavailable |
-| E00.15 | Agent internals: specialist memory vs shared context, inbox delivery, inherited vs separately authorized permissions, how proactive signals, schedules, notifications and budgets interact | `core` | M | ADR resolving the corresponding open questions |
-| E00.16 | Capture storage, global index layout with permission labels, graph tables, shadow-eval datasets, mode precedence edge cases | `core` | M | ADR covering 027/029/030/031/032 storage decisions |
-| E00.17 | Backups: destination, encryption key recovery, RPO/RTO targets | `pkg` | S | ADR with targets that M10 will measure |
-| E00.18 | Windows PC role: client that connects and lends tools; isolation rule (windows/ never touches core/daemon/desktop/computer-use) | `windows` | S | ADR; matches AGENTS.md Windows rules |
-| E00.19 | Local models on enrolled inference devices: latency, accuracy and resource impact before choosing defaults | `core` | S | ADR with benchmark |
-
 ### E01 — Design system and living bot faces
 
 **Milestone:** M0 · **Plan directions:** 034, 035, 001 · **Builds on:** prototype ui-core.js Face + styles.css tokens
@@ -273,6 +245,12 @@ Exit criteria:
 
 **Milestone:** M1 · **Plan directions:** 037, 018, 009, 033 · **Builds on:** packaging/install.sh, proxmox-mcp/, systemd units
 
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Server OS: Fedora with KDE
+- VM budget: 4 vCPU (6 max), RAM as needed
+- Everything runs on the server, including Claude-subscription bots on pinned Claude Code 2.1.112 (older models)
+
 **In the code today**
 
 - packaging/install.sh is user-level only (no sudo): builds the superbuild, installs to ~/.local, copies jarvisd.service / outpost-mcp.service as user units but does not enable them; bootstrap-install.sh installs distro packages then runs install.sh and assumes a desktop user.
@@ -311,12 +289,13 @@ Exit criteria:
 | E03.04 | Graphical stack for per-bot desktops (headless nested Sway + KDE pieces per ADR) in the VM image | `pkg` | M | A bot desktop starts headless |
 | E03.05 | tailscale up --advertise-tags=tag:cindro-core + ACL template | `pkg` | S | Only tagged/paired devices reach cindro-core ports |
 | E03.06 | Codex device-code sign-in step (codex login --device-auth) | `pkg` | S | Install log shows Codex signed in |
-| E03.07 | Config.role=server guard: ClaudeBrain refused + audited; CI guard script | `core` | S | server_no_claude_guard.sh passes in CI |
+| E03.07 | Server Claude guard: only the pinned Claude Code 2.1.112 (sandboxed, auto-update off) may run on the server; any other version refused + audited | `core` | S | Guard script passes in CI |
 | E03.08 | Print laptop Outpost one-liner and phone QR (devices.pair_start) at the end; main bot wakes | `pkg` | S | Both pair successfully |
 | E03.09 | AppImage glibc baseline fix (older build image) | `ci` | M | AppImage runs unpatched on Debian trixie and Fedora |
 | E03.10 | Default sizing from the footprint spike | `pkg` | S | Installer applies documented vCPU/RAM/disk |
-| E03.11 | Server role retires ClaudeBrain: no ~/.claude mirrors, no Claude config generation; guard runs after skills and MCP tests | `core` | S | server_no_claude_guard.sh passes after the full test run |
+| E03.11 | Server role keeps ClaudeBrain only for the pinned Claude Code 2.1.112 (separate server login via setup-token; no ~/.claude mirrors from the laptop); guard runs after skills and MCP tests | `core` | S | Only the pinned version is ever launched on the server |
 | E03.12 | Migrate today’s laptop state (sessions, memories, skills, agents, schedules, secrets re-wrapped) to cindro-core, then disable the laptop jarvisd | `pkg` | M | One authority; store diff shows no data loss |
+| E03.13 | Installer targets Fedora KDE for the cindro-core VM (DECISIONS.md: Fedora KDE) | `pkg` | S | Installer runs on a fresh Fedora KDE VM |
 
 **Risks and dependencies**
 
@@ -326,6 +305,10 @@ Exit criteria:
 ### E04 — Pairing, device registry and tool lending
 
 **Milestone:** M1 · **Plan directions:** 009, 037, 040, 025, 004 · **Builds on:** core PairingManager, DeviceRegistry, PhonePolicyStore; outpost-mcp
+
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Devices: Android Galaxy S25+ and one Victus laptop dual-booting Fedora and Windows (two OS identities, never online together)
 
 **In the code today**
 
@@ -368,6 +351,7 @@ Exit criteria:
 | E04.06 | Pairing over TLS / tailscale serve; validate or remove the unused pairing_code | `outpost` | S | No plain-HTTP curl\|bash off the tailnet |
 | E04.07 | Devices card on Home on every surface (server/laptop/phone, tools on/asks/off/paused, work waiting) | `desktop` | M | Matches the prototype; updates live |
 | E04.08 | Windows PC as a lending client (lend UI; hub no longer local) | `windows` | M | Windows PC lends tools to cindro-core |
+| E04.09 | Dual-boot Victus: one physical laptop with two OS identities (Fedora, Windows), never online together; per-OS lend settings and Claude Code; queued work runs on the first OS that can do it | `core` | M | Booting into Windows lends Windows tools; Linux-only work waits for Fedora |
 
 **Risks and dependencies**
 
@@ -642,6 +626,10 @@ Exit criteria:
 
 **Milestone:** M2 · **Plan directions:** 024, 019, 031, 023 · **Builds on:** core ApiBrain for classifier calls
 
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Judge: user-selectable — Anthropic, OpenAI, Gemini or any OpenAI-compatible API, Codex CLI on the server, Claude Code CLI on the laptop (fails closed when off); starts in shadow mode
+
 **In the code today**
 
 - None of it exists. Pieces to reuse: ApiBrain’s provider-agnostic HTTP loop, ModelCatalog/model.list discovery, session.set_goals (audited), the daemon ed25519 identity key in DeviceRegistry identity.key.
@@ -670,10 +658,15 @@ Exit criteria:
 | E09.06 | Judge eval harness + Voidcraft acceptance (logs/metrics allowed, unrelated VM shutdown denied, restart asks, credential export denied) | `scripts` | M | Report generated per candidate |
 | E09.07 | A judge profile that uses the Claude CLI routes to the laptop and fails closed when the laptop is offline | `core` | S | Laptop off → ask, never allow |
 | E09.08 | Judge runs shadow-only (logs verdicts, decides nothing) until a minimal shadow replay is promoted with a fingerprint proof and eval report | `core` | M | No autonomous verdicts before promotion |
+| E09.09 | Pluggable judge providers: Anthropic, OpenAI, Gemini, any OpenAI-compatible API, Codex CLI on the server, Claude Code CLI on the laptop (fails closed when offline); warn when judge = acting model | `core` | M | Any configured provider works; laptop-off Claude judge never allows |
 
 ### E10 — Fingerprint approvals sent by the server
 
 **Milestone:** M2 · **Plan directions:** 039, 019, 025, 026 · **Builds on:** core NotifyService (no Firebase path), android notifications
+
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Phone: Galaxy S25+, private install (minSdk 30 is fine)
 
 **In the code today**
 
@@ -719,13 +712,14 @@ Exit criteria:
 | E10.06 | Desktop/web/TUI Approve forwards to the phone (waiting state, resend); no local execution path remains | `desktop` | M | Clients never execute approvals |
 | E10.07 | approval.respond without a valid proof is rejected on every channel; voice never approves | `daemon` | S | Test passes |
 | E10.08 | Recovery PIN (Argon2id, 3 tries / 30 min persisted, incident) + estop.trigger without fingerprint | `core` | M | Lockout survives restart; stop works with no phone |
-| E10.09 | Decide minSdk (raise to 30) for the approval path | `android` | S | ADR + build.gradle change |
+| E10.09 | Raise minSdk to 30 for the approval path (S25+, private install) | `android` | S | build.gradle minSdk 30 |
 | E10.10 | No setting relaxes fingerprint-for-every-approval | `core` | S | Test asserts no such toggle |
 | E10.11 | approval_proof_check.py live smoke | `scripts` | S | Passes against a live jarvisd |
 | E10.12 | Desktop LockGate / handleAuthRequest fail closed when the phone is unreachable (recovery PIN path instead) | `daemon` | S | Test: no phone → no silent approval |
 | E10.13 | ADR: background delivery without Firebase on the user’s phone (FGS type, battery exemption, Doze latency); no degraded approval path below API 30 | `android` | S | Measured latency recorded |
 | E10.14 | Recovery PIN set up during onboarding; entry on an admin client; lost-phone flow (revoke, enrol the new phone’s keys with the recovery PIN or the old phone) | `core` | M | Lost phone revoked, new keys enrolled, incident logged |
 | E10.15 | Device-PIN key usable only after a BiometricPrompt error/lockout; method recorded in audit | `android` | S | PIN without a fingerprint failure is impossible |
+| E10.16 | Validate fingerprint keys, notifications and lock-screen approvals on the Galaxy S25+ (One UI) | `android` | S | All approval flows pass on the S25+ |
 
 **Risks and dependencies**
 
@@ -766,6 +760,10 @@ Exit criteria:
 
 **Milestone:** M2 · **Plan directions:** 005, 004, 036 · **Builds on:** core SecretCipher (secrets.json OS-backed encryption)
 
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Passwords: existing self-hosted Vaultwarden, only a dedicated “Cindro” collection; per site “log in by itself” or “ask me each time” (fingerprint)
+
 **In the code today**
 
 - No vault, autofill or credential broker exists (the only “vault” hit is a test). SecretCipher encrypts secrets.json (DPAPI / Secret Service, plaintext 0600 fallback) for API keys and MCP bearers, which are resolved into stdio MCP env (resolveConnectorEnv ~2763) and Claude’s --mcp-config temp file — readable by the model’s native shell.
@@ -792,6 +790,7 @@ Exit criteria:
 | E12.05 | BrowserProfileStore: bot + trust domain, grants, profile lock; migrate and clean up agent/<sid>/chrome | `core` | M | Unshared profile refused, shared works; no leaked profiles |
 | E12.06 | New-domain approval; prefer OAuth/passkeys | `core` | S | First use of a domain asks |
 | E12.07 | Vault panel: add/list/delete credentials typed outside any transcript, bound to bot profile and trust domain | `desktop` | M | A password never appears in events or logs |
+| E12.08 | Vaultwarden integration: dedicated “Cindro” collection via a service login limited to it; per-site “log in by itself” vs “ask me each time” (fingerprint); un-sharing removes access | `core` | M | Cindro sees only the shared collection; whole vault never readable |
 
 ### E24 — MCP gateway and MCP Studio
 
@@ -870,10 +869,18 @@ Exit criteria:
 | E13.10 | Per-turn/tool detail record on the event stream: policy layer + rule IDs, route + reason, duration, model/provider, tokens, evidence refs | `daemon` | M | Detailed chat shows all six on desktop, web and Android |
 | E13.11 | bots.panel RPC: suggestions (hideable), current activity, computer state, app, tasks, library (files, memory, skills), voice & brain | `core` | M | Panel shows no client-invented data |
 | E13.12 | Newly hired bots start in Observe or Supervised (default until the E38 stage store lands) | `core` | S | A new bot cannot write on day one without approval |
+| E13.13 | Design doc: private vs shared memory, inbox delivery, which permissions bots inherit, how schedules, notifications and budgets interact | `docs` | S | Doc merged before E13 build issues start |
 
 ### E14 — Model profiles and usage controller
 
 **Milestone:** M3 · **Plan directions:** 023, 028, 014 · **Builds on:** core ModelCatalog (dynamic discovery), ApiBrain/CodexBrain/ClaudeBrain
+
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Each bot picks its brain: ChatGPT subscription (Codex), Claude subscription (Claude Code), Gemini API, OpenAI API or Claude API
+- Claude-subscription bots run on the server with pinned Claude Code 2.1.112 (older models); newest Claude models only via the laptop
+- ChatGPT subscription through the official Codex app-server / Sign in with ChatGPT
+- GPU only in the Victus; server runs embeddings on CPU
 
 **In the code today**
 
@@ -913,6 +920,12 @@ Exit criteria:
 | E14.07 | Intelligence Resource Center UI (desktop/web/Android) | `desktop` | M | Matches prototype Usage settings |
 | E14.08 | Brains & voice settings: profile cards per bot, judge/escalation selectors (admin + fingerprint), health/test button; per-bot “voice and brain” in the panel | `desktop` | M | Unsupported combinations flagged; agents cannot write |
 | E14.09 | Provider auth health and expiry alerts (server Codex, laptop Claude) | `core` | S | Expired auth shows on Home and blocks only affected tasks |
+| E14.10 | Find what each provider reports (usage, limits, resets) vs what must be estimated | `core` | S | Table per provider in the usage code docs |
+| E14.11 | ServerClaudeBrain: Claude-subscription bots run on cindro-core through pinned Claude Code 2.1.112 (last Node release; R710 has no AVX), signed in with `claude setup-token`, auto-update off, sandboxed | `core` | L | A Claude bot keeps working with the laptop off |
+| E14.12 | Model picker per Claude bot shows only the models the pinned 2.1.112 supports on the server; newer Claude models are offered only when the laptop runs the newest Claude Code | `core` | S | No silent model failures |
+| E14.13 | VM CPU type “host” so SSE4.2/POPCNT reach the guest (needed by Node and Claude Code 2.1.112) | `pkg` | S | claude --version runs in the VM |
+| E14.14 | ChatGPT-subscription bots via the official Codex app-server / Sign in with ChatGPT inside Cindro (no full Codex CLI turn per message); verify current OpenAI terms for personal use | `core` | M | A Codex-subscription bot answers through app-server |
+| E14.15 | Watch for an official non-AVX Claude Code build and move off 2.1.112 when one exists | `docs` | S | Tracked in DECISIONS.md |
 
 ### E15 — Proactive executive: briefings, check-ins, interruptions
 
@@ -965,6 +978,10 @@ Exit criteria:
 
 **Milestone:** M3 · **Plan directions:** 011, 012, 030 · **Builds on:** core MemoryStore (SQLite/FTS5), Hermes memory hooks
 
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Memory vision is binding: MEMORY_VISION.md
+
 **In the code today**
 
 - core MemoryStore: one flat SQLite+FTS5 store in jarvis.db — memories(id, text, tags, created, updated, scope global|project|agent, entity_ref), memories_fts (manually synced), entities, memory_links (MemoryStore.cpp migrate ~219–282). search() bm25 with LIKE fallback; prefetch(q, k=6) with agent round-robin and graph expansion; renderPromptBlock().
@@ -1011,6 +1028,21 @@ Exit criteria:
 | E16.10 | Memory UI v2: sources, revisions, why-used, pin/never-store, export, retention (desktop, web, tui/) | `desktop` | M | Deleting removes index entries too |
 | E16.11 | Cross-model handoff package on brain switch | `core` | S | Codex → Claude keeps task context |
 | E16.12 | Optional local embeddings behind Embedder after the ADR benchmark | `core` | L | Hybrid recall ≥ FTS-only baseline |
+| E16.13 | MemoryProvider abstraction over the four layers (working, episodic, semantic, procedural); replace the hand-wired Hermes hooks | `core` | L | Each layer has its own store, API and budget; no single text bucket |
+| E16.14 | Per-bot private memory + permission-based shared memory; executive “life model” (responsibilities, preferences, projects, deadlines, goals) kept current | `core` | M | Each bot sees its own memory and only the shared memory it is allowed |
+| E16.15 | Compaction contract: decisions, constraints, unfinished work and evidence references kept verbatim; compaction history recorded per session | `core` | M | Long-chat test keeps every decision and open item |
+| E16.16 | history.expand / memory.expand tool: the model pulls the exact original turns or tool output when a summary is not enough | `core` | M | Model recovers an exact earlier detail after compaction |
+| E16.17 | Per-provider context windows and capabilities (Claude, Codex, local, API models) drive the compiler’s budgets | `core` | S | Switching to a smaller model shrinks the injected context correctly |
+| E16.18 | Session-start context for laptop Claude Code and Codex through the gateway; generated project instructions (CLAUDE.md / AGENTS.md sections) from scoped project memory only — never private memories | `core` | M | A new Claude session gets its project context; no private facts in project files |
+| E16.19 | Capture memories from Claude Code and Codex: session events, hooks and task-completion reports become memory candidates | `core` | M | Something Claude Code learned on the laptop is recallable in Cindro |
+| E16.20 | Credential guard: passwords, OAuth tokens and raw secrets can never be stored as memories (redactor on every write) | `core` | S | Secret-pattern test rejects the write |
+| E16.21 | Deletion cascade: deleting a memory removes its search index rows, embeddings, graph edges, summaries and derived memories | `core` | M | No trace remains in any index |
+| E16.22 | Migrate existing memories into the layered schema with provenance “imported” | `core` | S | All current memories preserved and typed |
+| E16.23 | Memory UI: what each bot remembers, private vs shared, search/filter, edit/correct/pin/delete, sources and evidence (desktop, web, Android) | `desktop` | L | Matches MEMORY_VISION §10; default view stays clean |
+| E16.24 | Memory UI: memories retrieved per conversation, context usage and compaction history, sharing controls between agents | `desktop` | M | “Why did it know that?” answerable from the chat |
+| E16.25 | Memory acceptance suite: persistence across devices, conversations, server restarts and model changes; permission isolation; retrieval accuracy; outdated info; compaction; deletion | `scripts` | L | All pass on a live cindro-core |
+| E16.26 | Token-efficiency benchmark: compiled context vs naive history injection on real sessions | `scripts` | M | Fewer tokens per turn with equal or better recall |
+| E16.27 | Research Claude Code memory, auto memory, compaction and context engineering, then benchmark FTS5 + local CPU embeddings and token estimators | `core` | M | Findings and numbers recorded; compiler budgets set from them |
 
 **Risks and dependencies**
 
@@ -1046,6 +1078,11 @@ Exit criteria:
 
 **Milestone:** M3 · **Plan directions:** 003, 008, 002, 017, 019, 022 · **Builds on:** core Connectors (OAuth start/status), secrets.json refresh tokens
 
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Cindro’s own GitHub App on the personal account and the dad’s org
+- Personal Google first; school Google and Canvas later
+
 **In the code today**
 
 - connectors.oauth_start/status exist and refresh tokens already sit in secrets.json, but Google connectors are stdio MCPs only the brain can call; there is no daemon-side reader for Calendar/Gmail/Drive/Canvas and no GitHub API client (only `gh pr create` in GitOps.cpp ~98).
@@ -1070,6 +1107,10 @@ Exit criteria:
 | E45.07 | OAuth for a headless cindro-core: consent started on a paired client, refresh tokens kept server-side only, short-lived scoped tokens | `core` | M | Google and GitHub connect from the laptop; no token in any worker context or tool output |
 | E45.08 | Calendar writes are a policy ask, separate from suggestions; approved edit writes exactly once | `core` | M | A suggestion never writes |
 | E45.09 | Gmail/Drive feed the event bus (mail events) and capture email references | `core` | S | A new mail produces one normalized event |
+| E45.10 | Cindro GitHub App (its own identity): manifest setup, install on the user’s personal account and their dad’s org, per-repo permissions, installation tokens kept on the server | `core` | M | Installed on both; Cindro acts as the app, not as the user |
+| E45.11 | GitHub App webhooks reach the private server (relay or funnel per ADR) with signature checks; polling fallback | `core` | M | Events arrive; webhook down → polling keeps working |
+| E45.12 | First wave = GitHub App + personal Google; school Google and Canvas move to a later wave | `docs` | S | Plan and setup chat reflect the order |
+| E45.13 | Register the Cindro GitHub App and personal Google OAuth client with minimum scopes | `core` | S | App and client exist; scopes documented |
 
 ### E18 — Desktop app redesign (QML)
 
@@ -1135,6 +1176,10 @@ Exit criteria:
 ### E19 — Android app redesign (Compose)
 
 **Milestone:** M4 · **Plan directions:** 001, 034, 035, 040, 039, 025 · **Builds on:** android/ MVVM
+
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Phone: Galaxy S25+, private install; Android only (no iOS)
 
 **In the code today**
 
@@ -1208,6 +1253,11 @@ Exit criteria:
 
 **Milestone:** M4 · **Plan directions:** 003, 037, 008, 026, 039 · **Builds on:** packaging/, windows/ installer, android/
 
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Setup chat picks each bot’s laptop folder
+- Phone setup on the Galaxy S25+ (private install)
+
 **In the code today**
 
 - Onboarding today is a form wizard on every surface: desktop SetupWizard.qml (5 steps: name, voice, brain/Mistral key, permissions, optional Twilio → settings.set{setup_complete}); web SetupWizard.tsx is a token/pairing gate; tui gates/SetupWizard.tsx is a form; Android pairs via ui/pairing (CameraX + ML Kit QR jarvis://pair?host&code&fp) then asks POST_NOTIFICATIONS and syncs the FCM token; the agentphone setup wizard covers telephony only. No battery-optimization step; plaintext ws:// on the tailnet.
@@ -1238,10 +1288,15 @@ Exit criteria:
 | E21.06 | Linux laptop and Windows PC installers with “what may bots use here?” | `pkg` | L | Matches the prototype Setup tab |
 | E21.07 | Settings rows: run first-run chat again; run server setup again | `desktop` | S | Both idempotent |
 | E21.08 | Initial ingestion with a fact-review card, optional voice choice, and the briefing question last (creates the schedule) | `core` | M | First run ends with reviewed facts and a scheduled briefing |
+| E21.09 | Setup chat and “new bot” flow: pick the bot’s laptop folder (per OS on the dual-boot Victus); it syncs both ways with the bot’s server workspace | `desktop` | M | A new bot’s folder appears on both sides |
 
 ### E22 — Windows PC client
 
 **Milestone:** M4 · **Plan directions:** 037, 040, 004, 014, 041 · **Builds on:** windows/ (sandbox v2, UIA, installer)
+
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- “Windows PC” = the Victus booted into Windows
 
 **In the code today**
 
@@ -1285,6 +1340,10 @@ Exit criteria:
 ### E23 — Per-bot server desktops and computer use
 
 **Milestone:** M5 · **Plan directions:** 036, 004, 037, 040 · **Builds on:** core AgentDesktop, computer-use Type A engines (:8810+), graphical VMs in Chrome
+
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- VM budget 4 vCPU (6 max): 2–3 bot desktops awake at once
 
 **In the code today**
 
@@ -1332,6 +1391,7 @@ Exit criteria:
 | E23.10 | Borrow lock + ephemeral worker desks (agent.spawn policy Borrow/Throwaway) | `daemon` | M | Second worker waits; ephemeral destroyed with the worker |
 | E23.11 | Laptop lend agent: isolated desktop + real screen (approval) via Outpost; execution location labelled | `outpost` | L | Router targets the laptop; label shown |
 | E23.12 | Fix input.py drag steps=1 overshoot | `cu` | S | Unit test |
+| E23.13 | CPU-budget defaults for a 4 vCPU VM (6 max): 2–3 awake desktops, low-fps thumbnails, capped live streams, per-desktop CPU quotas, background deferral under load | `core` | M | Seven bots run within 4 vCPU without starving chat |
 
 **Risks and dependencies**
 
@@ -1379,6 +1439,10 @@ Exit criteria:
 
 **Milestone:** M5 · **Plan directions:** 010, 019, 033 · **Builds on:** core GitOps; Syncthing per ADR
 
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Each bot’s laptop folder is chosen when the bot is created or set up; two-way sync; bots ask for more folders (approval); per-OS paths
+
 **In the code today**
 
 - Nothing exists yet: no workspace registry, file broker, sync engine or worktrees.
@@ -1407,10 +1471,17 @@ Exit criteria:
 | E26.08 | Large/partial files and Linux↔Windows case/symlink/permission tests | `pkg` | M | Test matrix green |
 | E26.09 | Sync mappings/status UI on desktop, web and Android; laptop installer sets up the sync peer; project mirror-mode ADR | `pkg` | M | Mappings manageable from any device |
 | E26.10 | workspace.history/restore with a restore panel; lend agent installs and maps the sync peer on Linux laptop and Windows PC (windows/ separately), mapping approved by fingerprint | `outpost` | M | A deleted file is restored; mapping syncs both ways |
+| E26.11 | Bots request more folders through an approval (fingerprint); approved folders join the two-way sync automatically | `core` | S | Request → approve → syncing |
 
 ### E27 — Claude Code on the laptop, managed by a bot (claude-sessions)
 
 **Milestone:** M6 · **Plan directions:** 014, 041, 040, 017, 028, 016 · **Builds on:** outpost-mcp/ Claude supervisor, Outpost agent
+
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Claude Code runs on the user’s Claude subscription
+- Full interactive Claude Code CLI inside Cindro (hidden PTY on the laptop)
+- Server bots use the pinned older Claude Code; the laptop runs the newest for coding sessions
 
 **In the code today**
 
@@ -1437,17 +1508,21 @@ Exit criteria:
 | E27.02 | Hub streaming frames + claude_session_* MCP tools (only operations the spike verified) | `outpost` | L | Contract tests pass against the real CLI |
 | E27.03 | Capability negotiation: claude --version, auth status, quota; advertised only when lend Claude Code is on | `outpost` | M | Lend off → start refused |
 | E27.04 | Daemon claude.* RPCs, durable follow-up queue, session map, reconcile on reconnect | `daemon` | L | Reconnect delivers queued follow-ups once; no duplicate session |
-| E27.05 | Server guard: no Claude Code on the server; moving a Claude-only task to Codex needs approval | `core` | S | Guard test in CI |
+| E27.05 | Server guard: only the pinned older Claude Code runs on the server; tasks needing newer Claude models go to the laptop; moving a Claude-only task to Codex needs approval | `core` | S | Guard test in CI |
 | E27.06 | Concurrency cap and queue; the next waiting issue starts when a slot frees | `core` | S | Cap test |
 | E27.07 | Assigned-issue watcher for chosen repos (e.g. the family business repo) with context pack | `core` | M | New assigned issue appears in the bot panel |
 | E27.08 | Panel “Claude Code on your laptop”: session cards with live CLI tail, assigned issues with Start; full-screen CLI with tabs, send and Stop (desktop, Android, web) | `desktop` | L | Same stream on every device |
 | E27.09 | CLI permission prompts become fingerprint approvals; results go through verification; nothing merges without the user | `core` | M | Merge requires approval |
-| E27.10 | LaptopClaudeBrain: Brain adapter that proxies a Claude-profile bot’s turns to claude-sessions; queues when the laptop is off; never falls back to the server | `core` | L | Claude-profile bot runs only on the laptop; offline → queued |
+| E27.10 | LaptopClaudeBrain: Brain adapter that proxies a Claude-profile bot’s turns to claude-sessions on the laptop (newest Claude Code and models) | `core` | L | Claude bot can use the newest models when the laptop is on |
 | E27.11 | Laptop supervisor implements the blocking permission hook (policy.decide before execution), effort and skill materialization; server mode disables all Claude mirrors | `outpost` | M | Native tool denied before execution on the laptop; no ~/.claude on the server |
 | E27.12 | Remaining operations as supported: logs, artifacts, skills_sync; OS sandbox and output redaction in the supervisor; real-auth offline-recovery prototype | `outpost` | M | Contract tests cover every advertised operation |
 | E27.13 | Blocking permission hook in the supervisor → approval.request → fingerprint proof → allow/deny (timeout denies) | `outpost` | L | A native Bash call blocks until a valid proof |
 | E27.14 | Supervisor writes --mcp-config pointing laptop Claude at the cindro-core gateway with a session-scoped token | `outpost` | M | Laptop Claude sees exactly the granted tools |
 | E27.15 | claude_session_approvals/respond_approval operations; diff and test tabs in the CLI big view (desktop, web, Android) | `outpost` | M | Phone and laptop see the same diffs and test results |
+| E27.16 | PTY mode: claude-sessions runs the real interactive Claude Code in a hidden pseudo-terminal on the laptop and streams it to Cindro; keystrokes go back (subscription sign-in) | `outpost` | L | Full Claude Code TUI usable inside Cindro; nothing opens on the laptop screen |
+| E27.17 | Terminal view on every surface for the full-screen CLI (desktop QML, web xterm, Android) with keyboard input, resize and copy | `desktop` | L | You can type, answer prompts and press keys in Cindro |
+| E27.18 | Check current Claude Code terms and limits for subscription use driven this way; record in the ADR | `docs` | S | ADR states what is allowed |
+| E27.19 | Verify the Victus Claude Code CLI before building: version, PTY and stream output, resume by session ID, blocking permission hooks, interrupt, skills folders, `claude setup-token` sign-in | `outpost` | S | Checklist of supported operations recorded in DECISIONS.md |
 
 **Risks and dependencies**
 
@@ -1457,6 +1532,10 @@ Exit criteria:
 ### E28 — Engineering memory
 
 **Milestone:** M6 · **Plan directions:** 012, 011, 014, 016 · **Builds on:** core MemoryStore
+
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Memory vision is binding: MEMORY_VISION.md
 
 **In the code today**
 
@@ -1491,10 +1570,18 @@ Exit criteria:
 | E28.06 | Regression checklist and test recommendations on PR review; never mark verified from memory | `core` | S | Checklist shown on review |
 | E28.07 | Lessons UI: per-session “relevant lessons” and repo view (Forge’s app + panel Library) | `web` | M | Shows what was injected per session |
 | E28.08 | Finding → skill proposal; CI/PR outcome capture; cross-repo leak test | `core` | M | Unrelated repo receives nothing |
+| E28.09 | Schema covers race conditions, architectural limitations, where-to-look pointers (files, classes, functions, systems), unresolved problems and user corrections | `core` | S | Each kind recordable and searchable |
+| E28.10 | Automatic capture from Claude Code (claude-sessions events and hooks) and Codex sessions, with verified vs hypothesis status | `core` | M | A Claude Code discovery becomes a finding without being asked |
+| E28.11 | Revalidation when code changes: findings whose files or symbols changed are marked stale and rechecked before reuse | `core` | M | Changed code flags its findings |
+| E28.12 | Acceptance: a collision edge case found in Voidcraft Prime is injected into the next collision task, which adds or runs its regression test | `scripts` | M | Next agent checks the edge case without being told |
 
 ### E29 — Shared skills and Skill Studio
 
 **Milestone:** M6 · **Plan directions:** 013, 017, 008 · **Builds on:** core SkillStore
+
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Memory vision is binding: MEMORY_VISION.md
 
 **In the code today**
 
@@ -1595,6 +1682,10 @@ Exit criteria:
 
 **Milestone:** M7 · **Plan directions:** 008, 013, 003, 040, 016 · **Builds on:** core UiManifest (keep for simple widgets), WidgetLeaseRegistry
 
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Embed the web engine in the desktop app (apps open inside Cindro)
+
 **In the code today**
 
 - No App Engine exists. Apps today are the widget DSL (WidgetRenderer.qml / web WidgetRenderer.tsx / tui widgets, docs/WIDGETS_CANVAS.md) with WidgetLeaseRegistry viewer leases — keep for inline cards. core UiManifest is a surface manifest (pages, commands, settings sections) consumed only by tui/, not the widget DSL.
@@ -1614,7 +1705,7 @@ Exit criteria:
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E32.01 | Implement AppHost per the E00 App Engine ADR (QtWebEngine on desktop + windows build, sandbox flags, packaging size) | `desktop` | M | Sandboxed origin loads; size measured |
+| E32.01 | Implement AppHost with QtWebEngine embedded (decided: DECISIONS.md E00.08) on desktop + windows build: sandbox flags, packaging size | `desktop` | M | Sandboxed origin loads; size measured |
 | E32.02 | AppEngine project store + app_build task (Codex worker without MCP); lifecycle plan → code → isolated build → tests 390/1280 → dependency scan → manifest validation → preview → immutable publish → rollback | `core` | L | Failed test keeps the last good version live |
 | E32.03 | Manifest: IDs, version, routes, capability requests, exported summary widgets, backend needs; validated server-side, never grants | `core` | M | Manifest cannot widen scope |
 | E32.04 | Static app server on its own origin + per-app scoped sessions; CSP; no access to dashboard token/cookies | `web` | L | Sandbox escape tests |
@@ -1678,6 +1769,10 @@ Exit criteria:
 
 **Milestone:** M8 · **Plan directions:** 026, 025, 009, 004 · **Builds on:** core VoiceService/VoiceProvider, android/
 
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Phone: Galaxy S25+ — verify side key → Digital assistant; private build keeps the accessibility helper
+
 **In the code today**
 
 - voice/VoiceController.kt: push-to-talk; whole WAV to voice.stt (daemon → Mistral Voxtral), replies via voice.tts + TtsPlayer; no streaming partials, VAD or barge-in on the Cindro side (vendored agentphone VadSegmenter, HalfDuplexGate, LocalTtsEngine (sherpa-onnx) could be reused). voice/WakeService.kt loops SpeechRecognizer in a microphone foreground service for “Hey Cindro”.
@@ -1708,6 +1803,7 @@ Exit criteria:
 | E34.08 | WakeService off by default; HotwordDetector only where supported | `android` | S | Opt-in only |
 | E34.09 | Desktop voice: Meta+Space push-to-talk overlay using the engine without hijacking input | `desktop` | M | Overlay works on Linux and Windows |
 | E34.10 | Assist-structure / screenshot context from VoiceInteractionSession with per-use consent and secure-window exclusion | `android` | M | Deny means nothing is captured |
+| E34.11 | S25+ side key: verify One UI long-press → Digital assistant opens Cindro; document the setting in setup | `android` | S | Side key opens the sheet on the S25+ |
 
 ### E35 — Universal capture
 
@@ -1742,6 +1838,10 @@ Exit criteria:
 
 **Milestone:** M9 · **Plan directions:** 030, 011, 012, 013, 032 · **Builds on:** core MemoryStore FTS5
 
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Memory vision is binding: MEMORY_VISION.md
+
 **In the code today**
 
 - Two separate FTS indexes: memories_fts and events_fts (events_fts indexes per-delta Thinking rows from ApiBrain, filling search with reasoning fragments; SessionStore.cpp ~25). Skills, tasks, schedules and connectors are not indexed.
@@ -1770,6 +1870,10 @@ Exit criteria:
 
 **Milestone:** M9 · **Plan directions:** 032, 011, 015, 030 · **Builds on:** SQLite node/edge tables
 
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Memory vision is binding: MEMORY_VISION.md
+
 **In the code today**
 
 - Graph phase 1 already exists inside MemoryStore: entities + memory_links; autoExtractEntities (tags → topic, project:X → project, up to 5 capitalised phrases → misc “mentions” — noisy, speculative); upsertEntity/link/unlink/neighborIds (BFS); graph(root, depth) capped at 300 nodes; RPCs memory.entities.list/entity.get/link/graph; UIs MemoryGraphPage.qml, memorygraph.tsx.
@@ -1795,6 +1899,7 @@ Exit criteria:
 | E37.02 | Ingestors (tasks, devices, agents, engineering memory, capture) with careful dedupe; corrections and deletions propagate | `core` | M | Removing a source removes derived links |
 | E37.03 | graph.impact traversal with ACLs (R710 → CI VM → pipeline → deadline) | `core` | M | Restricted edges never returned |
 | E37.04 | Graph explorer merge/correct/delete controls (desktop, web) | `web` | M | Merging keeps edges |
+| E37.05 | Graph-aware retrieval in the context compiler (relevant neighbours of the task’s entities, permission-filtered) | `core` | M | Deadline impact reaches the right bot without leaking other domains |
 
 ### E38 — Apprenticeship and shadow mode
 
@@ -1854,6 +1959,10 @@ Exit criteria:
 
 **Milestone:** M9 · **Plan directions:** 011, 028 · **Builds on:** E16 memory
 
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Memory vision is binding: MEMORY_VISION.md
+
 **In the code today**
 
 - No consolidation job exists; firePostTurnReview writes memories directly from a cloud model; skill sweep runs on an hourly timer (m_skillSweepTimer) that can host the job.
@@ -1865,10 +1974,19 @@ Exit criteria:
 | E40.01 | Memory candidate queue replacing direct writes (FTS dedupe, optional local reviewer) | `daemon` | M | Candidates need approval or a threshold; no duplicates |
 | E40.02 | Dreaming job on the hourly timer: merge duplicates, flag contradictions, compact old episodes, token budget, never touch origin=user_stated | `core` | M | Budgeted; defers under pressure; preferences untouched |
 | E40.03 | Memory quality metrics: retrieval hits, corrections, stale counts | `core` | S | Shown in Memory settings |
+| E40.04 | Dreaming extracts lessons from successful and failed work and organizes related discoveries | `core` | M | Lessons appear with evidence links |
+| E40.05 | Repeated-workflow detection proposes new skills (user approves) | `core` | M | A repeated procedure becomes a skill proposal |
+| E40.06 | Connect knowledge across authorized agents and projects only | `core` | S | No cross-domain link without permission |
+| E40.07 | Dreaming settings: schedule, event triggers, model and token budget per bot (desktop, web, Android) | `desktop` | M | Budget respected; can be paused |
+| E40.08 | Guard: dreaming never overwrites user-stated preferences, verified facts or permanent security rules | `core` | S | Test with conflicting model suggestion keeps the user fact |
 
 ### E41 — Disaster recovery and safe upgrades
 
 **Milestone:** M10 · **Plan directions:** 033, 022, 009, 010 · **Builds on:** core Updater, packaging
+
+**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
+
+- Nightly encrypted backups to the phone through a custom Termux package; recovery passphrase kept by the user
 
 **In the code today**
 
@@ -1895,6 +2013,8 @@ Exit criteria:
 | E41.07 | Agents can never rewrite their own enforcement layer or deploy unreviewed privilege changes | `core` | S | Guard test |
 | E41.08 | Guided export/import and recovery documentation | `docs` | S | Published |
 | E41.09 | Backup manifest covers every 033 state class (identities/config, sessions/checkpoints, memory/graph, skills, app source/releases, policies/audit, schedules, connector config, sync mappings, file-based stores); separate vault recovery procedure | `pkg` | M | Clean-host restore brings back apps, skills, agents and policies |
+| E41.10 | Termux package cindro-backup: nightly at a set time (termux-job-scheduler/Termux:Boot) plus catch-up when Termux opens; pulls the encrypted backup over Tailscale; verifies manifest + hashes; retention; storage check | `pkg` | L | A missed night is caught up on next Termux open; every copy verifies |
+| E41.11 | Restore from the phone to a new cindro-core using the recovery passphrase (key never stored with the backup) | `pkg` | M | Clean-host restore from the phone copy brings everything back |
 
 ### E42 — End-to-end acceptance, hardening and release
 
@@ -1917,18 +2037,18 @@ Exit criteria:
 |---|---|
 | 001 | E01, E18, E19, E20 |
 | 002 | E05, E13, E15, E17, E39, E45 |
-| 003 | E00, E18, E21, E32, E35, E45 |
+| 003 | E18, E21, E32, E35, E45 |
 | 004 | E04, E12, E22, E23, E34 |
-| 005 | E00, E12 |
+| 005 | E12 |
 | 006 | E06, E13 |
 | 007 | E13, E15 |
-| 008 | E00, E18, E21, E29, E32, E45 |
-| 009 | E00, E03, E04, E05, E06, E25, E33, E34, E41, E43 |
-| 010 | E00, E26, E41 |
-| 011 | E00, E16, E28, E36, E37, E40 |
-| 012 | E00, E16, E28, E30, E36 |
-| 013 | E00, E24, E29, E32, E36 |
-| 014 | E00, E14, E22, E24, E27, E28 |
+| 008 | E18, E21, E29, E32, E45 |
+| 009 | E03, E04, E05, E06, E25, E33, E34, E41, E43 |
+| 010 | E26, E41 |
+| 011 | E16, E28, E36, E37, E40 |
+| 012 | E16, E28, E30, E36 |
+| 013 | E24, E29, E32, E36 |
+| 014 | E14, E22, E24, E27, E28 |
 | 015 | E17, E31, E37 |
 | 016 | E02, E27, E28, E30, E32, E39, E42 |
 | 017 | E24, E27, E29, E45 |
@@ -1937,25 +2057,25 @@ Exit criteria:
 | 020 | E06, E25, E30, E31 |
 | 021 | E15, E30, E39 |
 | 022 | E07, E08, E11, E25, E41, E42, E44, E45 |
-| 023 | E00, E09, E14 |
-| 024 | E00, E08, E09, E24, E38, E39, E44 |
+| 023 | E09, E14 |
+| 024 | E08, E09, E24, E38, E39, E44 |
 | 025 | E04, E10, E19, E33, E34 |
-| 026 | E00, E10, E21, E34 |
-| 027 | E00, E35 |
-| 028 | E00, E14, E27, E40 |
-| 029 | E00, E15, E17, E31 |
-| 030 | E00, E16, E35, E36, E37 |
-| 031 | E00, E09, E38 |
-| 032 | E00, E31, E36, E37 |
-| 033 | E00, E03, E07, E11, E26, E41, E42 |
+| 026 | E10, E21, E34 |
+| 027 | E35 |
+| 028 | E14, E27, E40 |
+| 029 | E15, E17, E31 |
+| 030 | E16, E35, E36, E37 |
+| 031 | E09, E38 |
+| 032 | E31, E36, E37 |
+| 033 | E03, E07, E11, E26, E41, E42 |
 | 034 | E01, E18, E19, E20 |
 | 035 | E01, E18, E19, E20 |
-| 036 | E00, E12, E23 |
-| 037 | E00, E03, E04, E06, E21, E22, E23, E43 |
+| 036 | E12, E23 |
+| 037 | E03, E04, E06, E21, E22, E23, E43 |
 | 038 | E02, E42 |
 | 039 | E10, E18, E19, E21, E44 |
 | 040 | E04, E18, E19, E20, E22, E23, E27, E32, E43 |
-| 041 | E00, E22, E27 |
+| 041 | E22, E27 |
 
 ## Global rules → where they are enforced
 
@@ -1970,7 +2090,7 @@ Exit criteria:
 | 7 Proactive but bounded; verification needs real evidence | E15, E30, E14, E39 |
 | 8 Learn without silently changing rules | E16, E28, E29, E40 |
 | 9 Data and device availability shown honestly; sync catches up | E26, E04, E36 |
-| 10 Mechanisms not fixed until decided | E00 |
+| 10 Mechanisms not fixed until decided — decisions live in DECISIONS.md, not in issues | E02 |
 
 ## End-to-end scenarios → milestone and epics
 
@@ -1985,6 +2105,6 @@ Exit criteria:
 | Android assistant | M8 | E34, E33, E10 |
 | Recovery and learning | M10 | E41, E07, E14, E16 |
 
-## Open design questions
+## Decisions
 
-Every “Remaining design question” in CINDRO_PLAN.md is an M0 spike in E00 and ends in an ADR under `docs/redesign/adr/` before the dependent epic starts.
+Design decisions are made with the user and recorded in [DECISIONS.md](DECISIONS.md). They are not issues; each epic lists the decisions it builds on.

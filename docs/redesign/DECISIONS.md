@@ -1,0 +1,49 @@
+# Cindro decisions (E00)
+
+Answers to the open design questions in [CINDRO_PLAN.md](CINDRO_PLAN.md), taken with the user one round at a time. **Decisions are not GitHub issues:** they live only in this file, and each build epic in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) lists the decisions it builds on. (The E00 labels below are just names for the questions.) “Pending” means the spike still has to measure or test something before the choice is final.
+
+## Round 1 — 2026-11-29
+
+| Item | Decision | What it changes |
+|---|---|---|
+| **E00.02** Server OS | **Fedora with KDE** for the `cindro-core` VM. Every bot gets its own desktop during setup so bots never step on each other (036). | Installer, VM image and graphical stack target Fedora KDE; the AppImage glibc issue goes away for the server because builds already run on Fedora. Ubuntu is not planned. |
+| **E00.18** Computers | **Android phone + one Victus laptop that dual-boots Fedora and Windows.** There is no separate Windows PC: “Windows PC” in the plan means the Victus booted into Windows. No iOS. | The device registry models one physical laptop with two OS identities that are never online at the same time. Each OS has its own lend settings and its own Claude Code install. Laptop work queued while it was off runs on whichever OS boots next if that OS can do it (e.g. Windows-only apps wait for a Windows boot). Sync folder mappings are per OS. E22 (Windows client) targets the Victus Windows boot. |
+| **E00.09** Security judge | **User-selectable, any provider:** API keys for Anthropic (Claude), OpenAI (Codex/GPT), Gemini, or any OpenAI-compatible endpoint; or a CLI model — Codex CLI on the server, or Claude Code CLI on the laptop. | The judge adapter is pluggable (API providers + CLI providers). A Claude Code CLI judge runs only on the laptop and fails closed when the laptop is off (unclear actions wait and ask; never allow). Recommendation: pick a different model from the acting bot so the check is independent. The judge still starts in shadow mode; benchmarks (false allow / false block) are shown before you promote it. |
+| **E00.12** Password vault | **Use the user’s existing self-hosted Vaultwarden, but never the whole vault.** Only logins the user puts in a dedicated **“Cindro” collection** are visible to Cindro, through a service login limited to that collection. Per site the user chooses **“bot can log in by itself”** or **“ask me each time”** (fingerprint). | E12 integrates Vaultwarden (Bitwarden-compatible API) instead of building a new vault. The login broker fills only on the bound website; the model never sees passwords; logs, screenshots and clipboard are redacted. A vault panel shows which sites are shared and their auto/ask setting; un-sharing in Vaultwarden removes access. |
+
+## Round 2 — 2026-11-29
+
+| Item | Decision | What it changes |
+|---|---|---|
+| **E00.03** Claude Code | **Runs on the user’s Claude subscription** on the Victus (no API key). In Cindro the bot panel shows the live session; pressing it opens the **full interactive Claude Code CLI inside Cindro** — the user can type, answer prompts and press keys there. | claude-sessions runs Claude Code in a hidden **pseudo-terminal (PTY) on the laptop** (no window) and streams the real terminal into Cindro; keystrokes go back. Structured events are still parsed for the panel summary, approvals and verification. Every surface gets a terminal view (desktop, web, Android). Current Claude Code terms for this use are checked before building. |
+| **E00.10** Phone | **Samsung Galaxy S25+, private install** (sideloaded APK; no Play Store build for now). | Full feature set including the optional accessibility helper; minSdk raised to 30 is fine. Verify One UI side-key long-press → “Digital assistant” opens Cindro; fingerprint keys and notification behaviour tested on the S25+. |
+| **E00.11** R710 budget | **4 vCPU (6 max) for cindro-core; RAM as needed.** | CPU is the constraint: about 2–3 bot desktops awake at once, the rest suspended; low-fps thumbnails and capped live streams; per-desktop CPU quotas; background jobs defer under load; footprint measured before defaults are fixed. |
+| **E00.17** Backups | **Encrypted nightly backups to the phone through a custom Termux package.** It runs at a set time every night and also catches up when Termux opens if a night was missed; pulls the full encrypted backup (chat history, memories, skills, apps, settings, bots, policies) from cindro-core over Tailscale; stores only encrypted data; keeps several versions and verifies each; restore from the phone to a new server. | New Termux package (`cindro-backup`): termux-job-scheduler / Termux:Boot, Tailscale access, manifest + hash verification, retention, storage check, restore command. The decryption key is a recovery passphrase the user keeps (not stored with the backup). Vault data stays out (Vaultwarden has its own backups). |
+
+## Round 3 — 2026-11-29
+
+| Item | Decision | What it changes |
+|---|---|---|
+| **E00.06** Memory | **The user’s full memory vision is binding:** [`MEMORY_VISION.md`](MEMORY_VISION.md). All four basic options (remember me across chats, project notes like CLAUDE.md, auto-summarize long chats, dreaming) plus model-independent memory, four layers, a token-aware context compiler, engineering memory with automatic context packs, dreaming with budgets, shared memory with Claude Code and Codex through the gateway, synced skills, a knowledge graph, hybrid retrieval, a full memory UI, and strict security. | E16, E28, E29, E36, E37 and E40 gain issues for every point (see IMPLEMENTATION_PLAN.md); E00.06 becomes a research spike on Claude Code’s memory, compaction and context engineering, then a benchmark. |
+| **E00.13** Accounts | **Cindro gets its own GitHub App** that the user installs on their personal account and their dad’s org (not a borrowed personal token), plus **personal Google**. School Google and Canvas are not in the first wave. | E45: GitHub App (own identity, per-repo permissions, installation tokens, webhooks with a polling fallback because cindro-core is private on the tailnet), personal Google OAuth. |
+| **E00.05** Folders | **Chosen per bot:** when a bot is created or set up, the user picks its laptop folder; it syncs both ways with the bot’s server workspace automatically; bots can ask for more folders (user approves). Per-OS paths on the dual-boot Victus. | E26/E21: folder picker in bot creation and in the setup chat, per-OS path mapping, request-more-folders approval. |
+| **E00.08** App size | **Embed the web engine** in the desktop app; bot apps open inside Cindro. | E32 AppHost with QtWebEngine on Linux and Windows. |
+
+## Round 4 — 2026-11-29
+
+| Item | Decision | What it changes |
+|---|---|---|
+| **E00.19** GPU | **GPU only in the Victus laptop; none in the server.** | Server embeddings and small models run on CPU; the laptop GPU may be lent for local models only while it is on, never required. |
+| **E00.04** Brains | **Everything runs on the server.** Each bot picks its brain: ChatGPT subscription, Claude subscription, Gemini API, OpenAI API or Claude API. **Claude-subscription bots run on cindro-core through the pinned Claude Code 2.1.112** (last Node release; the R710 has no AVX), signed in with `claude setup-token`, with auto-update off and sandboxed. The user accepts that this limits server Claude bots to the models 2.1.112 supports; the newest Claude models are available through the laptop’s current Claude Code (claude-sessions). **ChatGPT subscription** is used through OpenAI’s official Codex app-server / Sign in with ChatGPT, so Cindro does not run a full Codex CLI turn per message. | Plan rule 014 / global rule 2 are amended: the laptop still runs the newest Claude Code for coding sessions, and the server may run only the pinned older release. E14 adds ServerClaudeBrain and the ChatGPT app-server route; the VM CPU type must be `host`. Watch for an official non-AVX build and move off 2.1.112 when one exists. Using the Claude subscription token inside Cindro’s own code (without Claude Code) is not done: Anthropic’s terms reserve subscription logins for Claude Code and claude.ai. |
+
+### Research note: Claude Code on the R710 (no AVX)
+
+- Since Claude Code 2.1.113 the CLI (native installer and npm) ships a Bun-built binary that crashes with “Illegal instruction” on CPUs without AVX/AVX2, which includes the R710’s Xeons. 2.1.112 is the last pure-JavaScript (Node) release and still runs there if the VM’s CPU type passes SSE4.2/POPCNT (Proxmox CPU type `host`, not `kvm64`).
+- Anthropic’s model docs say newer models can require newer Claude Code builds, so a pinned 2.1.112 will not reliably use the newest models.
+- Community workarounds run the newer JavaScript bundle under Node with a Bun shim (claude-on-node) or rebuild it (no-AVX community editions). They are unofficial and can break on each update.
+- Signing the official CLI in with your own Pro/Max subscription (including headless via `claude setup-token`) appears allowed; extracting that login into other tools is not.
+- Plan rule 014 currently says Claude Code runs only on the laptop. Running it on the server would change that rule; that is the user’s call.
+
+## Still open
+
+None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no user input.
