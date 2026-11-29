@@ -25,18 +25,23 @@ function seedWorld(){
   const T = (h,m)=>h*60+m;
   return {
     user:{name:''},
-    clock:T(7,2), date:'Wed, Apr 14 2027', tz:'America/Chicago',
+    clock:T(7,2), date:'Wed, Apr 14 2027', tz:'America/Chicago', day:'0414',
+    fired:{'wf2@0414':1}, briefings:['wf2@0414'], calendarChanges:0, policyRev:1, killed:false, killedBots:{}, standing:[], idem:{},
+    symlinks:{'cyber/shortcut':'/etc'}, claudeRefusals:0, locationReads:0, blockedWrites:0, screenCaptures:0, lapQueue:[], jobRuns:{'T-212':1},
+    testResults:{'T-212':{unit:'fail', suite:'fail', regression:'pass', ci:'fail'}}, testLogs:{'T-212':'expected "4" got "3" in session_store_test'},
+    watchdog:{attempts:0, backoff:0}, crashLoop:false, alerts:[], seenEvents:{}, wfLast:{}, wfAgg:{}, proposals:[], cycles:[], installed:[], vaultDomains:[], autofills:0,
+    deferredJobs:[], workerCap:3, desktopPolicy:{workers:'Borrow', idle:'15 min'}, profileShares:[], modeUntil:null, modePrev:null,
     mode:'School', modes:['School','Development','Competition','Family','Sleep','Vacation'],
     permMode:'Auto', detail:'simple',
     bots,
     devices:{
       server:{id:'cindro-core', label:'cindro-core', host:'R710 · Proxmox VM 104', os:'Fedora KDE (example)', online:true, ts:'100.86.12.4', cpu:34, ram:58, vcpu:12, ramGb:48, restarts:0, claudeProcs:0, codex:'signed in'},
-      laptop:{id:'victus', label:'Victus laptop', os:'Fedora KDE', online:true, ts:'100.86.12.21', lastSeen:'now', claude:{installed:true, auth:'signed in', version:'2.x (detected)'}, realDesktop:'ask', sessions:[]},
+      laptop:{id:'victus', label:'Victus laptop', os:'Fedora KDE', online:true, claudeProcs:1, ts:'100.86.12.21', lastSeen:'now', claude:{installed:true, auth:'signed in', version:'2.x (detected)'}, realDesktop:'ask', sessions:[]},
       phone:{id:'galaxy', label:'Galaxy phone', os:'Android 16', online:true, locked:false, ts:'100.86.12.33', battery:78, charging:false, torch:false, assistantRole:true,
         perms:{notifications:'granted', mic:'granted', camera:'ask', location:'off', contacts:'off', calendar:'granted', files:'ask', screen:'ask', accessibility:'off', torch:'granted'}},
     },
     classifier:{available:true, model:'Claude Sonnet 5.5 (API)', provider:'Anthropic API', escalation:'local · llama (example)', shadow:{candidate:'GPT (API)', agree:96.4, falseAllow:0, falseBlock:3}},
-    quota:{codex:{state:'ok', used:41, src:'estimated'}, claude:{state:'ok', used:63, src:'reported by CLI'}, api:{state:'ok', used:12, src:'reported', budget:20}},
+    quota:{codex:{state:'ok', used:41, src:'estimated', telemetry:'estimated'}, claude:{state:'ok', used:63, src:'reported by CLI', cap:2, telemetry:'reported'}, api:{state:'ok', used:12, src:'reported', budget:20, telemetry:'reported'}},
     threads:{
       cindro:[
         {id:'m1', from:'cindro', t:'6:58', text:'Morning. Three things matter today: your English Comp draft is due at 11:59pm, mock trial practice moved to 4:00, and CI failed overnight on #212 — Forge is already on it. Two things need you.', acts:[
@@ -68,15 +73,15 @@ function seedWorld(){
       {id:'d1', bot:'brief', title:'Move Calc study block from 3:30 to 7:00?', options:['Move to 7:00','Keep 3:30, skip practice prep','Ask me later'], status:'open', note:'Suggestion only. Nothing on your calendar changes until you pick.'},
     ],
     tasks:[
-      {id:'T-212', title:'Fix CI on #212 (session reconnect)', owner:'forge', state:'in_progress', device:'laptop', worker:'w1', needs:'claude-code', criteria:[
-        {c:'session_store_test passes', s:'pending'},{c:'Full ctest suite passes', s:'pending'},{c:'Regression test added for reconnect', s:'pending'},{c:'CI green on PR', s:'pending'}]},
+      {id:'T-212', title:'Fix CI on #212 (session reconnect)', owner:'forge', state:'in_progress', device:'laptop', worker:'w1', needs:'claude-code', session:'cs-7a41', repo:'cindro', provider:'Claude Code', retries:0, maxRetries:2, criteria:[
+        {key:'unit', c:'session_store_test passes', s:'pending'},{key:'suite', c:'Full ctest suite passes', s:'pending'},{key:'regression', c:'Regression test added for reconnect', s:'pending'},{key:'ci', c:'CI green on PR', s:'pending'}]},
       {id:'T-301', title:'Pull 3 counterargument sources', owner:'sage', state:'awaiting_approval', device:'server'},
       {id:'T-405', title:'Cross-exam questions for witness 2', owner:'brief', state:'in_progress', device:'server', worker:'w2'},
       {id:'T-512', title:'Diagnose voidcraft lag', owner:'rack', state:'awaiting_approval', device:'server'},
       {id:'T-601', title:'Spring invoice batch', owner:'ledger', state:'awaiting_approval', device:'server'},
     ],
     workers:[
-      {id:'w1', parent:'forge', kind:'Claude Code', label:'claude-code · cs-7a41', device:'laptop', state:'running', task:'T-212'},
+      {id:'w1', parent:'forge', kind:'Claude Code', label:'claude-code · cs-7a41', device:'laptop', state:'running', task:'T-212', scope:['github','claude','terminal']},
       {id:'w2', parent:'brief', kind:'Research', label:'research · r-19c', device:'server', state:'running', task:'T-405'},
       {id:'w3', parent:'cindro', kind:'Check', label:'calendar-diff · c-02', device:'server', state:'done', task:null},
     ],
@@ -159,10 +164,12 @@ function seedWorld(){
       {n:210, title:'chore(deps): bump vite to 6.2.4', author:'dependabot', branch:'deps/vite', base:'dev', state:'open', checks:'passing', add:3, del:3, updated:'2d', labels:['deps'], body:'Dependency update.', commits:[{h:'c0ffee1',m:'bump vite',a:'dependabot',t:'2d'}], files:[{p:'web/package.json',add:1,del:1,lines:[['h','@@ -12 +12 @@'],['-',12,null,'    "vite": "6.2.1",'],['+',null,12,'    "vite": "6.2.4",']]}], ci:[{name:'web build',status:'passed',dur:'1m 2s',steps:[{n:'vite build',s:'ok',log:['built in 9.8s']}]}], comments:[]},
       {n:209, title:'docs: per-bot desktops design note', author:'forge', branch:'docs/desktops', base:'dev', state:'open', checks:'passing', add:84, del:0, updated:'3h', labels:['docs'], body:'Design note for direction 036.', commits:[{h:'d35c0de',m:'docs: desktops',a:'forge',t:'3h'}], files:[{p:'docs/DESKTOPS.md',add:84,del:0,lines:[['h','@@ -0,0 +1,84 @@'],['+',null,1,'# Per-bot desktops']]}], ci:[{name:'docs lint',status:'passed',dur:'12s',steps:[{n:'markdownlint',s:'ok',log:['0 issues']}]}], comments:[]},
     ],
-    sessions:[{id:'cs-7a41', provider:'Claude Code', device:'victus', repo:'cindro', worktree:'wt/fix-212', state:'running', started:'5:38', turns:14, task:'T-212'}],
+    sessions:[{id:'cs-7a41', provider:'Claude Code', device:'victus', repo:'cindro', worktree:'wt/fix-212', state:'running', started:'5:38', turns:14, task:'T-212', msgs:[], delivered:{}, ctx:['EM-31','EM-12'], seq:14}],
     findings:[
       {id:'EM-31', title:'Windowed history is off by one after reconnect', repo:'cindro', sub:'core/SessionStore', status:'verified', conf:'high', sym:'SessionStore::window', fix:'Use an inclusive cursor; before=-1 means newest.', failed:['Bumping limit by one (broke pagination)'], tests:['session_store_test::reconnectKeepsLastTurn'], t:'Mar 30'},
       {id:'EM-12', title:'Replay cursor resets when the phone backgrounds', repo:'cindro', sub:'android/ws', status:'verified', conf:'medium', sym:'DeviceSocket.resume', fix:'Persist last seq before onStop.', failed:[], tests:['DeviceSocketTest.resumeKeepsSeq'], t:'Feb 11'},
+      {id:'EM-22', title:'History pager assumed 50-turn pages', repo:'cindro', sub:'core/SessionStore', status:'verified', conf:'medium', sym:'SessionStore::page', fix:'Superseded by windowed history', failed:[], tests:[], t:'Jan 4', stale:true, tags:'reconnect history'},
+      {id:'EM-50', title:'Reconnect handler drops the player’s inventory sync', repo:'voidcraft-plugins', sub:'plugin/net', status:'verified', conf:'high', sym:'ReconnectListener.onJoin', fix:'Delay sync until chunk load', failed:[], tests:['ReconnectListenerTest'], t:'Mar 3', tags:'reconnect history'},
       {id:'EM-40', title:'Nested Sway leaks a seat when killed mid-drag', repo:'cindro', sub:'computer-use', status:'suspected', conf:'low', sym:'nested.teardown', fix:'', failed:['Sending SIGTERM to sway only'], tests:[], t:'Apr 9'},
     ],
     memory:[
@@ -176,10 +183,10 @@ function seedWorld(){
     ],
     skills:[
       {id:'sk-ui', name:'cindro-app-builder', title:'UI & workspace app development', ver:'v9', origin:'Cindro', sync:'synced', scope:'shared', used:'2h ago', tests:'14/14', portable:true},
-      {id:'sk-ci', name:'ci-triage', title:'CI failure triage', ver:'v4', origin:'Claude Code', sync:'synced', scope:'dev', used:'5:41', tests:'6/6', portable:true},
+      {id:'sk-ci', name:'ci-triage', title:'CI failure triage', ver:'v4', origin:'Claude Code', sync:'synced', scope:'dev', used:'5:41', tests:'6/6', portable:true, fixed:true, history:[{v:'v3',by:'Cindro'},{v:'v4',by:'Claude Code'}]},
       {id:'sk-brief', name:'morning-briefing', title:'Morning briefing', ver:'v3', origin:'Cindro', sync:'synced', scope:'executive', used:'6:58', tests:'4/4', portable:true},
-      {id:'sk-cross', name:'cross-exam-drill', title:'Cross-exam drill', ver:'v1', origin:'Cindro', sync:'draft', scope:'competition', used:'—', tests:'0/2', portable:true},
-      {id:'sk-jvm', name:'jvm-gc-diagnose', title:'JVM GC diagnosis', ver:'v2', origin:'Claude Code', sync:'conflict', scope:'lab', used:'6:52', tests:'3/3', portable:false},
+      {id:'sk-cross', name:'cross-exam-drill', title:'Cross-exam drill', ver:'v1', origin:'Cindro', sync:'draft', scope:'competition', used:'—', tests:'0/2', portable:true, history:[{v:'v1',by:'Cindro'}]},
+      {id:'sk-jvm', name:'jvm-gc-diagnose', title:'JVM GC diagnosis', ver:'v2', origin:'Claude Code', sync:'conflict', scope:'lab', used:'6:52', tests:'3/3', portable:false, fixed:true, history:[{v:'v1',by:'Cindro'},{v:'v2',by:'Claude Code'}], conflict:{server:'v2 (Cindro edit: add heap-dump step)', laptop:'v2 (Claude Code edit: G1 flags table)'}},
     ],
     mcp:[
       {id:'computer-use', label:'computer-use engine', kind:'stdio', tools:46, health:'ok', ver:'pinned 3.8.1', lat:'18ms'},
@@ -202,6 +209,10 @@ function seedWorld(){
       {id:'R-ask-calendar', kind:'ask', text:'Changing real calendar events needs my approval. Suggestions are fine.'},
       {id:'R-ask-root', kind:'ask', text:'New folders or wider file access need my approval.'},
       {id:'R-ask-realdesk', kind:'ask', text:'Using my real laptop screen needs my approval every time.'},
+      {id:'R-ask-install', kind:'ask', text:'New tools, executable skills, new agents and promotions need my approval.'},
+      {id:'R-ask-claude', kind:'ask', text:'Claude Code permission prompts come to me on whichever device I’m using.'},
+      {id:'R-ask-provider', kind:'ask', text:'Moving a Claude-only task to another provider needs my approval.'},
+      {id:'R-ask-vault', kind:'ask', text:'The vault never fills a login on a new site without my OK.'},
       {id:'P-1', kind:'pref', text:'Quiet hours 11pm–7am: only alerts marked urgent.'},
       {id:'P-2', kind:'pref', text:'Family dinner 6–7pm weekdays: no notifications.'},
     ],
@@ -226,7 +237,7 @@ function seedWorld(){
       {id:'O-5', title:'Spring invoices sent', owner:'ledger', due:'Apr 16', state:'awaiting_approval', prog:[2,3], deps:[]},
       {id:'O-6', title:'Case packet v2 from coach', owner:'brief', due:'Apr 15', state:'blocked', prog:[0,1], deps:[], personal:true},
     ],
-    capacity:[{d:'Mon',plan:6.5,avail:7},{d:'Tue',plan:7,avail:6},{d:'Wed',plan:8.5,avail:7},{d:'Thu',plan:5,avail:7},{d:'Fri',plan:6,avail:5},{d:'Sat',plan:7.5,avail:9},{d:'Sun',plan:3,avail:6}],
+    capacity:[{d:'Mon',plan:6.5,base:6.5,avail:7},{d:'Tue',plan:7,base:7,avail:6},{d:'Wed',plan:8.5,base:8.5,avail:7},{d:'Thu',plan:5,base:5,avail:7},{d:'Fri',plan:6,base:6,avail:5},{d:'Sat',plan:7.5,base:7.5,avail:9},{d:'Sun',plan:3,base:3,avail:6}],
     assignments:[
       {id:'A-1', cls:'ENGL 1301 · Composition I', title:'Argument essay — first draft', due:'Today 11:59pm', status:'in progress', pts:100, instr:'1,200–1,500 words. Take a clear position, address one counterargument, cite at least 3 sources (MLA).', res:['Rubric.pdf','Outline (School/essay/outline.md)','Library database'], plan:['Outline ✓','Draft body 1:00–2:30','Counterargument + sources','Proofread 9:00']},
       {id:'A-2', cls:'MATH 2414 · Calculus II', title:'Problem set 7 — series convergence', due:'Fri 11:59pm', status:'not started', pts:50, instr:'Problems 11.4: 3–29 odd. Show ratio/root test work.', res:['Textbook §11.4','Lecture 18 notes'], plan:['Review ratio test','Odd problems 3–15','Odd problems 17–29']},
@@ -272,9 +283,9 @@ function seedWorld(){
     taskSeq:700,
     jobIds:{},
     externalActions:[],
-    writes:{cipher:0},
-    graph:{nodes:[['R710','host'],['cindro-core','vm'],['ci-runner','vm'],['voidcraft','vm'],['Forge','agent'],['Rack','agent'],['cindro repo','repo'],['Redesign v1','objective'],['Calc II exam 2','deadline']],
-      edges:[['R710','hosts','cindro-core'],['R710','hosts','ci-runner'],['R710','hosts','voidcraft'],['ci-runner','runs CI for','cindro repo'],['Forge','owns','cindro repo'],['Rack','watches','R710'],['cindro repo','delivers','Redesign v1'],['Redesign v1','after (soft)','Calc II exam 2']]},
+    writes:{},
+    graph:{nodes:[['R710','host','lab'],['cindro-core','vm','shared'],['ci-runner','vm','dev'],['voidcraft','vm','lab'],['Forge','agent','dev'],['Rack','agent','lab'],['cindro repo','repo','dev'],['Redesign v1','objective','dev'],['Calc II exam 2','deadline','school'],['Ledger','agent','business'],['Invoice batch','project','business'],['Sage','agent','school']],
+      edges:[['R710','hosts','cindro-core','Proxmox API'],['R710','hosts','ci-runner','Proxmox API'],['R710','hosts','voidcraft','Proxmox API'],['ci-runner','runs CI for','cindro repo','GitHub'],['Forge','owns','cindro repo','you (onboarding)'],['Rack','watches','R710','you (onboarding)'],['cindro repo','delivers','Redesign v1','objective engine'],['Redesign v1','after (soft)','Calc II exam 2','objective engine'],['cindro-core','runs','Ledger','Cindro'],['Ledger','owns','Invoice batch','you (onboarding)'],['cindro-core','runs','Sage','Cindro'],['Sage','owns','Calc II exam 2','Canvas']]},
     revoked:{},
     vault:[{id:'v1',site:'canvas.college.edu',user:'student id',profile:'profile:school'},{id:'v2',site:'github.com',user:'(passkey)',profile:'profile:github'},{id:'v3',site:'bank.example',user:'business',profile:'profile:business'}],
     leaks:0,
