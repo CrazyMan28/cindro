@@ -1,7 +1,7 @@
 /* Settings — Grok-style: one black list of plain rows, each opens a focused panel. Shared by laptop and phone. */
 const SETS = [
   ['appearance','sliders','Appearance','Simple or detailed, motion, start-up'],
-  ['bots','spark','Bot Studio','Faces, colours, animations, personalities'],
+  ['bots','spark','Bot Studio','Looks and personalities'],
   ['models','brain','Models','Who thinks with what, where'],
   ['permissions','shield','Permissions','Auto mode, your rules, the security judge'],
   ['devices','wifi','Devices','Server, laptop, phone over Tailscale'],
