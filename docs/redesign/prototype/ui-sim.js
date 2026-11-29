@@ -69,7 +69,7 @@ function QR(){ const cells=[]; let s=7; for(let y=0;y<21;y++) for(let x=0;x<21;x
   return html`<svg viewBox="-1 -1 23 23" width="130" height="130" style="background:#fff;border-radius:10px" aria-label="Pairing QR code"><g fill="#000">${cells}</g></svg>`; }
 
 /* Stage views */
-const VIEWS=[['all','Everything'],['setup','Setup'],['server','Server'],['laptop','Laptop'],['phone','Phone'],['assistant','Assistant'],['scenarios','Scenarios'],['plan','Plan']];
+const VIEWS=[['all','Everything'],['setup','Setup'],['server','Server'],['laptop','Laptop'],['phone','Phone'],['assistant','Assistant'],['scenarios','Scenarios'],['plan','Plan'],['build','Build plan']];
 function Stage(){ const u=S.ui; return html`<header class="stage"><div class="stage-in"><div class="brand"><${Face} b="cindro" size=26 track=${u.track}/><span>Cindro</span><small>Simulation</small></div>
   <${Seg} opts=${VIEWS} val=${u.view} onChange=${v=>up((w,x)=>{x.view=v; if(v==='assistant'){ x.ph.asst=true; x.ph.app=false; } })}/>
   <div class="stage-r"><${DetailToggle}/><button class="btn sm" onClick=${()=>up((w,x)=>{x.boot=true;})}>${I('power',13)} Boot</button><button class="btn sm" onClick=${()=>up((w,x)=>{ startFirstRun(); if(x.view==='phone'||x.view==='assistant'||x.view==='setup') x.view='all'; })}>First run</button><button class="btn sm ghost" onClick=${()=>{ resetWorld(); toast('World reset'); }}>${I('refresh',13)} Reset</button></div></div></header>`; }
@@ -125,7 +125,7 @@ function World(){ const w=S.w; const u=S.ui; const T=(t,on,f)=>html`<div class="
     <div class="h3" style="margin:12px 0 6px">Trigger an event</div><div class="col" style="gap:6px">${ev.map(([l,f])=>html`<button class="btn sm" style="justify-content:flex-start" onClick=${f}>${I('bolt',12)} ${l}</button>`)}</div></div>`; }
 
 function App(){ useSessionTicker(); useWorld(); const u=S.ui;
-  const V={all:ViewAll, setup:ViewSetup, server:ViewServer, laptop:ViewLaptop, phone:ViewPhone, assistant:ViewAssistant, scenarios:ViewScenarios, plan:ViewPlan}[u.view];
+  const V={all:ViewAll, setup:ViewSetup, server:ViewServer, laptop:ViewLaptop, phone:ViewPhone, assistant:ViewAssistant, scenarios:ViewScenarios, plan:ViewPlan, build:ViewBuild}[u.view];
   return html`<div class=${(u.boot&&u.bootOn&&!u.bootLeaving)?'app-wrap app-hide':'app-wrap'}><${Stage}/><div class="view" key=${u.view}><${V}/></div></div>
     <button class="btn world-btn" onClick=${()=>up((w,x)=>{x.world=!x.world;})} aria-expanded=${u.world?'true':'false'}>${I('sliders',14)} World</button>${u.world?html`<${World}/>`:null}
     ${u.boot&&u.bootOn?html`<${Boot}/>`:null}`; }
