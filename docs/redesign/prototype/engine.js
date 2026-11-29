@@ -178,17 +178,17 @@ function perform(w, a){
 }
 const HARD_ASK=['R-ask-external-send','R-ask-merge','R-ask-host','R-ask-bulk','R-ask-realdesk'];
 function needsFinger(w, ap){ return w.bioRequired==='all' || HARD_ASK.includes(ap.rule) || ap.risk==='high'; }
-const proofMsg = (w, ap) => [ap.id, ap.hash, ap.nonce, ap.exp, ap.rev, 'galaxy', w.bioKey].join(':');
-function fingerProof(w, id){ const ap=w.approvals.find(a=>a.id===id); const p=w.devices.phone; if(!ap || !p.online || p.revoked) return null; return {dev:'galaxy', id:ap.id, nonce:ap.nonce, sig:hashOf(proofMsg(w,ap)), t:w.clock}; }
-function fingerApprove(w, id, from='phone', scope='once'){ const proof=fingerProof(w,id); if(!proof && w.devices.server.online) return {ok:false, reason:'phone unreachable: fingerprint needed'}; return resolveApproval(w,id,true,from,scope,proof); }
+const proofMsg = (w, ap, rev) => [ap.id, ap.hash, ap.nonce, ap.exp, rev, 'galaxy', w.bioKey].join(':');
+function fingerProof(w, id){ const ap=w.approvals.find(a=>a.id===id); const p=w.devices.phone; if(!ap || !p.online || p.revoked) return null; return {dev:'galaxy', id:ap.id, nonce:ap.nonce, rev:w.policyRev, sig:hashOf(proofMsg(w,ap,w.policyRev)), t:w.clock, method:'fingerprint'}; }
+function fingerApprove(w, id, from='phone', scope='once', method='fingerprint'){ const proof=fingerProof(w,id); if(proof) proof.method=method; if(proof && method==='device-pin') log(w,'phone','security','Approved with the phone’s device PIN (fingerprint unavailable) · still signed by the phone keystore'); if(!proof && w.devices.server.online) return {ok:false, reason:'phone unreachable: fingerprint needed'}; return resolveApproval(w,id,true,from,scope,proof); }
 function resolveApproval(w, id, ok, dev, scope='once', proof=null){
   if(!w.devices.server.online){ if(!w.outbox.some(o=>o.kind==='approval'&&o.id===id)) w.outbox.push({kind:'approval', id, ok, dev, scope, proof}); return {ok:false, reason:'cindro-core is unreachable. Saved on this device; it sends when the server is back', held:true}; }
   const ap = w.approvals.find(a=>a.id===id);
   if(!ap || ap.status!=='pending'){ log(w,'you','approval',`Ignored stale ${ok?'approval':'denial'} from ${dev} (already ${ap?ap.status:'gone'})`); return {ok:false, stale:true}; }
   if(w.clock > ap.exp){ ap.status='expired'; log(w,'system','approval',`Expired: ${ap.title}`); return {ok:false, reason:'expired'}; }
   if(!ok){ ap.status='denied'; ap.by=dev; ap.at=fmt(w.clock); log(w,'you','approval',`Denied on ${dev}: ${ap.title}`); const b=bot(ap.bot); if(b.state==='blocked') b.state='idle'; return {ok:true}; }
-  if(proof && proof.recovery){ if(proof.pin!==w.recoveryPin){ log(w,'system','security','Recovery PIN rejected',{decision:'deny'}); return {ok:false, reason:'wrong recovery PIN'}; } w.incidents.unshift({t:fmt(w.clock), kind:'recovery-approval', text:`Approved “${ap.title}” with the recovery PIN on ${dev} (phone unavailable)`}); }
-  else if((needsFinger(w, ap) || dev!=='phone') && !(proof && proof.id===ap.id && proof.nonce===ap.nonce && proof.sig===hashOf(proofMsg(w,ap)) && proof.t>=w.clock-5 && !w.usedNonces[ap.nonce])){
+  if(proof && proof.recovery){ const ph=w.devices.phone; if(ph.online && !ph.revoked && !ph.lost){ log(w,'system','security','Recovery PIN refused: your phone is available, use your fingerprint',{decision:'deny'}); return {ok:false, reason:'phone is available: use your fingerprint'}; } if(proof.pin!==w.recoveryPin){ log(w,'system','security','Recovery PIN rejected',{decision:'deny'}); return {ok:false, reason:'wrong recovery PIN'}; } w.incidents.unshift({t:fmt(w.clock), kind:'recovery-approval', text:`Approved “${ap.title}” with the recovery PIN on ${dev} (phone unavailable)`}); }
+  else if((needsFinger(w, ap) || dev!=='phone') && !(proof && proof.id===ap.id && proof.nonce===ap.nonce && proof.rev===w.policyRev && proof.sig===hashOf(proofMsg(w,ap,proof.rev)) && proof.t>=w.clock-5 && !w.usedNonces[ap.nonce])){
     ap.prompted=(ap.prompted||0)+1; w.bioPrompts++;
     if(!ap.fingerSent){ ap.fingerSent=true; notify(w,{bot:ap.bot, title:'Confirm with your fingerprint: '+ap.title, body:'Sent by cindro-core · tap to approve', approval:ap.id, finger:true}); }
     if(S.ui && dev==='phone' && !w.devices.phone.locked) S.ui.ph.sheet={kind:'bio', apId:ap.id, scope};
@@ -211,7 +211,7 @@ function bumpPolicy(w, why){ w.policyRev++; log(w,'you','policy',`Policy revisio
 function killSwitch(w, on){
   w.killed = on; if(!on){ log(w,'you','security','Emergency stop released'); w.bots.forEach(b=>{ if(b.state==='sleeping') b.state='idle'; }); return; }
   let n=0;
-  w.tasks.forEach(t=>{ if(['in_progress','queued','verifying'].includes(t.state)){ t.state='cancelled'; t.note='Cancelled by emergency stop · external state reconciled'; n++; } });
+  w.tasks.forEach(t=>{ if(['in_progress','queued','verifying','awaiting_approval'].includes(t.state)){ t.state='cancelled'; t.note='Cancelled by emergency stop · external state reconciled'; n++; } });
   w.sessions.forEach(s=>{ if(['running','disconnected'].includes(s.state)){ s.state='stopped'; w.devices.laptop.claudeProcs=Math.max(0,w.devices.laptop.claudeProcs-1); } });
   w.workers.forEach(k=>{ if(k.state==='running') k.state='stopped'; });
   Object.values(w.desktops).forEach(d=>{ d.state='suspended'; d.ram=0.2; d.cpu=0; d.lock=null; d.takeover=false; });
