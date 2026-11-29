@@ -2069,7 +2069,7 @@ Exit criteria:
 | Rule | Epics |
 |---|---|
 | 1 One authoritative system (server owns state; laptop not required for routine work) | E43, E04, E05, E06, E23 |
-| 2 Claude Code only on the paired laptop; no server fallback | E03, E14, E27 |
+| 2 Newest Claude Code only on the paired laptop for coding sessions; the server runs only the pinned 2.1.112 for Claude-subscription bot brains (E00.04) | E03, E14, E27 |
 | 3 Intent and permissions; independent judge cannot grant authority; fail closed | E44, E08, E09, E10 |
 | 4 No bypass path at any execution boundary; credentials stay in brokers | E44, E08, E12, E24, E33 |
 | 5 Live apps, not decorative dashboards | E32, E29 |
