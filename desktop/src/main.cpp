@@ -5,6 +5,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QCommandLineParser>
+#include <QFont>
 #include <QObject>
 #include <QTimer>
 #include <QUrl>
@@ -76,14 +77,28 @@ int main(int argc, char **argv)
                                QStringLiteral("path"));
     parser.addOption(shotOpt);
     // --page <n>: start on a specific NavRail page index (for screenshots/testing).
+    // `--page faces` opens the bot-face gallery (design QA; not in the NavRail).
     QCommandLineOption pageOpt(QStringLiteral("page"),
-                               QStringLiteral("Start on page index <n>."),
+                               QStringLiteral("Start on page index <n> (or \"faces\" for the face gallery)."),
                                QStringLiteral("n"), QStringLiteral("-1"));
     parser.addOption(pageOpt);
     QCommandLineOption peekOpt(QStringLiteral("peek"),
                                QStringLiteral("Open the chat agent-peek panel (screenshots)."));
     parser.addOption(peekOpt);
+    // Reduced motion: bot faces stop looping / doing tricks (Theme.reducedMotion).
+    QCommandLineOption reducedMotionOpt(QStringLiteral("reduced-motion"),
+                                        QStringLiteral("Honour reduced motion (also CINDRO_REDUCED_MOTION=1)."));
+    parser.addOption(reducedMotionOpt);
     parser.process(app);
+
+    // Black-first type: Geist is bundled in the QML module (desktop/fonts) and
+    // registered by Theme.qml's FontLoaders; make it the default family too so text
+    // that never names a family matches the rest of the UI.
+    {
+        QFont appFont = QGuiApplication::font();
+        appFont.setFamilies({QStringLiteral("Geist"), QStringLiteral("Inter"), appFont.family()});
+        QGuiApplication::setFont(appFont);
+    }
 
     if (parser.isSet(toggleOpt)) {
         // If another instance is up, toggle it and quit. Otherwise fall through and show.
@@ -117,8 +132,17 @@ int main(int argc, char **argv)
     engine.rootContext()->setContextProperty(QStringLiteral("startOnVoice"),
                                               parser.isSet(voiceOpt));
     // --page <n>: AppShell reads this and jumps there on load (-1 = leave default).
+    // A non-numeric value (e.g. "faces") is passed as startPageName instead.
+    bool pageIsIndex = false;
+    const int pageIndex = parser.value(pageOpt).toInt(&pageIsIndex);
     engine.rootContext()->setContextProperty(QStringLiteral("startPage"),
-                                              parser.value(pageOpt).toInt());
+                                              pageIsIndex ? pageIndex : -1);
+    engine.rootContext()->setContextProperty(QStringLiteral("startPageName"),
+                                              pageIsIndex ? QString() : parser.value(pageOpt));
+    // Reduced-motion default for Theme.reducedMotion (bot faces).
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("reducedMotionDefault"),
+        parser.isSet(reducedMotionOpt) || qEnvironmentVariableIntValue("CINDRO_REDUCED_MOTION") == 1);
     engine.rootContext()->setContextProperty(QStringLiteral("startPeek"),
                                               parser.isSet(peekOpt));
 

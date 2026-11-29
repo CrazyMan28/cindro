@@ -60,6 +60,61 @@ Design pillars:
   `QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 build/desktop/cindro-sidebar --demo`.
 - **Tests gate everything:** `ctest --test-dir build`, the engine `pytest`, Android `assembleDebug`.
 
+## Redesign plan & acceptance suite
+
+The redesign (directions 001–041) is specified in [`docs/redesign/CINDRO_PLAN.md`](docs/redesign/CINDRO_PLAN.md);
+the build order (milestones → epics → issues) is [`docs/redesign/IMPLEMENTATION_PLAN.md`](docs/redesign/IMPLEMENTATION_PLAN.md),
+**generated** from `docs/redesign/prototype/build-plan.js` + `build-detail.js` by `node docs/redesign/gen-implementation-plan.js`
+(edit the JS, never the .md). Answered design questions live only in [`docs/redesign/DECISIONS.md`](docs/redesign/DECISIONS.md).
+
+- **Surfaces in scope:** the redesign targets the **Linux desktop app, the Windows desktop app, Android and the
+  server** (cindro-core / jarvisd). `web/`, `tui/` and `cli/` are frozen: don't delete them, and don't add
+  features, tests or docs for them. Plan or prototype items that need web/TUI are mapped as
+  `out-of-scope: frozen surface (web/tui)` in `scripts/acceptance/trace.json`.
+- **UI reference:** the interactive prototype in [`docs/redesign/prototype/`](docs/redesign/prototype/) (open
+  `index.html`): laptop and Android apps, assistant sheet, boot, setup chat, bot panels and big views, settings,
+  and a scenario runner. All of its data is simulated. Per-surface parity is tracked in
+  [`docs/redesign/PARITY_CHECKLIST.md`](docs/redesign/PARITY_CHECKLIST.md) (the M4 exit criterion).
+- **Simulated prototype passes are not evidence; real verification uses live smoke scripts, tests and hardware.**
+  The prototype's verifier checks a toy world in the browser. Never cite it as proof that Cindro does anything.
+- **Acceptance suite:** [`scripts/acceptance/`](scripts/acceptance/) ports all 31 prototype scenarios (same ids and
+  titles) to criteria checked against a **real** jarvisd over Contract A. Each criterion is `pass`, `fail` or
+  `pending: E45` (the epic that makes it testable); pending is not failure.
+  - `python3 scripts/acceptance/run.py --static` — no daemon: validates the suite against `scenarios.js` and runs
+    the file checks (CI runs this on every PR).
+  - `env -u PYTHONPATH uv run --with websockets python scripts/acceptance/run.py [-s finger]` — live, against the
+    daemon from `JARVIS_CONTROL_HOST/PORT/TOKEN` (or `JARVIS_CONTROL_URL`). Optional `JARVIS_ACCEPT_BRAIN=1` (a
+    signed-in brain: real turn) and `JARVIS_ACCEPT_RESTART_CMD` (global rule 3 restart probe; disposable daemons only).
+    Report JSON goes to `scripts/acceptance/out/` (gitignored). Exit 1 only on a FAIL, 2 if the suite is broken or the
+    daemon is unreachable.
+  - `python3 scripts/acceptance/trace.py` — every per-direction Acceptance clause, global rule 1–10 and end-to-end
+    scenario in CINDRO_PLAN.md must map to a test id in `trace.json`; it fails on gaps, stale text and unknown ids,
+    prints the pending count, and checks the stage gates (each scenario's gate milestone comes after every epic it
+    needs, matching `build-plan.js`).
+  - **When you land a feature**, turn its `pending(...)` criteria into `live(...)` checks (`probes.py`): a check must
+    read real daemon state through `ctx.call(...)` — a check that records no evidence FAILS. When CINDRO_PLAN.md
+    changes, update `trace.json` in the same PR (trace.py will tell you which clause moved).
+  - Nightly: `.github/workflows/acceptance-nightly.yml` runs the live suite when the `CINDRO_CORE_CONTROL_URL`
+    variable and `CINDRO_CORE_CONTROL_TOKEN` secret are set, otherwise `--static`. The disposable cindro-core VM run
+    (E02.04/E02.11) starts once E03's installer exists; until E43 the control socket is loopback-only, so a remote
+    URL only works through a tunnel on the runner.
+- **Design source:** [`design/`](design/) holds `tokens.json` (palette, type, spacing, motion) and `face-spec.json`
+  (bot bodies, personalities, states). `python3 design/gen_tokens.py` writes every surface's generated files;
+  `python3 design/gen_tokens.py --check` (CI) fails when they are stale. Never hand-edit the generated files.
+- **Bot faces (E01):** one face, two renderers that must match: desktop `desktop/qml/BotFace.qml` (Linux + Windows)
+  and Android `ui/face/BotFace.kt`. All motion maths lives in `desktop/qml/FaceMotion.js` / the Kotlin motion class and
+  follows `face-spec.json` `motionModel` + `details`; `design/face-fixtures.json` (`python3 design/gen_face_fixtures.py`)
+  holds reference transforms both must reproduce within 1e-3 (`node design/test_face_motion_qml.mjs`, Android unit
+  test). Never tweak timings, curves, amplitudes or sizes in one renderer: change the spec and regenerate. A face takes
+  its `state` as input (daemon `session.list` `face_state` from core `BotFaceState`, plus offline/listening/talking
+  that only the client knows) and never invents one. `cindro-sidebar --page faces` opens the face gallery;
+  `--reduced-motion` or `CINDRO_REDUCED_MOTION=1` stops loops and tricks. `AgentPointer.qml` replaced `GlowCursor`.
+- **Qt 6.8 desktop gotchas from E01:** a `layer.effect: MultiEffect` inside a singleton's inline component (the old
+  `Widgets.qml` glows) segfaults at creation — don't put effects there. Qt 6.8 can't select weights from a variable
+  application font, so `desktop/fonts/` ships fixed-weight Geist files (`make_static_fonts.py`). A new `.js` in
+  `desktop/qml` must be listed in `desktop/CMakeLists.txt` QML_FILES (the Windows glob picks up `*.qml` and `*.js`).
+  Building the Linux desktop needs layer-shell-qt ≥ 6.6 (`LayerShellQt::Window::setScreen`).
+
 ## Hard rules / gotchas (learned the hard way)
 
 - Run **all** Python/builds with `env -u PYTHONPATH` — a user `PYTHONPATH` leaks system PIL and breaks
@@ -2090,8 +2145,12 @@ follow-up mid-turn, and a reopened Sonnet chat showed `gpt-5.5` in the model pic
 ## Conventions
 
 - C++: match surrounding Qt style; logic in `core` with a `core/tests` ctest; daemon/desktop stay thin.
-- QML: reuse `Theme.*` and existing components (`ArcReactor`, `WidgetRenderer`, `HudFrame`,
-  `FloatingWidgetLayer`). Keep pages stateless where possible; the `Bridge` is the single client.
+- QML: take colours, type, spacing and motion from the generated design tokens (`Tokens.qml`, `FaceSpec.js`, from
+  `design/tokens.json` + `design/face-spec.json` via `design/gen_tokens.py`) and reuse existing components
+  (`WidgetRenderer`, `FloatingWidgetLayer`, `BotFace`, `AgentPointer`). The arc-reactor HUD (`ArcReactor`, `HudFrame`,
+  `HudFx`, `HudStatusStrip`, `GlowCursor`, Orbitron, cyan glow) was removed in E01 — use `BotFace` and plain `Theme`
+  panels (s2 fill, radius, `line2` hairline). Keep pages stateless where possible; the `Bridge` is the single client.
+- Design: edit `design/*.json`, then run `python3 design/gen_tokens.py`; CI runs `--check` and `pytest design`.
 - Android: MVVM, `StateFlow<UiState>`, Room/DataStore (not raw SharedPreferences for new code),
   one `@Composable` screen per file. After any Android change, build the APK and push it to the phone.
 - Bump `versionCode`/`versionName` on every shippable Android change.

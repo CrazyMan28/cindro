@@ -127,7 +127,7 @@ Window {
 
     // ---- distinct-cursor overlay: one per MONITOR, created/destroyed with the
     //  take-over state by the Instantiator below (multi-monitor: the banner +
-    //  glow appear on EVERY screen). No manual show/hide needed.
+    //  agent pointer appear on EVERY screen). No manual show/hide needed.
 
     // ---- Floating shell -----------------------------------------------------
     Rectangle {
@@ -137,15 +137,9 @@ Window {
         antialiasing: true
         color: Theme.bgDeep
         border.width: 1
-        // neon magenta->cyan->violet edge accent via gradient border emulation
         border.color: Theme.hairline
         clip: true
 
-        // ambient HUD layer (gradient + hex + scanlines + corner blooms)
-        HudFx {
-            anchors.fill: parent
-            dense: true
-        }
 
         TitleBar {
             id: floatBar
@@ -213,24 +207,13 @@ Window {
             color: Theme.bgDeep
             clip: true
 
-            // ambient HUD layer
-            HudFx {
-                anchors.fill: parent
-                dense: true
-            }
-
-            // left accent rail — neon energy seam where the dock meets the edge
+            // left hairline where the dock meets the screen edge
             Rectangle {
                 anchors.left: parent.left
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                width: 2
-                gradient: Gradient {
-                    GradientStop { position: 0.0; color: Theme.magenta }
-                    GradientStop { position: 0.5; color: Theme.accent }
-                    GradientStop { position: 1.0; color: Theme.violet }
-                }
-                opacity: 0.7
+                width: 1
+                color: Tokens.line2
             }
 
             TitleBar {

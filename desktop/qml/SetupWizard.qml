@@ -128,7 +128,6 @@ Item {
         color: Theme.bgDeep
         opacity: 0.96
     }
-    HudFx { anchors.fill: parent; dense: true }
     MouseArea { anchors.fill: parent; hoverEnabled: true }   // block pass-through
 
     // ---- wizard card -------------------------------------------------------
@@ -166,10 +165,10 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 14
-                ArcReactor {
+                BotFace {
                     size: 52
-                    thinking: false
                     Layout.alignment: Qt.AlignVCenter
+                    state: "idle"
                 }
                 ColumnLayout {
                     Layout.fillWidth: true

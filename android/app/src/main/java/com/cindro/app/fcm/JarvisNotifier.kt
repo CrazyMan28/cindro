@@ -10,6 +10,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.cindro.app.MainActivity
 import com.cindro.app.R
+import com.cindro.app.ui.face.FaceBitmap
+import com.cindro.app.ui.face.FaceStates
 
 /**
  * Builds and posts FCM-triggered notifications. Two channels mirror the daemon's push
@@ -22,7 +24,8 @@ object JarvisNotifier {
     const val CHANNEL_UPDATES = "jarvis_updates"
     const val CHANNEL_WAKE = "jarvis_wake"
 
-    private const val ACCENT = 0xFF34D8FF.toInt()
+    /** tokens.json `fg` — the small-icon tint (black-first; the cyan HUD accent is gone). */
+    private const val ACCENT = 0xFFEDEDEF.toInt()
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -89,9 +92,19 @@ object JarvisNotifier {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val pending = PendingIntent.getActivity(context, requestCode, tapIntent, flags)
 
+        // Large icon = the executive's face in the state this event truthfully implies
+        // (approval waiting → blocked, task done → happy, new event → surprised). Per-bot
+        // faces need the event to carry a bot identity (E19).
+        val face = try {
+            FaceBitmap.notificationIcon(context, FaceStates.forNotificationKind(kind))
+        } catch (_: Exception) {
+            null
+        }
+
         val notif = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setColor(ACCENT)
+            .setLargeIcon(face)
             .setContentTitle(showTitle)
             .setContentText(showBody)
             .setStyle(NotificationCompat.BigTextStyle().bigText(showBody))

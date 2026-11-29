@@ -25,17 +25,31 @@ import com.cindro.app.ui.home.HomeContent
 import com.cindro.app.ui.home.HomeUiState
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.theme.JarvisTheme
+import com.cindro.app.ui.face.FaceGalleryScreen
+import androidx.compose.foundation.layout.safeDrawingPadding
 
 /**
  * Debug-only design preview: renders the new Home dashboard + bottom nav with sample
  * data, no pairing/daemon required. Launched via adb to screenshot the redesign:
  *   adb shell am start -n com.cindro.app.debug/com.cindro.app.ui.PreviewActivity
+ * The bot-face gallery (every body × state, personalities, notification icons):
+ *   adb shell am start -n com.cindro.app.debug/com.cindro.app.ui.PreviewActivity --es screen faces
  * Not in the launcher; harmless if shipped.
  */
 class PreviewActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { JarvisTheme { Preview() } }
+        val screen = intent?.getStringExtra(EXTRA_SCREEN)
+        setContent {
+            JarvisTheme {
+                if (screen == SCREEN_FACES) FaceGalleryScreen(Modifier.safeDrawingPadding()) else Preview()
+            }
+        }
+    }
+
+    companion object {
+        const val EXTRA_SCREEN = "screen"
+        const val SCREEN_FACES = "faces"
     }
 }
 
@@ -48,10 +62,10 @@ private val SAMPLE = HomeUiState(
     latestCanvas = CanvasItem(
         "cpu", "CPU & Memory",
         """{"type":"column","gap":9,"children":[
-            {"type":"text","text":"CPU 34%","weight":700,"color":"#EAF2F8"},
-            {"type":"progress","value":34,"color":"#3DD6FF"},
-            {"type":"text","text":"RAM 46%","weight":700,"color":"#EAF2F8"},
-            {"type":"progress","value":46,"color":"#5B8CFF"}]}""",
+            {"type":"text","text":"CPU 34%","weight":700,"color":"#EDEDEF"},
+            {"type":"progress","value":34,"color":"#EDEDEF"},
+            {"type":"text","text":"RAM 46%","weight":700,"color":"#EDEDEF"},
+            {"type":"progress","value":46,"color":"#6AA8FF"}]}""",
     ),
 )
 

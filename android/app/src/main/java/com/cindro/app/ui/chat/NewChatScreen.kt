@@ -203,7 +203,9 @@ fun NewChatScreen(
                         .padding(horizontal = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    ChatEmptyState()
+                    ChatEmptyState(
+                        faceState = com.cindro.app.ui.face.FaceStates.forConnection(conn == DeviceClient.State.CONNECTED),
+                    )
                     SuggestionChipsRow(
                         onTakeOver = onTakeOver,
                         onVoice = ::startVoiceChat,

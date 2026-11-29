@@ -120,7 +120,7 @@ fun SlashPalette(
                             Text(
                                 e.label,
                                 color = JarvisPalette.TextPrimary,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = com.cindro.app.ui.theme.GeistMono),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

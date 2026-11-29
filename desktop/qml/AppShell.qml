@@ -30,6 +30,9 @@ Item {
     readonly property int voiceIndex: 2
     // The Computer page's index (the chat peek's "⛶ Full" + Home's quick action).
     readonly property int computerIndex: 3
+    // Design-QA bot-face gallery: one hidden page AFTER the NavRail pages (not in
+    // the rail or the palette). Reached with `--page faces` (or `--page <this index>`).
+    readonly property int faceGalleryIndex: rail.items.length
 
     // Drive hands-free voice capture by PAGE: start continuous listening the moment
     // the Voice page becomes active, stop it when leaving. This is the reliable
@@ -67,8 +70,10 @@ Item {
 
     Component.onCompleted: {
         // --page <n> (screenshots/testing): jump to a specific page on load.
-        if (typeof startPage !== "undefined" && startPage >= 0 && startPage < rail.items.length)
+        if (typeof startPage !== "undefined" && startPage >= 0 && startPage <= shell.faceGalleryIndex)
             shell.currentIndex = startPage
+        if (typeof startPageName !== "undefined" && startPageName === "faces")
+            shell.currentIndex = shell.faceGalleryIndex
         updateWidgetViewing()
     }
 
@@ -109,20 +114,11 @@ Item {
             onNavigate: function(i) { shell.currentIndex = i }
         }
 
-        // ---- Right column: HUD status strip on top, page stack below -------
+        // ---- Right column: the page stack ---------------------------------
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 8
-
-            HudStatusStrip {
-                id: hudStrip
-                Layout.fillWidth: true
-                Layout.topMargin: 8
-                Layout.leftMargin: 8
-                Layout.rightMargin: 10
-                onOpenSearch: cmdPalette.show()
-            }
 
         // ---- Content area --------------------------------------------------
         Item {
@@ -134,8 +130,9 @@ Item {
             // Each page is wrapped so we can animate opacity + a small x-slide.
             // Only the active page is interactive; the rest fade out behind it.
             Repeater {
-                // One wrap per nav item — derived, never a hand-counted literal.
-                model: rail.items.length
+                // One wrap per nav item — derived, never a hand-counted literal —
+                // plus the hidden face gallery (faceGalleryIndex) at the end.
+                model: rail.items.length + 1
                 delegate: Item {
                     id: pageWrap
                     required property int index
@@ -189,6 +186,7 @@ Item {
                             case 18: return phoneComp
                             case 19: return settingsComp
                             }
+                            return pageWrap.index === shell.faceGalleryIndex ? faceGalleryComp : null
                         }
                     }
                 }
@@ -318,6 +316,7 @@ Item {
         }
     }
     Component { id: phoneComp;    PhonePage {} }
+    Component { id: faceGalleryComp; FaceGallery {} }
     Component { id: settingsComp; SettingsPage {} }
     Component { id: mcpComp;      McpPage {} }
     Component { id: pluginsComp;  PluginsPage {} }

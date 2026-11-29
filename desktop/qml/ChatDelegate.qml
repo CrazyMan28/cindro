@@ -282,7 +282,7 @@ Item {
     }
 
     // ===== Unified tool card (call + result merged) =========================
-    // Collapsed by default: a small spinning reactor while running, a check / error
+    // Collapsed by default: a small working bot face while running, a check / error
     // glyph when done, the tool name + status. Click to expand the INPUT (params)
     // and OUTPUT. `del.text` is a JSON envelope {i:input, o:output, d:done, s:server}.
     Component {
@@ -335,10 +335,12 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 9
-                    ArcReactor {
+                    BotFace {
                         visible: !toolCard.toolDone
-                        Layout.preferredWidth: 16; Layout.preferredHeight: 16
-                        size: 16; spinning: true; thinking: true; tint: Theme.accent
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
+                        size: 16
+                        state: "working"
                     }
                     Text {
                         visible: toolCard.toolDone
@@ -506,10 +508,12 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 9
-                    ArcReactor {
+                    BotFace {
                         visible: thinkCard.active
-                        Layout.preferredWidth: 16; Layout.preferredHeight: 16
-                        size: 16; spinning: true; thinking: true; tint: Theme.accent
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
+                        size: 16
+                        state: "thinking"
                     }
                     Text {
                         visible: !thinkCard.active
@@ -674,15 +678,13 @@ Item {
                 anchors.rightMargin: 14
                 spacing: 9
 
-                // small spinning reactor — the "Jarvis is calling a tool" mark
-                ArcReactor {
+                // small working bot face — the "Cindro is calling a tool" mark
+                BotFace {
                     Layout.alignment: Qt.AlignVCenter
                     Layout.preferredWidth: 14
                     Layout.preferredHeight: 14
                     size: 14
-                    spinning: true
-                    thinking: true
-                    tint: Theme.accent
+                    state: "working"
                 }
                 Text {
                     text: "▸ MODULE"

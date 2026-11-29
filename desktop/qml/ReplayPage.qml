@@ -264,8 +264,12 @@ Item {
                     anchors.centerIn: parent
                     visible: txModel.count === 0
                     spacing: 10
-                    ArcReactor { size: 64; Layout.alignment: Qt.AlignHCenter
-                        tint: Theme.accent; opacity: 0.7 }
+                    BotFace {
+                        size: 64
+                        Layout.alignment: Qt.AlignHCenter
+                        opacity: 0.7
+                        state: "idle"
+                    }
                     Text {
                         Layout.alignment: Qt.AlignHCenter
                         text: page.replaySessionId.length === 0

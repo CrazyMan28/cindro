@@ -1,19 +1,16 @@
 import QtQuick
-import QtQuick.Effects
 import CindroSidebar
 
 // DrivingOverlay — the visual content of the full-screen, click-through
 // wlr-layer-shell OVERLAY surface (role + empty pointer input region installed in
-// C++ by WindowController.configureOverlay). It MATCHES the Codex take-over look,
-// cyan-accented for the Jarvis HUD:
+// C++ by WindowController.configureOverlay). Black-first take-over look:
 //
 //   1) a dark rounded PILL near the top-center reading
 //        "⚡ Jarvis is using your computer  ·  Esc to cancel"
 //      ("Esc to cancel" dimmed). Esc -> bridge.takeOverCancel() AND hide.
-//   2) a GLOWING CURSOR: a soft cyan radial glow halo (~40px) plus a crisp,
-//      distinct Jarvis arrow sprite that LERP-animates to follow the agent
-//      pointer from bridge.agentPointer (screen-normalized [0,1]), with a subtle
-//      pulse on the halo.
+//   2) a distinct AGENT POINTER (AgentPointer: flat info-blue arrow + click
+//      ripple) that LERP-animates to follow the agent pointer from
+//      bridge.agentPointer (screen-normalized [0,1]).
 //
 // The surface NEVER steals pointer input (empty input region set in C++; no
 // MouseArea here). It accepts ONLY the Esc key (keyboard interactivity is enabled
@@ -35,8 +32,8 @@ Item {
     property real px: 0.5
     property real py: 0.5
     property string lastAction: "move"
-    // Codex-style azure blue for the driving HUD (matches the GlowCursor).
-    readonly property color driveBlue: "#3D8BFF"
+    // Info blue (Tokens) for the take-over banner + agent pointer.
+    readonly property color driveBlue: Tokens.blue
     // The agent cursor is only drawn on the monitor the pointer is currently over
     // (multi-monitor: one overlay per output, but the cursor exists on one).
     property bool onThisScreen: false
@@ -95,44 +92,15 @@ Item {
         width: pillBg.width
         height: pillBg.height
 
-        // soft cyan glow bloom behind the pill (separate item so the blur halo
-        // is not clipped by the pill's own rounded rect)
-        Rectangle {
-            id: pillGlow
-            anchors.centerIn: pillBg
-            width: pillBg.width
-            height: pillBg.height
-            radius: pillBg.radius
-            color: "transparent"
-            border.width: 1
-            border.color: overlay.driveBlue
-            opacity: 0.55
-            layer.enabled: true
-            layer.effect: MultiEffect {
-                blurEnabled: true
-                blur: 1.0
-                blurMax: 28
-                brightness: 0.18
-                colorization: 1.0
-                colorizationColor: overlay.driveBlue
-            }
-            // gentle breathing on the glow so the banner reads as "live"
-            SequentialAnimation on opacity {
-                loops: Animation.Infinite
-                NumberAnimation { from: 0.32; to: 0.62; duration: 1500; easing.type: Easing.InOutSine }
-                NumberAnimation { from: 0.62; to: 0.32; duration: 1500; easing.type: Easing.InOutSine }
-            }
-        }
-
         Rectangle {
             id: pillBg
             width: pillRow.implicitWidth + 40
             height: 44
             radius: height / 2
-            // near-black pill, ~#0A0E16 @ 0.92
-            color: Qt.rgba(0.039, 0.055, 0.086, 0.92)
+            // black pill with an info-blue hairline (matches the agent pointer)
+            color: Qt.rgba(Tokens.bg.r, Tokens.bg.g, Tokens.bg.b, 0.92)
             border.width: 1
-            border.color: overlay.driveBlue   // 1px azure-blue hairline (matches cursor)
+            border.color: overlay.driveBlue
 
             // The banner is the overlay's ONLY clickable region (C++ masks input to
             // this top band). Clicking it stops the take-over; it also takes
@@ -148,7 +116,7 @@ Item {
                 anchors.centerIn: parent
                 spacing: 9
 
-                // ⚡ lightning bolt mark (cyan)
+                // ⚡ lightning bolt mark
                 Canvas {
                     width: 14; height: 20
                     anchors.verticalCenter: parent.verticalCenter
@@ -195,13 +163,13 @@ Item {
     }
 
     // ======================================================================
-    //  GLOWING AGENT CURSOR  —  big, unmistakable cyan pointer (shared component).
+    //  AGENT POINTER  —  distinct, unmistakable (shared component).
     //  Shown only on the monitor the agent pointer is currently over.
     // ======================================================================
-    GlowCursor {
+    AgentPointer {
         id: cursor
         diameter: 44                       // compact: visible but not a screen-covering blob
-        glow: overlay.driveBlue
+        fill: overlay.driveBlue
         active: overlay.onThisScreen
         lastAction: overlay.lastAction
         // center the hotspot on the agent pointer

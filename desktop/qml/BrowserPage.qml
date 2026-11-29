@@ -123,11 +123,14 @@ Item {
             spacing: 12
 
             // screenshot preview
-            HudFrame {
+            Rectangle {
+                // plain black-first panel (was HudFrame)
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                fill: Theme.surfaceDeep
-                active: bridge.connected
+                color: Tokens.s2
+                radius: Tokens.radiusR2
+                border.width: 1
+                border.color: Tokens.line2
 
                 Item {
                     anchors.fill: parent
@@ -150,10 +153,10 @@ Item {
                         width: parent.width - 60
                         spacing: 14
                         visible: page.shotData.length === 0
-                        ArcReactor {
+                        BotFace {
                             Layout.alignment: Qt.AlignHCenter
-                            size: 96; tint: Theme.accent
-                            thinking: !bridge.connected
+                            size: 96
+                            state: bridge.connected ? "idle" : "offline"
                         }
                         Text {
                             Layout.fillWidth: true

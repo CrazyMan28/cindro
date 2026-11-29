@@ -331,9 +331,10 @@ Item {
 
                 ColumnLayout {
                     anchors.centerIn: parent; spacing: 10
-                    ArcReactor {
-                        size: 52; tint: Theme.textFaint; spinning: tab.listLoading
+                    BotFace {
+                        size: 52
                         Layout.alignment: Qt.AlignHCenter
+                        state: tab.listLoading ? "working" : "idle"
                     }
                     Text {
                         Layout.alignment: Qt.AlignHCenter

@@ -6,17 +6,16 @@ function bdApply(B, D){ for(const [id, d] of Object.entries(D)){ let e=B.epics.f
 
 /* ───────── Server, devices, Outpost, Proxmox, installer, DR ───────── */
 Object.assign(BUILD_DETAIL, {
- E43: {m:'M1', t:'Remote clients: connect laptop, web and TUI to cindro-core', dirs:['009','037','040'], builds:'daemon ControlServer + DeviceServer, desktop Bridge, cli config, web config',
+ E43: {m:'M1', t:'Remote clients: connect the desktop apps (Linux, Windows) to cindro-core', dirs:['009','037','040'], builds:'daemon ControlServer + DeviceServer, desktop Bridge, windows/ client config',
   now:[
    'ControlServer (Contract A, :8795) listens only on 127.0.0.1 and rejects non-loopback peers (daemon/src/ControlServer.cpp ~353–375); auth is one shared static control_token in ?token= (~412).',
    'Clients hardcode loopback: desktop Bridge::controlUrl() → 127.0.0.1 (desktop/src/Bridge.cpp ~395–409); CLI and web read JARVIS_CONTROL_HOST defaulting to 127.0.0.1 (cli/jarvis_cli/config.py ~70, web/src/core/config.ts ~36).',
    'DeviceServer (Contract C, :8796) already binds the tailnet IP with ed25519 challenge auth, but dispatchAuthed rejects outpost.*/proxmox.*/diff.*/hooks.* and exposes a phone-only tier map.',
    'So today a laptop desktop app, web dashboard or TUI cannot use a remote cindro-core at all — the first blocker for the server-first design.'],
   change:[
-   ['daemon/src/DeviceServer.cpp','Add a “client” device role (laptop/PC/web) that, once paired and signed in, is routed into the full Contract A handleRequest dispatch with role scopes; keep phone tier rules'],
+   ['daemon/src/DeviceServer.cpp','Add a “client” device role (Linux laptop / Windows PC desktop app) that, once paired and signed in, is routed into the full Contract A handleRequest dispatch with role scopes; keep phone tier rules'],
    ['daemon/src/ControlServer.cpp ~353','Keep loopback + control_token for local admin only; refactor handlers so both transports share one dispatcher'],
    ['desktop/src/Bridge.cpp ~395','Connect to a paired server URL with the device key (ed25519) instead of 127.0.0.1 + token; show “Streaming from cindro-core · N ms”'],
-   ['cli/jarvis_cli/config.py, web/src/core/config.ts','Accept --server / paired server URL + device key; drop the loopback assumption'],
    ['daemon/src/ControlServer.cpp outpostHttp ~8807/8924','Replace the nested QEventLoop (up to 600 s on the main thread) with async QNetworkReply callbacks so one slow Outpost call never stalls every client'],
    ['core/src/AgentDesktop.cpp ensure()','Move the 45–60 s blocking desktop bring-up off the main loop (same reason)']],
   add:[['daemon/src/ClientAuth.cpp','Per-device client identity, role scopes (admin/client/phone), session tokens bound to the device key'],['scripts/remote_client_smoke.py','Laptop-side client connects over the tailnet, opens a session, streams events']],
@@ -25,7 +24,6 @@ Object.assign(BUILD_DETAIL, {
    ['Client device role on DeviceServer routed into the full dispatcher with role scopes','daemon','L','Laptop sidebar talks to cindro-core over the tailnet without the control_token'],
    ['Shared request dispatcher for loopback admin and remote clients','daemon','M','Same handler table, scope-checked per role'],
    ['desktop Bridge connects to a paired server URL with the device key','desktop','M','Titlebar shows server + latency; reconnects after drop'],
-   ['CLI/TUI and web accept a paired server URL + device key','cli','M','`cindro --server` and the web dashboard work remotely'],
    ['Async outpostHttp (remove the 600 s nested QEventLoop)','daemon','M','Other clients stay responsive during a long Outpost install'],
    ['Move AgentDesktop::ensure off the main thread','core','M','No client stalls while a desktop starts'],
    ['remote_client_smoke.py over the real tailnet','scripts','S','Runs in the nightly acceptance job'],
@@ -133,7 +131,7 @@ Object.assign(BUILD_DETAIL, {
    ['VM tools: scoped files/logs/metrics, service status, approved builds/tests; deploy only if granted; no auto-restart/resize beyond bounds','proxmox','M','Voidcraft restart asks'],
    ['Job leases and reconciliation; drain/maintenance states','core','M','No duplicate run after a disconnect'],
    ['R710 CI headroom: quotas, service profiles, deduplicated health alerts','proxmox','S','CI keeps its headroom'],
-   ['Fleet views in Rack’s app and Settings','web','M','Drill-down per VM'],
+   ['Fleet views in Rack’s app and Settings','desktop','M','Drill-down per VM'],
   ]},
  E26: {
   now:['Nothing exists yet: no workspace registry, file broker, sync engine or worktrees.','core GitOps (GitOps.h) has QProcess wrappers for stage/revert/commit/openPr and a pathInside helper — reuse for the broker’s containment check.'],
@@ -169,7 +167,7 @@ Object.assign(BUILD_DETAIL, {
    ['Server guard: only the pinned older Claude Code runs on the server; tasks needing newer Claude models go to the laptop; moving a Claude-only task to Codex needs approval','core','S','Guard test in CI'],
    ['Concurrency cap and queue; the next waiting issue starts when a slot frees','core','S','Cap test'],
    ['Assigned-issue watcher for chosen repos (e.g. the family business repo) with context pack','core','M','New assigned issue appears in the bot panel'],
-   ['Panel “Claude Code on your laptop”: session cards with live CLI tail, assigned issues with Start; full-screen CLI with tabs, send and Stop (desktop, Android, web)','desktop','L','Same stream on every device'],
+   ['Panel “Claude Code on your laptop”: session cards with live CLI tail, assigned issues with Start; full-screen CLI with tabs, send and Stop (desktop, Android)','desktop','L','Same stream on every device'],
    ['CLI permission prompts become fingerprint approvals; results go through verification; nothing merges without the user','core','M','Merge requires approval'],
   ]},
  E41: {
@@ -274,7 +272,7 @@ Object.assign(BUILD_DETAIL, {
    ['android net/JarvisConnectionService.kt, DeviceClient.kt, Models.kt','Collect approval.request/approval.resolved; on reconnect call approval.pending and reconcile; cancel notifications when resolved'],
    ['android ui/chat/ChatScreen.kt, ui/auth/ApproveScreen.kt','Deny without biometric; scopes once/task/standing; ApproveScreen generalized into ApprovalSheet'],
    ['daemon DeviceServer.cpp','Broadcast approval.request to all authed devices; devApprovalRespond requires and verifies a proof'],
-   ['daemon ControlServer::respondApprovalFor','Every approval (brain-issued included) goes through ApprovalStore; desktop/web/TUI approve = forward to phone'],
+   ['daemon ControlServer::respondApprovalFor','Every approval (brain-issued included) goes through ApprovalStore; desktop app approve = forward to phone'],
    ['core SettingsStore PIN','Argon2id (crypto_pwhash) with persisted lockout'],
    ['core/CMakeLists.txt + windows/CMakeLists.txt','Add OpenSSL for P-256 verification (libsodium has no P-256)']],
   add:[
@@ -291,7 +289,7 @@ Object.assign(BUILD_DETAIL, {
    ['ApprovalProof verifier (P-256 via OpenSSL in core and windows CMake); nonce/replay/relabel/stale rejection; re-decide before execution','core','M','Unit tests reject every bad proof'],
    ['approval.request to all authed devices over the WebSocket; approval.pending on reconnect; approval.resolved makes other prompts stale','daemon','M','Offline phone gets it exactly once on reconnect'],
    ['Actionable heads-up + lock-screen ApprovalActivity; Deny without biometric; fix the "approval" channel bug','android','M','Approve from the shade and the lock screen on the user’s phone'],
-   ['Desktop/web/TUI Approve forwards to the phone (waiting state, resend); no local execution path remains','desktop','M','Clients never execute approvals'],
+   ['Desktop app Approve forwards to the phone (waiting state, resend); no local execution path remains','desktop','M','Clients never execute approvals'],
    ['approval.respond without a valid proof is rejected on every channel; voice never approves','daemon','S','Test passes'],
    ['Recovery PIN (Argon2id, 3 tries / 30 min persisted, incident) + estop.trigger without fingerprint','core','M','Lockout survives restart; stop works with no phone'],
    ['Raise minSdk to 30 for the approval path (S25+, private install)','android','S','build.gradle minSdk 30'],
@@ -305,7 +303,7 @@ Object.assign(BUILD_DETAIL, {
    ['TrustDomainStore + domain tagging of agents, devices, MCP servers, repos, vault entries','core','L','Cross-domain access denied by default'],
    ['KillSwitch with real reconciliation; estopped flag checked first','daemon','M','Stop-all leaves no process, plugin or session running'],
    ['AuditLog v2 hash chain + ingest of policy_log.jsonl and Outpost audit','core','M','verify_chain passes; tamper detected'],
-   ['Incident view (desktop ActivityPage, web, Android): denied actions, stale permissions, unusual usage, connector changes, recovery-PIN events','desktop','M','Incidents link to evidence'],
+   ['Incident view (desktop ActivityPage, Android): denied actions, stale permissions, unusual usage, connector changes, recovery-PIN events','desktop','M','Incidents link to evidence'],
    ['Dry-run and pre-change snapshots for risky operations','core','S','Dry-run available on risky tools'],
    ['Policy administration outside agent authority (agents get read-only policy views)','core','S','Agent write → forbidden'],
   ]},
@@ -330,7 +328,7 @@ Object.assign(BUILD_DETAIL, {
    ['Remote transport: TLS, audience-bound tokens, no token passthrough, SSRF/egress controls, confused-deputy prevention; fail closed','core','M','Security tests pass'],
    ['jarvis-mcp session-scoped tokens with agent/repo scope (reverse MCP for laptop Claude Code)','outpost','M','A repo-A token cannot read repo-B data'],
    ['Generated Codex/Claude configs point at the gateway; execution records carry policy rev + skill version','core','M','Same tools in both CLIs, through the gateway'],
-   ['MCP Studio UI (desktop/web/Android)','desktop','L','Matches the prototype MCP settings'],
+   ['MCP Studio UI (desktop/Android)','desktop','L','Matches the prototype MCP settings'],
    ['Outpost exec goes through policy (no full trust by default)','outpost','M','Unallowed command denied'],
   ]},
  E38: {
@@ -370,7 +368,7 @@ Object.assign(BUILD_DETAIL, {
    ['Worker sessions parented to the agent’s standing session','daemon','S','Roster shows only permanent bots'],
    ['Runaway-delegation guard: spawn caps, depth 1 for workers, no recursive promotion','daemon','S','Recursive spawn refused'],
    ['Separate user tasks, agent tasks and external side effects','core','S','Type visible in API and UI'],
-   ['Tasks view on desktop, web and Android; task.* on the device channel with tiers','desktop','M','Hold/retry/reassign call the real API'],
+   ['Tasks view on desktop and Android; task.* on the device channel with tiers','desktop','M','Hold/retry/reassign call the real API'],
   ]},
  E13: {
   now:[
@@ -410,7 +408,7 @@ Object.assign(BUILD_DETAIL, {
    ['AdmissionController wired into queue, scheduler and rules','core','L','Quota test keeps the interactive slot'],
    ['Limits: per-provider/agent caps, Claude concurrency cap, budgets, approved fallbacks only; never a weaker judge','core','M','No unauthorized paid fallback'],
    ['ApiBrain anthropic tool loop or explicit chat-only capability flag','core','M','A profile cannot silently lose tools'],
-   ['Intelligence Resource Center UI (desktop/web/Android)','desktop','M','Matches prototype Usage settings'],
+   ['Intelligence Resource Center UI (desktop/Android)','desktop','M','Matches prototype Usage settings'],
   ]},
  E15: {
   now:[
@@ -442,7 +440,7 @@ Object.assign(BUILD_DETAIL, {
    ['ModeStore + ModeResolver (precedence, expiry, hysteresis, time zones)','core','M','Overlapping events do not flap'],
    ['Modes never touch TrustPolicyStore (policy-hash unit test)','core','S','Policy hash identical across modes'],
    ['Return to normal flushes one consolidated backlog','core','S','No burst of old notifications'],
-   ['Active-mode indicator with reason, next transition and override on every surface','desktop','M','Desktop, web, Android'],
+   ['Active-mode indicator with reason, next transition and override on every surface','desktop','M','Desktop and Android'],
   ]},
  E30: {
   now:['A queue item resolves done the moment its turn ends using only subagentSummary (~3556) — no criteria or evidence. Recovery = ToolLoopGuard, Python selfheal.run and ApiBrain 429 backoff.'],
@@ -463,7 +461,7 @@ Object.assign(BUILD_DETAIL, {
    ['Milestones with criteria and “needs you personally”','core','S','No AI substitution for personal work'],
    ['Replanning on events; locked commitments kept; external changes only proposed','core','M','Deadline change recalculates'],
    ['CapacityForecaster (pure, unit-tested); progress null when unverified','core','L','At-risk deadline flagged'],
-   ['Plans UI: objectives, graph, tasks, capacity, proposals to approve (desktop, web, Android)','desktop','M','Matches prototype Plans'],
+   ['Plans UI: objectives, graph, tasks, capacity, proposals to approve (desktop, Android)','desktop','M','Matches prototype Plans'],
    ['Typed objective/task API for agents, apps and CLI sessions','core','S','Used by the App SDK'],
   ]},
  E39: {
@@ -486,14 +484,14 @@ Object.assign(BUILD_DETAIL, {
    ['Implement AppHost with QtWebEngine embedded (decided: DECISIONS.md E00.08) on desktop + windows build: sandbox flags, packaging size','desktop','M','Sandboxed origin loads; size measured'],
    ['AppEngine project store + app_build task (Codex worker without MCP); lifecycle plan → code → isolated build → tests 390/1280 → dependency scan → manifest validation → preview → immutable publish → rollback','core','L','Failed test keeps the last good version live'],
    ['Manifest: IDs, version, routes, capability requests, exported summary widgets, backend needs; validated server-side, never grants','core','M','Manifest cannot widen scope'],
-   ['Static app server on its own origin + per-app scoped sessions; CSP; no access to dashboard token/cookies','web','L','Sandbox escape tests'],
-   ['App SDK + data/action broker through policy.decide; deep links; shared summaries; app-to-agent messages','web','L','Actions report real outcomes'],
+   ['Static app server on its own origin + per-app scoped sessions; CSP; no access to dashboard token/cookies','core','L','Sandbox escape tests'],
+   ['App SDK + data/action broker through policy.decide; deep links; shared summaries; app-to-agent messages','core','L','Actions report real outcomes'],
    ['Optional isolated Node backend per app (container, limits, no host sockets/credentials)','core','M','Only when needed'],
    ['Change by conversation, layout proposals previewed, pinned elements kept, versions/rollback/detach','core','M','Matches prototype version menu'],
    ['First-run builds: every hired bot and the executive plan and build v1 live in the setup chat','core','M','Every bot has its own app after setup'],
    ['Where apps appear: Home gallery (opens big), panel “Its app”, bot page','desktop','M','Same app, same version everywhere'],
    ['Android home-screen (Glance) summary widgets exported by apps','android','M','One canonical owner per widget'],
-   ['Domain apps v1: Forge dev control room (PR → diff → CI logs → actions), Sage study desk, Brief trial prep, Cipher cyber range, Ledger books, Rack fleet, executive Today','web','L','Deep drill-down acceptance passes'],
+   ['Domain apps v1: Forge dev control room (PR → diff → CI logs → actions), Sage study desk, Brief trial prep, Cipher cyber range, Ledger books, Rack fleet, executive Today','core','L','Deep drill-down acceptance passes'],
    ['Keep the widget DSL (WidgetRenderer + WidgetLeaseRegistry) for inline chat cards and simple widgets','core','S','Hybrid retained'],
   ]},
 });
@@ -527,7 +525,7 @@ Object.assign(BUILD_DETAIL, {
    ['Stop re-injecting the full memory block into resumed CLI brains every turn','daemon','S','Turn N+1 carries only new memories'],
    ['ApiBrain resume from SessionStore; immutable rules outside compressHistory','core','M','Conversation survives a jarvisd restart'],
    ['Phone parity: memory.edit + new memory RPCs on the device channel; Android Memory screen','android','M','Edit from the phone works'],
-   ['Memory UI v2: sources, revisions, why-used, pin/never-store, export, retention (desktop, web, tui/)','desktop','M','Deleting removes index entries too'],
+   ['Memory UI v2: sources, revisions, why-used, pin/never-store, export, retention (desktop, Android)','desktop','M','Deleting removes index entries too'],
    ['Cross-model handoff package on brain switch','core','S','Codex → Claude keeps task context'],
    ['Optional local embeddings behind Embedder after the ADR benchmark','core','L','Hybrid recall ≥ FTS-only baseline'],
   ]},
@@ -542,7 +540,7 @@ Object.assign(BUILD_DETAIL, {
    ['Debrief + checkpoint on turn end, PreCompact and cancel','daemon','M','Failed session still records evidence'],
    ['Redactor on eng evidence and memory writes','core','S','No secret patterns stored'],
    ['Regression checklist and test recommendations on PR review; never mark verified from memory','core','S','Checklist shown on review'],
-   ['Lessons UI: per-session “relevant lessons” and repo view (Forge’s app + panel Library)','web','M','Shows what was injected per session'],
+   ['Lessons UI: per-session “relevant lessons” and repo view (Forge’s app + panel Library)','desktop','M','Shows what was injected per session'],
   ]},
  E29: {
   now:[
@@ -559,7 +557,7 @@ Object.assign(BUILD_DETAIL, {
    ['Reverse MCP for Claude Code (list/search/get/propose/update/test), session-scoped','outpost','M','Repo-scoped token'],
    ['Sandbox tests + approval for skill scripts; skills never grant permissions','core','M','New script needs approval'],
    ['Skill proposals and approval for executive improvements','core','S','Proposal needs approval'],
-   ['Skill Studio upgrade (desktop SkillsPage, web skills.tsx, Android SkillsScreen): history/diff/status/sync','desktop','L','Matches the prototype'],
+   ['Skill Studio upgrade (desktop SkillsPage, Android SkillsScreen): history/diff/status/sync','desktop','L','Matches the prototype'],
    ['Seed the versioned dashboard-development skill, mirrored to Claude Code','docs','M','Used by App Engine builds'],
   ]},
  E36: {
@@ -570,7 +568,7 @@ Object.assign(BUILD_DETAIL, {
    ['SearchIndex with URIs and ACL labels fed by sessions, memory, skills, tasks and engineering memory','core','L','One query returns a session, memory, skill and finding'],
    ['ACL filter before ranking; leak tests for counts/titles/snippets across domains','core','M','Cross-domain test passes'],
    ['Federated connector search; invalidation on revoke/delete; coverage + last-indexed','core','M','Revoked grant hides results immediately'],
-   ['Content results in every palette (desktop, web, tui/) and phone search','desktop','M','Deep links open native detail views'],
+   ['Content results in the desktop palette and phone search','desktop','M','Deep links open native detail views'],
    ['Semantic answers cite evidence and separate fact from inference','core','S','Citations required'],
   ]},
  E37: {
@@ -581,7 +579,7 @@ Object.assign(BUILD_DETAIL, {
    ['Graph schema upgrade: device/VM/agent/task/deadline/skill/repo types, validity, confidence, verified, source, domain','core','M','Migration + tests'],
    ['Ingestors (tasks, devices, agents, engineering memory, capture) with careful dedupe; corrections and deletions propagate','core','M','Removing a source removes derived links'],
    ['graph.impact traversal with ACLs (R710 → CI VM → pipeline → deadline)','core','M','Restricted edges never returned'],
-   ['Graph explorer merge/correct/delete controls (desktop, web)','web','M','Merging keeps edges'],
+   ['Graph explorer merge/correct/delete controls (desktop)','desktop','M','Merging keeps edges'],
   ]},
  E40: {
   now:['No consolidation job exists; firePostTurnReview writes memories directly from a cloud model; skill sweep runs on an hourly timer (m_skillSweepTimer) that can host the job.'],
@@ -600,20 +598,19 @@ Object.assign(BUILD_DETAIL, {
    'No face component and no boot sequence anywhere; Geist fonts are not bundled. Bots are not a core concept (AgentStore only has a color).'],
   change:[
    ['desktop/qml/Theme.qml','Rewrite to prototype tokens (#000, s1–s4, line/line2, fg/mut/faint, amber/red/green/blue, radii, motion); keep temporary aliases (accent, ok, warn, danger) so all 50 files still compile'],
-   ['web/src/core/theme.css + theme.ts, tui/src/theme/tokens.ts, extension/sidepanel.html :root, android ui/theme/*','Generated from one docs/redesign/tokens.json'],
-   ['Delete','desktop ArcReactor.qml, HudFrame.qml, HudFx.qml, GlowCursor.qml (check DrivingOverlay first), HudStatusStrip.qml; web ArcReactor.tsx, HudStatusStrip.tsx; tui ArcReactor.tsx/arc-reactor.ts; deprecate cli arc_reactor.py; remove the ArcReactor special case in windows/CMakeLists.txt ~278'],
+   ['android ui/theme/*','Generated from design/tokens.json (web/, tui/, extension/ are frozen and keep their theme)'],
+   ['Delete','desktop ArcReactor.qml, HudFrame.qml, HudFx.qml, GlowCursor.qml (check DrivingOverlay first), HudStatusStrip.qml; android JarvisOrb.kt; remove the ArcReactor special case in windows/CMakeLists.txt ~278'],
    ['AGENTS.md conventions','Drop “reuse ArcReactor/HudFrame”; document tokens + face spec']],
-  add:[['docs/redesign/tokens.json + generators','QML, CSS, TUI, extension, Compose'],['docs/redesign/face-spec.json + fixtures','Bodies, colours, personalities → tempo + tricks, states'],['desktop/qml/BotFace.qml','Shape/Canvas bodies, eyes, states, personality tricks, pointer tracking, reduced motion'],['web/src/components/Face.tsx','Near 1:1 port of the prototype Face'],['tui/src/ui/FaceGlyph.tsx','Glyph fallback'],['android ui/face/BotFace.kt','Compose Canvas; honours ANIMATOR_DURATION_SCALE']],
+  add:[['design/tokens.json + gen_tokens.py','QML and Compose'],['design/face-spec.json + fixtures','Bodies, colours, personalities → tempo + tricks, states'],['desktop/qml/BotFace.qml','Shape/Canvas bodies, eyes, states, personality tricks, pointer tracking, reduced motion'],['android ui/face/BotFace.kt','Compose Canvas; honours ANIMATOR_DURATION_SCALE']],
   issues:[
-   ['tokens.json + generators for QML/CSS/TUI/extension/Compose','docs','M','All theme files generated; prototype colours match'],
+   ['tokens.json + generator for QML and Compose','docs','M','All theme files generated; prototype colours match'],
    ['Face spec v1 + fixtures from the prototype Face','docs','M','Spec merged; fixtures render identically'],
    ['Theme.qml black rewrite with temporary aliases','desktop','M','gui_selftest passes; no cyan or Orbitron'],
    ['BotFace.qml (bodies × states, personality tricks, tap reactions, reduced motion)','desktop','L','Offscreen face gallery under --demo'],
-   ['Face.tsx (web) + FaceGlyph (tui/)','web','M','Same fixtures render'],
    ['BotFace.kt (Android, notification icon and widget variants)','android','L','All bodies × states'],
    ['Truthful state mapping from daemon bot events (never a state the bot isn’t in)','core','S','Unit test maps every state'],
-   ['Delete ArcReactor/HudFrame/HudFx/HudStatusStrip/GlowCursor on every surface (incl. windows/CMakeLists.txt, tui/)','desktop','M','grep finds zero references'],
-   ['Bundle Geist / Geist Mono on desktop, web, Android','desktop','S','Fonts load offline'],
+   ['Delete ArcReactor/HudFrame/HudFx/HudStatusStrip/GlowCursor on desktop (incl. windows/CMakeLists.txt) and Android','desktop','M','grep finds zero references'],
+   ['Bundle Geist / Geist Mono on desktop and Android','desktop','S','Fonts load offline'],
   ]},
  E18: {
   now:[
@@ -634,7 +631,7 @@ Object.assign(BUILD_DETAIL, {
   add:[['BotsPage.qml, BotPanel.qml, BigView.qml','Pinned faces + chats (never duplicated), panel tabs, big views for computer/app/Claude Code'],['DevicesCard.qml, ApprovalCard.qml, DecisionCard.qml','Shared by Home and chat'],['PlansPage.qml, FilesPage.qml, BootSequence.qml, DetailToggle.qml','From the prototype'],['Daemon RPCs needed','ui.prefs.get/set (detail level, overrides, motion, boot, pins) synced; approval.list + approval.changed; devices.status; per-bot agent_desktop.info; bots.*']],
   risks:['Rewriting JarvisPanel/ChatDelegate risks reintroducing documented chat bugs; keep and extend tst_session_reconcile.qml.','The docked layer-shell surface is narrow: the panel must collapse to an overlay below ~1100 px.','Shared QML: Windows copies desktop/qml via a non-recursive glob — keep new QML flat.'],
   issues:[
-   ['ui.prefs RPC (detail level, per-screen overrides, motion, boot, pins) synced across devices','core','S','Change on desktop shows on web and phone'],
+   ['ui.prefs RPC (detail level, per-screen overrides, motion, boot, pins) synced across devices','core','S','Change on desktop shows on the phone'],
    ['Home uses approval.list_pending + approval.changed from E05/E08 (no second listing RPC)','desktop','S','Home shows approvals from any session'],
    ['DevicesCard consumes devices.overview from E04 (no second aggregate)','desktop','S','DevicesCard reflects laptop down'],
    ['Multi-slot FrameProvider + per-bot agent_desktop.info','desktop','M','Two bots’ thumbnails live at once'],
@@ -648,7 +645,7 @@ Object.assign(BUILD_DETAIL, {
    ['BootSequence from real status.get (skippable, can be disabled, reduced-motion fade)','desktop','M','Status lines come from real state'],
    ['Inbox, Plans and Files pages; palette that searches and asks','desktop','M','Reachable from Home and palette'],
    ['--demo smoke for every new page in CI','desktop','S','ctest runs it'],
-   ['Desktop consumes ui.manifest for advanced settings pages (generic ManifestPage)','desktop','M','A manifest-only page appears on desktop and tui/'],
+   ['Desktop consumes ui.manifest for advanced settings pages (generic ManifestPage)','desktop','M','A manifest-only page appears on desktop'],
   ]},
  E19: {
   now:[
@@ -668,20 +665,14 @@ Object.assign(BUILD_DETAIL, {
    ['Handle phone.event in DeviceClient or document it; remove dead MoreScreen/HomeScreen','android','S','No dead code paths'],
    ['Version bump on every shippable change; build and push to the phone','android','S','Release checklist'],
   ]},
- E20: {t:'Web, TUI and extension parity', builds:'web/, tui/ (Bun + OpenTUI, the real TUI), extension/',
-  now:['web/src (SolidJS, ~14k LOC): App.tsx auto-registers pages/**/*.tsx via core/router.ts (hash routes, WORKSPACE/MIND/SYSTEM); pages mirror the desktop’s 20 plus web-only workflows.tsx; settings is already master-detail (settings/index.tsx, 14 sections); SetupWizard.tsx is a token/pairing gate; chat ApprovalCard “✋ AUTHORIZE”; web/src/pve/ is a separate Proxmox dashboard sharing ArcReactor.','The real TUI is tui/ (Bun + OpenTUI/SolidJS, “TUI v2”) — cli/jarvis_cli/tui is the legacy Textual TUI. tui/ is the only consumer of ui.manifest (generic TablePage/CustomPage).','extension/ MV3 “Computer Use Bridge”: sidepanel.html (1255 lines, inline CSS, #29E7FF) + sidepanel.js (3602) with chat, plan panel, approval card, phone-auth gate; sw.js engine bridge; no contextMenus permission.'],
+ E20: {t:'Chrome extension as a lent laptop tool', builds:'extension/ (web/, tui/, cli/ and iphone_app/ are frozen: kept as they are, no new features or docs)',
+  now:['extension/ MV3 “Computer Use Bridge”: sidepanel.html (1255 lines, inline CSS, #29E7FF) + sidepanel.js (3602) with chat, plan panel, approval card, phone-auth gate; sw.js engine bridge; no contextMenus permission.','Surfaces decision (2026-11-29): the redesign targets only the Linux and Windows desktop app, Android and the server. web/ (SolidJS), tui/ (OpenTUI), cli/ (Textual + cindro command) and iphone_app/ stay in the repo unchanged.'],
   issues:[
-   ['web shell/router to Home/Bots/Inbox + panel and big views','web','L','Prototype parity checklist'],
-   ['web settings → the same 17 Grok rows','web','M','Same rows as desktop'],
-   ['web boot sequence and onboarding chat component (SetupWizard stays a pairing gate only)','web','M','Matches desktop'],
-   ['tui/: bots with pins, panel summary, approvals forward to phone, devices list','cli','M','tui/test snapshot tests'],
-   ['Deprecate the legacy Textual TUI (cli/jarvis_cli/tui) once tui/ has parity','cli','S','Docs updated'],
-   ['Extension side panel black restyle from tokens.json; approvals forward to phone','ext','S','No #29E7FF left'],
-   ['iphone_app/ frozen: no new features (Android-only); drop from parity checklists','docs','S','Recorded in AGENTS.md'],
+   ['Extension side panel approvals forward to the phone (no local approve)','ext','S','Side panel never executes an approval itself'],
   ]},
  E21: {
   now:['Onboarding today is a form wizard on every surface: desktop SetupWizard.qml (5 steps: name, voice, brain/Mistral key, permissions, optional Twilio → settings.set{setup_complete}); web SetupWizard.tsx is a token/pairing gate; tui gates/SetupWizard.tsx is a form; Android pairs via ui/pairing (CameraX + ML Kit QR jarvis://pair?host&code&fp) then asks POST_NOTIFICATIONS and syncs the FCM token; the agentphone setup wizard covers telephony only. No battery-optimization step; plaintext ws:// on the tailnet.'],
-  change:[['desktop/qml/SetupWizard.qml','Replace with OnboardingChat.qml; keep setup_complete gating in Main.qml and Twilio/key handoffs as inline cards'],['web','components/Onboarding.tsx; SetupWizard.tsx stays the pairing gate']],
+  change:[['desktop/qml/SetupWizard.qml','Replace with OnboardingChat.qml; keep setup_complete gating in Main.qml and Twilio/key handoffs as inline cards']],
   add:[['onboarding.state.get/set','Six resumable stages; the main bot drives the chat in a real session emitting structured card events (new kind or widget-DSL card)'],['android ui/setup/PhoneSetupFlow.kt','Pair by QR → notifications (+ full-screen-intent consent on API 34+) → battery-optimization exemption → approval key enrolment → default assistant role → “what may bots use here?” → hand off to the server chat']],
   issues:[
    ['OnboardingChat: look first (body + colour live preview), then name, your name, personality — no form screens','desktop','M','Matches the prototype'],
@@ -723,7 +714,7 @@ Object.assign(BUILD_DETAIL, {
    ['daemon DeviceServer startPump/mirror.frame','Key by desk ID; fps/width params for thumbnails; input frames; reconsider biometric tier for thumbnails'],
    ['computer-use server.py','Implement /browser/* routes; input-injection endpoint; “user has control” gate that makes agent input tools refuse; use /video/stream as pump source'],
    ['computer-use apps.py / browser_bridge.py','Profile dir from JARVIS_DESKTOP_PROFILE_DIR (per bot + trust domain); per-desk CDP Chromium with the extension bound to the per-desk engine'],
-   ['desktop Bridge pollFrame/videoFrameUrl, web computer.tsx/browser.tsx','Consume the daemon relay instead of direct engine URLs'],
+   ['desktop Bridge pollFrame/videoFrameUrl','Consume the daemon relay instead of direct engine URLs'],
    ['computer-use input.py ~237','Fix drag overshoot when steps=1']],
   add:[['core/src/DesktopPool.cpp + core/tests/desktop_pool_test.cpp','botId → desk registry, cap, LRU suspend, locks (holder, lease, queue), budgets; first AgentDesktop test coverage'],['Protocol (Contract A and C identical)','desktop.list{bot_id, state asleep|awake|working|user_control, location, cpu, rss}, desktop.watch{desk_id, mode thumb|live, fps, width} → binary desktop.frame, desktop.unwatch, desktop.pause/resume, desktop.takeover.begin/end (user control; distinct from today’s take_over.*), desktop.input, desktop.lock.acquire/release, desktop.budget.get/set'],['cindro desktops (CLI debug command)','Read-only list for operators; the app has no Desktops page (040) — only the simulation shows all desktops']],
   risks:['Remote viewing depends on E43 remote clients plus the daemon relay.','A 6 fps 1280 px grim poll per watched desk is CPU-heavy on the R710 — thumbnails need a separate low-fps path.','Fingerprint on every thumbnail would make the panel unusable — needs a policy decision (E09/E11).'],
@@ -735,7 +726,7 @@ Object.assign(BUILD_DETAIL, {
    ['Measure idle/active RSS per nested sway + engine + Chromium; choose default cap','docs','S','Numbers in an ADR'],
    ['Per-desk CDP Chromium with per-bot profile and the extension bound to that desk’s engine','cu','L','browser_* tools work inside the bot desk; the user’s Chrome untouched'],
    ['Implement the missing engine /browser/* routes','cu','S','Browser page works'],
-   ['Daemon video relay (desktop.watch thumbnails + live) for remote clients; no bearer to clients','daemon','L','Laptop/web over the tailnet see live desks'],
+   ['Daemon video relay (desktop.watch thumbnails + live) for remote clients; no bearer to clients','daemon','L','Desktop app over the tailnet sees live desks'],
    ['User takeover/pause/hand-back with input relay; agent tools refuse while the user holds (rename to desktop.takeover.*)','daemon','M','Agent click during takeover returns user_control'],
    ['Borrow lock + ephemeral worker desks (agent.spawn policy Borrow/Throwaway)','daemon','M','Second worker waits; ephemeral destroyed with the worker'],
    ['Laptop lend agent: isolated desktop + real screen (approval) via Outpost; execution location labelled','outpost','L','Router targets the laptop; label shown'],
@@ -777,7 +768,7 @@ Object.assign(BUILD_DETAIL, {
    ['Isolated parsing, type/malware checks, quotas, encryption; embedded instructions are data','core','M','Injection test passes'],
    ['Android share target + offline queue + chunked upload','android','M','PDF shared offline uploads after reconnect'],
    ['Android Inbox tab: states, preview, destination bot, editable fields, retry, archive','android','M','Matches the prototype'],
-   ['Desktop InboxPage with drop + web inbox upload','desktop','M','Dropped file becomes an inbox item'],
+   ['Desktop InboxPage with drop','desktop','M','Dropped file becomes an inbox item'],
    ['Extension contextMenus “Send to Cindro” (page, link, selection, image, screenshot)','ext','S','Lands in the inbox'],
   ]},
 });
@@ -794,7 +785,7 @@ bdMerge(BUILD_DETAIL, {
    ['GitHub read + actions (PR list/detail/diff/checks/step logs/comments, rerun, request review, reply, merge) through policy','core','L','Forge’s app drills down on real data; merge asks'],
    ['Google Calendar/Gmail/Drive readers (scopes the user picked) + calendar proposals (no silent edits)','core','M','Briefing reads the real calendar'],
    ['Canvas reader (courses, assignments, due dates)','core','M','Sage’s app shows real assignments'],
-   ['Scope review and connection management UI (desktop, web, Android)','desktop','M','Each scope visible and revocable'],
+   ['Scope review and connection management UI (desktop, Android)','desktop','M','Each scope visible and revocable'],
    ['Connector data only through the broker for App SDK, BriefingBuilder and search indexers','core','S','No component holds its own token'],
   ]},
  E02: {extraIssues:[
@@ -812,14 +803,14 @@ bdMerge(BUILD_DETAIL, {
    ['Android nav per 040: Home / Bots / Inbox / Search / Settings (phone tools, files and modes live inside Settings)','android','S','Same five destinations as desktop'],
    ['Android boot sequence from real status: tap to skip, setting, reduced-motion fade','android','S','Parity with desktop'],
  ]},
- E11: {extraIssues:[['Global stop control on desktop, web, Android, assistant sheet and TUI + per-agent/device/tool/domain switches in Security; no fingerprint needed','desktop','M','Stop reachable in ≤2 taps everywhere with all models down; reconciliation report shown']]},
- E15: {extraIssues:[['Proactive settings panel + chat tools: briefing time, check-ins (daily/weekly/one-off), rules, background budget, optional wake signal — on desktop, web and Android','desktop','M','Any rule can be paused from the phone']]},
+ E11: {extraIssues:[['Global stop control on desktop, Android and the assistant sheet + per-agent/device/tool/domain switches in Security; no fingerprint needed','desktop','M','Stop reachable in ≤2 taps everywhere with all models down; reconciliation report shown']]},
+ E15: {extraIssues:[['Proactive settings panel + chat tools: briefing time, check-ins (daily/weekly/one-off), rules, background budget, optional wake signal — on desktop and Android','desktop','M','Any rule can be paused from the phone']]},
  E10: {extraIssues:[
    ['Desktop LockGate / handleAuthRequest fail closed when the phone is unreachable (recovery PIN path instead)','daemon','S','Test: no phone → no silent approval'],
    ['ADR: background delivery without Firebase on the user’s phone (FGS type, battery exemption, Doze latency); no degraded approval path below API 30','android','S','Measured latency recorded'],
  ]},
  E13: {extraIssues:[
-   ['Per-turn/tool detail record on the event stream: policy layer + rule IDs, route + reason, duration, model/provider, tokens, evidence refs','daemon','M','Detailed chat shows all six on desktop, web and Android'],
+   ['Per-turn/tool detail record on the event stream: policy layer + rule IDs, route + reason, duration, model/provider, tokens, evidence refs','daemon','M','Detailed chat shows all six on desktop and Android'],
    ['bots.panel RPC: suggestions (hideable), current activity, computer state, app, tasks, library (files, memory, skills), voice & brain','core','M','Panel shows no client-invented data'],
  ]},
  E14: {extraIssues:[
@@ -830,7 +821,7 @@ bdMerge(BUILD_DETAIL, {
  E21: {extraIssues:[['Initial ingestion with a fact-review card, optional voice choice, and the briefing question last (creates the schedule)','core','M','First run ends with reviewed facts and a scheduled briefing']]},
  E32: {extraIssues:[
    ['Live app-build cards in the setup chat (code stream, stage chips, preview) — shared with E21','desktop','M','Every hired bot and the executive publish v1'],
-   ['App runtime: SDK streaming + pagination, cache and offline snapshot, timestamps and loading/empty/error/offline/stale states, lazy load + idle suspend, health monitor, source viewer, pin summaries to the executive, temporary project workspaces','web','L','Refresh uses no model call; stale state visible offline'],
+   ['App runtime: SDK streaming + pagination, cache and offline snapshot, timestamps and loading/empty/error/offline/stale states, lazy load + idle suspend, health monitor, source viewer, pin summaries to the executive, temporary project workspaces','core','L','Refresh uses no model call; stale state visible offline'],
  ]},
  E41: {extraIssues:[['Backup manifest covers every 033 state class (identities/config, sessions/checkpoints, memory/graph, skills, app source/releases, policies/audit, schedules, connector config, sync mappings, file-based stores); separate vault recovery procedure','pkg','M','Clean-host restore brings back apps, skills, agents and policies']]},
  E39: {extraIssues:[['Event sources for mail (via the broker), VM health, file/sync changes and task/agent events','core','M','Each becomes a normalized, deduplicated event']]},
@@ -842,7 +833,7 @@ bdMerge(BUILD_DETAIL, {
  E43: {extraIssues:[['wss for device and client WebSockets, or an ADR accepting tailnet encryption only; device transport/capability-routing/offline-reconciliation ADR','daemon','S','Decision recorded and tested']]},
  E01: {extraIssues:[['Schema test: no surface or spec exposes animation, eye or head pickers','docs','S','Face-spec schema test passes']]},
  E28: {extraIssues:[['Finding → skill proposal; CI/PR outcome capture; cross-repo leak test','core','M','Unrelated repo receives nothing']]},
- E26: {extraIssues:[['Sync mappings/status UI on desktop, web and Android; laptop installer sets up the sync peer; project mirror-mode ADR','pkg','M','Mappings manageable from any device']]},
+ E26: {extraIssues:[['Sync mappings/status UI on desktop and Android; laptop installer sets up the sync peer; project mirror-mode ADR','pkg','M','Mappings manageable from any device']]},
 });
 
 /* Opus review additions */
@@ -856,7 +847,7 @@ bdMerge(BUILD_DETAIL, {
  E27: {extraIssues:[
    ['Blocking permission hook in the supervisor → approval.request → fingerprint proof → allow/deny (timeout denies)','outpost','L','A native Bash call blocks until a valid proof'],
    ['Supervisor writes --mcp-config pointing laptop Claude at the cindro-core gateway with a session-scoped token','outpost','M','Laptop Claude sees exactly the granted tools'],
-   ['claude_session_approvals/respond_approval operations; diff and test tabs in the CLI big view (desktop, web, Android)','outpost','M','Phone and laptop see the same diffs and test results'],
+   ['claude_session_approvals/respond_approval operations; diff and test tabs in the CLI big view (desktop, Android)','outpost','M','Phone and laptop see the same diffs and test results'],
  ]},
  E03: {extraIssues:[
    ['Server role keeps ClaudeBrain only for the pinned Claude Code 2.1.112 (separate server login via setup-token; no ~/.claude mirrors from the laptop); guard runs after skills and MCP tests','core','S','Only the pinned version is ever launched on the server'],
@@ -875,7 +866,7 @@ bdMerge(BUILD_DETAIL, {
  E31: {extraIssues:[['Propagation tests: a blocked prerequisite never completes downstream work; duplicate events or restarts create no duplicate tasks; locked events stay intact','core','S','015 acceptance passes']]},
  E42: {extraIssues:[['Global-rules conformance suite: one CI test per rule 1–9 (rules survive compaction, model swap and restart; Bot Studio/bots.identity.set schema has no animation, trick or idle fields)','scripts','M','Runs on every PR']]},
  E02: {extraIssues:[
-   ['Per-surface prototype parity checklist (desktop, web, tui, Android) used by the M4 exit criterion','docs','S','Checklist committed'],
+   ['Per-surface prototype parity checklist (Linux desktop, Windows desktop, Android) used by the M4 exit criterion','docs','S','Checklist committed'],
    ['Nightly acceptance run on a disposable cindro-core VM starts once E03’s installer lands (M1)','ci','S','First nightly run green on the installer VM'],
  ]},
  E18: {extraIssues:[['Honest “not available yet” states for panel/nav features that land in later milestones (search, inbox, computer, app, library)','desktop','S','No dead or fake UI before the feature lands']]},
@@ -889,7 +880,7 @@ BUILD_DETAIL.E02.extraIssues.unshift(['CI runs outpost-mcp and proxmox-mcp pytes
 (function(){ const D=BUILD_DETAIL; const add=(id,iss)=>{ (D[id]=D[id]||{}).extraIssues=((D[id]||{}).extraIssues||[]).concat(iss); };
  add('E27',[
   ['PTY mode: claude-sessions runs the real interactive Claude Code in a hidden pseudo-terminal on the laptop and streams it to Cindro; keystrokes go back (subscription sign-in)','outpost','L','Full Claude Code TUI usable inside Cindro; nothing opens on the laptop screen'],
-  ['Terminal view on every surface for the full-screen CLI (desktop QML, web xterm, Android) with keyboard input, resize and copy','desktop','L','You can type, answer prompts and press keys in Cindro'],
+  ['Terminal view on every surface for the full-screen CLI (desktop QML, Android) with keyboard input, resize and copy','desktop','L','You can type, answer prompts and press keys in Cindro'],
   ['Check current Claude Code terms and limits for subscription use driven this way; record in the ADR','docs','S','ADR states what is allowed'],
  ]);
  add('E04',[['Dual-boot Victus: one physical laptop with two OS identities (Fedora, Windows), never online together; per-OS lend settings and Claude Code; queued work runs on the first OS that can do it','core','M','Booting into Windows lends Windows tools; Linux-only work waits for Fedora']]);
@@ -919,7 +910,7 @@ BUILD_DETAIL.E02.extraIssues.unshift(['CI runs outpost-mcp and proxmox-mcp pytes
   ['Credential guard: passwords, OAuth tokens and raw secrets can never be stored as memories (redactor on every write)','core','S','Secret-pattern test rejects the write'],
   ['Deletion cascade: deleting a memory removes its search index rows, embeddings, graph edges, summaries and derived memories','core','M','No trace remains in any index'],
   ['Migrate existing memories into the layered schema with provenance “imported”','core','S','All current memories preserved and typed'],
-  ['Memory UI: what each bot remembers, private vs shared, search/filter, edit/correct/pin/delete, sources and evidence (desktop, web, Android)','desktop','L','Matches MEMORY_VISION §10; default view stays clean'],
+  ['Memory UI: what each bot remembers, private vs shared, search/filter, edit/correct/pin/delete, sources and evidence (desktop, Android)','desktop','L','Matches MEMORY_VISION §10; default view stays clean'],
   ['Memory UI: memories retrieved per conversation, context usage and compaction history, sharing controls between agents','desktop','M','“Why did it know that?” answerable from the chat'],
   ['Memory acceptance suite: persistence across devices, conversations, server restarts and model changes; permission isolation; retrieval accuracy; outdated info; compaction; deletion','scripts','L','All pass on a live cindro-core'],
   ['Token-efficiency benchmark: compiled context vs naive history injection on real sessions','scripts','M','Fewer tokens per turn with equal or better recall'],
@@ -934,7 +925,7 @@ BUILD_DETAIL.E02.extraIssues.unshift(['CI runs outpost-mcp and proxmox-mcp pytes
   ['Dreaming extracts lessons from successful and failed work and organizes related discoveries','core','M','Lessons appear with evidence links'],
   ['Repeated-workflow detection proposes new skills (user approves)','core','M','A repeated procedure becomes a skill proposal'],
   ['Connect knowledge across authorized agents and projects only','core','S','No cross-domain link without permission'],
-  ['Dreaming settings: schedule, event triggers, model and token budget per bot (desktop, web, Android)','desktop','M','Budget respected; can be paused'],
+  ['Dreaming settings: schedule, event triggers, model and token budget per bot (desktop, Android)','desktop','M','Budget respected; can be paused'],
   ['Guard: dreaming never overwrites user-stated preferences, verified facts or permanent security rules','core','S','Test with conflicting model suggestion keeps the user fact'],
  ]);
  add('E37',[['Graph-aware retrieval in the context compiler (relevant neighbours of the task’s entities, permission-filtered)','core','M','Deadline impact reaches the right bot without leaking other domains']]);

@@ -144,6 +144,9 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/UiManifest.cpp
     # Dynamic model-discovery parse/merge helpers (must match core/CMakeLists.txt).
     ${CORE_DIR}/src/ModelCatalog.cpp
+    # Truthful bot-face state mapping, used by session.list face_state (must match
+    # core/CMakeLists.txt).
+    ${CORE_DIR}/src/BotFaceState.cpp
     # Headers (AUTOMOC) — same set as core/CMakeLists.txt.
     ${CORE_DIR}/include/jarvis/Protocol.h
     ${CORE_DIR}/include/jarvis/Config.h
@@ -266,26 +269,20 @@ qt_add_executable(cindro-sidebar
 # Windows (access violation c0000005 -> no window: the sister's v0.12.5 bug). The
 # Linux build AOT-compiles these exact files and is rock solid. Fix: COPY every
 # .qml into the build tree (no ".." path) and let qmlcachegen compile them,
-# identical to Linux. ArcReactor.qml's `var long` is renamed in the copy (a no-op
-# under cachegen, but kept so a future NO_CACHEGEN fallback still parses).
+# identical to Linux. The generated FaceSpec.js / FaceMotion.js (.pragma library,
+# imported by BotFace.qml) and the bundled Geist fonts ride along at the same
+# in-module paths as Linux (qml/*.js, fonts/*).
 set(_qml_src_dir "${CMAKE_CURRENT_BINARY_DIR}/qml-src")
 file(MAKE_DIRECTORY "${_qml_src_dir}")
-file(GLOB _jarvis_qml CONFIGURE_DEPENDS ${DESKTOP_DIR}/qml/*.qml)
+file(GLOB _jarvis_qml CONFIGURE_DEPENDS ${DESKTOP_DIR}/qml/*.qml ${DESKTOP_DIR}/qml/*.js)
 set(_jarvis_qml_copied "")
 foreach(_q IN LISTS _jarvis_qml)
     get_filename_component(_qn "${_q}" NAME)
     set(_dst "${_qml_src_dir}/${_qn}")
-    if(_qn STREQUAL "ArcReactor.qml")
-        file(READ "${_q}" _src)
-        string(REPLACE "var long =" "var lng =" _src "${_src}")
-        string(REPLACE "(long ?"    "(lng ?"    _src "${_src}")
-        file(WRITE "${_dst}" "${_src}")
-    else()
-        configure_file("${_q}" "${_dst}" COPYONLY)
-    endif()
+    configure_file("${_q}" "${_dst}" COPYONLY)
     # Same in-module path the Linux build uses, so loadFromModule("CindroSidebar","Main") is identical.
     set_source_files_properties("${_dst}" PROPERTIES QT_RESOURCE_ALIAS "qml/${_qn}")
-    if(_qn STREQUAL "Theme.qml" OR _qn STREQUAL "Widgets.qml")
+    if(_qn STREQUAL "Theme.qml" OR _qn STREQUAL "Widgets.qml" OR _qn STREQUAL "Tokens.qml")
         set_source_files_properties("${_dst}" PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
     endif()
     list(APPEND _jarvis_qml_copied "${_dst}")
@@ -293,10 +290,22 @@ endforeach()
 
 # Reuse the shared UI verbatim — same URI + same files as the Linux build, now
 # AOT-compiled (NO_CACHEGEN removed). loadFromModule("CindroSidebar","Main").
+# Geist + Geist Mono (SIL OFL) — Theme.qml's FontLoaders read ../fonts/*.
+set(_jarvis_fonts "")
+file(GLOB _jarvis_font_src CONFIGURE_DEPENDS ${DESKTOP_DIR}/fonts/*.ttf ${DESKTOP_DIR}/fonts/OFL.txt)
+foreach(_fs IN LISTS _jarvis_font_src)
+    get_filename_component(_f "${_fs}" NAME)
+    set(_dst "${_qml_src_dir}/fonts/${_f}")
+    configure_file("${_fs}" "${_dst}" COPYONLY)
+    set_source_files_properties("${_dst}" PROPERTIES QT_RESOURCE_ALIAS "fonts/${_f}")
+    list(APPEND _jarvis_fonts "${_dst}")
+endforeach()
+
 qt_add_qml_module(cindro-sidebar
     URI CindroSidebar
     VERSION 1.0
     QML_FILES ${_jarvis_qml_copied}
+    RESOURCES ${_jarvis_fonts}
 )
 
 # The generated QML type-registration unit includes the QML_ELEMENT headers by

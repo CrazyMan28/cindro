@@ -84,3 +84,88 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install -e ./computer-use
           python3 -m pytest computer-use/tests -q
+
+  # ---------------------------------------------------------------------------
+  # Redesign gates (E01/E02). Small, independent jobs; the build-test job above is unchanged.
+  # Hosted runners don't export a host PYTHONPATH, but blank it anyway (AGENTS.md: it breaks venvs).
+
+  # Design tokens/face spec are in sync with every generated file, the spec tests pass, and the
+  # acceptance suite + traceability matrix are structurally sound (no daemon needed here; the live
+  # run is acceptance-nightly.yml).
+  design-and-acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install test deps
+        run: python3 -m pip install pytest websockets
+      - name: Design tokens are up to date
+        run: python3 design/gen_tokens.py --check
+      - name: Design spec tests
+        run: python3 -m pytest design -q
+      - name: Acceptance suite (static)
+        run: python3 scripts/acceptance/run.py --static --json acceptance-out/report.json
+      - name: Traceability and stage gates
+        run: python3 scripts/acceptance/trace.py --json acceptance-out/trace.json --markdown acceptance-out/trace.md
+      - name: Acceptance harness unit tests
+        run: python3 -m pytest scripts/acceptance/tests -q
+      - name: Publish the matrix (pending count) in the job summary
+        if: always()
+        run: |
+          if [ -f acceptance-out/trace.md ]; then cat acceptance-out/trace.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-static
+          path: acceptance-out/
+          if-no-files-found: ignore
+
+  # outpost-mcp / proxmox-mcp pytest suites (E02.06; not run in CI before). uv installs the exact
+  # locked deps from each package's uv.lock, like the dev box.
+  python-mcp-packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [outpost-mcp, proxmox-mcp]
+    env:
+      PYTHONPATH: ""
+    defaults:
+      run:
+        working-directory: ${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Install locked deps (with the dev group)
+        run: uv sync --frozen --group dev
+      - name: pytest
+        run: uv run --frozen --group dev python -m pytest -q
+
+  # outpost-agent (Go) unit tests (E02.06).
+  outpost-agent-go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: outpost-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: outpost-agent/go.mod
+          cache-dependency-path: outpost-agent/go.sum
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...

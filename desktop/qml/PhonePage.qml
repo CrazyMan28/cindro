@@ -64,9 +64,10 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
-            ArcReactor {
-                size: 28; Layout.alignment: Qt.AlignVCenter
-                tint: Theme.accent; thinking: page.callerBusy
+            BotFace {
+                size: 28
+                Layout.alignment: Qt.AlignVCenter
+                state: page.callerBusy ? "working" : "idle"
             }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 2

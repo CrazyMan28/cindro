@@ -105,7 +105,7 @@ Item {
             // header row
             RowLayout {
                 Layout.fillWidth: true
-                ArcReactor { size: 22; tint: Theme.accent; spinning: true; Layout.alignment: Qt.AlignVCenter }
+                BotFace { size: 22; Layout.alignment: Qt.AlignVCenter; state: "idle" }
                 Item { width: 8 }
                 Text { text: "OPS HUD"; color: Theme.textFaint; font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: 2.0; font.weight: Font.DemiBold; Layout.fillWidth: true }
                 Rectangle {
@@ -298,7 +298,12 @@ Item {
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
                     spacing: 8
                     RowLayout {
-                        ArcReactor { size: 18; tint: Theme.danger; Layout.alignment: Qt.AlignVCenter }
+                        Rectangle {
+                            // semantic red marker (a face would invent an "alert" state)
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: 8; implicitHeight: 8; radius: 4
+                            color: Tokens.red
+                        }
                         Item { width: 6 }
                         Text {
                             text: "RED ALERT broadcasts to every agent and opens a war-room thread."

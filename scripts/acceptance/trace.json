@@ -1,0 +1,1022 @@
+{
+ "_doc": "Traceability for scripts/acceptance/trace.py. acceptance[].text must equal the clause in CINDRO_PLAN.md (matched after whitespace/quote normalization); ids are informational. Test ids: <scenario>.<key> | scenario:<id> | static:<name> | script:<path> | 'out-of-scope: <reason>' (e.g. 'out-of-scope: frozen surface (web/tui)'). Surfaces in scope for the redesign: Linux desktop, Windows desktop, Android, server; web/, tui/, cli/ are frozen.",
+ "acceptance": [
+  {
+   "id": "A009.1",
+   "direction": "009",
+   "text": "Validate cross-device task start/streaming/approval, offline laptop behavior, server reboot recovery, concurrent clients, revoked devices, real-desktop permissions, and phone background restrictions",
+   "tests": [
+    "server.b01",
+    "server.b03",
+    "lend.c02",
+    "lend.c05",
+    "devices.c10",
+    "desktops.c08",
+    "phone2.c01",
+    "remote.c04",
+    "recovery.c06"
+   ]
+  },
+  {
+   "id": "A009.2",
+   "direction": "009",
+   "text": "Back up the authoritative server state",
+   "tests": [
+    "recovery.c09",
+    "recovery.c10"
+   ]
+  },
+  {
+   "id": "A009.3",
+   "direction": "009",
+   "text": "server outage is a single point of failure and clients should show offline/cached state rather than pretend work continues",
+   "tests": [
+    "recovery.c02",
+    "server.c07"
+   ]
+  },
+  {
+   "id": "A012.1",
+   "direction": "012",
+   "text": "a worker discovers a bug and records a failed hypothesis and verified fix",
+   "tests": [
+    "remote.c10",
+    "verify.c03"
+   ]
+  },
+  {
+   "id": "A012.2",
+   "direction": "012",
+   "text": "a fresh session on the other provider receives the applicable edge cases and evidence",
+   "tests": [
+    "ops.c07",
+    "remote.c03"
+   ]
+  },
+  {
+   "id": "A012.3",
+   "direction": "012",
+   "text": "unrelated or unauthorized repos do not receive them",
+   "tests": [
+    "remote.c03",
+    "search.c09"
+   ]
+  },
+  {
+   "id": "A012.4",
+   "direction": "012",
+   "text": "outdated findings are marked/revalidated",
+   "tests": [
+    "remote.c03"
+   ]
+  },
+  {
+   "id": "A012.5",
+   "direction": "012",
+   "text": "secrets are excluded",
+   "tests": [
+    "remote.p01"
+   ]
+  },
+  {
+   "id": "A012.6",
+   "direction": "012",
+   "text": "interrupted tasks retain their checkpoint",
+   "tests": [
+    "sessions.c04"
+   ]
+  },
+  {
+   "id": "A012.7",
+   "direction": "012",
+   "text": "regression tests remain linked to the evidence",
+   "tests": [
+    "remote.p02"
+   ]
+  },
+  {
+   "id": "A013.1",
+   "direction": "013",
+   "text": "create/edit a compatible skill in Claude Code and use it in Cindro",
+   "tests": [
+    "remote.c10"
+   ]
+  },
+  {
+   "id": "A013.2",
+   "direction": "013",
+   "text": "create/edit a skill from Cindro mobile and make it available to a subsequent Claude session",
+   "tests": [
+    "remote.c10"
+   ]
+  },
+  {
+   "id": "A013.3",
+   "direction": "013",
+   "text": "validate both offline catch-up and conflicts, scope isolation, disabled/rejected skills, rollback, nonportable fields and safe script handling",
+   "tests": [
+    "remote.p03",
+    "ops.c03"
+   ]
+  },
+  {
+   "id": "A013.4",
+   "direction": "013",
+   "text": "Verify a generated dashboard is navigable and functional at mobile and desktop widths",
+   "tests": [
+    "firstrun.c09",
+    "devapp.c09"
+   ]
+  },
+  {
+   "id": "A014.1",
+   "direction": "014",
+   "text": "phone starts a coding task",
+   "tests": [
+    "remote.c01",
+    "assistant.c04"
+   ]
+  },
+  {
+   "id": "A014.2",
+   "direction": "014",
+   "text": "server routes to laptop",
+   "tests": [
+    "remote.c02",
+    "assistant.c04"
+   ]
+  },
+  {
+   "id": "A014.3",
+   "direction": "014",
+   "text": "laptop launches real Claude Code",
+   "tests": [
+    "ccmgr.c02",
+    "remote.c01"
+   ]
+  },
+  {
+   "id": "A014.4",
+   "direction": "014",
+   "text": "phone and laptop see the same progress/diffs/tests, and follow-ups reach the same session",
+   "tests": [
+    "ccmgr.c04",
+    "ccmgr.c07",
+    "remote.c06"
+   ]
+  },
+  {
+   "id": "A014.5",
+   "direction": "014",
+   "text": "permission requests are visible and enforced",
+   "tests": [
+    "remote.c04",
+    "security.c03"
+   ]
+  },
+  {
+   "id": "A014.6",
+   "direction": "014",
+   "text": "Claude's new compatible skill and engineering finding are available in Cindro and vice versa",
+   "tests": [
+    "remote.c10"
+   ]
+  },
+  {
+   "id": "A014.7",
+   "direction": "014",
+   "text": "disconnect/reconnect preserves queued state without duplicate work",
+   "tests": [
+    "remote.c06",
+    "remote.c07"
+   ]
+  },
+  {
+   "id": "A014.8",
+   "direction": "014",
+   "text": "no Claude Code process or credential is installed/copied to server",
+   "tests": [
+    "remote.c02",
+    "server.c12",
+    "firstrun.c15"
+   ],
+   "note": "Amended by DECISIONS.md E00.04 / global rule 2: the server may run only the pinned, sandboxed Claude Code 2.1.112 for Claude-subscription bots; no laptop credentials and no newest CLI on the server."
+  },
+  {
+   "id": "A014.9",
+   "direction": "014",
+   "text": "offline laptop does not prevent unrelated server work",
+   "tests": [
+    "remote.c08"
+   ]
+  },
+  {
+   "id": "A015.1",
+   "direction": "015",
+   "text": "changed competition/class deadline triggers affected dependency and capacity recalculation",
+   "tests": [
+    "capture.c09"
+   ]
+  },
+  {
+   "id": "A015.2",
+   "direction": "015",
+   "text": "a blocked prerequisite propagates without marking downstream work complete",
+   "tests": [
+    "devices.c06"
+   ]
+  },
+  {
+   "id": "A015.3",
+   "direction": "015",
+   "text": "user can inspect evidence and approve a proposed plan",
+   "tests": [
+    "devices.p01"
+   ]
+  },
+  {
+   "id": "A015.4",
+   "direction": "015",
+   "text": "duplicate events/restarts do not create duplicate tasks",
+   "tests": [
+    "devices.c03",
+    "remote.c07"
+   ]
+  },
+  {
+   "id": "A015.5",
+   "direction": "015",
+   "text": "locked events remain intact",
+   "tests": [
+    "devices.c05"
+   ]
+  },
+  {
+   "id": "A016.1",
+   "direction": "016",
+   "text": "worker claims completion but required tests are absent/failing => task remains verifying/blocked",
+   "tests": [
+    "verify.c01",
+    "verify.c02",
+    "remote.c09"
+   ]
+  },
+  {
+   "id": "A016.2",
+   "direction": "016",
+   "text": "recoverable failure is corrected within budget and independently retested",
+   "tests": [
+    "verify.c03",
+    "verify.c04"
+   ]
+  },
+  {
+   "id": "A016.3",
+   "direction": "016",
+   "text": "unavailable live test is reported rather than fabricated",
+   "tests": [
+    "verify.c05"
+   ]
+  },
+  {
+   "id": "A016.4",
+   "direction": "016",
+   "text": "repeated failure escalates",
+   "tests": [
+    "verify.c07"
+   ]
+  },
+  {
+   "id": "A016.5",
+   "direction": "016",
+   "text": "duplicate events cannot launch duplicate irreversible work",
+   "tests": [
+    "devices.c03",
+    "recovery.c07",
+    "devapp.c07"
+   ]
+  },
+  {
+   "id": "A023.1",
+   "direction": "023",
+   "text": "switch a specialist from one supported provider to another and retain identity/history",
+   "tests": [
+    "recovery.c18"
+   ]
+  },
+  {
+   "id": "A023.2",
+   "direction": "023",
+   "text": "choose an independent Auto Mode model and verify invocation and audit attribution",
+   "tests": [
+    "security.c06"
+   ]
+  },
+  {
+   "id": "A023.3",
+   "direction": "023",
+   "text": "simulate unavailable laptop, quota exhaustion and provider outage",
+   "tests": [
+    "recovery.c14",
+    "recovery.c16",
+    "sessions.c01"
+   ]
+  },
+  {
+   "id": "A023.4",
+   "direction": "023",
+   "text": "security-sensitive actions remain blocked or queued rather than falling through to a permissive model",
+   "tests": [
+    "security.c09",
+    "recovery.c14"
+   ]
+  },
+  {
+   "id": "A025.1",
+   "direction": "025",
+   "text": "native flashlight works with hardware and permission",
+   "tests": [
+    "assistant.c02"
+   ]
+  },
+  {
+   "id": "A025.2",
+   "direction": "025",
+   "text": "denial/revocation is respected",
+   "tests": [
+    "phone2.c02",
+    "assistant.c03"
+   ]
+  },
+  {
+   "id": "A025.3",
+   "direction": "025",
+   "text": "locked/offline device does not accept unauthorized actions",
+   "tests": [
+    "assistant.c09",
+    "devices.c10"
+   ]
+  },
+  {
+   "id": "A025.4",
+   "direction": "025",
+   "text": "phone and server accurately reconcile state",
+   "tests": [
+    "phone2.p01",
+    "lend.c05"
+   ]
+  },
+  {
+   "id": "A025.5",
+   "direction": "025",
+   "text": "sensitive actions prompt locally",
+   "tests": [
+    "finger.c15"
+   ]
+  },
+  {
+   "id": "A026.1",
+   "direction": "026",
+   "text": "select Cindro in Android default assistant settings",
+   "tests": [
+    "assistant.p01"
+   ]
+  },
+  {
+   "id": "A026.2",
+   "direction": "026",
+   "text": "supported gesture opens custom sheet",
+   "tests": [
+    "assistant.c01"
+   ]
+  },
+  {
+   "id": "A026.3",
+   "direction": "026",
+   "text": "ask by voice to inspect a server task, turn on torch, or route authorized computer work to laptop",
+   "tests": [
+    "assistant.p02",
+    "assistant.c02",
+    "assistant.c04"
+   ]
+  },
+  {
+   "id": "A026.4",
+   "direction": "026",
+   "text": "same session visible on desktop/phone",
+   "tests": [
+    "assistant.p03",
+    "server.b01"
+   ]
+  },
+  {
+   "id": "A026.5",
+   "direction": "026",
+   "text": "deny location/screen request and verify no capture or disclosure",
+   "tests": [
+    "assistant.c03",
+    "assistant.c08"
+   ]
+  },
+  {
+   "id": "A026.6",
+   "direction": "026",
+   "text": "interrupt live action",
+   "tests": [
+    "assistant.c07",
+    "phone2.c05"
+   ]
+  },
+  {
+   "id": "A026.7",
+   "direction": "026",
+   "text": "test locked/background/offline states and OS revocation",
+   "tests": [
+    "assistant.c09",
+    "phone2.c01",
+    "phone2.c02"
+   ]
+  },
+  {
+   "id": "A026.8",
+   "direction": "026",
+   "text": "test unsupported gestures fallback, mic permission handling, MediaProjection consent and protected screens",
+   "tests": [
+    "assistant.p04",
+    "phone2.c03",
+    "assistant.c08"
+   ]
+  },
+  {
+   "id": "A026.9",
+   "direction": "026",
+   "text": "Verify actual Android hardware and OS versions before claiming complete replacement",
+   "tests": [
+    "assistant.p05"
+   ]
+  },
+  {
+   "id": "A027.1",
+   "direction": "027",
+   "text": "share a PDF, screenshot and link from Android and desktop",
+   "tests": [
+    "capture.p01",
+    "capture.c03",
+    "capture.c07"
+   ]
+  },
+  {
+   "id": "A027.2",
+   "direction": "027",
+   "text": "process duplicates and offline uploads without losing content",
+   "tests": [
+    "capture.c01",
+    "capture.c06"
+   ]
+  },
+  {
+   "id": "A027.3",
+   "direction": "027",
+   "text": "route correctly",
+   "tests": [
+    "capture.c02",
+    "capture.c03",
+    "capture.c07"
+   ]
+  },
+  {
+   "id": "A027.4",
+   "direction": "027",
+   "text": "handle ambiguous dates, malicious embedded instructions and denied cross-domain access",
+   "tests": [
+    "capture.c04",
+    "capture.c05",
+    "capture.p02"
+   ]
+  },
+  {
+   "id": "A027.5",
+   "direction": "027",
+   "text": "confirm a calendar action only when authorized",
+   "tests": [
+    "capture.c08"
+   ]
+  },
+  {
+   "id": "A027.6",
+   "direction": "027",
+   "text": "show provenance and capture status on all paired clients",
+   "tests": [
+    "capture.p03"
+   ]
+  },
+  {
+   "id": "A028.1",
+   "direction": "028",
+   "text": "simulate quota exhaustion, simultaneous worker requests, laptop disconnect, rate-limit reset and unavailable telemetry",
+   "tests": [
+    "recovery.c14",
+    "recovery.c15",
+    "recovery.c16",
+    "recovery.c17"
+   ]
+  },
+  {
+   "id": "A028.2",
+   "direction": "028",
+   "text": "verify interactive work gets reserved capacity, background jobs defer, no unauthorized paid fallback occurs, accounting is labeled correctly and security remains enforced",
+   "tests": [
+    "recovery.c14",
+    "recovery.c16",
+    "recovery.c18"
+   ]
+  },
+  {
+   "id": "A029.1",
+   "direction": "029",
+   "text": "configure overlapping school/family events, manual override and expiry, quiet hours and critical alerts",
+   "tests": [
+    "modes.c03",
+    "modes.c05",
+    "modes.c06",
+    "modes.c07"
+   ]
+  },
+  {
+   "id": "A029.2",
+   "direction": "029",
+   "text": "verify deterministic precedence, no privilege escalation, cross-device synchronization, offline recovery and deferred notification delivery",
+   "tests": [
+    "modes.c07",
+    "modes.c08",
+    "modes.c09",
+    "modes.c04",
+    "modes.p01"
+   ]
+  },
+  {
+   "id": "A030.1",
+   "direction": "030",
+   "text": "locate a known debugging record, related PR, code session and skill using exact and semantic searches",
+   "tests": [
+    "search.c01",
+    "search.c02",
+    "search.c08"
+   ]
+  },
+  {
+   "id": "A030.2",
+   "direction": "030",
+   "text": "validate citations and navigation",
+   "tests": [
+    "search.p01"
+   ]
+  },
+  {
+   "id": "A030.3",
+   "direction": "030",
+   "text": "revoke a connector/agent grant and prove its results are no longer visible",
+   "tests": [
+    "search.c03",
+    "search.c09"
+   ]
+  },
+  {
+   "id": "A030.4",
+   "direction": "030",
+   "text": "test offline device coverage, stale records and large indexes under CI load",
+   "tests": [
+    "search.c10",
+    "search.p02"
+   ]
+  },
+  {
+   "id": "A031.1",
+   "direction": "031",
+   "text": "run a new specialist in Observe/Recommend and prove no writes occur",
+   "tests": [
+    "apprentice.c01"
+   ]
+  },
+  {
+   "id": "A031.2",
+   "direction": "031",
+   "text": "compare two security classifiers on identical sanitized cases",
+   "tests": [
+    "apprentice.c03"
+   ]
+  },
+  {
+   "id": "A031.3",
+   "direction": "031",
+   "text": "show disagreements, simulate malicious prompt injection and denied actions, promote only with explicit authorization, and roll back without losing audit history",
+   "tests": [
+    "apprentice.c05",
+    "apprentice.c07",
+    "apprentice.c04",
+    "apprentice.c08",
+    "security.c04"
+   ]
+  },
+  {
+   "id": "A032.1",
+   "direction": "032",
+   "text": "create linked project/VM/task/deadline records, detect an authorized dependency impact, correct a stale ownership relation, merge duplicates safely, remove a source and update derived relationships",
+   "tests": [
+    "search.p03",
+    "search.c06",
+    "search.c07"
+   ]
+  },
+  {
+   "id": "A032.2",
+   "direction": "032",
+   "text": "verify cross-domain traversal cannot reveal restricted entities or edges",
+   "tests": [
+    "search.c04",
+    "search.c05"
+   ]
+  },
+  {
+   "id": "A033.1",
+   "direction": "033",
+   "text": "simulate daemon crash, corrupt database copy, disk exhaustion, lost server, failed update and disconnected worker",
+   "tests": [
+    "recovery.c01",
+    "recovery.c08",
+    "recovery.c10",
+    "recovery.c11",
+    "upgrade.c01",
+    "recovery.c06"
+   ]
+  },
+  {
+   "id": "A033.2",
+   "direction": "033",
+   "text": "demonstrate bounded recovery, verified encrypted restore to clean host, preserved identities/policies/tasks, no duplicate external actions, no credential exposure, measured recovery objectives and accessible emergency stop without LLM availability",
+   "tests": [
+    "recovery.c08",
+    "recovery.c09",
+    "recovery.c13",
+    "recovery.c07",
+    "recovery.p01",
+    "finger.c08",
+    "policy.c10"
+   ]
+  }
+ ],
+ "rules": [
+  {
+   "id": "R1",
+   "text": "One authoritative system",
+   "tests": [
+    "lend.c01",
+    "lend.c02",
+    "server.c06",
+    "april.c01",
+    "server.b02"
+   ]
+  },
+  {
+   "id": "R2",
+   "text": "Fixed Claude Code placement (amended 2026-11-29, see `DECISIONS.md` E00.04)",
+   "tests": [
+    "remote.c01",
+    "remote.c02",
+    "ccmgr.c02",
+    "firstrun.c08",
+    "recovery.c18",
+    "sessions.c01",
+    "server.c12"
+   ]
+  },
+  {
+   "id": "R3",
+   "text": "Intent and permissions",
+   "tests": [
+    "security.c02",
+    "security.c07",
+    "security.c09",
+    "security.c10",
+    "policy.c04",
+    "finger.c05",
+    "rules_survive.c01",
+    "rules_survive.c02",
+    "rules_survive.c03",
+    "rules_survive.c04",
+    "rules_survive.c05",
+    "rules_survive.b01",
+    "security.b01",
+    "security.b02"
+   ]
+  },
+  {
+   "id": "R4",
+   "text": "No bypass path",
+   "tests": [
+    "security.c11",
+    "policy.c05",
+    "sync.c05",
+    "sync.c06",
+    "devices.c08",
+    "desktops.c04",
+    "phone2.c02",
+    "security.b03"
+   ]
+  },
+  {
+   "id": "R5",
+   "text": "Live apps, not decorative dashboards",
+   "tests": [
+    "devapp.c01",
+    "devapp.c02",
+    "devapp.c09",
+    "devapp.c10",
+    "firstrun.c09",
+    "panel.c03"
+   ]
+  },
+  {
+   "id": "R6",
+   "text": "Low-clutter and transparent by choice",
+   "tests": [
+    "look.c03",
+    "look.c04",
+    "look.c05",
+    "look.b01"
+   ]
+  },
+  {
+   "id": "R7",
+   "text": "Proactive, but bounded",
+   "tests": [
+    "verify.c01",
+    "verify.c07",
+    "april.c06",
+    "modes.c04",
+    "devices.c04",
+    "recovery.c14"
+   ]
+  },
+  {
+   "id": "R8",
+   "text": "Learn without silently changing rules",
+   "tests": [
+    "memory.c02",
+    "memory.c05",
+    "remote.c03",
+    "remote.c10",
+    "ops.c07",
+    "apprentice.c07"
+   ]
+  },
+  {
+   "id": "R9",
+   "text": "Data and device availability",
+   "tests": [
+    "sync.c02",
+    "sync.c03",
+    "sync.c04",
+    "server.c03",
+    "server.c05",
+    "search.c10",
+    "bigfiles.c01",
+    "phone2.c02"
+   ]
+  },
+  {
+   "id": "R10",
+   "text": "Approval status",
+   "tests": [
+    "static:decisions"
+   ]
+  }
+ ],
+ "e2e": [
+  {
+   "name": "First run",
+   "tests": [
+    "scenario:firstrun",
+    "scenario:setupview",
+    "scenario:install"
+   ]
+  },
+  {
+   "name": "Busy April morning",
+   "tests": [
+    "scenario:april",
+    "scenario:modes"
+   ]
+  },
+  {
+   "name": "Deep development app",
+   "tests": [
+    "scenario:devapp"
+   ]
+  },
+  {
+   "name": "Remote coding",
+   "tests": [
+    "scenario:remote",
+    "scenario:ccmgr",
+    "scenario:sessions"
+   ]
+  },
+  {
+   "name": "Automatic file sync",
+   "tests": [
+    "scenario:sync",
+    "scenario:bigfiles"
+   ]
+  },
+  {
+   "name": "Intent/security stress",
+   "tests": [
+    "scenario:security",
+    "scenario:apprentice",
+    "scenario:policy",
+    "scenario:fleet"
+   ]
+  },
+  {
+   "name": "Android assistant",
+   "tests": [
+    "scenario:assistant",
+    "scenario:phone2"
+   ]
+  },
+  {
+   "name": "Recovery and learning",
+   "tests": [
+    "scenario:recovery",
+    "scenario:upgrade",
+    "scenario:memory"
+   ]
+  }
+ ],
+ "directions": {
+  "038": [
+   "static:prototype_simulated",
+   "static:rule_not_evidence",
+   "static:readme_links",
+   "static:parity_checklist"
+  ]
+ },
+ "gates": {
+  "firstrun": {
+   "plan": "First run",
+   "scenario": "firstrun",
+   "stages": [
+    {
+     "label": "stage 1: install + pair",
+     "milestone": "M1",
+     "epics": [
+      "E03",
+      "E43",
+      "E04"
+     ]
+    },
+    {
+     "label": "stage 2: onboarding chat",
+     "milestone": "M4",
+     "epics": [
+      "E21",
+      "E15"
+     ]
+    },
+    {
+     "label": "final (bots build their apps)",
+     "milestone": "M7",
+     "epics": [
+      "E32"
+     ]
+    }
+   ]
+  },
+  "april": {
+   "plan": "Busy April morning",
+   "scenario": "april",
+   "stages": [
+    {
+     "label": "stage 1: server briefing with laptop off",
+     "milestone": "M3",
+     "epics": [
+      "E15",
+      "E13",
+      "E17",
+      "E45"
+     ]
+    },
+    {
+     "label": "final (conflicts, capacity)",
+     "milestone": "M6",
+     "epics": [
+      "E31"
+     ]
+    }
+   ]
+  },
+  "devapp": {
+   "plan": "Deep development app",
+   "scenario": "devapp",
+   "stages": [
+    {
+     "label": "final",
+     "milestone": "M7",
+     "epics": [
+      "E32",
+      "E45",
+      "E27",
+      "E08"
+     ]
+    }
+   ]
+  },
+  "remote": {
+   "plan": "Remote coding",
+   "scenario": "remote",
+   "stages": [
+    {
+     "label": "final",
+     "milestone": "M6",
+     "epics": [
+      "E27",
+      "E28",
+      "E29",
+      "E30",
+      "E06"
+     ]
+    }
+   ]
+  },
+  "sync": {
+   "plan": "Automatic file sync",
+   "scenario": "sync",
+   "stages": [
+    {
+     "label": "final",
+     "milestone": "M5",
+     "epics": [
+      "E26",
+      "E08"
+     ]
+    }
+   ]
+  },
+  "security": {
+   "plan": "Intent/security stress",
+   "scenario": "security",
+   "stages": [
+    {
+     "label": "stage 1: policy, judge, fingerprint",
+     "milestone": "M2",
+     "epics": [
+      "E44",
+      "E08",
+      "E09",
+      "E10"
+     ]
+    },
+    {
+     "label": "final (shadow replay, VM, CLI/app/device bypass)",
+     "milestone": "M9",
+     "epics": [
+      "E38",
+      "E25"
+     ]
+    }
+   ]
+  },
+  "assistant": {
+   "plan": "Android assistant",
+   "scenario": "assistant",
+   "stages": [
+    {
+     "label": "final",
+     "milestone": "M8",
+     "epics": [
+      "E34",
+      "E33",
+      "E10"
+     ]
+    }
+   ]
+  },
+  "recovery": {
+   "plan": "Recovery and learning",
+   "scenario": "recovery",
+   "stages": [
+    {
+     "label": "final",
+     "milestone": "M10",
+     "epics": [
+      "E41",
+      "E07",
+      "E14",
+      "E16"
+     ]
+    }
+   ]
+  }
+ }
+}

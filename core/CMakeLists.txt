@@ -98,6 +98,9 @@ add_library(jarvis-core STATIC
     # `debug models --bundled` + Anthropic /v1/models catalogs) — kept here so
     # they're unit-testable without a full ControlServer instance.
     src/ModelCatalog.cpp
+    # Truthful bot-face state mapping (E01.04): real agent signals -> one of
+    # design/face-spec.json "states", rules applied first-match-wins. Pure.
+    src/BotFaceState.cpp
     # Headers listed so AUTOMOC processes the Q_OBJECT types (Brain, CodexBrain),
     # generating their staticMetaObject + vtable into this static lib.
     include/jarvis/Protocol.h
@@ -278,6 +281,20 @@ add_test(NAME session_store_test COMMAND session_store_test)
 add_executable(tool_loop_guard_test tests/tool_loop_guard_test.cpp)
 target_link_libraries(tool_loop_guard_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME tool_loop_guard_test COMMAND tool_loop_guard_test)
+
+# BotFaceState (E01.04): one case per face-spec.json truthfulStates rule,
+# priority order, the 30 s happy / 1 s surprised windows, and a drift check
+# that the C++ state list + rule order equal design/face-spec.json (read at
+# test time). Pure logic.
+set(JARVIS_FACE_SPEC
+    "${CMAKE_CURRENT_SOURCE_DIR}/../design/face-spec.json"
+    CACHE FILEPATH "Bot face spec checked by bot_face_state_test")
+add_executable(bot_face_state_test tests/bot_face_state_test.cpp)
+target_link_libraries(bot_face_state_test PRIVATE jarvis-core Qt6::Core)
+target_compile_definitions(bot_face_state_test
+    PRIVATE JARVIS_FACE_SPEC="${JARVIS_FACE_SPEC}")
+add_test(NAME bot_face_state_test
+         COMMAND bot_face_state_test "${JARVIS_FACE_SPEC}")
 
 # ModelCatalog: codex/claude live-catalog parse + merge (pure logic) — real
 # response shapes pinned, fail-open on any mismatch.

@@ -54,11 +54,11 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 11
 
-                // arc-reactor brand mark (small, live)
-                ArcReactor {
+                // the executive bot's face (small, live; offline when the daemon is down)
+                BotFace {
                     size: 26
                     Layout.alignment: Qt.AlignVCenter
-                    tint: bridge.connected ? Theme.accent : Theme.textFaint
+                    state: bridge.connected ? "idle" : "offline"
                 }
 
                 RowLayout {
@@ -70,15 +70,6 @@ Item {
                         font.pixelSize: 16
                         font.weight: Font.DemiBold
                         font.letterSpacing: 5
-                    }
-                    Text {
-                        text: "// HUD"
-                        color: Theme.accent
-                        opacity: 0.6
-                        font.family: Theme.fontMono
-                        font.pixelSize: 10
-                        font.letterSpacing: 1.5
-                        Layout.alignment: Qt.AlignVCenter
                     }
                     // connection status dot
                     Rectangle {

@@ -1,0 +1,92 @@
+# Nightly acceptance run (E02.04 / E02.11).
+#
+# LIVE when a cindro-core control endpoint is configured, otherwise STATIC:
+#   repository variable  CINDRO_CORE_CONTROL_URL    ws(s)://<host>:<port>/control/ws  (no token in it)
+#   repository secret    CINDRO_CORE_CONTROL_TOKEN  that daemon's control_token
+#   optional variable    CINDRO_CORE_ACCEPT_BRAIN   "1" when a brain is signed in there (runs a real turn)
+# The live suite only reads state and cleans up its probe session; the global-rule-3 restart probe
+# needs JARVIS_ACCEPT_RESTART_CMD and is never enabled here.
+#
+# Today Contract A is loopback-only (E43 lets remote clients in), so a remote URL works only through a
+# tunnel the runner can reach. The disposable cindro-core VM run (create VM with the E03 one-prompt
+# installer → run the live suite → destroy) starts once E03's installer exists; until then the
+# nightly run is --static plus the traceability matrix. Pending criteria never fail the run; any FAIL does.
+name: acceptance-nightly
+
+on:
+  schedule:
+    - cron: "17 9 * * *"   # 09:17 UTC daily
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: "Space-separated scenario ids (empty = all)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acceptance-nightly
+  cancel-in-progress: false
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONPATH: ""
+      JARVIS_CONTROL_URL: ${{ vars.CINDRO_CORE_CONTROL_URL }}
+      JARVIS_CONTROL_TOKEN: ${{ secrets.CINDRO_CORE_CONTROL_TOKEN }}
+      JARVIS_ACCEPT_BRAIN: ${{ vars.CINDRO_CORE_ACCEPT_BRAIN }}
+      SCENARIOS: ${{ github.event.inputs.scenarios }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install deps
+        run: python3 -m pip install websockets
+      - name: Acceptance suite (live if configured, else static)
+        run: |
+          args=""
+          for s in $SCENARIOS; do args="$args --scenario $s"; done
+          if [ -n "$JARVIS_CONTROL_URL" ] && [ -n "$JARVIS_CONTROL_TOKEN" ]; then
+            echo "Live run against the configured cindro-core"
+            python3 scripts/acceptance/run.py $args --json acceptance-out/report.json
+          else
+            echo "No CINDRO_CORE_CONTROL_URL/TOKEN configured: static run only"
+            python3 scripts/acceptance/run.py --static $args --json acceptance-out/report.json
+          fi
+      - name: Traceability and stage gates
+        if: always()
+        run: python3 scripts/acceptance/trace.py --json acceptance-out/trace.json --markdown acceptance-out/trace.md
+      - name: Report summary
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, pathlib
+          p = pathlib.Path("acceptance-out/report.json")
+          if p.exists():
+              r = json.loads(p.read_text())
+              t = r.get("totals", {})
+              print(f"## Acceptance ({r['mode']})\n")
+              print(f"pass **{t.get('pass', 0)}** · fail **{t.get('fail', 0)}** · pending **{t.get('pending', 0)}** "
+                    f"· implemented checks {t.get('implemented_checks', 0)}/{t.get('criteria', 0)}\n")
+              if r.get("connection_error"):
+                  print(f"Connection error: `{r['connection_error']}`\n")
+              for s in r.get("scenarios", []):
+                  for c in s["criteria"]:
+                      if c["status"] == "fail":
+                          print(f"- FAIL `{c['id']}` {c['title']}: {c['reason']}")
+          PY
+          if [ -f acceptance-out/trace.md ]; then cat acceptance-out/trace.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-report
+          path: acceptance-out/
+          if-no-files-found: ignore
