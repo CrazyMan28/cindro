@@ -1,6 +1,6 @@
 # Cindro — Personal AI Manager Redesign
 
-**Status:** Consolidated, user-approved product design (001–039), audited against the planning conversation on 2026-11-29. This is a requirements and architecture plan, not a claim of implementation or a finalized technical specification. All 33 design directions are approved; implementation mechanisms and additional safeguards remain proposals unless explicitly fixed. Laptop-only Claude Code CLI is a fixed deployment requirement.
+**Status:** Consolidated, user-approved product design (001–040), audited against the planning conversation on 2026-11-29. This is a requirements and architecture plan, not a claim of implementation or a finalized technical specification. All 33 design directions are approved; implementation mechanisms and additional safeguards remain proposals unless explicitly fixed. Laptop-only Claude Code CLI is a fixed deployment requirement.
 
 ## Project vision
 
@@ -50,6 +50,8 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 - Connect services, configure schedules, and inspect authorized connected information to establish the user's operational context.
 - Propose/create relevant permanent specialist agents based on discovered needs.
 
+**Clarified user direction (2026-11-29):** First-run setup is a chat with the bot, not a series of settings screens. The bot wakes up on cindro-core and asks what it should look like first (shape and colour, with a live animated preview); then it asks its name, the user's name and its personality in the chat; then it learns the user's life, offers connector cards with the provider's own consent screen inline, pairs the phone by QR, proposes and hires the team, and **every bot, the executive included, builds its own workspace app while the user watches in the chat** (see 008). The morning briefing is the last question. Server install, laptop install/pair and phone install/pair (notifications, fingerprint approvals, default assistant role) come before the chat and hand off to it.
+
 **Implementation refinements (proposed details within approved design direction):** Resumable six-stage onboarding (identity, life, connectors, environment, team, first briefing), optional voice customization, review of imported facts and connection scopes, incremental ingestion, explicit permissions for account changes. OAuth client configuration is not the same as user authorization; provider setup and consent remain necessary.
 
 ### 004 — Dedicated browser and remote work environments
@@ -95,6 +97,8 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 ### 008 — Agent-generated living applications and deep interactive workspaces
 
 **Status:** Confirmed by user, 2026-11-29. Full interactive workspaces, deep drill-down and the user’s preferred code-generated application approach are approved product directions. Real HTML/CSS/JavaScript (or TypeScript) applications are the intended advanced workspace mechanism; the exact framework, optional Node.js backend, SDK contract, hosting and isolation implementation remain proposals to validate.
+
+**Clarified user direction (2026-11-29):** Bots code their own dashboards from the first run. Right after the team is hired, each bot, the executive included, plans an app from its own job (e.g. the coding bot builds a "Dev control room" with PR list → diff → CI logs → sessions; the executive builds "Today"; the school bot a "Study desk"), writes the code with its own temporary Codex worker on cindro-core, builds it, tests it at phone and laptop widths, scans dependencies and the manifest, and publishes v1. The user watches each build live in the setup chat (code streaming, stage chips, a preview when it publishes). Afterwards the apps are easy to find: a "Workspaces your team built" gallery on Home (laptop and phone), the bot's own panel ("Its app", openable full screen), and the bot's page. Claude Code is never used on the server for this; it may help only on the paired laptop.
 
 #### Confirmed product requirements
 
@@ -347,7 +351,7 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 - Recovery UI: last successful backup, verification/restore test status, storage usage, current release, service health, incidents, recovery options and manual backup/restore controls; expose honest unavailable/stale status and protect destructive recovery operations with trusted user confirmation.
 - Acceptance: simulate daemon crash, corrupt database copy, disk exhaustion, lost server, failed update and disconnected worker; demonstrate bounded recovery, verified encrypted restore to clean host, preserved identities/policies/tasks, no duplicate external actions, no credential exposure, measured recovery objectives and accessible emergency stop without LLM availability.
 
-## Confirmed redesign, per-bot desktops and topology (034–038)
+## Confirmed redesign, per-bot desktops and topology (034–040)
 
 ### 034 — Black-first visual identity, dark boot sequence and bot animation system (approved)
 
@@ -356,7 +360,8 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 - **Palette:** true black (`#000`) ground, near-black raised surfaces, hairline separators, off-white text. Colour comes from the bots, not the chrome: each permanent bot owns one signature colour used for its face, its desktop tint and its activity. Semantic colours (needs-you amber, failure red, verified green) are separate from bot colours and used sparingly.
 - **Boot sequence:** black screen → a single point of light → it splits into two eyes → the head outline draws → the bot blinks and looks at the user → short status lines type in (server reachable over Tailscale, devices online, bots awake, memory loaded, what needs the user) → the team faces pop in → the UI fades up. Runs in about 4 seconds, can be skipped with any key or tap, can be turned off in Settings, and collapses to a single fade under `prefers-reduced-motion`. Status lines come from real daemon state at boot; nothing is invented to fill the screen.
 - **Bot face system:** one vector face component used on every surface (desktop, phone, assistant sheet, web, Android widget, notifications). Each bot is defined by head shape (squircle, circle, hexagon, shield), eye style (pill, dot, visor, ring), signature colour, personality and a signature idle animation (breathe, orbit, sparks, scan, glitch, bounce, pulse). The same state vocabulary maps to real agent state: idle (blinks), listening, thinking (eyes look around), talking (mouth moves with speech), working (ring spins), happy (task verified), blocked (needs the user, amber), alert (urgent), sleeping (quiet hours / paused), offline (device or bot unavailable). Faces may follow the pointer on desktop. A face never shows a state the agent is not actually in.
-- **Bot Studio:** the user customizes every bot's face, colour, animation, name and personality in onboarding or later in Settings, with a live preview of every state.
+- **Bot Studio:** the user customizes every bot's shape, colour, name and personality in onboarding (by chat) or later in Settings, with a live preview of every state.
+- **Clarified (2026-11-29): users never pick animations.** Like Grok's bots, each bot has its own body (blob, cloud, star, clover, flower, drop, circle), colour and personality, and its personality decides how it moves: tempo plus a set of signature tricks (hop, spin, wiggle, peek, nod, swoon, scan…). Bots are always alive: they blink and glance on their own, play a random trick from their personality every few seconds when idle or done, act out what they are doing (working, thinking, listening, talking, needs-you), and do a random reaction when pressed. Reduced-motion is honoured.
 - **Proposed implementation:** shared face spec (JSON) rendered by QML on desktop, Compose on Android, SolidJS on web; animation timings defined once as tokens. Retire `ArcReactor.qml`/`HudFrame.qml`-style chrome on all surfaces as the redesign lands.
 
 ### 035 — Simple by default, depth on demand, Grok-style settings (approved)
@@ -407,11 +412,21 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 - **Scopes:** approve once, for this task, or as a standing narrow rule; each is fingerprint-confirmed. First valid fingerprint approval wins; other devices' prompts become stale.
 - **Fallbacks:** if the fingerprint sensor fails, the phone’s own device PIN can confirm (still signed by the phone keystore). If the phone is offline, requests wait on the server. Only if the phone is lost and revoked does a separately protected recovery PIN on a trusted device work: 3 wrong tries lock it for 30 minutes, and every use or failure is logged as an incident. The emergency stop never needs a fingerprint.
 
+### 040 — One simple panel per bot (approved)
+
+**Confirmed user direction (2026-11-29):** Make bots even simpler, in the spirit of Grok's bot panel (not a copy). Instead of separate bot, desktop and workspace screens, each bot is a chat plus one panel. On the laptop the panel sits beside the chat (it can be hidden); on the phone it opens as a sheet from the chat header.
+
+- **Head:** the bot's live face (press it for a random reaction), name, role and current state.
+- **Activity:** a few bot-specific suggestions (each becomes a message to that bot; hideable), **its computer** (a live thumbnail of its own desktop on cindro-core with Asleep/Awake/Working/You have control; press it to open it big), **its app** (preview of the workspace it built; "Open big" for full screen), what it is doing now, and voice and brain.
+- **Tasks:** its tasks and objectives. **Library:** its files (its synced folders), what it remembers, and the skills it uses.
+- **Big view:** the computer and the app open full screen over the laptop window, with a switch between them and Close/Esc. On the phone they open the bot's desktop or workspace.
+- The bot page, desktop page and settings remain for depth; Team cards now open the chat with the panel, and Home's app gallery opens apps big.
+
 ## Conversation coverage audit and non-negotiable integration contracts
 
 **Audit date:** 2026-11-29. Reviewed the complete conversation leading to this revision, not only the 33 headings. This appendix consolidates the user’s requirements across sections and resolves potential ambiguities. It does not authorize additional implementation or expand any agent's permissions.
 
-### Requirement traceability (all 39 approved directions)
+### Requirement traceability (all 40 approved directions)
 
 | ID | Approved product requirement | Where detailed |
 |---|---|---|
@@ -454,6 +469,7 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 | 037 | One Proxmox VM on the R710 runs the whole server, set up from one prompt; laptop and phone pair over Tailscale | 037, 009, 018 |
 | 038 | Interactive prototype and simulated acceptance harness with verifier subagents | 038, 016 |
 | 039 | Server-sent approval notifications to the phone, confirmed by fingerprint for every approval | 039, 019, 024, 025 |
+| 040 | One simple per-bot panel beside the chat (phone: a sheet) with its computer and app openable full screen | 040, 001, 008, 036 |
 
 ### Global rules and precedence (consolidated from approved directions)
 
@@ -526,6 +542,8 @@ These scenarios supplement the per-feature acceptance criteria; they test the en
 - 2026-11-29: User asked for a complete visual redesign instead of today's look: pure black, Grok-bot-style dark start-up with bot animations, custom animations per bot, simple by default with deep detail on demand, and Grok-style settings (034–035). User added that every bot gets its own desktop with shared tools (036), and that one Proxmox VM on the R710 runs the server, set up from one prompt, with the laptop joining over Tailscale (037). Requested a deep interactive prototype covering laptop, phone and the assistant sheet with every scenario simulated and checked by verifier subagents (038).
 
 - 2026-11-29: User asked that every action needing approval produce a phone notification sent by the server, approved with their fingerprint (039). Also asked for smoother animations, more bot animations and better bot looks on desktop and phone, and for the whole plan to be proposed to main in a PR.
+
+- 2026-11-29: User asked that bots never have hand-picked animations: like Grok, each bot's personality decides how it moves, bots stay animated when idle or done, act out their work, and react randomly when pressed (034). Setup must happen first time as a chat with the bot, picking its looks first (003), with the server, laptop and phone install/pair steps shown. User pointed out that the plan's bot-built dashboards were missing from first run: every bot, the main one included, codes its own workspace during setup and the user can see them in sensible places (003, 008). User asked for an even simpler per-bot panel with its computer, library, tasks and app, openable big (040).
 
 ## Planning process
 

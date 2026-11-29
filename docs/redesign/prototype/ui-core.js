@@ -1,5 +1,8 @@
 /* Shared UI: icons, bot faces, device frames, live bot desktops, common cards. */
 const ICONS = {
+  list:'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
+  mail:'M3 6h18v12H3zM3 7l9 6 9-6',
+  panel:'M3 4h18v16H3zM15 4v16',
   home:'M3 11.5 12 4l9 7.5M5.5 10v9.5h13V10',
   chat:'M4 5h16v11H9l-5 4z',
   team:'M8.5 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM2.5 20c.6-3.4 3-5.5 6-5.5s5.4 2.1 6 5.5M16 4.3a3.5 3.5 0 0 1 0 6.4M18 14.8c2 .8 3.2 2.6 3.5 5.2',
@@ -40,48 +43,77 @@ const ICONS = {
 };
 function I(name, size=18, sw=1.7){ return html`<svg width=${size} height=${size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width=${sw} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${ICONS[name]||ICONS.dot3}/></svg>`; }
 
-/* ── Bot face ── */
-function Face({b, state, size=40, track=false, cls=''}){
+/* ── Bot face v3 (Grok-style): solid blob body, dark eyes, personality-driven motion ── */
+const VIBES = {
+  calm:{tempo:1.35, tricks:['breathe','tilt','nod','wink']}, zippy:{tempo:.7, tricks:['spin','hop','wiggle','zoom']},
+  curious:{tempo:1, tricks:['tilt','peek','scan','hop']}, dramatic:{tempo:.9, tricks:['bigjump','spin','swoon','wiggle']},
+  shy:{tempo:1.1, tricks:['peek','squish','blush','wink']}, bouncy:{tempo:.8, tricks:['hop','hop2','squish','wiggle']},
+  steady:{tempo:1.2, tricks:['nod','tilt','scan','wink']},
+};
+const CLICK_TRICKS = ['hop','spin','squish','wiggle','love','dizzy','wink','bigjump','zoom','blush','hop2'];
+const SHAPE_ALIAS = {squircle:'blob', hex:'star', shield:'drop'};
+function bodyFor(shape, c){
+  const P = d => html`<path class="gb-shape" d=${d} fill=${c} stroke=${c} stroke-width="10" stroke-linejoin="round"/>`;
+  const C = (x,y,r) => html`<circle cx=${x} cy=${y} r=${r} fill=${c}/>`;
+  switch(SHAPE_ALIAS[shape]||shape){
+    case 'circle': return html`<circle class="gb-shape" cx="50" cy="52" r="38" fill=${c}/>`;
+    case 'cloud': return html`<g class="gb-shape">${C(34,56,22)}${C(56,42,25)}${C(68,62,21)}${C(46,68,20)}</g>`;
+    case 'clover': return html`<g class="gb-shape">${C(50,30,19)}${C(72,52,19)}${C(50,74,19)}${C(28,52,19)}${C(50,52,22)}</g>`;
+    case 'star': return P('M50 14 Q57 41 86 52 Q57 63 50 90 Q43 63 14 52 Q43 41 50 14Z');
+    case 'flower': return P('M50 12 Q62 38 88 34 Q66 52 80 82 Q54 66 24 82 Q36 52 14 34 Q40 38 50 12Z');
+    case 'drop': return P('M22 52 Q24 26 50 18 Q80 12 84 44 Q86 78 56 86 Q24 90 22 52Z');
+    default: return P('M50 15 Q83 13 85 48 Q86 84 50 86 Q15 87 15 50 Q15 16 50 15Z');
+  }
+}
+function Face({b, state, size=40, track=false, cls='', still=false}){
   if(typeof b==='string') b = bot(b);
   const st = state || b.state || 'idle';
-  const c = b.color; const d = ((b.id||'x').charCodeAt(0)%7)*0.37; const gid='g'+(b.id||'x').replace(/\W/g,'')+(c||'').replace('#','');
-  const shapePath = b.shape==='circle' ? null : b.shape==='hex' ? 'M50,7 L88,28.5 L88,71.5 L50,93 L12,71.5 L12,28.5 Z' : b.shape==='shield' ? 'M50 7 L87 19 V49 C87 71 71 86 50 93 C29 86 13 71 13 49 V19 Z' : null;
-  const head = b.shape==='circle' ? html`<circle class="head" cx="50" cy="50" r="42" fill=${`url(#${gid})`}/>` : shapePath ? html`<path class="head" d=${shapePath} fill=${`url(#${gid})`}/>` : html`<rect class="head" x="9" y="9" width="82" height="82" rx="28" fill=${`url(#${gid})`}/>`;
-  const ey = 47; const wide = st==='surprised'||st==='alert';
-  const glint = (cx,cy) => html`<circle class="glint" cx=${cx} cy=${cy} r="1.8"/>`;
+  const vibeName = b.vibe || VIBE_OF[b.personality] || 'calm'; const vibe = VIBES[vibeName] || VIBES.calm;
+  const [trick, setTrick] = useState(null); const [blink, setBlink] = useState(false); const [look, setLook] = useState([0,0]);
+  const stRef = useRef(st); stRef.current = st;
+  const reduced = S.ui && S.ui.motion==='reduced';
+  const live = !still && size>=22 && !reduced;
+  useEffect(()=>{ if(reduced) return; let alive=true; const T=[];
+    const sched=(fn,min,max)=>{ const go=()=>{ T.push(setTimeout(()=>{ if(!alive) return; fn(); go(); }, (min+Math.random()*(max-min))*vibe.tempo)); }; go(); };
+    sched(()=>{ setBlink(true); T.push(setTimeout(()=>alive&&setBlink(false),110)); if(Math.random()<.22) T.push(setTimeout(()=>{ if(!alive) return; setBlink(true); T.push(setTimeout(()=>alive&&setBlink(false),100)); },240)); }, 2300, 5600);
+    if(live){
+      sched(()=>{ if(stRef.current!=='thinking') setLook([(Math.random()*2-1)*4.2,(Math.random()*2-1)*2.6]); }, 1600, 4200);
+      sched(()=>{ if(['idle','happy','working','thinking','talking'].includes(stRef.current)){ const t=vibe.tricks[Math.floor(Math.random()*vibe.tricks.length)]; setTrick(t); T.push(setTimeout(()=>alive&&setTrick(null),1150)); } }, 6500, 13500);
+    }
+    return ()=>{ alive=false; T.forEach(clearTimeout); };
+  },[b.id, live, vibeName]);
+  const poke = e => { if(!live) return; const t=CLICK_TRICKS[Math.floor(Math.random()*CLICK_TRICKS.length)]; setTrick(t); setTimeout(()=>setTrick(x=>x===t?null:x),1200); };
+  const ink='#141416'; const c=b.color;
+  const lx = st==='thinking'?3.2:look[0], ly = st==='thinking'?-3:look[1];
+  const ex = trick==='love'?'love': trick==='dizzy'?'dizzy': trick==='wink'?'wink': (st==='happy'||trick==='blush')?'happy': st==='sleeping'?'sleep': (st==='surprised'||st==='alert'||trick==='zoom')?'wide': 'normal';
+  const E = (x,rot)=> html`<g><ellipse cx=${x} cy="48" rx="4.4" ry="7" fill=${ink} transform=${`rotate(${rot} ${x} 48)`}/><circle cx=${x-1.4} cy="45" r="1.5" fill="#fff" opacity=".9"/></g>`;
   let eyes;
-  if(st==='happy') eyes = html`<path class="arc" d="M29 51 Q36 40 43 51"/><path class="arc" d="M57 51 Q64 40 71 51"/>`;
-  else if(st==='sleeping') eyes = html`<path class="arc" d="M29 48 Q36 53 43 48" style="stroke-width:3.4"/><path class="arc" d="M57 48 Q64 53 71 48" style="stroke-width:3.4"/>`;
-  else if(b.eyes==='visor') eyes = html`<rect class="eye" x="24" y=${ey-(wide?9:7)} width="52" height=${wide?18:14} rx="7" style=${`--d:${d}s`}/><rect class="visor-glow" x="28" y=${ey-3} width="12" height="5" rx="2.5"/>`;
-  else if(b.eyes==='dot') eyes = html`<circle class="eye" cx="36" cy=${ey} r=${wide?8.5:6.5} style=${`--d:${d}s`}/><circle class="eye" cx="64" cy=${ey} r=${wide?8.5:6.5} style=${`--d:${d}s`}/>${glint(38,ey-2.5)}${glint(66,ey-2.5)}`;
-  else if(b.eyes==='ring') eyes = html`<circle class="eye ring" cx="36" cy=${ey} r=${wide?9.5:7.5} style=${`--d:${d}s`}/><circle class="eye ring" cx="64" cy=${ey} r=${wide?9.5:7.5} style=${`--d:${d}s`}/><circle class="pupil" cx="36" cy=${ey} r="2.6"/><circle class="pupil" cx="64" cy=${ey} r="2.6"/>`;
-  else eyes = html`<rect class="eye" x=${wide?30:31} y=${ey-(wide?12:10)} width=${wide?12:10} height=${wide?24:20} rx="6" style=${`--d:${d}s`}/><rect class="eye" x=${wide?58:59} y=${ey-(wide?12:10)} width=${wide?12:10} height=${wide?24:20} rx="6" style=${`--d:${d}s`}/>${glint(37.5,ey-5)}${glint(65.5,ey-5)}`;
-  const deco = [];
-  if(b.anim==='orbit') deco.push(html`<g class="orbit"><circle cx="50" cy="3" r="3.2"/></g>`);
-  if(b.anim==='sparks') deco.push(html`<g><circle class="spark" cx="78" cy="22" r="2" style="--sx:6px"/><circle class="spark" cx="22" cy="24" r="1.8" style="--sx:-5px"/><circle class="spark" cx="70" cy="14" r="1.5" style="--sx:3px"/></g>`);
-  if(b.anim==='pulse') deco.push(html`<circle class="pulse-ring" cx="50" cy="50" r="44"/>`);
-  if(b.anim==='heartbeat') deco.push(html`<circle class="pulse-ring hb" cx="50" cy="50" r="44"/>`);
-  if(b.anim==='scan') deco.push(html`<rect class="scanline" x="18" y="49" width="64" height="2.2" rx="1"/>`);
-  if(b.anim==='pixel') deco.push(html`<g class="pixels"><rect x="20" y="70" width="4" height="4"/><rect x="26" y="74" width="4" height="4"/><rect x="70" y="72" width="4" height="4"/><rect x="76" y="68" width="4" height="4"/></g>`);
-  if(b.anim==='glitch' && b.eyes!=='visor') deco.push(html`<g class="ghost-eye" transform="translate(3 -1)"><circle cx="36" cy=${ey} r="6" fill="#ff5a8a"/><circle cx="64" cy=${ey} r="6" fill="#5ad1ff"/></g>`);
-  const acc = b.acc==='antenna' ? html`<g class="acc antenna"><path d="M50 9 V-4" /><circle class="tip" cx="50" cy="-6" r="3.6"/></g>`
-    : b.acc==='ears' ? html`<g class="acc ears"><rect x="2" y="40" width="6" height="18" rx="3"/><rect x="92" y="40" width="6" height="18" rx="3"/></g>`
-    : b.acc==='halo' ? html`<ellipse class="acc halo" cx="50" cy="-2" rx="22" ry="5"/>` : null;
-  return html`<svg class=${`bf st-${st} an-${b.anim} ${track?'track':''} ${cls}`} width=${size} height=${size} viewBox="0 0 100 100" style=${`--c:${c};--gd:${d*1.7}s`} role="img" aria-label=${`${b.name}, ${st}`}>
-    <defs><radialGradient id=${gid} cx="38%" cy="28%" r="80%"><stop offset="0%" stop-color=${c} stop-opacity=".16"/><stop offset="45%" stop-color="#121216"/><stop offset="100%" stop-color="#070709"/></radialGradient></defs>
-    ${st==='working' ? html`<circle class="work-ring" cx="50" cy="50" r="48"/>` : null}
-    ${st==='listening' ? html`<circle class="listen-ring" cx="50" cy="50" r="44"/><circle class="listen-ring b" cx="50" cy="50" r="44"/>` : null}
-    ${st==='alert' ? html`<circle class="alert-ring" cx="50" cy="50" r="46"/>` : null}
-    <g class="body"><g class="headg">${acc}${head}<path class="spec" d="M24 20 Q38 12 54 14" />${deco}
-      <g class="trk"><g class="glance"><g class="eyes">${eyes}</g></g></g>
-      ${st==='happy' ? html`<circle class="cheek" cx="27" cy="62" r="5"/><circle class="cheek" cx="73" cy="62" r="5"/>` : null}
-      ${st==='talking' ? html`<g class="mouth"><rect x="40" y="68" width="4" height="6" rx="2"/><rect x="48" y="66" width="4" height="9" rx="2"/><rect x="56" y="68" width="4" height="6" rx="2"/></g>` : null}
-      ${st==='happy' ? html`<path class="arc" d="M42 67 Q50 73 58 67" style="stroke-width:3"/>` : null}
-      ${st==='surprised' ? html`<ellipse class="mouth-o" cx="50" cy="70" rx="4" ry="5"/>` : null}
-      ${st==='thinking' ? html`<g class="think-dots"><circle cx="72" cy="20" r="2.4"/><circle cx="80" cy="14" r="2.8"/><circle cx="89" cy="7" r="3.2"/></g>` : null}
-      ${st==='blocked' ? html`<circle class="badge" cx="83" cy="17" r="7"/>` : null}
-      ${st==='sleeping' ? html`<g class="zz"><text x="72" y="26">z</text><text x="78" y="20">z</text></g>` : null}
-    </g></g>
+  if(ex==='happy') eyes = html`<path d="M36 50 Q41 42 46 50" class="gb-arc" stroke=${ink}/><path d="M54 50 Q59 42 64 50" class="gb-arc" stroke=${ink}/>`;
+  else if(ex==='sleep') eyes = html`<path d="M36 49 Q41 53 46 49" class="gb-arc" stroke=${ink}/><path d="M54 49 Q59 53 64 49" class="gb-arc" stroke=${ink}/>`;
+  else if(ex==='wide') eyes = html`<circle cx="41" cy="48" r="6" fill=${ink}/><circle cx="59" cy="48" r="6" fill=${ink}/><circle cx="39" cy="45.5" r="1.8" fill="#fff"/><circle cx="57" cy="45.5" r="1.8" fill="#fff"/>`;
+  else if(ex==='wink') eyes = html`${E(41,-6)}<path d="M54 49 Q59 44 64 49" class="gb-arc" stroke=${ink}/>`;
+  else if(ex==='love') eyes = html`<path class="gb-heart" d="M41 54 L35 47.5 A3.6 3.6 0 0 1 41 43.5 A3.6 3.6 0 0 1 47 47.5Z"/><path class="gb-heart" d="M59 54 L53 47.5 A3.6 3.6 0 0 1 59 43.5 A3.6 3.6 0 0 1 65 47.5Z"/>`;
+  else if(ex==='dizzy') eyes = html`<g class="gb-dizzy"><circle cx="41" cy="48" r="4.5" fill="none" stroke=${ink} stroke-width="2.2" stroke-dasharray="20 8"/><circle cx="59" cy="48" r="4.5" fill="none" stroke=${ink} stroke-width="2.2" stroke-dasharray="20 8"/></g>`;
+  else eyes = html`${E(41,-6)}${E(59,6)}`;
+  const mouth = st==='talking' ? html`<ellipse class="gb-mouth" cx="50" cy="61" rx="3.6" ry="2.6" fill=${ink}/>`
+    : (ex==='happy'||ex==='love') ? html`<path d="M45 59 Q50 64 55 59" class="gb-arc thin" stroke=${ink}/>`
+    : ex==='wide' ? html`<ellipse cx="50" cy="62" rx="2.6" ry="3.2" fill=${ink}/>` : null;
+  const brows = st==='blocked' ? html`<path d="M35 38 L45 41" class="gb-arc thin" stroke=${ink}/><path d="M65 38 L55 41" class="gb-arc thin" stroke=${ink}/>` : null;
+  const blush = (ex==='happy'||ex==='love'||trick==='blush') ? html`<ellipse class="gb-blush" cx="33" cy="58" rx="5" ry="3"/><ellipse class="gb-blush" cx="67" cy="58" rx="5" ry="3"/>` : null;
+  return html`<svg class=${`bf gb st-${st} ${trick?'tr-'+trick:''} ${live?'live':''} ${cls}`} width=${size} height=${size} viewBox="-6 -6 112 112" style=${`--c:${c};--tempo:${vibe.tempo}`} role="img" aria-label=${`${b.name}, ${st}`} onClick=${poke}>
+    <ellipse class="gb-shadow" cx="50" cy="96" rx="26" ry="4.5"/>
+    <g class="gb-react"><g class="gb-state"><g class="gb-squash">
+      ${bodyFor(b.shape, c)}
+      <ellipse class="gb-shine" cx="36" cy="28" rx="11" ry="6" transform="rotate(-22 36 28)"/>
+      <g class="gb-look" style=${`transform:translate(calc(${lx}px + var(--mx,0) * ${track?4:0}px), calc(${ly}px + var(--my,0) * ${track?3:0}px))`}>
+        <g class=${'gb-eyes'+(blink&&ex==='normal'?' blink':'')}>${eyes}</g>${brows}${mouth}${blush}
+      </g>
+    </g></g></g>
+    ${st==='working' ? html`<g class="gb-orbit"><circle cx="50" cy="0" r="3.4"/><circle cx="50" cy="100" r="2.4"/></g>` : null}
+    ${st==='thinking' ? html`<g class="gb-think"><circle cx="80" cy="16" r="3"/><circle cx="88" cy="8" r="3.6"/><circle cx="97" cy="-1" r="4.2"/></g>` : null}
+    ${st==='listening' ? html`<g class="gb-waves"><path d="M92 40 Q98 52 92 64"/><path d="M99 34 Q107 52 99 70"/></g>` : null}
+    ${st==='sleeping' ? html`<g class="gb-zz"><text x="78" y="20">z</text><text x="86" y="10">z</text></g>` : null}
+    ${st==='blocked' ? html`<circle class="gb-badge" cx="86" cy="16" r="7"/>` : st==='alert' ? html`<circle class="gb-badge red" cx="86" cy="16" r="7"/>` : null}
   </svg>`;
 }
 const STATE_WORD = {surprised:'Surprised', idle:'Idle', listening:'Listening', thinking:'Thinking', talking:'Talking', working:'Working', happy:'Done', blocked:'Needs you', alert:'Urgent', sleeping:'Paused', offline:'Offline'};
@@ -205,3 +237,10 @@ function DevDot({d, label}){ const on = S.w.devices[d].online; return html`<span
 function Toasts({dev='laptop'}){ if(dev==='phone' && S.ui.ph.sheet) return null; return html`<div class="toasts">${S.ui.toasts.filter(t=>(t.dev||'laptop')===dev).map(t=>html`<div class="toast" key=${t.id}>${t.kind==='bad'?I('alert',14):I('check',14)}${t.text}</div>`)}</div>`; }
 
 function PinBox({ap, dev}){ const [pin,setPin]=useState(''); return html`<div class="row" style="gap:6px;width:100%;margin-top:6px"><span class="faint" style="font-size:12px">Phone lost or revoked · recovery PIN</span><input class="in" style="max-width:110px;padding:4px 8px" type="password" inputmode="numeric" value=${pin} onInput=${e=>setPin(e.target.value)} aria-label="Recovery PIN" id=${'pin-'+ap.id}/><button class="btn sm" onClick=${()=>up(w=>{ const r=recoveryApprove(w,ap.id,pin,dev); setPin(''); toast(r.ok?'Approved with recovery PIN · incident logged':('Not done: '+r.reason), r.ok?'':'bad', dev==='phone'?'phone':'laptop'); })}>Use PIN</button></div>`; }
+
+/* Agent-built workspace previews (008) */
+function appCode(id){ const P=appPlan(id); const b=bot(id); const comp=P.name.replace(/[^A-Za-z]/g,''); const slug=f=>f.toLowerCase().replace(/[^a-z]+/g,'-').replace(/^-|-$/g,'');
+  return [`// ${P.name} · written by ${b.name}'s Codex worker`, `import { Page, Tile, useQuery, route } from '@cindro/sdk'`, ``, `export default function ${comp}() {`, `  const live = useQuery('${slug(P.feats[0])}', { stream: true })`, `  return (`, `    <Page title="${P.name}" accent="${b.color}">`, ...P.feats.map(f=>`      <Tile to={route('/${slug(f)}')} label="${f}" />`), `    </Page>`, `  )`, `}`, ...P.files.map(f=>`// + src/${f}`)]; }
+function AppThumb({id, size='md', onClick}){ const P=appPlan(id); const b=bot(id); const v=S.w.appCur[id];
+  const inner=html`<div class="athumb-bar"><${Face} b=${b} size=${size==='sm'?18:22} still/><b>${P.name}</b>${v?html`<span class="faint">${v}</span>`:null}</div><div class="athumb-grid">${P.feats.map((f,k)=>html`<div class="athumb-tile" style=${`animation-delay:${k*.06}s`}><span>${f}</span><i style=${`width:${38+((k*23+f.length*7)%50)}%`}></i></div>`)}</div>`;
+  return onClick?html`<button class=${'athumb '+size} style=${`--c:${b.color}`} onClick=${onClick} aria-label=${`Open ${b.name}’s workspace, ${P.name}`}>${inner}</button>`:html`<div class=${'athumb '+size} style=${`--c:${b.color}`}>${inner}</div>`; }

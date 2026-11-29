@@ -4,7 +4,7 @@ function goLap(page, extra={}){ up((w,u)=>{ Object.assign(u.lap, {page, ...extra
 
 function DeskApp(){
   const L = S.ui.lap; const w = S.w; const srv = w.devices.server.online;
-  useEffect(()=>{ const k=e=>{ if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){ e.preventDefault(); up((w2,u)=>{u.lap.palette=!u.lap.palette;}); } if(e.key==='Escape') up((w2,u)=>{ u.lap.palette=false; u.lap.voice=false; u.lap.modal=null; }); }; window.addEventListener('keydown',k); return ()=>window.removeEventListener('keydown',k); },[]);
+  useEffect(()=>{ const k=e=>{ if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){ e.preventDefault(); up((w2,u)=>{u.lap.palette=!u.lap.palette;}); } if(e.key==='Escape') up((w2,u)=>{ u.lap.palette=false; u.lap.voice=false; u.lap.modal=null; u.lap.big=null; }); }; window.addEventListener('keydown',k); return ()=>window.removeEventListener('keydown',k); },[]);
   const page = {home:LHome, chat:LChat, team:LTeam, bot:LBot, desktops:LDesktops, files:LFiles, plans:LPlans, inbox:LInbox, settings:LSettings}[L.page] || LHome;
   return html`<div class="lap">
     <div class="lap-title"><${Face} b="cindro" size=18/><span style="font-weight:600;font-size:13px">${bot('cindro').name}</span>
@@ -22,6 +22,7 @@ function DeskApp(){
     </div>
     ${L.palette?html`<${Palette}/>`:null}
     ${L.voice?html`<${DeskVoice}/>`:null}
+    ${L.big?html`<${BigView}/>`:null}
     ${L.onb?html`<${Onboarding}/>`:null}
     <${Toasts}/>
   </div>`;
@@ -38,6 +39,7 @@ function LHome(){
       <button class="btn" onClick=${()=>goLap('chat',{chatBot:'cindro'})}>${I('chat',15)} Talk to ${ex.name}</button></div>
     ${pend.length||w.decisions.some(d=>d.status==='open')?html`<section class="col" style="gap:10px"><span class="h3">Needs you</span><div class="grid2">${pend.map(a=>html`<${ApprovalCard} ap=${a} dev="laptop" compact key=${a.id}/>`)}${w.decisions.filter(d=>d.status==='open').map(d=>html`<${DecisionCard} d=${d} dev="laptop"/>`)}</div></section>`:null}
     ${handled.length?html`<section class="card" style="padding:8px 14px"><div class="h3" style="margin:4px 0">Handled just now</div>${handled.map(a=>html`<${ApprovalCard} ap=${a} dev="laptop" key=${a.id}/>`)}</section>`:null}
+    ${(()=>{ const ids=w.bots.map(b=>b.id).filter(id=>w.appCur[id]); return ids.length?html`<section class="col" style="gap:10px"><div class="row sp"><span class="h3">Workspaces your team built</span><span class="faint" style="font-size:12px">Each bot coded its own · ask it to change anything</span></div><div class="ws-gallery">${ids.map(id=>html`<${AppThumb} id=${id} key=${id} onClick=${()=>up((w2,u)=>{ u.lap.big={kind:'app', id}; })}/>`)}</div></section>`:null; })()}
     <div class="grid2" style="grid-template-columns:1.25fr 1fr">
       <section class="card col" style="gap:10px"><div class="row sp"><span class="h3">Morning briefing</span><span class="faint" style="font-size:12px">${brief?brief.t:''} · also on your phone</span></div>
         <p style="margin:0;font-size:15px;line-height:1.6">${brief?brief.text.replace(/Two things need you\./,''):''}</p>
@@ -54,15 +56,17 @@ function AuditList({n=20, filter}){ const list=S.w.audit.filter(e=>!filter||filt
   return html`<div class="list">${list.map(e=>html`<div class="li noline" style="padding:6px 0;font-size:12.5px;align-items:flex-start" key=${e.id}><span class="mono faint" style="width:58px;flex:none">${e.t}</span><span class=${'chip '+(e.decision==='allow'?'ok':e.decision==='ask'?'warn':e.decision==='deny'?'bad':'')} style="min-width:70px;justify-content:center">${e.decision||e.kind}</span><span class="grow" style="min-width:0">${bot(e.actor).name!==e.actor?bot(e.actor).name+': ':e.actor+': '}${e.text}${e.by==='classifier'?html` <span class="faint">(judge)</span>`:''}</span></div>`)}</div>`; }
 
 /* Chat */
-function LChat(){ const L=S.ui.lap; const b=bot(L.chatBot);
-  return html`<div style="display:grid;grid-template-columns:240px 1fr;height:100%">
-    <div style="border-right:1px solid var(--line);padding:16px 10px;overflow:auto" class="col"><span class="h3" style="padding:0 8px 6px">Conversations</span>
-      ${S.w.bots.map(x=>{ const th=S.w.threads[x.id]||[]; const last=th[th.length-1]; return html`<button class=${'li noline'} style=${L.chatBot===x.id?'background:var(--s3)':''} onClick=${()=>goLap('chat',{chatBot:x.id})}><${Face} b=${x} size=30/><div class="grow"><div style="font-weight:500;font-size:13.5px">${x.name}</div><div class="faint ell" style="font-size:12px">${last?last.text:''}</div></div></button>`; })}
-      ${S.ui.detail==='detailed'?html`<span class="h3" style="padding:12px 8px 6px">Temporary workers</span>${S.w.workers.map(k=>html`<div class="li noline" style="padding:6px 8px;font-size:12px"><${Face} b=${{id:k.id,name:k.label,color:'#8d8d95',shape:'circle',eyes:'dot',anim:'pulse'}} size=18 state=${k.state==='running'?'working':'idle'}/><div class="grow ell">${k.label}<div class="faint">→ ${bot(k.parent).name} · ${k.device}</div></div></div>`)}`:null}
+function LChat(){ const L=S.ui.lap; const b=bot(L.chatBot); const pan=L.panel!==false; const nw=window.innerWidth<1100;
+  return html`<div class=${'lchat'+(pan&&!nw?' with-panel':'')}>
+    <div class="lchat-side col"><div class="bot-grid">${S.w.bots.map(x=>html`<button class=${'bot-pick'+(L.chatBot===x.id?' on':'')} onClick=${()=>goLap('chat',{chatBot:x.id})} aria-label=${'Chat with '+x.name}><${Face} b=${x} size=44/><span class="ell">${x.name}</span></button>`)}</div>
+      <span class="h3" style="padding:12px 8px 6px">Conversations</span>
+      ${S.w.bots.map(x=>{ const th=S.w.threads[x.id]||[]; const last=th[th.length-1]; return html`<button class=${'li noline'} style=${L.chatBot===x.id?'background:var(--s3)':''} onClick=${()=>goLap('chat',{chatBot:x.id})}><${Face} b=${x} size=26/><div class="grow"><div style="font-weight:500;font-size:13.5px">${x.name}</div><div class="faint ell" style="font-size:12px">${last?last.text:''}</div></div></button>`; })}
+      ${S.ui.detail==='detailed'?html`<span class="h3" style="padding:12px 8px 6px">Temporary workers</span>${S.w.workers.map(k=>html`<div class="li noline" style="padding:6px 8px;font-size:12px"><${Face} b=${{id:k.id,name:k.label,color:'#8d8d95',shape:'circle'}} size=18 state=${k.state==='running'?'working':'idle'}/><div class="grow ell">${k.label}<div class="faint">→ ${bot(k.parent).name} · ${k.device}</div></div></div>`)}`:null}
     </div>
-    <div style="display:flex;flex-direction:column;min-height:0;height:100%"><div class="row" style="padding:12px 24px;border-bottom:1px solid var(--line)"><${Face} b=${b} size=30/><div class="grow"><div style="font-weight:600">${b.name}</div><div class="faint" style="font-size:12px">${b.role} · thinks on cindro-core</div></div><span class="faint" style="font-size:11.5px">This screen</span><${Seg} sm opts=${[['','Default'],['simple','Simple'],['detailed','Detailed']]} val=${S.ui.detailOv.chat||''} onChange=${v=>up((w,u)=>{ if(v) u.detailOv.chat=v; else delete u.detailOv.chat; })}/><button class="btn ghost sm" onClick=${()=>goLap('bot',{bot:b.id, botTab:'workspace'})}>Open workspace</button></div>
+    <div style="display:flex;flex-direction:column;min-height:0;height:100%;min-width:0"><div class="row" style="padding:12px 24px;border-bottom:1px solid var(--line)"><${Face} b=${b} size=30/><div class="grow"><div style="font-weight:600">${b.name}</div><div class="faint" style="font-size:12px">${b.role} · thinks on cindro-core</div></div>${S.ui.detail==='detailed'?html`<span class="faint" style="font-size:11.5px">This screen</span><${Seg} sm opts=${[['','Default'],['simple','Simple'],['detailed','Detailed']]} val=${S.ui.detailOv.chat||''} onChange=${v=>up((w,u)=>{ if(v) u.detailOv.chat=v; else delete u.detailOv.chat; })}/>`:null}<button class="btn ghost sm" aria-pressed=${pan?'true':'false'} onClick=${()=>up((w,u)=>{ u.lap.panel=!pan; })} title="Show or hide the bot panel">${I('panel',15)} ${b.name}</button></div>
       <div class="scroll" style="flex:1;overflow:auto;padding:0 24px"><${Thread} id=${b.id}/></div>
-      <div style="padding:12px 24px 18px"><${Composer} id=${b.id} dev="laptop"/></div></div></div>`; }
+      <div style="padding:12px 24px 18px"><${Composer} id=${b.id} dev="laptop"/></div></div>
+    ${pan?html`<aside class=${'lchat-panel scroll'+(nw?' float':'')} key=${b.id}><${BotPanel} id=${b.id}/></aside>`:null}</div>`; }
 function Thread({id, compact}){
   const th = S.w.threads[id]||[]; const det=detailFor('chat')==='detailed'; const ref=useRef();
   useEffect(()=>{ const el=ref.current&&ref.current.closest('.scroll, .ph-body'); if(el) el.scrollTop=el.scrollHeight; });
@@ -80,8 +84,8 @@ function Composer({id, dev}){
 
 /* Team */
 function LTeam(){ const w=S.w; return html`<div class="page col" style="gap:18px"><div class="row sp"><div><h1 class="h1">Team</h1><div class="mut">Permanent bots. Each has its own inbox, memory, schedule, workspace app and desktop.</div></div><button class="btn" onClick=${()=>up(w=>{ if(w.bots.some(b=>b.id==='coach')){ toast('Coach is already on the team'); return; } const r=perform(w,{actor:'cindro',tool:'agent.create',target:'agent:coach',args:{id:'coach',name:'Coach',role:'Fitness & sleep',domain:'personal',color:'#b4f06a'},title:'Hire “Coach” for fitness & sleep',why:`${bot('cindro').name} noticed late nights before exams and suggests a specialist. Starts in Observe.`}); toast(r.decision==='ask'?'Proposal sent: approve it in Needs you':'Hired'); })}>${I('plus',14)} New specialist</button></div>
-  <div class="grid3 stagger">${w.bots.map(b=>html`<button class="tile botc" style=${`gap:10px;padding:16px;--c:${b.color}`} onClick=${()=>goLap('bot',{bot:b.id, botTab:'workspace'})}><div class="row" style="gap:12px"><${Face} b=${b} size=54/><div class="grow"><div style="font-weight:600;font-size:15px">${b.name}</div><div class="mut" style="font-size:12.5px">${b.role}</div></div></div>
-    <div class="mut" style="font-size:13px;min-height:38px">${b.line}</div><div class="row wrap" style="gap:6px"><span class="chip">${STATE_WORD[b.state]}</span><span class="chip">${b.stage}</span><span class="chip">${I('server',11)} ${b.model.provider}</span>${w.desktops[b.id]?html`<span class="chip">${I('desk',11)} ${w.desktops[b.id].state}</span>`:null}</div></button>`)}</div>
+  <div class="grid3 stagger">${w.bots.map(b=>html`<button class="tile botc" style=${`gap:10px;padding:16px;--c:${b.color}`} onClick=${()=>goLap('chat',{chatBot:b.id, panel:true})}><div class="row" style="gap:12px"><${Face} b=${b} size=54/><div class="grow"><div style="font-weight:600;font-size:15px">${b.name}</div><div class="mut" style="font-size:12.5px">${b.role}</div></div></div>
+    <div class="mut" style="font-size:13px;min-height:38px">${b.line}</div><div class="row wrap" style="gap:6px"><span class="chip">${STATE_WORD[b.state]}</span><span class="chip">${b.stage}</span><span class="chip">${I('server',11)} ${b.model.provider}</span>${w.appCur[b.id]?html`<span class="chip" style=${`border-color:color-mix(in srgb,${b.color} 45%,transparent)`}>${I('layers',11)} ${appPlan(b.id).name} ${w.appCur[b.id]}</span>`:null}${w.desktops[b.id]?html`<span class="chip">${I('desk',11)} ${w.desktops[b.id].state}</span>`:null}</div></button>`)}</div>
   ${S.ui.detail==='detailed'?html`<div class="card"><div class="h3" style="margin-bottom:6px">Temporary workers (not team members)</div>${w.workers.map(k=>html`<div class="li"><span class="mono" style="font-size:12px">${k.label}</span><span class="grow faint" style="font-size:12px">parent ${bot(k.parent).name} · ${k.device} · ${k.task||'—'}</span><${SChip} s=${k.state}/></div>`)}</div>`:html`<div class="faint" style="font-size:12.5px">${w.workers.filter(k=>k.state==='running').length} temporary workers running. Switch to Detailed to see them.</div>`}</div>`; }
 
 function LBot(){ const L=S.ui.lap; const b=bot(L.bot); const w=S.w; const tab=L.botTab;

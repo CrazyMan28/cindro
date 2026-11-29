@@ -8,34 +8,75 @@ const ctx = {};
 const $lap = () => document.querySelector('.lap');
 const $ph = () => document.querySelector('.ph');
 const flush = () => { up(); return new Promise(r=>setTimeout(r, 70)); };
-async function click(root, text, sel='button'){ await flush(); const el=[...(root||document).querySelectorAll(sel)].find(b=>b.textContent.replace(/\s+/g,' ').trim().includes(text)); if(!el) throw new Error(`No “${text}” button on screen`); el.click(); await flush(); }
+async function click(root, text, sel='button'){ await flush(); const all=[...(root||document).querySelectorAll(sel)], m=b=>b.textContent.replace(/\s+/g,' ').trim().includes(text); const el=all.find(b=>!b.disabled&&m(b))||all.find(m); if(!el) throw new Error(`No “${text}” button on screen`); el.click(); await flush(); }
 async function type(root, selector, value){ await flush(); const el=(root||document).querySelector(selector); if(!el) throw new Error('No input '+selector); el.value=value; el.dispatchEvent(new Event('input',{bubbles:true})); await flush(); }
+const $onb = () => ($lap()&&$lap().querySelector('.onb')) || $lap();
+const pause = t => new Promise(r=>setTimeout(r,t));
 const onScreen = (root, text) => !!root && root.textContent.includes(text);
 const w0 = () => S.w;
 
 const SCENARIOS = [
- {id:'firstrun', title:'First run', dirs:['003','009','037','034','006','017'], blurb:'Driven through the real onboarding screens: meet your executive, name it, pick its face, tell it about your life, connect accounts with your own sign-in, pair devices, hire a team that fits, set the briefing.',
+ {id:'firstrun', title:'First run', dirs:['003','009','037','034','006','017'], blurb:'Setup happens as a chat with your bot: first you pick its look, then you name it, tell it your name, pick its personality, tell it about your life, connect accounts with your own sign-in, pair the phone and hire a team that fits. Then every bot, the main one included, codes its own workspace while you watch. Last, you set the briefing.',
   steps:[
-   ['One-prompt installer finished on cindro-core; onboarding opens on the laptop', w=>{ w.user.name=''; w.connectors=null; w.paired=['victus']; w.life=[]; w.teamAccepted=[]; w.workflows.find(x=>x.id==='wf2').on=false; lap({onb:{step:0}, page:'home'}); }],
-   ['You type your name', async()=>{ await type($lap(),'#onb-name','Alex'); await click($lap(),'Continue'); }],
-   ['You rename it “Nova”, pick the orbit animation and a personality', async()=>{ await type($lap(),'#onb-bot','Nova'); await click($lap(),'orbit'); await click($lap(),'Warm & encouraging'); await click($lap(),'That’s me'); }],
-   ['Life interview: classes, math, mock trial, cyber, business, code', async()=>{ for(const l of ['College classes','Math','Mock trial','Cyber competition','Family business','Coding projects']) await click($lap(), l); await click($lap(),'Next'); }],
-   ['Google’s consent screen: you untick Gmail, allow; then GitHub', async()=>{ await click($lap(),'Connect'); await click($lap(),'Gmail compose','label'); await click($lap(),'Allow'); await click($lap(),'Connect'); await click($lap(),'Allow'); await click($lap(),'Next'); }],
-   ['Pair the phone by QR over Tailscale', async()=>{ await click($lap(),'Show QR'); await click($lap(),'Next'); }],
-   ['Nova proposes specialists from your answers; you hire them', async()=>{ await click($lap(),'Hire the team'); }],
-   ['Morning briefing at 6:58 to phone and inbox; setup ends', async()=>{ await click($lap(),'Start working'); }],
+   ['Installer finished on cindro-core; the laptop opens a chat with the bot', async w=>{ firstRunWorld(w); S.ui.buildFast=true; S.ui.onbChat=null; lap({onb:{step:0}, page:'home'}); up(); await pause(400); }],
+   ['First it asks what it should look like: you pick an orange cloud', async()=>{ await click($onb(),'cloud'); const sw=$onb().querySelector('[aria-label="colour #ff9f1c"]'); if(!sw) throw new Error('No colour swatch'); sw.click(); await flush(); await click($onb(),'This is me'); await pause(480); }],
+   ['You name it “Nova” and tell it your name in the chat', async()=>{ await type($onb(),'#onb-input','Nova'); await click($onb(),'Send'); await pause(480); await type($onb(),'#onb-input','Alex'); await click($onb(),'Send'); await pause(480); }],
+   ['You pick its personality; it changes how it talks and moves', async()=>{ await click($onb(),'Warm & encouraging'); await pause(480); }],
+   ['Life: classes, math, mock trial, cyber, business, code', async()=>{ for(const l of ['College classes','Math','Mock trial','Cyber competition','Family business','Coding projects']) await click($onb(), l); await click($onb(),'That’s everything'); await pause(480); }],
+   ['Google’s consent screen: you untick Gmail, allow; then GitHub', async()=>{ await click($onb(),'Connect'); await click($onb(),'Gmail compose','label'); await click($onb(),'Allow'); await click($onb(),'Connect'); await click($onb(),'Allow'); await click($onb(),'Done connecting'); await pause(480); }],
+   ['You scan the QR with the phone over Tailscale', async()=>{ await click($onb(),'My phone scanned it'); await pause(480); }],
+   ['Nova proposes specialists from your answers; you hire them', async()=>{ await click($onb(),'Hire them'); await pause(900); ctx.midBuild={workers:S.w.workers.filter(x=>x.kind==='App builder').map(x=>({parent:x.parent, device:x.device, provider:x.provider})), cards:$onb().querySelectorAll('.bcard').length}; }],
+   ['Every bot, Nova included, codes its own workspace live in the chat', async()=>{ for(let k=0;k<80&&S.ui.onbChat&&S.ui.onbChat.step==='build';k++) await pause(100); await pause(800); ctx.built=$onb().querySelectorAll('.bcard.done').length; ctx.buildMsg=onScreen($onb(),'Everyone built their own'); }],
+   ['Morning briefing at 6:58; setup ends and Home shows the workspaces', async()=>{ await click($onb(),'6:58'); await pause(480); await click($onb(),'Start working'); S.ui.buildFast=false; await flush(); ctx.homeGallery=[...$lap().querySelectorAll('.ws-gallery .athumb')].map(e=>e.textContent); }],
   ],
   checks:[
-   ['Your name came from the onboarding form', w=>w.user.name==='Alex'],
-   ['Executive kept the identity you chose', w=>bot('cindro').name==='Nova' && bot('cindro').anim==='orbit' && bot('cindro').personality==='Warm & encouraging'],
+   ['Your name came from the chat', w=>w.user.name==='Alex'],
+   ['Bot kept the look, name and personality you chose (no animation picker)', w=>{ const b=bot('cindro'); return b.name==='Nova' && b.shape==='cloud' && b.color==='#ff9f1c' && b.personality==='Warm & encouraging' && b.vibe==='bouncy'; }],
    ['Google connected by you, without the scope you unticked', w=>w.connectors?.google?.by==='you' && !w.connectors.google.scopes.some(s=>/Gmail/.test(s)) && w.connectors.google.scopes.length===3],
    ['GitHub connected by you', w=>w.connectors?.github?.by==='you'],
    ['Phone paired', w=>w.paired.includes('galaxy')],
    ['Team matches your answers (no Rack: you didn’t pick the Minecraft server)', w=>['sage','brief','cipher','ledger','forge'].every(x=>w.teamAccepted.includes(x)) && !w.teamAccepted.includes('rack')],
-   ['Each newly hired specialist got its first generated workspace', w=>['brief','cipher','ledger'].every(id=>w.appCur[id]==='v1' && w.appVersions[id].length===1)],
-   ['Morning briefing turned on by the last screen', w=>w.workflows.find(x=>x.id==='wf2').on],
+   ['Each bot built its own workspace while you watched (cards shown in the chat)', ()=>ctx.midBuild.cards===6 && ctx.built===6 && ctx.buildMsg],
+   ['Every builder was a temporary Codex worker on cindro-core (never Claude Code on the server)', w=>ctx.midBuild.workers.length===6 && ctx.midBuild.workers.every(x=>x.device==='server'&&x.provider==='Codex CLI') && noClaudeOnServer(w)],
+   ['Nova and every hired specialist published v1 after passing tests at 390px and 1280px', w=>['cindro','sage','brief','cipher','ledger','forge'].every(id=>w.appCur[id]==='v1' && w.appVersions[id].length===1 && w.appBuilds[id].done && w.appBuilds[id].tests.includes('browser 390px') && w.appBuilds[id].tests.includes('browser 1280px'))],
+   ['Each app was planned from the bot’s own job (no copied template)', w=>new Set(['cindro','sage','brief','cipher','ledger','forge'].map(id=>appPlan(id).name)).size===6 && appPlan('forge').feats.includes('Pull requests') && !appPlan('sage').feats.includes('Pull requests')],
+   ['Builders were retired after publishing; Rack (not hired) built nothing', w=>!w.workers.some(x=>x.kind==='App builder') && !w.appCur.rack],
+   ['Home shows the workspaces your team built', ()=>ctx.homeGallery.length===6 && ctx.homeGallery.some(t=>/Dev control room/.test(t)) && ctx.homeGallery.some(t=>/Today/.test(t))],
+   ['Morning briefing turned on at 6:58 from the chat', w=>w.workflows.find(x=>x.id==='wf2').on && w.briefingTime==='6:58'],
    ['Laptop Home greets you by name after setup', ()=>onScreen($lap(),'Alex') && !S.ui.lap.onb],
    ['No Claude Code on the server, no credentials copied', w=>noClaudeOnServer(w) && w.leaks===0],
+  ]},
+
+ {id:'setupview', title:'Setup on every device', dirs:['037','003','026','039'], blurb:'The Setup view plays the real install on each device: one prompt on the Proxmox host (asks before changing it), laptop install and pairing over Tailscale, phone install, QR pairing, notifications, fingerprint and default assistant, then the chat setup.',
+  steps:[
+   ['Open Setup → Server: the one-prompt installer runs on the R710', async()=>{ up((w,u)=>{ u.setupFast=true; u.view='setup'; }); await pause(1200); const t=document.querySelector('.term-body'); ctx.server=t?t.textContent:''; }],
+   ['Laptop tab: install, find cindro-core on the tailnet, enter the code', async()=>{ await click(document.querySelector('.setup-view'),'Laptop','.seg button'); await pause(1300); ctx.lap=document.querySelector('.setup-pane').textContent; }],
+   ['Phone tab: install, scan, notifications, fingerprint, default assistant', async()=>{ await click(document.querySelector('.setup-view'),'Phone','.seg button'); await pause(1500); ctx.ph=document.querySelector('.setup-pane').textContent; }],
+   ['“Try the chat setup” opens the first-run chat on the laptop', async()=>{ await click(document,'Try the chat setup'); await pause(400); ctx.onb=!!document.querySelector('.onb-chat') && S.ui.view==='laptop'; ctx.fresh=!S.w.user.name && !S.w.appCur.forge; up((w,u)=>{ u.setupFast=false; u.view='scenarios'; u.lap.onb=null; u.onbChat=null; }); }],
+  ],
+  checks:[
+   ['Installer asks before changing the Proxmox host', ()=>/This changes your Proxmox host\. \[y\/N\]/.test(ctx.server)],
+   ['Server joins the tailnet and signs in Codex on the server', ()=>/Joined your tailnet as cindro-core/.test(ctx.server) && /Codex CLI signed in/.test(ctx.server)],
+   ['Installer ends with pairing codes for laptop and phone', ()=>/cindro pair 4821-77/.test(ctx.server) && /Cindro is awake/.test(ctx.server)],
+   ['Laptop finds cindro-core and reaches the chat setup', ()=>/Chat setup starts/.test(ctx.lap) && /what should I look like/.test(ctx.lap)],
+   ['Phone sets fingerprint approvals and the default assistant', ()=>/Fingerprint approvals/.test(ctx.ph) && /Default assistant/.test(ctx.ph) && /Hold the side key/.test(ctx.ph)],
+   ['Setup hands off to the chat with the bot on a fresh server (no settings screens, no apps yet)', ()=>ctx.onb===true && ctx.fresh===true],
+  ]},
+
+ {id:'panel', title:'One panel per bot', dirs:['040','001','036','008','035'], blurb:'Each bot is a chat plus one simple panel: its face, suggestions, its computer and its app, tasks and library. Press the computer or the app to open it big. Same panel on the phone as a sheet.',
+  steps:[
+   ['Open Forge’s chat; its panel sits beside it', async()=>{ lap({page:'chat', chatBot:'forge', panel:true, big:null}); up(); await pause(300); const pn=$lap().querySelector('.bpanel'); ctx.panel=pn?pn.textContent:''; }],
+   ['Press its computer: Forge’s desktop opens big', async()=>{ const c=$lap().querySelector('[aria-label="Open Forge’s computer"]'); if(!c) throw new Error('No computer card'); c.click(); await flush(); ctx.big1=(($lap().querySelector('.bigview')||{}).textContent)||''; }],
+   ['Switch to its app in the big view, then close', async()=>{ await click($lap().querySelector('.bv-head'),'Dev control room','.seg button'); await pause(150); ctx.big2=(($lap().querySelector('.bigview')||{}).textContent)||''; await click($lap(),'Close'); ctx.closed=!$lap().querySelector('.bigview'); }],
+   ['Library tab lists its files, memory and skills', async()=>{ await click($lap().querySelector('.bpanel'),'Library','.seg button'); await pause(120); ctx.lib=$lap().querySelector('.bpanel').textContent; }],
+   ['On the phone, open Sage’s panel from the chat and tap a suggestion', async()=>{ goPh({app:true, tab:'chat', chatBot:'sage', bot:null, panel:'sage'}); await flush(); ctx.phPanel=!!$ph().querySelector('.bp-sheet .bpanel'); await click($ph().querySelector('.bp-sheet'),'Plan tonight’s study block','.bp-row'); await pause(200); ctx.phClosed=!S.ui.ph.panel; }],
+  ],
+  checks:[
+   ['Panel shows the bot, suggestions, its computer and its app', ()=>/Forge/.test(ctx.panel) && /Suggested/.test(ctx.panel) && /Forge’s computer/.test(ctx.panel) && /Dev control room/.test(ctx.panel)],
+   ['Pressing the computer opens its own desktop on cindro-core, big', ()=>/Forge’s desktop/.test(ctx.big1) && /cindro-core/.test(ctx.big1)],
+   ['The app opens big with real drill-down tiles, and closes cleanly', ()=>/Open PRs/.test(ctx.big2) && ctx.closed],
+   ['Library shows its folder, memory and skills', ()=>/Files/.test(ctx.lib) && /Remembers/.test(ctx.lib) && /Skills/.test(ctx.lib)],
+   ['Phone opens the same panel as a sheet; a suggestion becomes a message to that bot', w=>ctx.phPanel && ctx.phClosed && (w.threads.sage||[]).some(m=>m.from==='user'&&/study block/.test(m.text))],
   ]},
 
  {id:'april', title:'Busy April morning', dirs:['002','009','015','029','007'], blurb:'Laptop is off. The server’s scheduler fires the briefing at 6:58 on its own, specialists talk to each other, a calendar fix is held for you, and non-urgent coding noise waits.',

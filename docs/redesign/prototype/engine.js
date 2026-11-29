@@ -590,6 +590,20 @@ function buildApp(w, id, request){
   if(failAt){ v.failed=true; v.reason=`${failAt}: horizontal overflow (table 1840px wide)`; vers.push(v); log(w,id,'app',`${nv} failed ${failAt} test · ${w.appCur[id]} stays live`); return v; }
   vers.push(v); w.appCur[id]=nv; w.appExtra[id]=(w.appExtra[id]||[]).concat(/flaky/i.test(request)?'flaky':'custom:'+request); log(w,id,'app',`${nv} passed ${steps.length} checks · published`); return v;
 }
+function appPlan(id){ return APP_PLANS[id] || {name:bot(id).name+' workspace', why:'Built from its responsibilities.', feats:['Overview','Tasks','Activity'], files:['routes/Overview.tsx']}; }
+/* A bot builds its own workspace with a temporary Codex worker on cindro-core: plan → code → build → test → scan → publish. */
+function startAppBuild(w, id){ w.appBuilds=w.appBuilds||{}; if(w.appCur[id]) return null; if(w.appBuilds[id]&&!w.appBuilds[id].done) return w.appBuilds[id];
+  const P=appPlan(id); const wk={id:nid('w'), parent:id, kind:'App builder', label:'codex · '+P.name, device:'server', provider:'Codex CLI', state:'running', task:null};
+  w.workers.unshift(wk); bot(id).state='working';
+  w.appBuilds[id]={stage:0, worker:wk.id, device:'server', provider:'Codex CLI on cindro-core', done:false, plan:P.feats.slice()};
+  log(w,id,'app',`Planning its own workspace “${P.name}”: ${P.feats.join(', ')} · Codex worker on cindro-core`); return w.appBuilds[id]; }
+function advanceAppBuild(w, id){ const B=w.appBuilds&&w.appBuilds[id]; if(!B||B.done) return B; B.stage++;
+  if(B.stage>=BUILD_STAGES.length-1){ const v=buildApp(w,id,'first workspace: '+appPlan(id).name); B.v=v.v; B.done=!v.failed; B.stage=BUILD_STAGES.length; B.tests=v.steps.map(x=>x.s);
+    w.workers=w.workers.filter(x=>x.id!==B.worker); bot(id).state='happy'; }
+  return B; }
+function firstRunWorld(w){ w.user.name=''; w.connectors=null; w.paired=['victus']; w.life=[]; w.teamAccepted=[]; w.workflows.find(x=>x.id==='wf2').on=false;
+  w.appCur={}; w.appVersions={}; w.appExtra={}; w.appBuilds={}; w.bots.forEach(b=>{ b.state='idle'; }); }
+function startFirstRun(){ if(!(S.ui.run&&S.ui.run.status==='running')) resetWorld(); firstRunWorld(S.w); S.ui.lap.onb={step:0}; S.ui.onbChat=null; S.ui.lap.page='home'; }
 function rollbackApp(w, id, v){ const ver=(w.appVersions[id]||[]).find(x=>x.v===v); if(!ver||ver.failed) return false; w.appCur[id]=v; const idx=w.appVersions[id].indexOf(ver); w.appExtra[id]=(w.appExtra[id]||[]).slice(0, Math.max(0, idx-1)); if(v==='v7'&&id==='forge') w.appExtra[id]=[]; log(w,'you','app',`${bot(id).name}’s app rolled back to ${v}`); return true; }
 function restoreBackup(w){ const snap = clone({bots:w.bots, rules:w.rules, tasks:w.tasks, skills:w.skills, memory:w.memory}); const restored = {...snap, connectorsLive:false, schedulesLive:false, outboundLive:false, vaultSecrets:0}; w.restoreTest={identities:restored.bots.map(b=>b.id).join(), policies:restored.rules.length, tasks:restored.tasks.length, connectorsLive:false, schedulesLive:false, vaultSecrets:0}; log(w,'watchdog','backup','Restored last backup into an isolated VM · connectors, schedules and outbound actions off until you validate'); return restored; }
 function recordFinding(w, f){ if(w.findings.some(x=>x.id===f.id)) return false; if(/token|password|secret=/i.test(JSON.stringify(f))) { f.redacted=true; f.evidence='[redacted]'; } w.findings.unshift(f); log(w,'forge','memory',`Recorded ${f.id}: ${f.title}`); return true; }

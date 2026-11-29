@@ -1,6 +1,7 @@
 /* Cindro prototype — simulated world. Everything here is example data, labelled as such in the UI. */
-const BOT_COLORS = ['#f2f2f2','#ff8a3d','#7cc4ff','#c79bff','#3ddc97','#ffd166','#ff6b9a','#9ae6ff','#ff9de2','#b4f06a'];
-const SHAPES = ['squircle','circle','hex','shield'];
+const BOT_COLORS = ['#f4f4f5','#ff9f1c','#3b82f6','#a855f7','#22c55e','#2dd4bf','#c0763a','#ef4444','#facc15','#f472b6'];
+const SHAPES = ['blob','cloud','star','clover','flower','drop','circle'];
+const VIBE_OF = {'Calm & direct':'calm','Warm & encouraging':'bouncy','Dry & funny':'zippy','Strict coach':'steady','Shy & careful':'shy','Big & dramatic':'dramatic','Curious':'curious'};
 const EYES = ['pill','dot','visor','ring'];
 const ANIMS = ['breathe','float','orbit','sparks','scan','glitch','bounce','pulse','heartbeat','pixel','wave'];
 const ACCS = ['none','antenna','ears','halo'];
@@ -8,19 +9,19 @@ const STATES = ['idle','listening','thinking','talking','working','happy','surpr
 
 function seedWorld(){
   const bots = [
-    {id:'cindro', acc:'halo', name:'Cindro', role:'Executive', domain:'executive', color:'#f2f2f2', shape:'squircle', eyes:'pill', anim:'breathe', personality:'Calm, direct, a little dry', stage:'autonomy', desk:'calendar', exec:true,
+    {id:'cindro', acc:'halo', name:'Cindro', role:'Executive', domain:'executive', color:'#f4f4f5', shape:'blob', vibe:'calm', eyes:'pill', anim:'breathe', personality:'Calm, direct, a little dry', stage:'autonomy', desk:'calendar', exec:true,
       state:'idle', line:'Watching today. Two things need you.', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'medium'}},
-    {id:'forge', acc:'ears', name:'Forge', role:'Development', domain:'dev', color:'#ff8a3d', shape:'hex', eyes:'visor', anim:'sparks', personality:'Terse, precise, loves a green CI', stage:'autonomy', desk:'code',
+    {id:'forge', acc:'ears', name:'Forge', role:'Development', domain:'dev', color:'#ff9f1c', shape:'cloud', vibe:'zippy', eyes:'visor', anim:'sparks', personality:'Terse, precise, loves a green CI', stage:'autonomy', desk:'code',
       state:'working', line:'Fixing the failing check on #212', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'high', coder:'Claude Code on Victus laptop'}},
-    {id:'sage', acc:'antenna', name:'Sage', role:'School', domain:'school', color:'#7cc4ff', shape:'circle', eyes:'dot', anim:'float', personality:'Encouraging, keeps you honest', stage:'supervised', desk:'lms',
+    {id:'sage', acc:'antenna', name:'Sage', role:'School', domain:'school', color:'#3b82f6', shape:'circle', vibe:'curious', eyes:'dot', anim:'float', personality:'Encouraging, keeps you honest', stage:'supervised', desk:'lms',
       state:'idle', line:'Essay draft due tonight · outline ready', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'medium'}},
-    {id:'brief', acc:'none', name:'Brief', role:'Mock trial & competitions', domain:'competition', color:'#c79bff', shape:'shield', eyes:'pill', anim:'pulse', personality:'Sharp, theatrical, prepared', stage:'supervised', desk:'doc',
+    {id:'brief', acc:'none', name:'Brief', role:'Mock trial & competitions', domain:'competition', color:'#a855f7', shape:'flower', vibe:'dramatic', eyes:'pill', anim:'pulse', personality:'Sharp, theatrical, prepared', stage:'supervised', desk:'doc',
       state:'thinking', line:'Drafting cross-exam questions for witness 2', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'high'}},
-    {id:'cipher', acc:'antenna', name:'Cipher', role:'Cyber competition', domain:'competition', color:'#3ddc97', shape:'squircle', eyes:'ring', anim:'glitch', personality:'Curious, quiet, paranoid in a good way', stage:'observe', desk:'term',
+    {id:'cipher', acc:'antenna', name:'Cipher', role:'Cyber competition', domain:'competition', color:'#22c55e', shape:'clover', vibe:'shy', eyes:'ring', anim:'glitch', personality:'Curious, quiet, paranoid in a good way', stage:'observe', desk:'term',
       state:'idle', line:'Shadowing · 3 suggestions waiting', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'medium'}},
-    {id:'ledger', acc:'ears', name:'Ledger', role:'Family business', domain:'business', color:'#ffd166', shape:'circle', eyes:'pill', anim:'wave', personality:'Friendly, careful with money', stage:'supervised', desk:'sheet',
+    {id:'ledger', acc:'ears', name:'Ledger', role:'Family business', domain:'business', color:'#2dd4bf', shape:'blob', vibe:'bouncy', eyes:'pill', anim:'wave', personality:'Friendly, careful with money', stage:'supervised', desk:'sheet',
       state:'blocked', line:'6 invoices drafted · waiting on you', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'low'}},
-    {id:'rack', acc:'antenna', name:'Rack', role:'Infrastructure', domain:'lab', color:'#ff6b9a', shape:'hex', eyes:'dot', anim:'scan', personality:'Dry, numbers-first', stage:'autonomy', desk:'graphs',
+    {id:'rack', acc:'antenna', name:'Rack', role:'Infrastructure', domain:'lab', color:'#c0763a', shape:'star', vibe:'steady', eyes:'dot', anim:'scan', personality:'Dry, numbers-first', stage:'autonomy', desk:'graphs',
       state:'working', line:'Voidcraft lag: GC pauses up to 6s', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'medium'}},
   ];
   const T = (h,m)=>h*60+m;
@@ -299,8 +300,20 @@ function seedWorld(){
     revoked:{},
     vault:[{id:'v1',site:'canvas.college.edu',user:'student id',profile:'profile:school'},{id:'v2',site:'github.com',user:'(passkey)',profile:'profile:github'},{id:'v3',site:'bank.example',user:'business',profile:'profile:business'}],
     leaks:0,
-    appVersions:{forge:[{v:'v6',t:'Apr 9',note:'PR list + CI drill-down'},{v:'v7',t:'Apr 12',note:'Added sessions & findings tiles'}], rack:[{v:'v3',t:'Apr 1',note:'Fleet map'}], sage:[{v:'v4',t:'Apr 3',note:'Assignments + study plan'}]},
-    appCur:{forge:'v7', rack:'v3', sage:'v4'},
+    appVersions:{forge:[{v:'v6',t:'Apr 9',note:'PR list + CI drill-down'},{v:'v7',t:'Apr 12',note:'Added sessions & findings tiles'}], rack:[{v:'v3',t:'Apr 1',note:'Fleet map'}], sage:[{v:'v4',t:'Apr 3',note:'Assignments + study plan'}], cindro:[{v:'v2',t:'Apr 2',note:'Today + team strip'}], brief:[{v:'v2',t:'Apr 5',note:'Witness prep board'}], cipher:[{v:'v1',t:'Mar 30',note:'Practice range'}], ledger:[{v:'v3',t:'Apr 8',note:'Invoice detail'}]},
+    appCur:{forge:'v7', rack:'v3', sage:'v4', cindro:'v2', brief:'v2', cipher:'v1', ledger:'v3'}, appBuilds:{},
     appExtra:{},
   };
 }
+
+/* What each bot decides to build for itself (008): picked from its own job, not a copied template. */
+const APP_PLANS = {
+  cindro:{name:'Today', why:'One page for the whole day across school, trial, cyber and the business.', feats:['Day plan','Needs you','Team status','Priorities'], files:['routes/Today.tsx','routes/NeedsYou.tsx','widgets/TeamStrip.tsx','widgets/Priorities.tsx']},
+  forge:{name:'Dev control room', why:'Open PRs down to full diffs, CI job logs, laptop Claude Code sessions and lessons.', feats:['Pull requests','Failing checks','Coding sessions','Lessons'], files:['routes/Prs.tsx','routes/PrDetail.tsx','routes/CiLogs.tsx','routes/Sessions.tsx','routes/Lessons.tsx']},
+  sage:{name:'Study desk', why:'Assignments by due date, a study plan and how much time you really have.', feats:['Due soon','Study plan','Capacity','Courses'], files:['routes/Assignments.tsx','routes/Assignment.tsx','routes/StudyPlan.tsx','widgets/Capacity.tsx']},
+  brief:{name:'Trial prep', why:'Competitions, witness prep and checklists for mock trial.', feats:['Competitions','Witness prep','Checklist','Schedule'], files:['routes/Competitions.tsx','routes/Witness.tsx','routes/Checklist.tsx']},
+  cipher:{name:'Cyber range', why:'Practice challenges, its shadow suggestions and writeups.', feats:['Challenges','Suggestions','Writeups','Events'], files:['routes/Challenges.tsx','routes/Shadow.tsx','routes/Writeups.tsx']},
+  ledger:{name:'Business books', why:'Invoices, customers and decisions for the family business.', feats:['Invoices','Customers','Overdue','Decisions'], files:['routes/Invoices.tsx','routes/Invoice.tsx','routes/Customers.tsx']},
+  rack:{name:'Fleet map', why:'Hosts, VMs, metrics and logs, with drain and restart.', feats:['Hosts & VMs','Metrics','Logs','Jobs'], files:['routes/Fleet.tsx','routes/Vm.tsx','routes/Logs.tsx']},
+};
+const BUILD_STAGES = ['Plan','Write code','Build','Test 390px + 1280px','Scan & manifest','Publish'];
