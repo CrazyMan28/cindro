@@ -2,7 +2,7 @@
 
 > Generated from `prototype/build-plan.js` by `gen-implementation-plan.js`. Edit the JS, then regenerate. The same data renders in the prototype’s **Build plan** tab.
 
-How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 43 epics, 279 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
+How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 45 epics, 358 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
 
 Issue sizes: **S** ≤ 2 days, **M** ≤ 1 week, **L** ≤ 3 weeks (split further when picked up). Areas map to repo folders:
 
@@ -26,6 +26,21 @@ Issue sizes: **S** ≤ 2 days, **M** ≤ 1 week, **L** ≤ 3 weeks (split furthe
 
 Every change follows the repo flow: work on `dev` → `qa` → PR to `main` (the user merges). Windows-only work stays inside `windows/`. Android: bump `versionCode`/`versionName` on every shippable change.
 
+## Where the code is today (summary of the repo audit)
+
+Seven read-only audits of the repo (2026-11-29) grounded every epic below. The findings that shape the order of work:
+
+- Security first: one shared control token is readable by model shells while Claude runs with bypassPermissions and Codex with danger-full-access, so a model can change policy or approve itself; trust-policy “ask” answers are files any process can write; the phone’s “biometric” tier is only a label. → E44 before any policy work.
+- The control channel (Contract A) is loopback-only and every client hardcodes 127.0.0.1, so a laptop/web/TUI cannot use a remote cindro-core yet. → E43.
+- There is no existing Outpost Claude supervisor: the Go agent handles only exec and screenshot. claude-sessions (041) is new work. The only Claude driver (ClaudeBrain) runs on the daemon host and must not run on the server.
+- Four separate task concepts exist; the phone’s task.queue rows are never executed; queued follow-ups, subagent wakes and approvals live in memory and vanish on restart; live events carry no sequence number.
+- Memory is one flat store with scope/link bugs; the memory block is re-injected into resumed CLI sessions every turn; no token accounting.
+- Desktops are keyed by session and destroyed when idle; remote clients can’t watch them; the UI is the 20-page cyan HUD on every surface; the real TUI is tui/; the desktop has no web engine for apps.
+- Android: software handshake key, biometric falls back to WEAK and passes with no lock, approvals on the wrong notification channel, no phone tools, no assistant service, no share target. iPhone app frozen (Android-only).
+- Proxmox runs as root via qm/pvesh; no backups, watchdog, signed releases or emergency stop exist; outpost/proxmox tests are not run in CI.
+
+**Critical path:** E44 → E43 → E05 → E06 → E03 → E04 → E08 → E10 → E13 → E14 → E16 → E01 → E18 → E19 → E23 → E27 → E32
+
 ## Milestones
 
 ### M0 — Decide and prepare
@@ -41,11 +56,13 @@ Exit criteria:
 
 ### M1 — Server foundation (cindro-core)
 
-One VM on the R710 runs everything, installed from one prompt. Laptop and phone pair over Tailscale and lend tools. One event stream, one task fabric, audit, watchdog and first backups.
+First close today’s bypass paths (one shared control token readable by model shells, file-based approvals, unverified “biometric” tier) and let laptop/web/TUI clients connect to a remote server at all (today the control channel is loopback-only). Then one VM on the R710 runs everything, installed from one prompt; laptop and phone pair over Tailscale and lend tools; one event stream, one task fabric, audit, watchdog and first backups.
 
-Epics: [E03](#e03--cindro-core-vm-and-one-prompt-installer) cindro-core VM and one-prompt installer · [E04](#e04--pairing-device-registry-and-tool-lending) Pairing, device registry and tool lending · [E05](#e05--one-event-stream-across-devices) One event stream across devices · [E06](#e06--durable-task-fabric-and-router) Durable task fabric and router · [E07](#e07--audit-watchdog-and-first-backups) Audit, watchdog and first backups
+Epics: [E03](#e03--cindro-core-vm-and-one-prompt-installer) cindro-core VM and one-prompt installer · [E04](#e04--pairing-device-registry-and-tool-lending) Pairing, device registry and tool lending · [E05](#e05--one-event-stream-across-devices) One event stream across devices · [E06](#e06--durable-task-fabric-and-router) Durable task fabric and router · [E07](#e07--audit-watchdog-and-first-backups) Audit, watchdog and first backups · [E43](#e43--remote-clients-connect-laptop-web-and-tui-to-cindro-core) Remote clients: connect laptop, web and TUI to cindro-core · [E44](#e44--close-todays-bypass-paths-before-any-policy-work) Close today’s bypass paths (before any policy work)
 
 Exit criteria:
+- A model shell cannot change policy or approve anything (engine token test)
+- Desktop, web and TUI connect to cindro-core over the tailnet with a device key
 - One-prompt install on a clean Proxmox host and on an existing VM
 - Laptop down: bots keep working, laptop work queues; laptop back: tools return within one heartbeat
 - Phone starts a task, laptop watches it, same sequence numbers
@@ -191,18 +208,44 @@ Exit criteria:
 
 **Milestone:** M0 · **Plan directions:** 034, 035, 001 · **Builds on:** prototype ui-core.js Face + styles.css tokens
 
+**In the code today**
+
+- Every surface still carries the HUD: desktop Theme.qml (“IRON-MAN x CYBERPUNK”, cyan #3DD6FF, Orbitron, glow, reactor periods, railWidth 148) plus ArcReactor.qml, HudFrame.qml, HudFx.qml, HudStatusStrip.qml, GlowCursor.qml referenced by ~50 of 52 QML files; web core/theme.css + theme.ts (1:1 port) with components/ArcReactor.tsx and HudStatusStrip.tsx in ~15 pages; tui/src/theme/tokens.ts + ui/ArcReactor.tsx; extension sidepanel.html uses a third cyan #29E7FF; legacy cli arc_reactor.py; android ui/theme/Color.kt (#070A10 / #3DD6FF) and JarvisOrb.kt.
+- No face component and no boot sequence anywhere; Geist fonts are not bundled. Bots are not a core concept (AgentStore only has a color).
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `desktop/qml/Theme.qml` | Rewrite to prototype tokens (#000, s1–s4, line/line2, fg/mut/faint, amber/red/green/blue, radii, motion); keep temporary aliases (accent, ok, warn, danger) so all 50 files still compile |
+| `web/src/core/theme.css + theme.ts, tui/src/theme/tokens.ts, extension/sidepanel.html :root, android ui/theme/*` | Generated from one docs/redesign/tokens.json |
+| `Delete` | desktop ArcReactor.qml, HudFrame.qml, HudFx.qml, GlowCursor.qml (check DrivingOverlay first), HudStatusStrip.qml; web ArcReactor.tsx, HudStatusStrip.tsx; tui ArcReactor.tsx/arc-reactor.ts; deprecate cli arc_reactor.py; remove the ArcReactor special case in windows/CMakeLists.txt ~278 |
+| `AGENTS.md conventions` | Drop “reuse ArcReactor/HudFrame”; document tokens + face spec |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `docs/redesign/tokens.json + generators` | QML, CSS, TUI, extension, Compose |
+| `docs/redesign/face-spec.json + fixtures` | Bodies, colours, personalities → tempo + tricks, states |
+| `desktop/qml/BotFace.qml` | Shape/Canvas bodies, eyes, states, personality tricks, pointer tracking, reduced motion |
+| `web/src/components/Face.tsx` | Near 1:1 port of the prototype Face |
+| `tui/src/ui/FaceGlyph.tsx` | Glyph fallback |
+| `android ui/face/BotFace.kt` | Compose Canvas; honours ANIMATOR_DURATION_SCALE |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E01.01 | Design tokens: true-black palette, raised surfaces, hairlines, semantic colours (amber needs-you, red failure, green verified), Geist type, spacing, radii, motion; export to QML, Compose, CSS, SwiftUI | `docs` | M | tokens.json + generated files; prototype colours match |
-| E01.02 | Bot face spec v1 (JSON): bodies blob/cloud/star/clover/flower/drop/circle, colour, personality → tempo + trick set, states idle/listening/thinking/talking/working/happy/surprised/blocked/alert/sleeping/offline | `docs` | M | Spec + fixtures generated from the prototype Face |
-| E01.03 | Motion engine: random blinks and glances, personality tricks every few seconds when idle/done, state loops, random reaction on press, reduced-motion; users never pick animations | `desktop` | M | Same behaviour on every renderer; reduced-motion collapses to fades |
-| E01.04 | Truthful state mapping: a face only shows a state the agent is actually in (from daemon events) | `core` | S | Unit test maps every agent state; no UI-only states |
-| E01.05 | QML face component | `desktop` | L | All bodies × states render; offscreen smoke; smooth on the Victus |
-| E01.06 | Compose face component (+ notification icon and home-screen widget variants) | `android` | L | All bodies × states; widget shows live state |
-| E01.07 | SolidJS face component for web/; TUI glyph fallback | `web` | M | web/ renders the same spec |
-| E01.08 | Retire ArcReactor.qml / HudFrame.qml / Orbitron cyan theme on every surface | `desktop` | M | No references remain; screenshots updated |
+| E01.01 | tokens.json + generators for QML/CSS/TUI/extension/Compose | `docs` | M | All theme files generated; prototype colours match |
+| E01.02 | Face spec v1 + fixtures from the prototype Face | `docs` | M | Spec merged; fixtures render identically |
+| E01.03 | Theme.qml black rewrite with temporary aliases | `desktop` | M | gui_selftest passes; no cyan or Orbitron |
+| E01.04 | BotFace.qml (bodies × states, personality tricks, tap reactions, reduced motion) | `desktop` | L | Offscreen face gallery under --demo |
+| E01.05 | Face.tsx (web) + FaceGlyph (tui/) | `web` | M | Same fixtures render |
+| E01.06 | BotFace.kt (Android, notification icon and widget variants) | `android` | L | All bodies × states |
+| E01.07 | Truthful state mapping from daemon bot events (never a state the bot isn’t in) | `core` | S | Unit test maps every state |
+| E01.08 | Delete ArcReactor/HudFrame/HudFx/HudStatusStrip/GlowCursor on every surface (incl. windows/CMakeLists.txt, tui/) | `desktop` | M | grep finds zero references |
+| E01.09 | Bundle Geist / Geist Mono on desktop, web, Android | `desktop` | S | Fonts load offline |
 
 ### E02 — Acceptance harness from the prototype
 
@@ -217,600 +260,1567 @@ Exit criteria:
 | E02.03 | Verifier worker: a temporary agent that checks acceptance criteria against real daemon state, never against claims | `core` | M | Verifier reports pass/fail with evidence links |
 | E02.04 | CI job: run the acceptance suite against a disposable cindro-core VM on the self-hosted runner | `ci` | M | Nightly run publishes a report |
 | E02.05 | Rule: simulated passes are not evidence; real verification uses live smoke scripts, tests and hardware | `docs` | S | Stated in AGENTS.md and the PR template |
+| E02.06 | CI runs outpost-mcp and proxmox-mcp pytest and go test ./outpost-agent/... (none run in CI today) | `ci` | S | Jobs green on every PR |
 
 ### E03 — cindro-core VM and one-prompt installer
 
 **Milestone:** M1 · **Plan directions:** 037, 018, 009, 033 · **Builds on:** packaging/install.sh, proxmox-mcp/, systemd units
 
+**In the code today**
+
+- packaging/install.sh is user-level only (no sudo): builds the superbuild, installs to ~/.local, copies jarvisd.service / outpost-mcp.service as user units but does not enable them; bootstrap-install.sh installs distro packages then runs install.sh and assumes a desktop user.
+- jarvisd.service is a user unit with Restart=on-failure and QT_QPA_PLATFORM=offscreen; no WatchdogSec, StartLimit or Type=notify.
+- No system cindro user, no Tailscale join, no VM provisioning, no Codex device-code step, no guard against Claude Code on the server.
+- Profile isolation already exists via JARVIS_CONFIG_DIR / JARVIS_DATA_DIR (core/src/Config.cpp ~33); Config.defaultBrain is "codex".
+- Proxmox access today is root shelling out to qm/pvesh (proxmox-mcp/proxmox_mcp/proxmox_ops.py ~39–75); units in proxmox-mcp/packaging run User=root; no API-token client anywhere.
+- outpost.install_workload (ControlServer.cpp ~9010) can already deploy a release AppImage + units onto a paired host via outpost.exec.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `packaging/jarvisd.service` | System unit variant (User=cindro, JARVIS_CONFIG_DIR/DATA_DIR under /srv/cindro), StartLimitBurst/IntervalSec, WatchdogSec + Type=notify, OnFailure alert |
+| `daemon/src/main.cpp` | sd_notify READY and watchdog pings |
+| `core/include/jarvis/Config.h, core/src/ClaudeBrain.cpp / makeBrain` | Add Config.role ("server"\|"client"); on role=server refuse ClaudeBrain with a hard error + audit (the laptop-only rule) |
+| `.github/workflows/linux-release.yml` | Build the AppImage on an older glibc baseline (Fedora-built 2.43 breaks on Debian 2.41) |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `packaging/cindro-core-install.sh` | curl … \| sh entry: detect Proxmox host (pvesh present) vs existing VM; state file /var/lib/cindro/install.state for resume; prints each step |
+| `proxmox-mcp/proxmox_mcp/provision.py` | PVE API-token client (no root CLI): create a least-privilege token after y/N, create the VM from a cloud-init template, dry-run + confirm |
+| `packaging/units/cindro-*.service|timer` | cindro-jarvisd, cindro-outpost (hub now on the server), cindro-watchdog, cindro-backup; all User=cindro |
+| `packaging/tailnet-acl.hujson` | Tag tag:cindro-core; only paired devices reach 8796/8798 |
+| `scripts/installer_idempotency.sh, scripts/server_no_claude_guard.sh` | Re-run is a no-op; no claude binary or ~/.claude on the server |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E03.01 | One-prompt installer (curl … \| sh): detects Proxmox host vs existing VM; shows each step; idempotent and resumable | `pkg` | L | Re-run after a failed step resumes; a second full run changes nothing |
-| E03.02 | Provision the VM through a least-privilege Proxmox API token; ask y/N before anything that changes the Proxmox host | `proxmox` | M | Refuses without confirmation; creates the sized VM |
-| E03.03 | Install jarvisd, App Engine, MCP gateway, vault broker, scheduler as systemd services under an unprivileged cindro user, not tied to a GUI login; separate persistent storage | `pkg` | M | Services survive reboot with nobody logged in |
-| E03.04 | Graphical stack for per-bot desktops (headless nested Sway + KDE pieces per ADR) | `pkg` | M | A bot desktop starts headless |
-| E03.05 | Join the tailnet; ship tailnet ACL/grant template; device identity | `pkg` | S | Only paired devices reach cindro-core ports |
-| E03.06 | Server brain sign-in: Codex device-code flow; installer never installs or runs Claude Code on the server | `pkg` | S | Install log shows Codex signed in; guard test confirms no claude binary or credentials on the server |
-| E03.07 | Print laptop pairing code + phone QR at the end; the main bot wakes; hand off to the chat setup | `pkg` | S | Codes work in E04 pairing |
-| E03.08 | Default sizing from the spike (daemon + 2–3 active desktops) and disk layout for state/backups | `pkg` | S | Documented defaults; installer applies them |
+| E03.01 | cindro-core-install.sh: detect host vs VM, resumable state file, idempotent, every step shown | `pkg` | L | Re-run after a failed step resumes; second full run changes nothing |
+| E03.02 | provision.py: PVE API-token VM creation with y/N before any host change | `proxmox` | M | Refuses without confirmation; creates the sized VM from a template |
+| E03.03 | System units under an unprivileged cindro user with /srv/cindro/{state,workspaces,backups} | `pkg` | M | Services up after reboot with nobody logged in |
+| E03.04 | Graphical stack for per-bot desktops (headless nested Sway + KDE pieces per ADR) in the VM image | `pkg` | M | A bot desktop starts headless |
+| E03.05 | tailscale up --advertise-tags=tag:cindro-core + ACL template | `pkg` | S | Only tagged/paired devices reach cindro-core ports |
+| E03.06 | Codex device-code sign-in step (codex login --device-auth) | `pkg` | S | Install log shows Codex signed in |
+| E03.07 | Config.role=server guard: ClaudeBrain refused + audited; CI guard script | `core` | S | server_no_claude_guard.sh passes in CI |
+| E03.08 | Print laptop Outpost one-liner and phone QR (devices.pair_start) at the end; main bot wakes | `pkg` | S | Both pair successfully |
+| E03.09 | AppImage glibc baseline fix (older build image) | `ci` | M | AppImage runs unpatched on Debian trixie and Fedora |
+| E03.10 | Default sizing from the footprint spike | `pkg` | S | Installer applies documented vCPU/RAM/disk |
+
+**Risks and dependencies**
+
+- Private repo: the installer needs a GitHub token flow (GIT_ASKPASS pattern) until releases are public.
+- Hub topology inverts: the Outpost hub moves to cindro-core and the laptop becomes an agent, so every machine re-pairs (migration step).
 
 ### E04 — Pairing, device registry and tool lending
 
 **Milestone:** M1 · **Plan directions:** 009, 037, 040, 025, 004 · **Builds on:** core PairingManager, DeviceRegistry, PhonePolicyStore; outpost-mcp
 
+**In the code today**
+
+- Two disjoint registries: phones in ~/.config/jarvis/devices.json (core DeviceRegistry: id=pubkey fp, name, pubkey, pairedAt, lastSeen) and machines in outpost_machines.json (outpost-mcp registry.py: SHA-256 token hash, online/offline only on WS register/unregister).
+- PairingManager: 6-digit code, 5-min TTL, single use, jarvis://pair QR, shared brute-force throttle (5 fails → 30 s).
+- Devices advertise no capabilities and send no heartbeat; lastSeen is touched only on auth (DeviceServer.cpp touch() ~473).
+- handleDevicesRevoke (ControlServer.cpp ~5998) removes the row and push token but does not close the live socket or touch sessions/tasks.
+- Outpost pairing: 10-min in-memory bootstrap; the 6-digit pairing_code is generated but never checked; install is curl http://… | bash over plain HTTP; Windows agent runs as a Scheduled Task with RunLevel Highest.
+- Outpost exec is full trust: sh -c / PowerShell with no allow-list (outpost-agent/exec.go ~58); the Go agent only handles exec and screenshot (outpost-agent/main.go ~39–61) and sends hello{os,arch} with a fixed 5 s reconnect.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `core/include/jarvis/DeviceRegistry.h` | Add kind (phone/laptop/pc/vm/server), platform, role, capabilities JSON, lend settings, last heartbeat, connectivity, revoked; schema version + devices.json migration |
+| `daemon/src/DeviceServer.cpp handleHello/dispatchAuthed` | Accept device.heartbeat{caps,resources} and device.capabilities; offline sweep timer (3 missed → offline) |
+| `daemon/src/ControlServer.cpp handleDevicesRevoke` | Emit deviceRevoked(id): DeviceServer closes matching sockets, invalidates that device’s pending approvals, calls outpost /api/revoke for linked machines |
+| `outpost-mcp/outpost_mcp/registry.py` | Add caps, labels, groups, approved_dirs, lend; heartbeat tracking (server already answers ping ~server.py 250; the agent never sends it) |
+| `outpost-agent/main.go` | hello{caps,version,lend}, periodic ping, exponential backoff, typed extensible handle(); exec gated by local allow_exec, default OFF for newly paired client laptops |
+| `outpost-mcp pairing.py` | Validate pairing_code or drop it; serve /pair/* only over TLS or tailscale serve |
+| `windows/ outpost agent` | Scheduled Task without RunLevel Highest by default; lend UI |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/LendPolicyStore.cpp` | Per-device lend settings (files, laptop apps, Claude Code, real screen ask/never; phone categories) |
+| `daemon RPC devices.overview` | Server + laptop + phone with lent tools and queued-work counts (feeds the Devices card) |
+| `scripts/revoke_live_socket.py, scripts/outpost_lend_toggle.py` | Smoke tests |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E04.01 | DeviceRegistry: machine ID, platform, connectivity, heartbeat/last seen, advertised capabilities, constraints, resource state | `core` | M | Registry survives restart; stale devices go offline after missed heartbeats |
-| E04.02 | Lend settings per device, chosen at install and editable: laptop files, laptop apps (isolated desktop), Claude Code, real screen (ask / never); phone categories | `core` | M | Turning a lend off removes the tool from the gateway within one heartbeat |
-| E04.03 | Dynamic capability registration in the MCP gateway on connect/disconnect; offline means unavailable, never assumed | `daemon` | M | Laptop sleep → its tools disappear; wake → return |
-| E04.04 | Device revocation: rotate tokens, end sessions, reconcile tasks | `daemon` | M | Revoked phone cannot approve or connect |
-| E04.05 | Tighten Outpost’s full-trust exec after pairing: scoped capabilities only before any proactive agent may use it | `outpost` | L | Pairing alone grants nothing; exec requires a policy grant |
-| E04.06 | Devices card on Home for every surface: server/laptop/phone, online/down, tools lent (on/asks/off/paused), work waiting | `desktop` | M | Matches the prototype; updates live |
-| E04.07 | Pins sync across devices (user preference on the server) | `core` | S | Pin on phone → laptop updates |
+| E04.01 | Unified device model: merge DeviceRegistry rows and Outpost machines into one devices.overview | `core` | M | Overview lists phone, laptop and VMs with kind and state |
+| E04.02 | Heartbeat + capability advertisement on Contract C and the Outpost hello/ping | `daemon` | M | 3 missed heartbeats → offline; capabilities listed |
+| E04.03 | Revoke closes live sockets and invalidates that device’s approvals | `daemon` | S | revoke_live_socket.py: socket dropped instantly |
+| E04.04 | LendPolicyStore + agent-side enforcement; Outpost exec OFF by default for client laptops | `outpost` | L | Pairing alone grants nothing; exec needs a grant |
+| E04.05 | Dynamic tool registration in the MCP gateway on connect/disconnect | `daemon` | M | Laptop sleep removes its tools; wake restores them |
+| E04.06 | Pairing over TLS / tailscale serve; validate or remove the unused pairing_code | `outpost` | S | No plain-HTTP curl\|bash off the tailnet |
+| E04.07 | Devices card on Home on every surface (server/laptop/phone, tools on/asks/off/paused, work waiting) | `desktop` | M | Matches the prototype; updates live |
+| E04.08 | Windows PC as a lending client (lend UI; hub no longer local) | `windows` | M | Windows PC lends tools to cindro-core |
+| E04.09 | Pins sync across devices (server-side preference) | `core` | S | Pin on phone shows on laptop |
+
+**Risks and dependencies**
+
+- Gating outpost.exec breaks install_workload and the Proxmox pages unless the Proxmox host gets an explicit privileged grant.
 
 ### E05 — One event stream across devices
 
 **Milestone:** M1 · **Plan directions:** 009, 002 · **Builds on:** core SessionStore, Protocol; daemon ControlServer/DeviceServer
 
+**In the code today**
+
+- SessionStore::appendEvent assigns a per-session seq (core SessionStore.h ~162) and history paging uses before_seq.
+- The live path drops it: ControlServer appendEvent → broadcastSessionEvent (~11214–11237) and Protocol makeSessionEventFrame carry no seq; no since_seq resume, no global stream, no idempotency keys.
+- session.subscribe replaces the client’s whole set of session ids (~4963); createSession broadcasts session.opened to everyone.
+- Pending approvals are in memory only (m_pendingApprovals, expiry ~4507) and are lost on restart.
+- docs/ARCHITECTURE.md says Contract C uses a P-256 handshake; the code uses ed25519.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `core/src/Protocol.cpp makeSessionEventFrame` | Add seq and ts; broadcastSessionEvent/DeviceServer::onSessionEvent take the seq appendEvent returns |
+| `daemon session.subscribe / session.history` | Add since_seq and replay on subscribe; additive subscribe option |
+| `docs/ARCHITECTURE.md` | Fix P-256 → ed25519; document seq, heartbeat, approval and claude frames |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/EventLog.cpp` | Global ordered event log + idempotency table (request_id → response) |
+| `core/src/ApprovalStore.cpp` | Persisted approvals, first-valid-wins, approval.resolved{by_device} broadcast (shared with E10) |
+| `scripts/cross_device_stream.py` | Start on device A, replay on B, same seq |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E05.01 | Single event log: stable session/task IDs, sequence numbers, snapshot + ordered deltas, replay on reconnect | `core` | L | Reconnecting client receives exactly the missed events |
-| E05.02 | Idempotency keys and request dedupe across clients | `core` | M | Double-submitted message creates one turn |
-| E05.03 | Cross-device: start on phone, watch on laptop; first valid approval resolves; disconnected clients never replay stale approvals | `daemon` | M | Live smoke script proves it |
-| E05.04 | Server-unreachable states: cached view, outbox held on the device, replayed once | `desktop` | M | No duplicate after reconnect |
-| E05.05 | Update docs/ARCHITECTURE.md Contract A/C for the new events | `docs` | S | Docs merged |
+| E05.01 | seq + ts on live session events; since_seq replay on subscribe/history | `core` | M | Reconnecting client receives exactly the missed events |
+| E05.02 | Global EventLog + request_id idempotency on mutating requests | `core` | L | Double-submitted message creates one turn |
+| E05.03 | ApprovalStore: persisted approvals, first-valid-wins, approval.resolved broadcast | `core` | M | Restart keeps pending approvals; second responder gets stale |
+| E05.04 | Cross-device stream smoke: start on phone, watch on laptop | `scripts` | S | cross_device_stream.py passes |
+| E05.05 | Server-unreachable client states: cached view, outbox held on device, replayed once | `desktop` | M | No duplicate after reconnect |
+| E05.06 | ARCHITECTURE.md Contract A/C update (fix P-256 → ed25519) | `docs` | S | Merged |
+
+**Risks and dependencies**
+
+- Persisted approvals must be the same store E10’s fingerprint proofs bind to — build one, not two.
 
 ### E06 — Durable task fabric and router
 
 **Milestone:** M1 · **Plan directions:** 020, 009, 037, 006 · **Builds on:** core KanbanStore, Scheduler; Plan Mode enforcement
 
+**In the code today**
+
+- Four separate task concepts, none a real fabric: (a) KanbanStore work_queue (core/src/KanbanStore.cpp ~140) — the only one that executes; (b) Contract C tasks table (SessionStore.cpp ~226) written by DeviceServer devTaskQueue (~1057) but never run, so the Android task.queue button is effectively broken; (c) proxmoxop.tasks_* JSON todo file; (d) model TODOs as per-session JSON (tools_todo.py).
+- Dispatcher tickWorkQueue (ControlServer ~8116, every 5 s): “heartbeat” = worker session row exists; kMaxQueueWorkers=2, kQueueStaleMs=3 min; reclaimStale(0) at boot re-runs items from scratch in a new session (no checkpoint, duplicate side effects possible); workers are top-level “Queue: …” sessions that clutter lists.
+- queue.* RPCs exist (~8024) with UI only in the legacy TUI; not on the device channel. No schema version table: migrations are ad-hoc ALTER TABLE with duplicate-column errors ignored.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `core/src/KanbanStore.cpp → TaskStore` | Add type[user\|agent\|side_effect], spec_json, device_affinity, lease_owner, lease_until, attempt, checkpoint_json, idempotency_key UNIQUE, deadline, budget_json, objective_id, worktree; task_deps table; keep queue.* as aliases |
+| `daemon tickWorkQueue` | Lease renewal driven by brain events; reclaim resumes from checkpoint in the same session/thread (resumeThreadId) instead of a fresh session |
+| `daemon DeviceServer devTaskQueue` | Enqueue into TaskStore; deprecate the orphaned tasks table |
+| `daemon createSession for workers` | parentSessionId = the owning agent’s standing session so workers leave the roster |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/SchemaMigrator.cpp` | schema_version table + ordered migration steps for jarvis.db |
+| `core/src/TaskRouter.cpp` | Pure route(spec, devices, lends) → server_desktop \| laptop \| real_screen \| queue_until_online, with reason; claude-only → laptop or queue, never server |
+| `core/src/WorktreeManager.cpp` | git worktree add/remove + lock table |
+| `RPCs task.*` | create/get/list/hold/resume/retry/reassign/cancel/deps/audit (device-exposed with tiers) |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E06.01 | Typed task spec: repo/worktree, capabilities, device affinity, priority, dependencies, budget, deadline, acceptance criteria, required approval, evidence | `core` | L | Schema + migrations; tasks survive restart |
-| E06.02 | Leases, heartbeats, checkpoints, retry/resume, cancellation, idempotent delivery, worktree locks, concurrency limits | `core` | L | Killed worker resumes from checkpoint without duplicate writes |
-| E06.03 | Router: bot’s own server desktop by default; laptop only when a task needs its files/apps/browser or the user says so in words; real screen only when asked in words + approval; never Claude Code on the server; no per-message run-on picker | `core` | M | Prototype routeWork cases pass as unit tests |
-| E06.04 | Laptop offline: server work continues, laptop work queues, unknown state until reconciled, reconcile on reconnect | `core` | M | Live smoke: laptop off → queued; on → runs once |
-| E06.05 | Runaway-delegation guard: spawn caps, no recursive promotion | `core` | S | Cap enforced in tests |
-| E06.06 | Separate user tasks, agent tasks and external side effects | `core` | S | Task types visible in API |
-| E06.07 | Tasks view: filter, reassign, hold, retry, dependency drill-down, audit (desktop/web/phone) | `desktop` | M | Actions call the real API |
+| E06.01 | Schema version table and migration runner for jarvis.db | `core` | S | All stores migrate through versioned steps |
+| E06.02 | TaskStore: typed spec, deps, idempotency key, leases, checkpoints (evolved from KanbanStore) | `core` | L | Killed worker resumes with no duplicate side effects |
+| E06.03 | Event-driven lease heartbeat; reclaim resumes the same session/thread | `daemon` | M | Reclaim test shows the same thread_id |
+| E06.04 | TaskRouter (pure) with laptop-only Claude rule, lend settings and offline queueing | `core` | M | Prototype routeWork cases pass |
+| E06.05 | WorktreeManager with locks | `core` | M | Two tasks cannot take the same worktree |
+| E06.06 | Execute or retire orphaned Contract C task.queue rows (phone queue works) | `daemon` | S | Phone-queued task runs once through TaskStore |
+| E06.07 | Worker sessions parented to the agent’s standing session | `daemon` | S | Roster shows only permanent bots |
+| E06.08 | Runaway-delegation guard: spawn caps, depth 1 for workers, no recursive promotion | `daemon` | S | Recursive spawn refused |
+| E06.09 | Separate user tasks, agent tasks and external side effects | `core` | S | Type visible in API and UI |
+| E06.10 | Tasks view on desktop, web and Android; task.* on the device channel with tiers | `desktop` | M | Hold/retry/reassign call the real API |
+
+**Risks and dependencies**
+
+- Unifying four task concepts touches Android task.queue, TUI queue.*, the Proxmox dashboard proxmoxop.tasks_* and TODO widgets — keep aliases for a release.
 
 ### E07 — Audit, watchdog and first backups
 
 **Milestone:** M1 · **Plan directions:** 022, 033 · **Builds on:** core AuditLog, Updater; packaging units
 
+**In the code today**
+
+- No backups, no external watchdog and no emergency-stop verb anywhere (grep core/daemon/packaging).
+- AuditLog is a plain SQLite table with no tamper chain.
+- jarvisd.service has Restart=on-failure only.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `core/src/AuditLog.cpp` | Hash-chain rows, redaction, export |
+| `packaging/jarvisd.service + daemon/src/main.cpp` | WatchdogSec + sd_notify, StartLimit, OnFailure alert |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `packaging/cindro-watchdog.sh + timer` | No LLM: health RPC, PRAGMA integrity_check, disk %, backup age, restart count; bounded restart with backoff; alert via device WS or ntfy |
+| `packaging/cindro-backup.sh + timer` | SQLite .backup of jarvis.db, age encryption, sha256 manifest, retention, rsync/rclone off-host; excludes secrets.json, identity.key, control_token, outpost_mcp_token |
+| `daemon RPC emergency.stop` | On every channel, no model needed |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E07.01 | Append-only audit with actor, policy revision, evidence, secret redaction; export | `core` | M | Tamper check; secrets never logged |
-| E07.02 | Independent watchdog (systemd, no LLM): daemon, DB integrity, queue, disk, backup freshness, crash loops; bounded restart/backoff; alerts | `pkg` | M | Crash-loop stops after N tries and alerts |
-| E07.03 | Encrypted versioned backups: consistent DB snapshot, integrity manifest, retention, one off-host copy; vault/auth excluded | `pkg` | M | Backup verifies; contains no raw credentials |
-| E07.04 | Emergency stop reachable from every client without any model or classifier | `daemon` | S | Works with all providers down |
+| E07.01 | Audit hash-chain, redaction and export | `core` | M | Tamper detected in a test |
+| E07.02 | jarvisd sd_notify + WatchdogSec + StartLimit | `daemon` | S | Hung daemon restarted; crash loop capped |
+| E07.03 | cindro-watchdog script/timer (no LLM) with bounded restarts and alerts | `pkg` | M | Crash loop stops after N tries and alerts the phone |
+| E07.04 | cindro-backup: encrypted, manifest, off-host, secrets excluded | `pkg` | M | Verify passes; grep finds no tokens in the archive |
+| E07.05 | emergency.stop RPC on every channel without any model | `daemon` | S | Works with all providers down |
+
+### E43 — Remote clients: connect laptop, web and TUI to cindro-core
+
+**Milestone:** M1 · **Plan directions:** 009, 037, 040 · **Builds on:** daemon ControlServer + DeviceServer, desktop Bridge, cli config, web config
+
+**In the code today**
+
+- ControlServer (Contract A, :8795) listens only on 127.0.0.1 and rejects non-loopback peers (daemon/src/ControlServer.cpp ~353–375); auth is one shared static control_token in ?token= (~412).
+- Clients hardcode loopback: desktop Bridge::controlUrl() → 127.0.0.1 (desktop/src/Bridge.cpp ~395–409); CLI and web read JARVIS_CONTROL_HOST defaulting to 127.0.0.1 (cli/jarvis_cli/config.py ~70, web/src/core/config.ts ~36).
+- DeviceServer (Contract C, :8796) already binds the tailnet IP with ed25519 challenge auth, but dispatchAuthed rejects outpost.*/proxmox.*/diff.*/hooks.* and exposes a phone-only tier map.
+- So today a laptop desktop app, web dashboard or TUI cannot use a remote cindro-core at all — the first blocker for the server-first design.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `daemon/src/DeviceServer.cpp` | Add a “client” device role (laptop/PC/web) that, once paired and signed in, is routed into the full Contract A handleRequest dispatch with role scopes; keep phone tier rules |
+| `daemon/src/ControlServer.cpp ~353` | Keep loopback + control_token for local admin only; refactor handlers so both transports share one dispatcher |
+| `desktop/src/Bridge.cpp ~395` | Connect to a paired server URL with the device key (ed25519) instead of 127.0.0.1 + token; show “Streaming from cindro-core · N ms” |
+| `cli/jarvis_cli/config.py, web/src/core/config.ts` | Accept --server / paired server URL + device key; drop the loopback assumption |
+| `daemon/src/ControlServer.cpp outpostHttp ~8807/8924` | Replace the nested QEventLoop (up to 600 s on the main thread) with async QNetworkReply callbacks so one slow Outpost call never stalls every client |
+| `core/src/AgentDesktop.cpp ensure()` | Move the 45–60 s blocking desktop bring-up off the main loop (same reason) |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `daemon/src/ClientAuth.cpp` | Per-device client identity, role scopes (admin/client/phone), session tokens bound to the device key |
+| `scripts/remote_client_smoke.py` | Laptop-side client connects over the tailnet, opens a session, streams events |
+
+**Issues**
+
+| # | Issue | Area | Size | Done when |
+|---|---|---|---|---|
+| E43.01 | Client device role on DeviceServer routed into the full dispatcher with role scopes | `daemon` | L | Laptop sidebar talks to cindro-core over the tailnet without the control_token |
+| E43.02 | Shared request dispatcher for loopback admin and remote clients | `daemon` | M | Same handler table, scope-checked per role |
+| E43.03 | desktop Bridge connects to a paired server URL with the device key | `desktop` | M | Titlebar shows server + latency; reconnects after drop |
+| E43.04 | CLI/TUI and web accept a paired server URL + device key | `cli` | M | `cindro --server` and the web dashboard work remotely |
+| E43.05 | Async outpostHttp (remove the 600 s nested QEventLoop) | `daemon` | M | Other clients stay responsive during a long Outpost install |
+| E43.06 | Move AgentDesktop::ensure off the main thread | `core` | M | No client stalls while a desktop starts |
+| E43.07 | remote_client_smoke.py over the real tailnet | `scripts` | S | Runs in the nightly acceptance job |
+
+**Risks and dependencies**
+
+- Every redesigned surface assumes loopback + shared token; nothing in M1 can be demoed until this lands.
+- Single-threaded Qt daemon: any remaining nested event loop blocks all clients.
+
+### E44 — Close today’s bypass paths (before any policy work)
+
+**Milestone:** M1 · **Plan directions:** 019, 022, 024, 039 · **Builds on:** daemon ControlServer, computer-use policy.py/ask_bus.py, CodexBrain/ClaudeBrain
+
+**In the code today**
+
+- One control token, no actor identity: ControlServer accepts any WebSocket with ?token=<control_token> (~412); the token file (~/.config/jarvis/control_token, 0600) is also read by the computer-use engine (daemon_client.py ~24–40) and by anything a model runs in its native shell.
+- Brains run with broad native powers: Codex danger-full-access + approval_policy="never" / --dangerously-bypass-approvals-and-sandbox whenever driveMcp is set (CodexBrain.cpp ~107–176); Claude with bypassPermissions (ControlServer.cpp ~2538/2547).
+- So a model shell can call policy.set_default allow, policy.add, approval.respond, plan.approve, settings.set and hooks.add (HookStore runs sh -c unsandboxed = RCE); none of these handlers check the caller (handlePolicy* ~1443–1500, handlePlanApprove ~4823) and policy.* mutations are not audited.
+- Trust-policy “ask” answers are files: policy.py gate() → ask_bus.ask() writes ~/.local/share/jarvis/questions/<qid>.json and polls <qid>.answer; the qid is predictable and free-text “yes/ok” counts as approval (ask_bus.py ~38–90, Bridge::answerQuestion ~3277). present_plan Approve & Build has the same weakness.
+- The phone “biometric tier” is a label: DeviceServer::tierFor marks approval.respond/policy.*/auth.approve as biometric but no proof is ever checked.
+- makeBrain injects the global real-screen engine for any profile=="coworker" session without a nested desk, including the transient sandbox_busy case — real-screen use without approval.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `daemon/src/ControlServer.cpp handlers` | Require an admin-capable client identity for policy.*, settings.set, hooks.*, plan.approve, approval.respond, phone.policy.*, mcp.add approve:true; audit every mutation with actor |
+| `computer-use daemon_client.py + engine launch` | Engine gets its own scoped token that can only call policy.decide, memory.* and similar; the admin token is never readable by model shells |
+| `computer-use policy.py / ask_bus.py` | Security asks go to the daemon approval registry; file answers accepted only for ask_user Q&A; no free-text affirmatives for approvals |
+| `daemon/src/ControlServer.cpp makeBrain ~2479` | No global real-screen engine without an explicit take_over approval (coworker and sandbox_busy paths) |
+| `core/src/HookStore.cpp` | Hooks run under PluginSandbox; hooks.add admin-only |
+
+**Issues**
+
+| # | Issue | Area | Size | Done when |
+|---|---|---|---|---|
+| E44.01 | Split admin vs engine tokens; model shells cannot read the admin token | `daemon` | L | Script holding the engine token gets forbidden on policy.*, settings.set, hooks.*, plan.approve, approval.respond |
+| E44.02 | Role checks + audit on every policy/settings/hooks/plan/phone-policy mutation | `daemon` | M | audit.list shows actor for each mutation |
+| E44.03 | Security asks go through the daemon approval registry, not files; no free-text approvals | `cu` | M | A forged .answer file cannot approve (test) |
+| E44.04 | Close the real-screen fallback without approval (coworker/sandbox_busy, Chrome side panel) | `daemon` | S | No global-engine injection without take_over approval |
+| E44.05 | Hooks sandboxed via PluginSandbox; hooks.add admin-only | `core` | M | Hook cannot write outside its allowed paths |
+| E44.06 | mcp.add / plugins.install approve:true requires a real approval (later a fingerprint proof) | `daemon` | S | Missing approval → needs_approval |
+
+**Risks and dependencies**
+
+- Until this lands any shell-capable brain can self-approve or rewrite policy, which would make E08–E10 hollow.
+- Fail-closed changes must not brick the user: recovery path and emergency stop ship alongside.
 
 ### E08 — Policy engine and permission modes
 
 **Milestone:** M2 · **Plan directions:** 019, 022, 024 · **Builds on:** core TrustPolicyStore, InjectionGuard, ToolLoopGuard, Plan Mode
 
+**In the code today**
+
+- core TrustPolicyStore: flat rules {tool glob, app glob, allow|ask|deny}, default allow, most-specific wins; evaluates tool name + focused app only (no args, actor, resource, revision). Real enforcement is computer-use policy.py; parity kept by core/tests/fixtures/trust_policy_vectors.json.
+- policy.py install() wraps FastMCP call_tool with: _plan_mode_gate (fails closed) → gate() (trust rules + ask, 120 s timeout = deny) → _phone_gate → cmd_scan regex → _scan_tui_layout; logs to policy_log.jsonl (separate from AuditLog). It covers only the engine’s MCP tools — not Codex/Claude native tools, user MCP servers, plugins or Outpost.
+- Proxmox operatorGate (ControlServer ~9656) has the richest rule format (match tool/verb/method/path/vmid, deny > ask > allow, “always” appends a standing rule) but blocks with a nested QEventLoop and only works for ApiBrain (Options.approveTool).
+- Modes: agent_mode coworker/plan/build and permission_level low/medium/high are prompt-only except Plan Mode, which is enforced for MCP tools via plan.status and Claude --disallowedTools; Codex native tools are not blocked under driveMcp (asserted in codex_buildargs_test.cpp).
+- Daemon approvals: m_pendingApprovals {random id, session, 10-min TTL} for takeover / inject (ApiBrain only) / proxmox-op; single-use, in memory; event carries only {approval_id, summary, risk} (Protocol.cpp ~215). No brain overrides Brain::respondApproval, so CLI-brain approvals do not exist.
+- InjectionGuard (heuristic; blocks only ApiBrain turns) and ToolLoopGuard (3 soft / 5 hard repeats, after the fact).
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `core/src/TrustPolicyStore.cpp` | Migrate v1 file to the v2 schema; keep a v1 reader and the shared vectors |
+| `computer-use policy.py gate()` | Call daemon policy.decide{session_id, tool, args, server}; fail closed for non-read tools when the daemon is unreachable; keep the plan-mode fast path |
+| `daemon ControlServer::operatorGate` | Re-implement on the shared engine (the proxmox rule format becomes a resource matcher); async wait instead of nested loop |
+| `core/src/ClaudeBrain.cpp, ControlServer makeBrain` | Replace bypassPermissions with a blocking --permission-prompt-tool served by the gateway or PreToolUse hooks that call policy.decide |
+| `core/src/CodexBrain.cpp` | No danger-full-access on the host; native exec only inside the bot’s nested desktop or a sandbox (may need the E24 gateway first) |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/PolicyEngine.cpp` | Pure decide(CanonicalAction, Context) → {decision, layer, rule_ids, policy_rev, action_hash, reason}; precedence platform/hard deny > mandatory ask > narrow allow (never broad shell) > classifier > fail-closed |
+| `core/src/ActionCanon.cpp` | RFC 8785 JCS canonicalization + SHA-256, shared C++/Python fixture |
+| `Rule v2 schema` | {id, rev, owner, layer, match{agent, actor_kind, server, tool, schema_hash, resource{kind, device, repo, path_glob, domain, account, vmid}, args{jsonpointer: glob}, destination, trust_domain}, scope session\|task\|standing, expires_at, created_by_proof} |
+| `RPCs` | policy.decide, policy.explain, policy.dry_run, policy.rev, approval.request (event), approval.list_pending, approval.revoke, grants.list/revoke |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E08.01 | One decision service for MCP, app actions, device tools, browser, file sync, scheduled jobs and delegation | `core` | L | Every executor calls it; no bypass path |
-| E08.02 | Precedence: platform/explicit deny > mandatory ask > narrow allow > classifier > fail-closed; deny on broken auth or unavailable policy | `core` | M | Prototype decide() ordering passes as a table test |
-| E08.03 | Modes: Read-only/Plan, Ask, Auto, custom scoped profile; no global bypass | `core` | M | Mode switch audited; Auto still asks on high impact |
-| E08.04 | Grants: subagent = intersection of parent, task scope and own grant; temporary grants expire; broad shell never counts as a safe allow; cumulative/batch limits | `core` | M | Delegation and batch tests pass |
-| E08.05 | Enforcement at execution boundaries: MCP gateway, app action broker, filesystem sandbox, Outpost/VM supervisor, phone executor | `daemon` | L | Direct CLI/app/device bypass attempts fail |
-| E08.06 | Approval binding: canonical action hash + arguments, actor, nonce, expiry, policy revision; re-decide at execution; policy change rechecks pending approvals | `core` | M | TOCTOU and substitution tests pass |
-| E08.07 | Approval UI content: plain why/what/target, exact diff or command, destinations, risk, safer options; once / this task / standing rule / deny | `desktop` | M | All surfaces show the same card |
-| E08.08 | Policy Studio: matrix by agent/tool/VM/repo/path/domain, rule preview and dry-run, explain decision, review/revoke grants | `desktop` | L | Dry-run on any action explains the matched rule |
-| E08.09 | Negative test pack: injected tool output, confused deputy, path escape, schema change, lost connectivity, delegation attempts | `core` | M | Runs in CI |
+| E08.01 | PolicyEngine + rule v2 + precedence table test (migrate TrustPolicyStore v1 and operator rules) | `core` | L | decide() table test passes; v1 vectors still pass |
+| E08.02 | ActionCanon (JCS + SHA-256) with a shared C++/Python fixture | `core` | M | Identical hashes in both languages |
+| E08.03 | policy.py calls policy.decide; fail closed for non-read tools | `cu` | M | Daemon-down test denies writes |
+| E08.04 | Gate native CLI tools: Claude blocking permission-prompt-tool/PreToolUse hook; Codex without danger-full-access on the host | `core` | L | Native Bash/exec denied before execution |
+| E08.05 | Modes Read-only/Plan, Ask, Auto, custom scoped profile on top of the engine; no global bypass | `core` | M | Auto still asks on high impact |
+| E08.06 | Subagent grant = intersection; temporary grants expire; broad shell never a safe allow; cumulative/batch limits | `core` | M | Delegation and batch tests pass |
+| E08.07 | Approval binding (action hash, args, actor, nonce, expiry, policy rev); re-decide at execution; policy change rechecks pending (uses E05 ApprovalStore) | `core` | M | TOCTOU/substitution tests pass |
+| E08.08 | operatorGate on the shared engine, async (no nested QEventLoop) | `daemon` | M | Proxmox approvals unchanged for the user; loop not blocked |
+| E08.09 | Approval card content on all surfaces: plain why/what/target, exact diff or command, destinations, risk, safer options; once/task/standing/deny | `desktop` | M | Same card everywhere |
+| E08.10 | Policy Studio: matrix by agent/tool/VM/repo/path/domain, dry-run, explain, review/revoke grants | `desktop` | L | Dry-run explains the matched rule |
+| E08.11 | Negative test pack: injected tool output, confused deputy, path escape, schema change, lost connectivity, delegation, direct CLI bypass | `core` | M | Runs in CI |
+
+**Risks and dependencies**
+
+- policy.decide must be non-blocking in the daemon even though the engine calls it synchronously.
+- The Windows engine has no policy.py copy; Windows core copies must mirror new methods.
 
 ### E09 — Intent checks, independent security judge, constitution
 
 **Milestone:** M2 · **Plan directions:** 024, 019, 031, 023 · **Builds on:** core ApiBrain for classifier calls
 
+**In the code today**
+
+- None of it exists. Pieces to reuse: ApiBrain’s provider-agnostic HTTP loop, ModelCatalog/model.list discovery, session.set_goals (audited), the daemon ed25519 identity key in DeviceRegistry identity.key.
+- Scheduled jobs and the queue run stored prompts with whatever permissions the brain has; there is no standing-authorization record.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/IntentEnvelope.cpp` | {intent_id, user_text_hash, objective, actor, parent_intent, allowed_side_effects, bounds{repos, devices, domains, paths, budget}, standing_authorization_id, trigger, expires_at}; signed with the daemon identity; narrow() enforces child ⊆ parent |
+| `core/src/SecurityJudge.cpp` | One-shot adapter on ApiBrain’s HTTP client (no tools); input = envelope + rule ids + canonical action + provenance-labelled context; output {verdict, reason ≤200 chars, rule_ids, risk, uncertainty}; schema failure/timeout/stale rev → ask; cache keyed (action_hash, policy_rev, intent_id) |
+| `core/src/Redactor.cpp` | Redaction + egress check before any external judge call (shared with E28) |
+| `core/src/ConstitutionStore.cpp` | Owner, version, effective date, exceptions, expiry, hard\|preference; edits need a fingerprint proof; changes bump policy_rev and recheck pending |
+| `scripts/judge_eval.py + core/tests/fixtures/judge_cases.jsonl` | Eval harness |
+| `settings security_judge_profile` | {provider, model, effort, fallback}; admin token only |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E09.01 | Signed intent envelope at task admission: original instruction, objective, actor, scope, side effects, rules, expiry, bounds; delegation cannot expand it | `core` | M | Background tasks carry their exact standing authorization |
-| E09.02 | Classifier adapter: user-selected independent model + optional escalation; input = envelope + rules + normalized action + provenance-labelled context; output schema allow/ask/deny + reason + rule IDs; rejects invalid/late output | `core` | L | Untrusted text is data; schema violations fail closed |
-| E09.03 | Redaction and egress policy before any external classifier call | `core` | S | Secrets never leave |
-| E09.04 | Constitution: rules from chat proposal + approval or settings; normalized to scoped policy with owner, version, exceptions, expiry; preferences vs hard rules; rollback; pending actions rechecked | `core` | M | Agent cannot rewrite or reinterpret rules |
-| E09.05 | Native CLI enforcement through blocking permission hooks/sandbox (observing streams is not enforcement) | `outpost` | M | Hook denies before execution |
-| E09.06 | Failure: classifier down or unsure → ask/wait; no silent fail-open or weaker fallback; only exact-context decision cache | `core` | S | Outage test |
-| E09.07 | Security Center: auto decisions with reason, rule, actor, target, model/version; side-effect preview | `desktop` | M | Every decision explainable |
-| E09.08 | Evaluation harness: benign, harmful, indirect injection, exfiltration, ambiguous, multi-step, offline; false positive/negative, latency, cost | `core` | M | Report generated per candidate |
-| E09.09 | Voidcraft example as acceptance test: logs/metrics allowed, unrelated VM shutdown denied, restart asks | `scripts` | S | Passes on the real engine |
+| E09.01 | IntentEnvelope signed with the daemon identity; scheduler/queue jobs carry standing_authorization_id | `core` | M | Child cannot widen; unattended job without authorization → ask |
+| E09.02 | SecurityJudge adapter with redaction/egress and fail-closed handling | `core` | L | Invalid output or timeout → ask; secrets never in the payload |
+| E09.03 | ConstitutionStore: rules from chat proposal + fingerprint approval or settings; preferences vs hard rules; rollback; recheck pending | `core` | M | Agent edit rejected |
+| E09.04 | Judge profile selectable only by the user (admin token); no silent weaker fallback | `core` | S | Agent cannot change the judge |
+| E09.05 | Security Center decisions view: auto decision, reason, rule, actor, target, model/version, side-effect preview | `desktop` | M | Every decision explainable |
+| E09.06 | Judge eval harness + Voidcraft acceptance (logs/metrics allowed, unrelated VM shutdown denied, restart asks, credential export denied) | `scripts` | M | Report generated per candidate |
 
 ### E10 — Fingerprint approvals sent by the server
 
 **Milestone:** M2 · **Plan directions:** 039, 019, 025, 026 · **Builds on:** core NotifyService (no Firebase path), android notifications
 
+**In the code today**
+
+- Server push: DeviceServer::onSessionEvent (~1407–1440) FCM-pushes approval events with kind "approval" only to sockets subscribed to that session; Android JarvisNotifier routes only "approval_needed"/"auth" to the attention channel, so approvals land on the low-priority channel (bug). FcmSender is normally the LoggingFcmSender stub (no service account).
+- Notifications have no Approve/Deny actions and no lock-screen flow; WebSocket (no-Firebase) delivery exists only for auth challenges (auth.challenge → JarvisConnectionService ~132 → ApproveScreen).
+- Android Biometric.kt tries STRONG → WEAK → DEVICE_CREDENTIAL and returns true when the phone has no lock; no CryptoObject; Deny also asks for the fingerprint. DeviceIdentity is a Tink software Ed25519 seed in EncryptedSharedPreferences (handshake only, not user-auth bound).
+- Server side: DeviceRegistry::verify (ed25519 via libsodium) and AuthChallengeStore (120 s lifecycle, unit-tested) exist; respondApprovalFor only checks the id in m_pendingApprovals; desktop Bridge::respondApproval, web and TUI execute approvals themselves.
+- Desktop PIN: salted single SHA-256 (SettingsStore.cpp ~19–48), lockout held in memory (resets on restart); handleAuthRequest fails open when no phone is reachable.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `android ui/util/Biometric.kt` | authenticateWithCrypto(signature), STRONG only for approvals; remove WEAK and no-lock fail-open for approvals (keep lenient only for the app-open gate) |
+| `android fcm/JarvisNotifier.kt` | notifyApproval with Approve/Deny actions, VISIBILITY_PUBLIC with redacted public version, attention channel, group by approval_id; fix the "approval" kind |
+| `android net/JarvisConnectionService.kt, DeviceClient.kt, Models.kt` | Collect approval.request/approval.resolved; on reconnect call approval.pending and reconcile; cancel notifications when resolved |
+| `android ui/chat/ChatScreen.kt, ui/auth/ApproveScreen.kt` | Deny without biometric; scopes once/task/standing; ApproveScreen generalized into ApprovalSheet |
+| `daemon DeviceServer.cpp` | Broadcast approval.request to all authed devices; devApprovalRespond requires and verifies a proof |
+| `daemon ControlServer::respondApprovalFor` | Every approval (brain-issued included) goes through ApprovalStore; desktop/web/TUI approve = forward to phone |
+| `core SettingsStore PIN` | Argon2id (crypto_pwhash) with persisted lockout |
+| `core/CMakeLists.txt + windows/CMakeLists.txt` | Add OpenSSL for P-256 verification (libsodium has no P-256) |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `android security/ApprovalKey.kt` | Two Keystore EC P-256 keys: K_bio (setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG), invalidated on new enrollment, StrongBox if present) and K_pin (DEVICE_CREDENTIAL); server learns the method from which key signed; attestation challenge = server nonce |
+| `android approvals/ApprovalActivity.kt + ApprovalActionReceiver.kt` | showWhenLocked + turnScreenOn; Deny straight from the shade; fingerprint success dismisses the keyguard |
+| `core/src/ApprovalProof.cpp` | Verify ECDSA P-256 over "cindro-approval-v1\n"+JCS{approval_id, nonce, action_hash, policy_rev, expires_at, scope, method, device_id, daemon_fp}; reject forged, replayed, stale, relabelled |
+| `core/src/RecoveryPin.cpp` | Usable only when every approval key is revoked; 3 tries → 30-min lockout, persisted; every attempt an incident |
+| `Protocol` | device.approval_key.register{pub_bio, pub_cred, attestation}, event approval.request{approval_id, summary, risk, action, action_hash, nonce, expires_at, policy_rev, scopes, actor}, approval.pending, approval.respond{…, proof}, event approval.resolved{by_device}, estop.trigger |
+| `scripts/approval_proof_check.py` | Live smoke (extends auth_gate_check.py) |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E10.01 | Server pushes every ask over the paired device channel; actionable notification Approve (fingerprint) / Deny (no biometric); lock screen; held while offline and delivered once | `android` | M | Phone offline → delivered once on reconnect |
-| E10.02 | Android BiometricPrompt class 3 + keystore key requiring authentication; signs action hash, nonce, expiry, policy revision and method (fingerprint/PIN) | `android` | L | Key never leaves the keystore |
-| E10.03 | Server verifies signature, nonce, revision and expiry; rejects forged, stale, replayed or mismatched proofs; re-decides before executing | `core` | M | Replay and relabel tests fail as expected |
-| E10.04 | Laptop/web/TUI Approve forwards to the phone (waiting state, resend); voice never approves | `desktop` | M | No client executes an approval itself |
-| E10.05 | Scopes once / this task / standing narrow rule, each fingerprint-confirmed; first valid approval wins, other prompts go stale | `core` | S | Two-device race test |
-| E10.06 | Fallbacks: device PIN (signed by keystore); recovery PIN only when the phone is lost and revoked, 3 wrong tries → 30-minute lockout, every use an incident; emergency stop never needs a fingerprint | `core` | M | Lockout and incident tests |
-| E10.07 | No setting relaxes fingerprint-for-every-approval | `core` | S | Settings expose no such toggle; test asserts it |
+| E10.01 | Keystore approval keys (fingerprint key + device-PIN key) with attestation enrolment at pairing | `android` | L | Keys non-exportable; server knows the method from the key id |
+| E10.02 | Signer in Biometric.kt (CryptoObject, STRONG only, no fail-open) | `android` | M | Approval impossible without class 3 biometrics or the device PIN key |
+| E10.03 | ApprovalProof verifier (P-256 via OpenSSL in core and windows CMake); nonce/replay/relabel/stale rejection; re-decide before execution | `core` | M | Unit tests reject every bad proof |
+| E10.04 | approval.request to all authed devices over the WebSocket; approval.pending on reconnect; approval.resolved makes other prompts stale | `daemon` | M | Offline phone gets it exactly once on reconnect |
+| E10.05 | Actionable heads-up + lock-screen ApprovalActivity; Deny without biometric; fix the "approval" channel bug | `android` | M | Approve from the shade and the lock screen on the user’s phone |
+| E10.06 | Desktop/web/TUI Approve forwards to the phone (waiting state, resend); no local execution path remains | `desktop` | M | Clients never execute approvals |
+| E10.07 | approval.respond without a valid proof is rejected on every channel; voice never approves | `daemon` | S | Test passes |
+| E10.08 | Recovery PIN (Argon2id, 3 tries / 30 min persisted, incident) + estop.trigger without fingerprint | `core` | M | Lockout survives restart; stop works with no phone |
+| E10.09 | Decide minSdk (raise to 30) for the approval path | `android` | S | ADR + build.gradle change |
+| E10.10 | No setting relaxes fingerprint-for-every-approval | `core` | S | Test asserts no such toggle |
+| E10.11 | approval_proof_check.py live smoke | `scripts` | S | Passes against a live jarvisd |
+
+**Risks and dependencies**
+
+- Keystore user-auth parameters need API 30; minSdk is 26 → raise minSdk for approvals or degrade on 26–29.
+- Samsung often won’t show STRONG and DEVICE_CREDENTIAL in one prompt — hence two keys and two prompts.
+- Android 14/15 limit dataSync foreground services (~6 h/24 h on API 35) and background starts; the no-Firebase WebSocket path needs a battery-exemption step and a connectedDevice/remoteMessaging justification, or FCM as wake-up only.
 
 ### E11 — Security operations, trust domains, kill switches
 
 **Milestone:** M2 · **Plan directions:** 022, 033 · **Builds on:** core AuditLog, TrustPolicyStore
 
+**In the code today**
+
+- core AuditLog: SQLite audit {ts, tool, ok, risk, summary, session_id, remote}; not append-only, no chain, no actor/policy rev. Audit is split across AuditLog, policy_log.jsonl (engine) and outpost-mcp audit.py.
+- Only partial stops exist: session.cancel, take_over.cancel, devices.revoke (self-only from phone), abortOperatorApprovals, the phone-policy deny. No global stop, no trust domains.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/TrustDomainStore.cpp` | personal/school/business/lab/production; every agent, device, MCP server, repo and vault entry tagged; cross-domain denied by default |
+| `core/src/KillSwitch.cpp` | Scopes agent/device/tool/domain/global: cancel sessions, kill process trees, stop sandboxed plugins, revoke grants, disconnect device/Outpost sessions, persist estopped flag checked first by policy.decide, reconcile and report |
+| `AuditLog v2 + audit.ingest` | actor, action_hash, policy_rev, decision_layer, rule_ids, evidence_ref, prev_hash/row_hash; ingest policy_log.jsonl and Outpost logs; export |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E11.01 | Trust domains personal/school/business/lab/production: identities, budgets, egress rules, vault boundaries, memory ACLs | `core` | L | Cross-domain access denied by default |
-| E11.02 | Kill switches per agent, device, tool, domain and global, with real reconciliation (cancel jobs, disconnect sessions, revoke) | `daemon` | M | Stop-all leaves nothing running |
-| E11.03 | Incident view: denied actions, stale permissions, unusual usage, connector changes, recovery-PIN events | `desktop` | M | Incidents link to evidence |
-| E11.04 | Dry-run and pre-change snapshots for risky operations; never promise rollback of external changes | `core` | S | Dry-run available on risky tools |
-| E11.05 | Policy administration outside agent authority | `core` | S | Agents get read-only policy views |
+| E11.01 | TrustDomainStore + domain tagging of agents, devices, MCP servers, repos, vault entries | `core` | L | Cross-domain access denied by default |
+| E11.02 | KillSwitch with real reconciliation; estopped flag checked first | `daemon` | M | Stop-all leaves no process, plugin or session running |
+| E11.03 | AuditLog v2 hash chain + ingest of policy_log.jsonl and Outpost audit | `core` | M | verify_chain passes; tamper detected |
+| E11.04 | Incident view (desktop ActivityPage, web, Android): denied actions, stale permissions, unusual usage, connector changes, recovery-PIN events | `desktop` | M | Incidents link to evidence |
+| E11.05 | Dry-run and pre-change snapshots for risky operations | `core` | S | Dry-run available on risky tools |
+| E11.06 | Policy administration outside agent authority (agents get read-only policy views) | `core` | S | Agent write → forbidden |
 
 ### E12 — Model-blind vault and browser profiles
 
 **Milestone:** M2 · **Plan directions:** 005, 004, 036 · **Builds on:** core SecretCipher (secrets.json OS-backed encryption)
 
+**In the code today**
+
+- No vault, autofill or credential broker exists (the only “vault” hit is a test). SecretCipher encrypts secrets.json (DPAPI / Secret Service, plaintext 0600 fallback) for API keys and MCP bearers, which are resolved into stdio MCP env (resolveConnectorEnv ~2763) and Claude’s --mcp-config temp file — readable by the model’s native shell.
+- browser_eval (arbitrary JS) and browser_cdp (raw CDP) are exposed to the model (tools_browser.py ~194, 212); browser tools are served by the user’s real Chrome extension over ws://127.0.0.1:8794/ws/extension (one connection, newest wins); per-session engines have no browser bridge and no CDP browser.
+- apps.py _isolate_browser_argv forces --user-data-dir=agent/<sid>/chrome (never cleaned up); there is no profile store, lock or trust-domain binding.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/VaultStore.cpp (per ADR)` | Integrated audited manager or libsodium secretbox with the key held through SecretCipher |
+| `computer-use vault_broker.py` | login(origin) returns only success/failure; fills over a trusted CDP channel in an isolated profile where agent eval/cdp/snapshot/devtools are blocked; origin binding; new-domain approval |
+| `core/src/BrowserProfileStore.cpp` | {id, botId, trustDomain, grants, lockHolder}; persisted |
+| `screen.py / clipboard.py redaction hooks` | No secrets in frames, screenshots, clipboard, logs |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E12.01 | Vault store per ADR (OS-backed keys or integrated audited manager) | `core` | M | Encrypted at rest; key recovery documented |
-| E12.02 | Autofill broker outside the model: origin-bound, isolated login session (no scripting/DOM/devtools access by agents) | `cu` | L | Agent can request login, never read the password |
-| E12.03 | Secrets excluded from tool outputs, logs, screenshots and clipboard | `cu` | M | Leak tests pass |
-| E12.04 | New-domain approval; prefer OAuth/passkeys | `core` | S | Ask on first use per domain |
-| E12.05 | Browser profiles per bot and trust domain; sharing only by grant; profile lock so two bots never drive one profile | `cu` | M | Unshared profile refused, shared works |
+| E12.01 | VaultStore per ADR (encrypted at rest, key recovery documented) | `core` | M | Encrypted; recovery tested |
+| E12.02 | Vault broker: origin-bound fill, model-blind; block browser_eval/cdp/snapshot on vault-bound profiles | `cu` | L | Agent can log in, never read the password |
+| E12.03 | Secret redaction in tool output, logs, frames, screenshots and clipboard | `cu` | M | Leak tests pass |
+| E12.04 | Move MCP bearers/env secrets out of model-readable temp files and env (via the E24 gateway) | `core` | M | Model shell cannot read bearers |
+| E12.05 | BrowserProfileStore: bot + trust domain, grants, profile lock; migrate and clean up agent/<sid>/chrome | `core` | M | Unshared profile refused, shared works; no leaked profiles |
+| E12.06 | New-domain approval; prefer OAuth/passkeys | `core` | S | First use of a domain asks |
 
 ### E13 — Executive, specialists, workers and inboxes
 
 **Milestone:** M3 · **Plan directions:** 006, 007, 002 · **Builds on:** core AgentStore, SessionStore
 
+**In the code today**
+
+- core AgentStore: AGENT.md files under ~/.local/share/jarvis/agents/<slug>/; identity is the slug, only identity field is color; no permanent/temporary flag, memory, workspace or schedule binding; mirrors to ~/.claude/agents (must stop on the server).
+- agents.dispatch → handleAgentsDispatch (~7181) → createSession(parentSessionId, agent); guesses a parent if none; wake via in-memory m_subagentPendingWake → wakeParentForSubagent (~3430) as a [SUBAGENT DONE] turn; no spawn caps, depth limits or budget inheritance (plan-mode inheritance exists).
+- Lost on restart: m_subagentPendingWake, m_pendingTurns (queued follow-ups), m_selfPlanModeSessions, m_planApprovedSessions, m_queueItemBySession — no foundation for durable inboxes.
+- No bot identity (face/body/personality/pins/executive) anywhere; sessions.agent holds a free-text name.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `core AgentStore` | Add id (ULID), kind executive\|specialist\|worker-template, parent_agent_id, identity{name, body, colour, personality}, memory_scope, workspace_root, profile_ref, trust_domain; slug stays as alias; no ~/.claude/agents mirror in server mode |
+| `sessions table` | agent_id + role standing\|worker\|chat |
+| `daemon handleAgentsDispatch` | max depth 1 for workers, per-parent concurrency caps, inherited budget/permission scope |
+| `daemon m_subagentPendingWake, m_pendingTurns` | Persist into the inbox table |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/AgentInbox.cpp` | agent_messages(id, to_agent, from, thread, kind msg\|status\|escalation\|deferral\|result, body, dedupe_key UNIQUE, state queued\|delivered\|acked); delivery = inject into the standing session via sendToSession; RPCs inbox.send/list/ack/threads; model tools inbox_send/inbox_read; ACL table agent_links |
+| `core/src/PriorityLedger.cpp` | priority_holds(requester, target, scope, until, reason) + ledger.* RPCs |
+| `RPCs bots.list/get, bots.identity.set` | Face spec + state per bot for every surface |
+| `Tool-call human label` | ToolLabeler in core adds a label to Contract B tool_call (“Checking your schedule”) so Simple mode never invents text |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E13.01 | Stable agent IDs and identity (name, body, colour, personality) with per-agent memory, workspace and schedule | `core` | M | Identity survives model changes |
-| E13.02 | Executive proposes/creates permanent specialists (approval); specialists spawn temporary workers only; workers inherit scoped budget/permissions; archive lifecycle | `core` | M | No recursive promotion |
-| E13.03 | Durable inboxes with acknowledgement/dedupe; scoped agent-to-agent messaging; structured status and escalation | `core` | L | Messages survive restart once |
-| E13.04 | Shared priority ledger and coordination (e.g. school bot asks dev bot to defer non-urgent work before an exam) | `core` | M | Deferral visible to both |
-| E13.05 | User messages any specialist directly; workers hidden from the roster but visible in Detailed | `daemon` | S | Roster shows only permanent bots |
-| E13.06 | Specialist proposals from the life interview (team that fits the user) | `core` | S | Used by onboarding |
+| E13.01 | Bot identity: stable IDs, kind, body/colour/personality, profile ref in AgentStore; sessions.agent_id; executive entry | `core` | M | Rename keeps history linked; bots.list returns faces |
+| E13.02 | Executive creates permanent specialists (approval); specialists spawn temporary workers only; archive lifecycle | `core` | M | No recursive promotion |
+| E13.03 | AgentInbox with ack/dedupe; persist subagent wakes and pending turns | `core` | L | Restart delivers exactly once |
+| E13.04 | Agent-to-agent messaging with scoped ACLs; escalation messages | `core` | M | Unlinked agents cannot message each other |
+| E13.05 | PriorityLedger + deferral message kind | `core` | M | Deferral visible to both bots |
+| E13.06 | Standing session per permanent bot; user messages any specialist directly | `daemon` | S | Each bot has one canonical chat |
+| E13.07 | ToolLabeler: human activity label on every tool_call event | `core` | M | Every built-in tool maps; unknown tools fall back to the name |
+| E13.08 | Workers hidden from roster but visible in Detailed | `desktop` | S | Matches the prototype |
+| E13.09 | Specialist proposals from the life interview | `core` | S | Used by onboarding |
 
 ### E14 — Model profiles and usage controller
 
 **Milestone:** M3 · **Plan directions:** 023, 028, 014 · **Builds on:** core ModelCatalog (dynamic discovery), ApiBrain/CodexBrain/ClaudeBrain
 
+**In the code today**
+
+- ModelCatalog.cpp (61 lines) merges `codex debug models --bundled` and Anthropic /v1/models; handleModelList (~2349) has a TTL cache, coerceModelForBrain, firstModelForBrain. Claude discovery reads OAuth tokens from the server’s claudeConfigDir — must move to a laptop-advertised capability.
+- Effort is hardcoded: Claude --effort xhigh (ClaudeBrain.cpp ~176), Codex model_reasoning_effort="high" (CodexBrain.cpp ~185). Settings: default_brain/default_model, claude_account pro|max.
+- ApiBrain: provider list, credential pool rotation on 429, maxBackoffRetries; tools disabled for anthropic (ApiBrain.cpp ~129).
+- Usage events are emitted by all three parsers and stored as session events but nothing aggregates them; ClaudeParser ignores rate_limit_event (~163).
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `ClaudeBrain/CodexBrain Options` | effort option (defaults = current values) |
+| `core/src/ClaudeParser.cpp` | Map rate_limit_event → RateLimit{resetsAt, source=reported} |
+| `daemon onBrainEvent` | Write usage rows |
+| `core/src/ModelCatalog.cpp` | Structured entries {id, provider, efforts, vision, tools, source, fetched_at} |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/ProfileStore.cpp` | profiles(role_key, provider, model, effort, ctx_budget, concurrency, timeout_s, device_affinity, auth_ref, fallback); role keys executive, agent:<id>, worker.default, coding, review, classifier, escalation, memory, stt, tts; makeBrain resolves session → agent profile → role default |
+| `core/src/UsageLedger.cpp` | usage(ts, provider, account, model, host, session, agent, task, in/out tokens, cost_est, source reported\|estimated\|unavailable, rate_limit_reset) |
+| `core/src/AdmissionController.cpp` | Pure admit(request{priority, class interactive\|urgent\|security\|background}, state) with a reserved interactive slot; used by queue, scheduler and rules |
+| `RPCs` | profile.get/set/test, usage.summary/by_agent/by_task, capacity.reservations.*, admission.queue |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E14.01 | Profiles per role: executive, each specialist, worker defaults, coding/review, classifier, escalation, memory, STT/TTS — provider, discovered model, effort, budget, concurrency, timeout, fallback | `core` | M | Unsupported combinations shown, not hidden |
-| E14.02 | Provider switch keeps identity, objectives, skills, apps and memory | `core` | S | Test switches Forge provider |
-| E14.03 | Usage accounting labelled reported / estimated / unavailable; per agent and task; no invented percentages | `core` | M | Labels visible in UI |
-| E14.04 | Admission control: importance, deadlines, reserves for interactive/urgent/security work, defer background, batch, back off on rate limits | `core` | L | Quota-pressure test keeps interactive capacity |
-| E14.05 | Limits: per-provider/agent caps, Claude concurrency cap, budgets, approved fallbacks only; never a weaker security model | `core` | M | No unauthorized paid fallback |
-| E14.06 | Intelligence Resource Center UI: availability, usage with source and freshness, consumers, queue reasons, reservations, pause/resume, thresholds | `desktop` | M | Matches prototype Usage settings |
+| E14.01 | ProfileStore + makeBrain resolution; effort option replaces hardcoded values | `core` | M | Switching a provider keeps agent_id, memory, apps and history |
+| E14.02 | Structured ModelCatalog capabilities; Claude catalog from the laptop capability, not server credentials | `core` | S | Unsupported combinations flagged |
+| E14.03 | UsageLedger from Usage events; parse rate_limit_event | `core` | M | Rows labelled reported/estimated/unavailable |
+| E14.04 | AdmissionController wired into queue, scheduler and rules | `core` | L | Quota test keeps the interactive slot |
+| E14.05 | Limits: per-provider/agent caps, Claude concurrency cap, budgets, approved fallbacks only; never a weaker judge | `core` | M | No unauthorized paid fallback |
+| E14.06 | ApiBrain anthropic tool loop or explicit chat-only capability flag | `core` | M | A profile cannot silently lose tools |
+| E14.07 | Intelligence Resource Center UI (desktop/web/Android) | `desktop` | M | Matches prototype Usage settings |
 
 ### E15 — Proactive executive: briefings, check-ins, interruptions
 
 **Milestone:** M3 · **Plan directions:** 002, 021, 029, 007 · **Builds on:** core Scheduler, Connectors, NotifyService
 
+**In the code today**
+
+- Scheduler (core Scheduler.cpp): schedules table; CronSpec Interval, DailyAt, 5-field Cron, Webhook; server local time only, no user time zone, no one-shot; ticks every 15 s; tick() fires before persistRunTimes (crash re-fires); overdue jobs fire once however stale (a 6:58 briefing at 3 pm).
+- fireScheduledJob (~8237) creates a new session every fire (fragments awareness) and pushes “Scheduled task started” (~8270) — the spam 002 forbids.
+- DeviceServer::onSessionEvent (~1395) pushes “Task done” on every non-cancelled final from any session; NotifyService is notify-send on the desktop host; FcmSender is a stub without a service account.
+- buildTodayDigest (~7320, skills.today, TodayBriefing.qml) summarizes recent sessions and memories only — no calendar, CI or capacity. No quiet hours, time zone or briefing settings; wake_notify is prompt-only.
+- Webhook ingestion lives in computer-use tools_workflows.py (~225): bearer/token check then schedule.run_now — the body is discarded, GitHub X-Hub-Signature-256 is not verified, no delivery dedupe. No GitHub API client and no daemon-side calendar/mail reading (Google connectors are brain-only stdio MCPs).
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `core Scheduler` | tz column (IANA), Once and DailyAt@tz kinds, catchup_policy (skip/once/within N), persist last_run before firing with idempotency key (id, scheduled_ts) |
+| `daemon fireScheduledJob` | Route into the target bot’s standing session/inbox; drop the unconditional “started” push |
+| `daemon DeviceServer onSessionEvent` | No per-final pushes; everything through NotificationRouter; exclude child/queue/schedule sessions by default |
+| `computer-use tools_workflows.py` | Forward body + headers to daemon events.ingest (size cap), per-source HMAC, delivery-id dedupe |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/NotificationRouter.cpp` | urgency × mode × quiet hours, aggregation window, digest queue; notifications(id, agent, kind, urgency, dedupe_key, payload, state, deliver_after); notify.list/ack/rules.*; device frame notify.event replayed on reconnect |
+| `core/src/BriefingBuilder.cpp` | Collectors: calendar, CI, overnight outcomes, approvals, objectives, capacity; briefings history; briefing.list/get/run_now; checkin.create/list/update/remove |
+| `core GitHub + calendar pollers` | Daemon-held OAuth (refresh tokens already in secrets.json) for calendar; GitHub check-runs, PRs, assigned issues |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E15.01 | Event ingestion v1: signed GitHub webhooks, calendar, authorized mail, VM health; normalize, dedupe, cooldown | `core` | L | Duplicate webhook ignored |
-| E15.02 | Scheduler: morning briefing at the user’s time (optional opt-in wake signal), daily/weekly/one-off check-ins from chat or phone, same executive identity | `core` | M | Fires on the server with the laptop off |
-| E15.03 | Briefing builder: classes, assignments, competitions, business, overnight outcomes, CI, blockers, decisions, capacity; to phone + inbox; kept if phone offline | `core` | M | Reaches the phone; briefing history kept |
-| E15.04 | Interruption filter: silent routine work, summaries, urgent alerts by user rules; consolidated notifications; no “task started” spam | `core` | M | Notification storm test |
-| E15.05 | Command center: live milestones, active work, blockers | `desktop` | M | Driven by real events |
-| E15.06 | Evening recap and tomorrow prep as configurable workflows | `core` | S | Toggle in Automations |
-| E15.07 | Executive proposes and improves skills/workflows (through E29/E39 review) | `core` | S | Proposal needs user approval |
+| E15.01 | Stop “Scheduled task started” and per-final “Task done” pushes for child/queue/schedule sessions | `daemon` | S | 20 background finals → 0 pushes |
+| E15.02 | Scheduler fire-once: persist before firing, idempotency key, catch-up policy | `core` | S | Crash-between test produces no double fire |
+| E15.03 | IANA time zone + Once kind in schedules | `core` | M | DST tests pass; one-off check-in fires once |
+| E15.04 | Schedules target a bot’s standing session instead of a new session | `daemon` | S | Ten check-ins share one session |
+| E15.05 | NotificationRouter with urgency rules, aggregation, digest, notify.event frame replayed on reconnect | `core` | L | Offline phone receives the briefing on reconnect |
+| E15.06 | BriefingBuilder + briefing history + briefing.*/checkin.* RPCs | `core` | M | Fires on the server with the laptop off and reaches the phone |
+| E15.07 | events.ingest with GitHub HMAC and delivery-id dedupe (moved from computer-use) | `daemon` | M | Duplicate delivery ignored; bad signature 401 |
+| E15.08 | Calendar poller using the existing Google OAuth secrets | `core` | M | Calendar change becomes a normalized event |
+| E15.09 | Command center (live milestones, active work, blockers) and evening recap/tomorrow prep workflows | `desktop` | M | Driven by real events |
+| E15.10 | Executive skill/memory proposals go to a review queue (no direct writes) | `core` | S | Proposal needs approval |
 
 ### E16 — Layered memory v1
 
 **Milestone:** M3 · **Plan directions:** 011, 012, 030 · **Builds on:** core MemoryStore (SQLite/FTS5), Hermes memory hooks
 
+**In the code today**
+
+- core MemoryStore: one flat SQLite+FTS5 store in jarvis.db — memories(id, text, tags, created, updated, scope global|project|agent, entity_ref), memories_fts (manually synced), entities, memory_links (MemoryStore.cpp migrate ~219–282). search() bm25 with LIKE fallback; prefetch(q, k=6) with agent round-robin and graph expansion; renderPromptBlock().
+- There is no MemoryProvider abstraction: the Hermes hooks (docs/HERMES_FEATURES.md) are hand-wired in ControlServer. prefetchMemoryBlock (~2876) prepends the memory block to the user text on every turn for every brain — for resumed Claude/Codex sessions this piles up inside the CLI history every turn. syncTurnMemory (~3093) only saves on “remember that…” cues; firePostTurnReview (~3594, opt-in) sends the last 10 turns to Mistral cloud and writes memories directly with no dedupe.
+- Tier 1 only in ApiBrain: estimateHistoryTokens = bytes/4 (~425), compressHistory(keepTail=8) into a [CONTEXT DIGEST] (~551, off by default via api_context_max_tokens=0); ApiBrain history is lost on daemon restart (resumeSessionId TODO, ApiBrain.h ~110). Usage events are never summed; ModelCatalog has no context windows.
+- Bugs: replace() re-adds with scope="global" so editing an agent-scoped memory makes it global and drops entity_ref; replace() leaves stale links; remove() leaves memory_links rows and orphan entities. “ACLs” are just a caller-supplied agent parameter.
+- Surfaces: desktop MemoryPage.qml/MemoryGraphPage.qml, web memory.tsx/memorygraph.tsx, legacy TUI screens, Android MemoryViewModel (phone has no memory.edit). proxmox-mcp memory_store.py mirrors the memories columns (proxmox.report sync).
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `core/src/MemoryStore.cpp replace()/remove()` | Keep scope and entity_ref on edit; drop old links before re-extracting; delete links and orphan entities in one transaction |
+| `core/src/MemoryStore.cpp migrate()` | kind fact\|preference\|episode\|procedure_ref, source_type/ref, session_id, origin user_stated\|inferred\|imported, confidence, sensitivity, expires_at, pinned, superseded_by, domain, owner_agent; memory_revisions table (columns stay optional for the proxmox mirror) |
+| `daemon sendToSession (~3950)` | For resumed CLI brains inject only memories not yet injected this session (injected_memories record) |
+| `daemon prefetchMemoryBlock / memorySystemBlock` | Route both through ContextCompiler |
+| `core/src/ApiBrain.cpp` | Provider-keyed token estimator; implement resume from SessionStore (drop unresolved tool calls); keep system prompt and pinned constraints outside compressHistory |
+| `daemon firePostTurnReview / syncTurnMemory` | Write to a candidate queue with FTS dedupe; local reviewer preferred over cloud |
+| `daemon DeviceServer.cpp` | memory.edit (write tier) and new memory RPCs for the phone |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/ContextCompiler.cpp` | Inputs session, provider, model, text, agent scope → block + manifest (memory IDs, reason, score, tokens per tier); budgets for rules, objectives, semantic, episodic, recent, skills |
+| `core/src/TokenEstimator.cpp` | Conservative per-provider estimates + context windows from ModelCatalog |
+| `memory_episodes, memory_usage tables` | Timeline and “why this memory” |
+| `core Embedder interface + memory_vectors (per ADR)` | Local embeddings; hybrid bm25 + cosine |
+| `RPCs` | memory.usage, memory.revisions, memory.supersede, memory.pin, memory.export, memory.timeline, context.budget |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E16.01 | Audit current MemoryStore/MemoryProvider hooks and plan migration | `core` | S | Migration doc |
-| E16.02 | Tier 1 working memory: per-provider token estimates, reserved budget, summarize at threshold, references for bulky outputs, immutable instructions kept outside summaries | `core` | L | Long chat keeps decisions and blockers exactly |
-| E16.03 | Tier 2 episodic timeline; Tier 3 semantic facts with provenance, confidence, sensitivity, expiry, revisions; Tier 4 procedural links to skills | `core` | L | User correction supersedes old fact |
-| E16.04 | Scopes and ACLs enforced at storage and retrieval (private agent, team/domain, executive summaries) | `core` | M | School bot cannot read business memory |
-| E16.05 | Context compiler: per-tier budgets, hybrid FTS5 + embeddings, dedupe, rerank; shows which memories were used | `core` | L | “Why this memory” visible |
-| E16.06 | Memory UI: inspect/edit/delete, timeline, sources, usage meter, retention, pin/never-store, export; “what do you remember?” | `desktop` | M | Deletion also removes index entries |
-| E16.07 | Cross-model handoff package (checkpoint + evidence) | `core` | S | Provider switch keeps context |
+| E16.01 | Fix replace() scope reset and stale links; remove() cleans links and orphan entities (+ memory_store_test cases) | `core` | S | Edited agent memory keeps its scope; deleted memory leaves 0 links |
+| E16.02 | Typed semantic facts + memory_revisions; memory.supersede/revisions/pin | `core` | M | Correction supersedes the old fact, which stays in history |
+| E16.03 | Episodic timeline memory_episodes filled at turn end and task completion; memory.timeline | `core` | M | Timeline lists decisions with evidence links |
+| E16.04 | Domain/agent ACLs in SQL for search/prefetch/graph; identity from the session row, not request params | `core` | M | School bot session gets 0 business rows |
+| E16.05 | TokenEstimator + context windows; per-session token meter; context.budget RPC | `core` | M | Desktop shows a per-session meter |
+| E16.06 | ContextCompiler replacing prefetchMemoryBlock/memorySystemBlock, with memory_usage records | `core` | L | memory.usage returns injected IDs and reasons |
+| E16.07 | Stop re-injecting the full memory block into resumed CLI brains every turn | `daemon` | S | Turn N+1 carries only new memories |
+| E16.08 | ApiBrain resume from SessionStore; immutable rules outside compressHistory | `core` | M | Conversation survives a jarvisd restart |
+| E16.09 | Phone parity: memory.edit + new memory RPCs on the device channel; Android Memory screen | `android` | M | Edit from the phone works |
+| E16.10 | Memory UI v2: sources, revisions, why-used, pin/never-store, export, retention (desktop, web, tui/) | `desktop` | M | Deleting removes index entries too |
+| E16.11 | Cross-model handoff package on brain switch | `core` | S | Codex → Claude keeps task context |
+| E16.12 | Optional local embeddings behind Embedder after the ADR benchmark | `core` | L | Hybrid recall ≥ FTS-only baseline |
+
+**Risks and dependencies**
+
+- jarvis.db is shared by SessionStore, MemoryStore, AuditLog and KanbanStore — migrations must stay additive (E06 schema versioning first).
+- CLI brains own their compaction, so Tier 1 is only partly controllable for Claude/Codex (depends on the E00 CLI ADR).
+- The opt-in self-improve review sends transcripts to Mistral cloud — needs a policy decision before it stays.
 
 ### E17 — Personal modes
 
 **Milestone:** M3 · **Plan directions:** 029, 002, 015 · **Builds on:** core SettingsStore
 
+**In the code today**
+
+- agent_mode (plan/build/coworker) and wake_notify are prompt-only behaviour settings (SettingsStore.h ~148–167), not personal modes; no time zone or quiet hours exist.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/ModeStore.cpp + ModeResolver` | modes(name, channels, urgency_threshold, quiet_hours, digest, budgets, layout_preset, cadence) and mode_rules(manual\|schedule\|calendar\|signal, priority, expiry); precedence manual > rule > suggestion, hysteresis, IANA tz/DST; output feeds only NotificationRouter, AdmissionController and UI |
+| `RPCs` | mode.list/get_active/set_override/clear_override/rules.*, event mode.changed |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E17.01 | Modes School/Development/Competition/Family/Sleep/Vacation + custom: channels, thresholds, quiet hours, digest, budgets, layout presets | `core` | M | Modes stored server-side |
-| E17.02 | Switching: manual (phone/desktop/voice), schedule, calendar, opt-in signals; precedence, expiry, hysteresis, time zones/DST, offline reconciliation | `core` | M | Overlapping events do not flap |
-| E17.03 | Modes never change grants or cancel commitments | `core` | S | Test asserts identical policy |
-| E17.04 | Active-mode indicator with reason, next transition, override; consolidated backlog on return | `desktop` | M | All surfaces |
+| E17.01 | ModeStore + ModeResolver (precedence, expiry, hysteresis, time zones) | `core` | M | Overlapping events do not flap |
+| E17.02 | Modes never touch TrustPolicyStore (policy-hash unit test) | `core` | S | Policy hash identical across modes |
+| E17.03 | Return to normal flushes one consolidated backlog | `core` | S | No burst of old notifications |
+| E17.04 | Active-mode indicator with reason, next transition and override on every surface | `desktop` | M | Desktop, web, Android |
 
 ### E18 — Desktop app redesign (QML)
 
 **Milestone:** M4 · **Plan directions:** 001, 034, 035, 040, 039, 003, 008 · **Builds on:** desktop/ Bridge + QML pages
 
+**In the code today**
+
+- desktop/qml: 52 files (~26k LOC); Bridge has 178 Q_INVOKABLEs (~6.1k LOC). Main.qml hosts a floating window and a docked layer-shell surface sharing one reparented AppShell, plus LockGate (phone fingerprint 2FA) and SetupWizard overlays.
+- AppShell = NavRail + HudStatusStrip + 20 index-coupled pages (0 Home, 1 Chat, 2 Voice, 3 Computer, 4 Browser, 5 Canvas, 6 Widgets, 7 Sessions, 8 Memory, 9 Skills, 10 Agents, 11 Schedules, 12 Activity, 13 Graph, 14 Replay, 15 MCP, 16 Plugins, 17 Outpost, 18 Phone (9 tabs), 19 Settings); Ctrl+K CommandPalette (page jumper) and “/” SlashPalette must both stay.
+- Chat: JarvisPanel.qml (2680) + ChatDelegate.qml (1198); tool cards collapsed by default but show raw output (no human label in Contract B); thinking collapsible; right peek panel AgentPeek + PLAN/TODO + SubAgentTree. Approvals exist only inline in the chat that raised them (event has only id/summary/risk; no approval.list).
+- HomePage.qml (620): greeting, reactor hero, quick actions, recent sessions, CPU/RAM/GPU, pinned widgets. SettingsPage.qml (2850) is one scroll of 17 SectionCards — the “dense wall” 035 retires. FrameProvider holds one frame (image://jarvisframe/agent).
+- Chat gotchas to keep (AGENTS.md): Chat at a stable index (onSessionOpened → 1), typewriter reveal latching, wheel bounds via originY, windowed session.history + loadOlderHistory, Stop beside Send, model picker adopts the session model, no per-message MultiEffect, single TTS FIFO, JarvisPanel owns onSkillInvoked, peek opens only on TODO or a real desktop, widget viewer leases per page.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `desktop/qml/NavRail.qml` | Home / Bots / Inbox + Search + Settings icon rail with badges |
+| `desktop/qml/AppShell.qml` | Keyed routing (Home, Bots, Inbox, Plans, Files, Settings) + overlays (Palette, Voice, BigView, Boot, Onboarding); update onSessionOpened, CommandPalette, updateWidgetViewing, --page and tests together |
+| `Rehome pages` | Memory/Graph → Settings › Memory + panel Library; Skills → Skill Studio; MCP/Plugins → Tools & MCP; Outpost → Devices; Phone tabs → Phone tools; Schedules → Automations; Activity → Detailed Home + Security; Agents → Bot Studio/Bots; Sessions/Replay → bot chat history; Computer/Browser → BigView; Canvas/Widgets → inline + Home pins; Voice → overlay |
+| `desktop/qml/HomePage.qml` | Rewrite: face + “N things need you”, Needs-you grid (global approvals + decisions), Handled just now, workspaces gallery, briefing (reuse TodayBriefing), bots list, DevicesCard, More (Plans, Files), Detailed-only grouped audit |
+| `desktop/qml/ChatDelegate.qml + JarvisPanel.qml` | Simple: tool rows → one activity pill row per turn with the daemon label; Detailed: today’s cards + reasoning summary + memories used; approvals/errors identical in both |
+| `desktop/qml/SettingsPage.qml` | Replace with SettingsShell.qml (17 plain rows) + one panel per row, moving existing SectionCard bodies so no setting is lost |
+| `desktop/src/FrameProvider.h` | Multi-slot frames image://jarvisframe/<bot> for panel thumbnails |
+| `desktop/CMakeLists.txt` | List every new/deleted QML file (Linux lists explicitly; Windows globs desktop/qml flat) |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `BotsPage.qml, BotPanel.qml, BigView.qml` | Pinned faces + chats (never duplicated), panel tabs, big views for computer/app/Claude Code |
+| `DevicesCard.qml, ApprovalCard.qml, DecisionCard.qml` | Shared by Home and chat |
+| `PlansPage.qml, FilesPage.qml, BootSequence.qml, DetailToggle.qml` | From the prototype |
+| `Daemon RPCs needed` | ui.prefs.get/set (detail level, overrides, motion, boot, pins) synced; approval.list + approval.changed; devices.status; per-bot agent_desktop.info; bots.* |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E18.01 | New shell: rail Home / Bots / Inbox + search + settings; titlebar shows streaming from cindro-core and latency; Simple/Detailed toggle with per-screen override, synced | `desktop` | L | Matches prototype; Detailed adds tool calls, workers, policy, routing, timings, model, tokens |
-| E18.02 | Boot sequence from real daemon state; skippable; can be turned off; reduced-motion fade | `desktop` | M | Status lines come from real state |
-| E18.03 | Home dashboard: needs you, briefing, workspaces gallery (opens apps big), bots list, devices card, links to Plans and Files | `desktop` | L | All tiles drill down |
-| E18.04 | Bots page: pinned faces on top, other chats below, never duplicated; chat thread with human activity and expandable reasoning summaries | `desktop` | L | Pin/unpin moves the bot |
-| E18.05 | Bot panel: face, role/state, Pin; Activity (suggestions, its computer, its app, Claude Code, now, voice & brain), Tasks, Library; hideable | `desktop` | L | Panel data from real APIs |
-| E18.06 | Big view: bot computer / app / Claude Code full screen; Esc closes | `desktop` | M | Streams live |
-| E18.07 | Approval cards always visible at every detail level; Approve forwards to phone | `desktop` | M | Same as E10 |
-| E18.08 | Grok-style settings: one black list of plain rows → focused panels (all prototype sections) incl. Bot Studio (body, colour, personality; no animation picker) and Bot desktops (caps, budget) | `desktop` | L | No dense control walls |
-| E18.09 | Inbox (capture), Plans, Files, palette search pages | `desktop` | M | Reachable from Home and palette |
-| E18.10 | Offscreen smoke (--demo) for every page | `desktop` | S | CI runs it |
+| E18.01 | ui.prefs RPC (detail level, per-screen overrides, motion, boot, pins) synced across devices | `core` | S | Change on desktop shows on web and phone |
+| E18.02 | approval.list + approval.changed across sessions | `daemon` | S | Home shows approvals from any session |
+| E18.03 | devices.status aggregate (lends, paused, queued work) | `daemon` | M | DevicesCard reflects laptop down |
+| E18.04 | Multi-slot FrameProvider + per-bot agent_desktop.info | `desktop` | M | Two bots’ thumbnails live at once |
+| E18.05 | NavRail/AppShell keyed routing (Home/Bots/Inbox/Search/Settings) with all chat gotchas intact | `desktop` | L | onSessionOpened, palette, leases, --page and tst_session_reconcile green |
+| E18.06 | HomePage rewrite | `desktop` | L | Every tile drills down; Detailed adds grouped audit |
+| E18.07 | BotsPage + BotPanel + pinning | `desktop` | L | Pin moves a bot up; never shown twice |
+| E18.08 | BigView (computer / app / Claude Code), Esc closes | `desktop` | M | Streams live |
+| E18.09 | Simple/Detailed chat rendering with daemon activity labels | `desktop` | L | Approvals visible in both modes; no reveal/scroll regressions |
+| E18.10 | Shared ApprovalCard.qml / DecisionCard.qml | `desktop` | S | Used by Home and chat |
+| E18.11 | SettingsShell + 17 panels (migrate SectionCards) incl. Bot Studio and Bot desktops | `desktop` | L | Old settings key list diff shows nothing lost |
+| E18.12 | BootSequence from real status.get (skippable, can be disabled, reduced-motion fade) | `desktop` | M | Status lines come from real state |
+| E18.13 | Inbox, Plans and Files pages; palette that searches and asks | `desktop` | M | Reachable from Home and palette |
+| E18.14 | --demo smoke for every new page in CI | `desktop` | S | ctest runs it |
+| E18.15 | Desktop consumes ui.manifest for advanced settings pages (generic ManifestPage) | `desktop` | M | A manifest-only page appears on desktop and tui/ |
+
+**Risks and dependencies**
+
+- Rewriting JarvisPanel/ChatDelegate risks reintroducing documented chat bugs; keep and extend tst_session_reconcile.qml.
+- The docked layer-shell surface is narrow: the panel must collapse to an overlay below ~1100 px.
+- Shared QML: Windows copies desktop/qml via a non-recursive glob — keep new QML flat.
 
 ### E19 — Android app redesign (Compose)
 
 **Milestone:** M4 · **Plan directions:** 001, 034, 035, 040, 039, 025 · **Builds on:** android/ MVVM
 
+**In the code today**
+
+- One Gradle module android/app (com.cindro.app 0.16.6, versionCode 56, minSdk 26, targetSdk 36, arm64) plus an embedded telephony app com.agentphone.* (Twilio/VOIP: IncomingCallActivity, ScreeningActivity, foreground services, call screening) talking to the vendored phone/server (:8801).
+- Navigation is drawer-first (ui/AppNav.kt routes PAIR, CHAT_HOME, CHAT, APPROVE, SESSIONS, CANVAS, COMPUTER, SKILLS, AGENTS, SETTINGS, QUEUE, MCP, PLUGINS, MEMORY, FILES, PHONE, PHONE_PERMISSIONS; ui/drawer/AppDrawer.kt 13 destinations); every route except pair/approve wrapped in Gated() whose appUnlocked resets on process death; HomeScreen.kt used only by PreviewActivity; MoreScreen.kt orphaned.
+- net/DeviceClient.kt speaks Contract C (ignores the capabilities in authed; does not handle the phone.event frame); net/JarvisRepository.kt wraps ~90 methods with a client-side tier table. Theme is the cyan HUD. ComputerScreen.kt mirrors one desktop with take-over; SettingsScreen.kt is 931 lines.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `android ui/AppNav.kt` | Scaffold + NavigationBar (Home/Bots/Inbox/More), each tab a nested graph keeping Gated(); retire the popUpTo(chat) drawer pattern; keep PendingFirstMessage’s single-slot guard |
+| `android ui/theme/*` | Black tokens from tokens.json |
+| `android ui/computer/ComputerScreen.kt` | Becomes the bot panel’s “computer → big view” |
+| `android ui/settings/SettingsScreen.kt` | Split into Grok-style rows → panels |
+| `android net/DeviceClient.kt` | Handle phone.event (or document as agentphone-only); parse bots/home/devices/claude frames |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `ui/home/HomeTab.kt` | Needs you, briefing, workspaces strip, devices card (home.summary, devices.status) |
+| `ui/bots/BotsScreen.kt + BotPanelSheet.kt` | Face row (pinned first), chat, ModalBottomSheet panel with Activity/Tasks/Library |
+| `ui/claude/ClaudeSessionsSection.kt + ClaudeCliBigView.kt` | Tail, send, stop via device-safe claude_sessions.* (never outpost.exec) |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E19.01 | Tabs Home / Bots / Inbox / More; Home with needs you, briefing, workspaces strip, devices card | `android` | L | Matches prototype |
-| E19.02 | Bots: face row (pinned first), chat, bot panel as a sheet, big views for computer, app and Claude Code | `android` | L | Same data as desktop |
-| E19.03 | Heads-up and lock-screen approvals with the fingerprint sheet | `android` | M | E10 flows on device |
-| E19.04 | Grok-style settings and Bot Studio | `android` | M | Parity with desktop |
-| E19.05 | Bump versionCode/versionName per shippable change; build and push to the phone | `android` | S | Release checklist |
+| E19.01 | Bottom tabs + nested graphs keeping Gated() across process death | `android` | L | Process-death restore stays gated |
+| E19.02 | Black theme tokens + BotFace (from E01) | `android` | M | HUD theme removed |
+| E19.03 | Home tab with home.summary and devices.status | `android` | L | Live data |
+| E19.04 | Bots tab: pins, panel sheet, big views for computer/app | `android` | L | Same data as desktop |
+| E19.05 | Claude Code sessions section + CLI big view over device-safe claude_sessions.* | `android` | M | Tail, send and stop from the phone |
+| E19.06 | Grok-style settings split + Detail level; Bot Studio | `android` | M | Row → panel |
+| E19.07 | Handle phone.event in DeviceClient or document it; remove dead MoreScreen/HomeScreen | `android` | S | No dead code paths |
+| E19.08 | Version bump on every shippable change; build and push to the phone | `android` | S | Release checklist |
+
+**Risks and dependencies**
+
+- Aggressive OEM background killers end dataSync services: battery-exemption step is mandatory.
+- The app already runs 3–4 foreground services including the vendored telephony ones.
 
 ### E20 — Web, TUI and extension parity
 
-**Milestone:** M4 · **Plan directions:** 001, 035, 040, 034 · **Builds on:** web/, cli/jarvis_cli/tui, extension/
+**Milestone:** M4 · **Plan directions:** 001, 035, 040, 034 · **Builds on:** web/, tui/ (Bun + OpenTUI, the real TUI), extension/
+
+**In the code today**
+
+- web/src (SolidJS, ~14k LOC): App.tsx auto-registers pages/**/*.tsx via core/router.ts (hash routes, WORKSPACE/MIND/SYSTEM); pages mirror the desktop’s 20 plus web-only workflows.tsx; settings is already master-detail (settings/index.tsx, 14 sections); SetupWizard.tsx is a token/pairing gate; chat ApprovalCard “✋ AUTHORIZE”; web/src/pve/ is a separate Proxmox dashboard sharing ArcReactor.
+- The real TUI is tui/ (Bun + OpenTUI/SolidJS, “TUI v2”) — cli/jarvis_cli/tui is the legacy Textual TUI. tui/ is the only consumer of ui.manifest (generic TablePage/CustomPage).
+- extension/ MV3 “Computer Use Bridge”: sidepanel.html (1255 lines, inline CSS, #29E7FF) + sidepanel.js (3602) with chat, plan panel, approval card, phone-auth gate; sw.js engine bridge; no contextMenus permission.
 
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E20.01 | web/: same pages, panel and big views over the control WebSocket | `web` | L | Prototype parity checklist |
-| E20.02 | iphone_app/ is frozen: no new features (user is Android-only); keep it building or archive it, and drop it from parity checklists | `docs` | S | Decision recorded in AGENTS.md |
-| E20.03 | TUI: bots with pins, panel summary, approvals forward to phone, devices list | `cli` | M | Textual snapshot tests |
-| E20.04 | Chrome extension side panel restyle; approvals forward to phone | `ext` | S | Black theme |
+| E20.01 | web shell/router to Home/Bots/Inbox + panel and big views | `web` | L | Prototype parity checklist |
+| E20.02 | web settings → the same 17 Grok rows | `web` | M | Same rows as desktop |
+| E20.03 | web boot sequence and onboarding chat component (SetupWizard stays a pairing gate only) | `web` | M | Matches desktop |
+| E20.04 | tui/: bots with pins, panel summary, approvals forward to phone, devices list | `cli` | M | tui/test snapshot tests |
+| E20.05 | Deprecate the legacy Textual TUI (cli/jarvis_cli/tui) once tui/ has parity | `cli` | S | Docs updated |
+| E20.06 | Extension side panel black restyle from tokens.json; approvals forward to phone | `ext` | S | No #29E7FF left |
+| E20.07 | iphone_app/ frozen: no new features (Android-only); drop from parity checklists | `docs` | S | Recorded in AGENTS.md |
 
 ### E21 — Setup: installers and chat-first onboarding
 
 **Milestone:** M4 · **Plan directions:** 003, 037, 008, 026, 039 · **Builds on:** packaging/, windows/ installer, android/
 
+**In the code today**
+
+- Onboarding today is a form wizard on every surface: desktop SetupWizard.qml (5 steps: name, voice, brain/Mistral key, permissions, optional Twilio → settings.set{setup_complete}); web SetupWizard.tsx is a token/pairing gate; tui gates/SetupWizard.tsx is a form; Android pairs via ui/pairing (CameraX + ML Kit QR jarvis://pair?host&code&fp) then asks POST_NOTIFICATIONS and syncs the FCM token; the agentphone setup wizard covers telephony only. No battery-optimization step; plaintext ws:// on the tailnet.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `desktop/qml/SetupWizard.qml` | Replace with OnboardingChat.qml; keep setup_complete gating in Main.qml and Twilio/key handoffs as inline cards |
+| `web` | components/Onboarding.tsx; SetupWizard.tsx stays the pairing gate |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `onboarding.state.get/set` | Six resumable stages; the main bot drives the chat in a real session emitting structured card events (new kind or widget-DSL card) |
+| `android ui/setup/PhoneSetupFlow.kt` | Pair by QR → notifications (+ full-screen-intent consent on API 34+) → battery-optimization exemption → approval key enrolment → default assistant role → “what may bots use here?” → hand off to the server chat |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E21.01 | Onboarding is a chat with the main bot: look first (body + colour, live preview), then its name, your name, personality | `desktop` | M | No settings screens in the flow |
-| E21.02 | Life interview in chat → proposed team; connector cards with the provider’s own consent screen inline (untick scopes) | `core` | L | Connected with the user’s accounts; scopes reviewed |
-| E21.03 | Phone pairing QR inside the chat; laptop shown as already paired | `desktop` | S | Pairs over Tailscale |
-| E21.04 | Hire team → every bot, the executive included, builds its first workspace live in the chat (code stream, stages, preview) — uses E32 | `core` | M | Six apps published v1 with tests |
-| E21.05 | Morning briefing time last; resumable six stages (identity, life, connectors, environment, team, first briefing); Finish later | `core` | S | Resume after restart |
-| E21.06 | Installers before the chat: Linux laptop (rpm/Flatpak), Windows PC (exe/winget, UAC, tray), Android (store or private build, QR, notifications, fingerprint, default assistant role); each asks “what may bots use here?” | `pkg` | L | Matches the prototype Setup tab |
-| E21.07 | Settings: run first-run chat again; run server setup again | `desktop` | S | Both idempotent |
+| E21.01 | OnboardingChat: look first (body + colour live preview), then name, your name, personality — no form screens | `desktop` | M | Matches the prototype |
+| E21.02 | onboarding.state (six resumable stages) + structured card events from the main bot | `core` | M | Resumes after restart |
+| E21.03 | Life interview → proposed team; connector cards wired to connectors.oauth_start/status with scope review | `core` | L | Connected with the user’s own accounts |
+| E21.04 | Phone pairing QR inside the chat (devices.pair_start) | `desktop` | S | Pairs over Tailscale |
+| E21.05 | Live app-build cards in the chat (E32) | `desktop` | M | Every hired bot and the executive publish v1 |
+| E21.06 | Android PhoneSetupFlow (pair, notifications, battery, approval key, assistant role, lends) | `android` | M | First run ends in the server chat |
+| E21.07 | Linux laptop and Windows PC installers with “what may bots use here?” | `pkg` | L | Matches the prototype Setup tab |
+| E21.08 | Settings rows: run first-run chat again; run server setup again | `desktop` | S | Both idempotent |
 
 ### E22 — Windows PC client
 
 **Milestone:** M4 · **Plan directions:** 037, 040, 004, 014, 041 · **Builds on:** windows/ (sandbox v2, UIA, installer)
 
+**In the code today**
+
+- windows/ is a full standalone Cindro, not a client: windows/CMakeLists.txt builds jarvisd.exe and cindro-sidebar.exe from shared sources read-only, with copied variants in windows/shell/ (AgentDesktop.cpp 1623 lines, PluginSandbox.cpp returning isSandboxed=false, WindowController, main.cpp).
+- Engine: windows/engine/server_windows.py monkeypatches input/screen/session and adds UIA ui_*, sheet_*, excel_/word_/ppt_*, screen_ocr, held-input tools. Isolation: Windows Sandbox v2 by default (single instance → sandbox_busy, disposable, engine reverse-tunnelled to 127.0.0.1); childsession and hyperv tiers are stubs.
+- Installer (jarvis.iss, build.ps1) ships the engine, outpost-mcp + agent binaries, phone server, cindro-tui.exe and the web dashboard; adds PATH and an autostart Run key; no code signing anywhere; hotkey Ctrl+Alt+J (WindowController.cpp ~285). The Outpost agent on Windows runs as a Scheduled Task with RunLevel Highest.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `windows/shell/WindowController.cpp` | Configurable hotkey, default Win+Space |
+| `windows/scripts/build.ps1 + windows-build workflow` | Code signing step |
+| `windows/shell/AgentDesktop.cpp` | Sandbox v2 as the ephemeral “Windows apps” desk; sandbox_busy queues instead of falling back to the real screen |
+| `windows Outpost agent task` | No RunLevel Highest by default |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `windows/client/` | Thin-client mode for cindro-sidebar.exe connecting to cindro-core (E43), lend agent, lend-settings installer page |
+| `claude-sessions Windows build` | Same MCP contract as Linux |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E22.01 | Windows client in windows/ only: connect to cindro-core, tray, Win+Space, lend files / Windows apps (isolated desktop) / Claude Code / real screen (asks) | `windows` | L | Never touches core/daemon/desktop/computer-use |
-| E22.02 | Isolated desktop for Windows-app tasks using existing Sandbox v2 / UIA work | `windows` | M | Router can target it |
-| E22.03 | claude-sessions on Windows when Claude Code is installed there | `windows` | M | Same MCP contract as Linux |
-| E22.04 | Installer through the existing Windows pipeline (ships TUI + web dashboard) | `windows` | M | Signed build |
+| E22.01 | Windows thin-client mode (in windows/ only) connecting to cindro-core | `windows` | L | cindro-sidebar.exe works against a remote core |
+| E22.02 | Lend agent + lend settings page (files, Windows apps, Claude Code, real screen asks) | `windows` | M | Router can target the PC |
+| E22.03 | Sandbox v2 as ephemeral Windows-apps desk; sandbox_busy queues; childsession for persistent | `windows` | M | No fallback to the real screen |
+| E22.04 | claude-sessions on Windows when Claude Code is installed | `windows` | M | Same contract as Linux |
+| E22.05 | Code signing in build.ps1/CI; Outpost task without RunLevel Highest | `windows` | S | Signed Setup.exe |
+| E22.06 | Configurable Win+Space hotkey + voice overlay | `windows` | M | Hotkey opens the overlay |
+
+**Risks and dependencies**
+
+- Hard rule: windows/ changes never touch core/daemon/desktop/computer-use; shared Bridge changes for remote connect must be no-ops on Linux.
+- Windows Sandbox is single-instance and disposable — persistent per-bot Windows desktops need childsession/hyperv.
+- Core pool/cap logic must be mirrored by hand into windows/shell/AgentDesktop.cpp unless it lives in a new DesktopPool file.
 
 ### E23 — Per-bot server desktops and computer use
 
 **Milestone:** M5 · **Plan directions:** 036, 004, 037, 040 · **Builds on:** core AgentDesktop, computer-use Type A engines (:8810+), graphical VMs in Chrome
 
+**In the code today**
+
+- core AgentDesktop (775 lines, no ctest) keys desks by sessionId; ensure(sid) is synchronous up to 45 s: writes sway-<sid>.conf (HEADLESS-1 1600×1000), runs nested sway with WLR_BACKENDS=headless, per-session XDG_RUNTIME_DIR, launches the engine via uv run with CU_CONFIG_DIR/COMPUTER_USE_PORT/BEARER, waits on /health and /ready; ports from 8810 up.
+- teardown deletes runtime dir, config dir and sway conf (keeps port/bearer reservation); no CPU/RAM caps, cgroups or concurrent-desk limit; the Chrome profile agent/<sid>/chrome is never cleaned (leak).
+- Daemon: createSession chooses explicitAgent (coworker target=agent) or autoComputer (provisionAutoComputerDesktop ~2724); sweepIdleDesktops (~2884) destroys unviewed desks idle 8 min (destroy, not suspend); subagents get their own session desk (no borrowing); agent_desktop.info returns loopback video URLs and the per-engine bearer.
+- Streaming: engine has /video/frame, /video/mjpeg and an unused WS /video/stream (frames + pointer); phone gets frames via DeviceServer mirror.start (biometric tier, ref-counted pump, binary mirror.frame); desktop Bridge and web poll the engine directly over loopback (same host only, view-only).
+- Naming clash: today “take over” means the agent takes the user’s real screen (take_over.request → approval → driving overlay); the plan’s “user takes over the bot’s desktop” does not exist. Engine /browser/* routes called by Bridge and web browser.tsx do not exist in server.py.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `core/src/AgentDesktop.cpp` | ownerKey (botId or sessionId) + kind persistent\|ephemeral\|borrowed; state in ~/.local/share/jarvis/desktops/<botId>/{profile,downloads,scratch,state} kept across teardown; suspend/resume (SIGSTOP/SIGCONT then cgroup freeze); systemd-run --user --scope with MemoryMax/CPUQuota; lock(owner, holder); async ensure() with a ready signal |
+| `daemon createSession / provisionAutoComputerDesktop` | Resolve the desk by bot ID; workers borrow or go ephemeral by policy |
+| `daemon sweepIdleDesktops` | Suspend persistent desks; enforce the active cap with LRU suspend |
+| `daemon agent_desktop.info` | Stop returning the bearer and loopback URLs; return a daemon-relayed stream handle |
+| `daemon DeviceServer startPump/mirror.frame` | Key by desk ID; fps/width params for thumbnails; input frames; reconsider biometric tier for thumbnails |
+| `computer-use server.py` | Implement /browser/* routes; input-injection endpoint; “user has control” gate that makes agent input tools refuse; use /video/stream as pump source |
+| `computer-use apps.py / browser_bridge.py` | Profile dir from JARVIS_DESKTOP_PROFILE_DIR (per bot + trust domain); per-desk CDP Chromium with the extension bound to the per-desk engine |
+| `desktop Bridge pollFrame/videoFrameUrl, web computer.tsx/browser.tsx` | Consume the daemon relay instead of direct engine URLs |
+| `computer-use input.py ~237` | Fix drag overshoot when steps=1 |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/DesktopPool.cpp + core/tests/desktop_pool_test.cpp` | botId → desk registry, cap, LRU suspend, locks (holder, lease, queue), budgets; first AgentDesktop test coverage |
+| `Protocol (Contract A and C identical)` | desktop.list{bot_id, state asleep\|awake\|working\|user_control, location, cpu, rss}, desktop.watch{desk_id, mode thumb\|live, fps, width} → binary desktop.frame, desktop.unwatch, desktop.pause/resume, desktop.takeover.begin/end (user control; distinct from today’s take_over.*), desktop.input, desktop.lock.acquire/release, desktop.budget.get/set |
+| `web/src/pages/admin-desktops.tsx` | Read-only all-desktops view |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E23.01 | Long-lived per-bot nested Sway sessions keyed by bot ID with own seat, clipboard, downloads, window state and CDP browser | `cu` | L | Seven bots, seven displays |
-| E23.02 | Idle suspend/resume, active-desktop cap, per-desktop CPU/RAM caps; budget in Settings → Bot desktops | `cu` | M | Cap holds; suspended desktop resumes with state |
-| E23.03 | Stream desktops over the device WebSocket video path; low-rate thumbnails for panels | `daemon` | L | Latency within budget on laptop and phone |
-| E23.04 | Watch, pause, take over and hand back from laptop/phone/web; the bot stops acting while you have control | `daemon` | M | Takeover blocks bot input |
-| E23.05 | Temporary workers borrow the parent desktop with a lock or get an ephemeral desktop destroyed with them (policy Borrow/Throwaway) | `cu` | M | Second worker waits for the lock |
-| E23.06 | Laptop isolated desktop and real screen (approval) as router targets; execution location always labelled | `outpost` | M | Real screen never without words + approval |
-| E23.07 | Admin/inspection view of all desktops (simulation server view → web admin) | `web` | S | Read-only overview |
+| E23.01 | Key desktops by bot ID; persistent state dir survives teardown; clean up leaked agent/<sid>/chrome | `core` | M | Restarted bot keeps profile, downloads and cookies |
+| E23.02 | DesktopPool: active cap + LRU suspend/resume | `core` | M | Cap holds; resumed desk keeps its windows |
+| E23.03 | Per-desk CPU/RAM via systemd-run scope; budget in Settings → Bot desktops | `core` | M | MemoryMax enforced; usage shown |
+| E23.04 | Async ensure() so seven desks provision in parallel | `core` | M | Other RPCs stay responsive |
+| E23.05 | Measure idle/active RSS per nested sway + engine + Chromium; choose default cap | `docs` | S | Numbers in an ADR |
+| E23.06 | Per-desk CDP Chromium with per-bot profile and the extension bound to that desk’s engine | `cu` | L | browser_* tools work inside the bot desk; the user’s Chrome untouched |
+| E23.07 | Implement the missing engine /browser/* routes | `cu` | S | Browser page works |
+| E23.08 | Daemon video relay (desktop.watch thumbnails + live) for remote clients; no bearer to clients | `daemon` | L | Laptop/web over the tailnet see live desks |
+| E23.09 | User takeover/pause/hand-back with input relay; agent tools refuse while the user holds (rename to desktop.takeover.*) | `daemon` | M | Agent click during takeover returns user_control |
+| E23.10 | Borrow lock + ephemeral worker desks (agent.spawn policy Borrow/Throwaway) | `daemon` | M | Second worker waits; ephemeral destroyed with the worker |
+| E23.11 | Laptop lend agent: isolated desktop + real screen (approval) via Outpost; execution location labelled | `outpost` | L | Router targets the laptop; label shown |
+| E23.12 | Admin all-desktops view (web) | `web` | S | Read-only list + thumbnails |
+| E23.13 | Fix input.py drag steps=1 overshoot | `cu` | S | Unit test |
+
+**Risks and dependencies**
+
+- Remote viewing depends on E43 remote clients plus the daemon relay.
+- A 6 fps 1280 px grim poll per watched desk is CPU-heavy on the R710 — thumbnails need a separate low-fps path.
+- Fingerprint on every thumbnail would make the panel unusable — needs a policy decision (E09/E11).
 
 ### E24 — MCP gateway and MCP Studio
 
 **Milestone:** M5 · **Plan directions:** 017, 013, 014, 019, 024 · **Builds on:** core McpRegistry, PluginSandbox/Signer, OsvAdvisory
 
+**In the code today**
+
+- core McpRegistry: SQLite rows {id, name, transport, endpoint, token, enabled, builtin, risk, env}; test()/callTool() over http and stdio; generates Codex (-c mcp_servers.*, isolated CODEX_HOME) and Claude (--strict-mcp-config) configs; mcp.cli_* imports CLI servers.
+- OsvAdvisory checks npx/uvx endpoints for MAL-* advisories on mcp.add, fails open offline; approve:true overrides with no proof (~5229).
+- PluginSigner (ed25519 manifests, plugin_keys.json), PluginRegistry and PluginSandbox (systemd-run with ProtectHome/ProtectSystem, ReadWritePaths, PrivateNetwork; Windows copy returns isSandboxed=false) exist — but mcp.add stdio servers are not sandboxed; the CLIs launch them directly with bearers.
+- jarvis-mcp (:8797) exposes memory/skill tools to external Claude/Codex with one global bearer, bound on 0.0.0.0, not session-scoped.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/McpGateway.cpp` | One Streamable-HTTP MCP endpoint per session that the CLIs see instead of N servers; per-session audience-bound token; tools/list filtered by grant; tools/call = canonicalize → policy.decide → upstream (bearer injected server-side) → redact → audit |
+| `McpToolPin table` | (server_id, tool, schema_hash, version, approved_at); changed hash quarantines the tool |
+| `mcp.studio.* RPCs` | Wizard, OAuth, test, schemas, access matrix, health/latency, audit, revoke, permission preview |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E24.01 | One server registry for Cindro, Codex, laptop Claude Code, apps, VMs and devices; per-session identities; namespaces; on-demand loading | `core` | L | Each agent sees only granted tools |
-| E24.02 | Provenance, version/hash pinning, schema hashes; quarantine on unexpected schema change; approval for privilege expansion | `core` | M | Changed schema quarantined |
-| E24.03 | Sandbox stdio servers (network/file restrictions); redact logs; never run commands from tool descriptions | `core` | M | Escape tests fail |
-| E24.04 | Remote transport: TLS, audience-bound tokens, per-client consent, no token passthrough, SSRF/egress controls, confused-deputy prevention; fail closed | `core` | M | Security tests |
-| E24.05 | Generated configs/adapters for Codex and Claude Code; execution records carry policy revision and skill version | `outpost` | M | Same tools in both CLIs |
-| E24.06 | MCP Studio UI: setup wizard, OAuth, install/update/test, schemas, access matrix, health/latency, audit, revoke, live permission preview | `desktop` | L | Matches prototype MCP settings |
+| E24.01 | McpGateway per-session proxy; agents see only granted tools; bearers stay server-side | `core` | L | Agent sees only granted tools; bearers never reach the CLI |
+| E24.02 | Tool/schema pinning and quarantine on change; approval for privilege expansion | `core` | M | Changed schema quarantined |
+| E24.03 | Every stdio upstream launched under PluginSandbox (mcp.add included) | `core` | M | Escape test fails |
+| E24.04 | Remote transport: TLS, audience-bound tokens, no token passthrough, SSRF/egress controls, confused-deputy prevention; fail closed | `core` | M | Security tests pass |
+| E24.05 | jarvis-mcp session-scoped tokens with agent/repo scope (reverse MCP for laptop Claude Code) | `outpost` | M | A repo-A token cannot read repo-B data |
+| E24.06 | Generated Codex/Claude configs point at the gateway; execution records carry policy rev + skill version | `core` | M | Same tools in both CLIs, through the gateway |
+| E24.07 | MCP Studio UI (desktop/web/Android) | `desktop` | L | Matches the prototype MCP settings |
+| E24.08 | Outpost exec goes through policy (no full trust by default) | `outpost` | M | Unallowed command denied |
 
 ### E25 — VM and device fleet
 
 **Milestone:** M5 · **Plan directions:** 018, 009, 020, 022 · **Builds on:** proxmox-mcp/, outpost-mcp/ VM scout + profiles
 
+**In the code today**
+
+- Restricted agent catalog proxmox-mcp tools_proxmox.py (:8799) has no power/create tools by design; the operator catalog tools_operator.py (:8800) can create VMs via pvesh behind the daemon operatorGate and a guarded_write deny backstop (proxmox_ops_operator.py ~119).
+- Inventory is root CLI only; VM scout, profiles, Pinged and mailbox exist (AGENTS.md); registerProxmoxMachine is called from exactly two places.
+- Machine status is just online/offline; no labels, groups, approved dirs or per-agent fleet grants.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `proxmox-mcp/proxmox_mcp/proxmox_ops.py` | Read-only inventory through a PVE API token instead of root qm/pvesh |
+| `outpost-mcp/outpost_mcp/registry.py` | Enrollment metadata: labels, purpose, domain, groups, approved directories |
+| `proxmox-mcp/packaging/*.service` | Drop User=root where the API token suffices |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core fleet grants` | Per-agent access to fleet groups (CI/dev/school/business/lab/production) evaluated by the policy engine |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E25.01 | Inventory via least-privilege Proxmox API; inventory is not permission | `proxmox` | M | Read-only token |
-| E25.02 | Explicit enrollment through the Outpost connector: labels, purpose, domain, tools, limits, approved directories | `outpost` | M | Unenrolled VMs get nothing |
-| E25.03 | Agent access to fleet groups (CI, dev, school, business, lab, production); routing by affinity, health and headroom | `core` | M | Production requires its own grant |
-| E25.04 | VM tools: scoped files/logs/metrics, service status, approved builds/tests, deploy only if granted; no auto-restart or resize beyond bounds | `proxmox` | M | Voidcraft restart asks |
-| E25.05 | Job leases and reconciliation (no duplicate runs on disconnect); drain/maintenance states | `core` | M | Drain moves jobs safely |
-| E25.06 | Respect R710 CI workload and memory pressure; quotas; service profiles and deduplicated health alerts | `proxmox` | S | CI headroom kept |
+| E25.01 | Proxmox API-token inventory (read-only, no root CLI) | `proxmox` | M | Inventory works with a least-privilege token |
+| E25.02 | Explicit enrollment metadata in the Outpost registry; unenrolled machines get no tools | `outpost` | M | Unenrolled VM exposes nothing |
+| E25.03 | Per-agent fleet-group grants; routing by affinity, health and headroom | `core` | M | Production requires its own grant |
+| E25.04 | VM tools: scoped files/logs/metrics, service status, approved builds/tests; deploy only if granted; no auto-restart/resize beyond bounds | `proxmox` | M | Voidcraft restart asks |
+| E25.05 | Job leases and reconciliation; drain/maintenance states | `core` | M | No duplicate run after a disconnect |
+| E25.06 | R710 CI headroom: quotas, service profiles, deduplicated health alerts | `proxmox` | S | CI keeps its headroom |
 | E25.07 | Fleet views in Rack’s app and Settings | `web` | M | Drill-down per VM |
 
 ### E26 — Agent workspaces and two-way file sync
 
 **Milestone:** M5 · **Plan directions:** 010, 019, 033 · **Builds on:** core GitOps; Syncthing per ADR
 
+**In the code today**
+
+- Nothing exists yet: no workspace registry, file broker, sync engine or worktrees.
+- core GitOps (GitOps.h) has QProcess wrappers for stage/revert/commit/openPr and a pathInside helper — reuse for the broker’s containment check.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/WorkspaceRegistry.cpp` | Roots, owners, sharing, read/write, server path + per-device paths; native approval for new roots |
+| `core/src/FileBroker.cpp` | Canonical paths, O_NOFOLLOW, symlink/traversal blocking |
+| `core/src/GitOps.cpp (extend)` | git worktree add/remove per task |
+| `core/src/SyncManager.cpp` | Drives Syncthing REST: GUI/API on 127.0.0.1 only, discovery and relays off, peers by tailnet IP, runs as user cindro |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E26.01 | Workspace registry: roots, owners, sharing, read/write, server path + per-device paths; native approval for new roots or wider access | `core` | M | Agent cannot grant itself folders |
-| E26.02 | File broker: canonical paths, symlink/traversal blocking, OS sandbox mounts for CLI workers; workers get task subsets | `core` | M | Path escape rejected |
-| E26.03 | Sync engine per ADR over the tailnet, managed via local API never exposed to agents; watcher + reconciliation | `pkg` | L | Near-real-time while online, catch-up after offline |
-| E26.04 | Per-root status (synced/syncing/offline/conflict/error, pending, last update, history); conflicts keep both + review | `core` | M | No silent overwrite |
-| E26.05 | Git: worktrees/branches, never sync .git internals, locks, DBs, build trees or caches; optional mirror mode | `core` | M | Concurrent agents on one repo use worktrees |
-| E26.06 | Default excludes: secrets, .env, vault/CLI auth, browser profiles, sockets, databases, Cindro state; configurable ignores | `core` | S | Credential sync rejected |
-| E26.07 | Deletes/renames with retention and bulk-delete confirmation; versioning; sync is not backup | `core` | S | Bulk delete asks |
-| E26.08 | Phone virtual file browser (preview/download/upload) for authorized roots | `android` | M | No whole-phone replication |
-| E26.09 | Large/partial files, Linux↔Windows case/symlink/permission tests | `pkg` | M | Test matrix green |
+| E26.01 | WorkspaceRegistry with native approval for new roots or wider access | `core` | M | Agent cannot grant itself folders |
+| E26.02 | FileBroker: canonical paths, O_NOFOLLOW, traversal blocking; OS sandbox mounts for CLI workers | `core` | M | Path escape rejected |
+| E26.03 | GitOps worktrees per task | `core` | M | Two agents, one repo, separate worktrees |
+| E26.04 | Syncthing integration via SyncManager (loopback API, tailnet only, no public relay) | `pkg` | L | Offline edits catch up; conflicts keep both |
+| E26.05 | Per-root sync status and conflict review | `core` | M | No silent overwrite |
+| E26.06 | Default excludes (secrets, .env, vault/CLI auth, browser profiles, sockets, DBs, Cindro state, .git internals, caches) | `core` | S | Credential sync rejected |
+| E26.07 | Deletes/renames with retention and bulk-delete confirmation; sync is not backup | `core` | S | Bulk delete asks |
+| E26.08 | Phone virtual file browser for authorized roots | `android` | M | Preview/download/upload; no whole-phone replication |
+| E26.09 | Large/partial files and Linux↔Windows case/symlink/permission tests | `pkg` | M | Test matrix green |
 
 ### E27 — Claude Code on the laptop, managed by a bot (claude-sessions)
 
 **Milestone:** M6 · **Plan directions:** 014, 041, 040, 017, 028, 016 · **Builds on:** outpost-mcp/ Claude supervisor, Outpost agent
 
+**In the code today**
+
+- There is NO existing Outpost Claude supervisor: the Go agent handles only exec and screenshot; outpost-mcp tools_outpost.py has six tools (list_machines, pair_start, pair_status, exec, screenshot, revoke); no claude_session code anywhere. This epic is entirely new.
+- The only Claude CLI driver is the server-side ClaudeBrain (core/src/ClaudeBrain.cpp ~164–237): claude -p --output-format stream-json --verbose, --session-id/--resume, --mcp-config --strict-mcp-config, --permission-mode, --disallowedTools; parser in C++ (ClaudeParser.cpp). Use it as the flag/schema reference; it must not run on the server under the new rule.
+- agent_hub.py correlates request/response by req_id only — no streaming from agent to server.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `outpost-agent/claude.go` | Supervisor: spawn claude -p --output-format stream-json --session-id/--resume with an argv allow-list and no shell; cwd allow-list from ~/.config/outpost-agent/claude.json; git worktree per task; tail stream-json; messages claude_status/start/send/stop/interrupt/events{since}/diff |
+| `outpost-mcp/outpost_mcp/tools_claude.py` | claude_device_status, claude_session_start/list/status/send/events/diff/stop/interrupt/resume/result; advertised only while the agent is online and lend Claude Code is on |
+| `outpost-mcp agent_hub.py` | Streamed frames (claude_event) buffered per session with seq |
+| `daemon claude.* RPCs + core session map` | Durable follow-up queue, provider↔Cindro session map, reconcile on reconnect |
+| `core assigned-issue watcher` | GitHub issues assigned to the user in chosen repos → session with context pack |
+| `scripts/claude_sessions_contract.py` | Contract tests against the real CLI |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E27.01 | Laptop claude-sessions MCP server (extends the Outpost Claude supervisor): device_status, start, list, status, send, events, logs, diff, approvals, respond_approval, interrupt, resume, stop, result, artifacts, skills_sync — only operations the spike verified | `outpost` | L | Contract tests against the real CLI |
-| E27.02 | Process lifecycle: headless (no window), cwd allowlist, worktree per task, OS sandbox, user/agent attribution, provider ↔ Cindro session ID map, output redaction, no flag injection | `outpost` | L | Cwd escape and flag injection rejected |
-| E27.03 | Capability negotiation (version, auth, quota); advertised only while a trusted laptop is online and “lend Claude Code” is on | `outpost` | M | Lend off → start refused |
-| E27.04 | Server guard: no Claude Code install/launch/proxy on the server; no credential copy; moving a Claude-only task to Codex needs approval | `core` | S | Guard test in CI |
-| E27.05 | Follow-ups queue durably when busy or offline; resume by exact session ID; delivered once | `core` | M | Reconnect delivers once |
+| E27.01 | outpost-agent claude supervisor: spawn without shell, argv/cwd allow-lists, worktree per task, headless (no window) | `outpost` | L | Cwd escape and flag injection rejected in tests |
+| E27.02 | Hub streaming frames + claude_session_* MCP tools (only operations the spike verified) | `outpost` | L | Contract tests pass against the real CLI |
+| E27.03 | Capability negotiation: claude --version, auth status, quota; advertised only when lend Claude Code is on | `outpost` | M | Lend off → start refused |
+| E27.04 | Daemon claude.* RPCs, durable follow-up queue, session map, reconcile on reconnect | `daemon` | L | Reconnect delivers queued follow-ups once; no duplicate session |
+| E27.05 | Server guard: no Claude Code on the server; moving a Claude-only task to Codex needs approval | `core` | S | Guard test in CI |
 | E27.06 | Concurrency cap and queue; the next waiting issue starts when a slot frees | `core` | S | Cap test |
-| E27.07 | Assigned-issue watcher: issues assigned to the user in chosen repos (e.g. the family business repo) → session with context pack (lessons, skills, acceptance criteria) | `core` | M | New assigned issue appears in the bot panel |
-| E27.08 | Panel “Claude Code on your laptop”: session cards with live CLI tail, assigned issues with Start; full-screen CLI with session tabs, send box and Stop — desktop, Android and web | `desktop` | L | Same stream on every device |
-| E27.09 | CLI permission prompts become approvals (E10); results go through verification (E30); nothing merges without the user | `core` | M | Merge requires approval |
-| E27.10 | Reconnect reconciliation: surviving processes, provider sessions, worktree state; disconnected/unknown vs interrupted/completed/failed | `outpost` | M | No duplicate session after reconnect |
+| E27.07 | Assigned-issue watcher for chosen repos (e.g. the family business repo) with context pack | `core` | M | New assigned issue appears in the bot panel |
+| E27.08 | Panel “Claude Code on your laptop”: session cards with live CLI tail, assigned issues with Start; full-screen CLI with tabs, send and Stop (desktop, Android, web) | `desktop` | L | Same stream on every device |
+| E27.09 | CLI permission prompts become fingerprint approvals; results go through verification; nothing merges without the user | `core` | M | Merge requires approval |
+| E27.10 | claude-sessions on a Windows PC when Claude Code is installed there | `windows` | M | Same MCP contract as Linux |
+
+**Risks and dependencies**
+
+- Headless -p with laptop credentials must be checked against current Claude Code terms and version; stream-json drifts between versions, so parse defensively.
+- A PTY mode can come later; stream mode first.
 
 ### E28 — Engineering memory
 
 **Milestone:** M6 · **Plan directions:** 012, 011, 014, 016 · **Builds on:** core MemoryStore
 
+**In the code today**
+
+- Nothing exists (no findings/lessons/debrief code). Reusable: GitOps isRepo/git() for repo identity and commit; HookStore events PreToolUse/PostToolUse/Stop/SubagentStop/SessionStart/SessionEnd/PreCompact as capture points; KanbanStore completion; session.search for evidence.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `daemon ControlServer turn end (~3510)` | Emit a debrief candidate for sessions with a git cwd |
+| `daemon sendToSession` | Add an engineering context pack through ContextCompiler when cwd is a repo |
+| `core ApiBrain compressIfNeeded` | Checkpoint open findings before compaction |
+| `computer-use tools_jarvis_ops.py, jarvis-mcp tools_jarvis.py` | eng_* tools (record/search/update/link_evidence/supersede) |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/EngineeringMemoryStore.cpp` | eng_findings(repo_id, subsystem, branch, commit, env, title, symptom, error_fingerprint, repro, expected, observed, root_cause, status suspected\|reproduced\|verified\|disproven\|obsolete, confidence, owner, acl_domain, superseded_by, event_id UNIQUE), eng_attempts, eng_evidence(kind pr\|issue\|commit\|log\|test\|file\|symbol, ref, excerpt_redacted), eng_tests, eng_findings_fts |
+| `RPCs` | eng.record/search/update/link_evidence/supersede/checklist/context_pack/for_session |
+| `Repo identity` | remote URL + root commit via GitOps |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E28.01 | Findings store: scopes (repo, subsystem, file/symbol, branch, env, ACL); symptom, fingerprints, repro, root cause, failed approaches, fix, tests, evidence, confidence, status, supersession | `core` | M | Schema + API |
-| E28.02 | Capture tools record/search/update/link_evidence/supersede from tasks, Claude session events/hooks and CI; checkpoint before compaction/interrupt; debrief after tasks | `core` | M | Failed sessions still record evidence |
-| E28.03 | Retrieval before coding: repo + commit, error fingerprints, symbols; compact context pack into Codex or Claude Code; revalidate after refactors | `core` | M | Fresh session on the other provider gets the lesson |
-| E28.04 | Regression checklist and test recommendations; never mark verified from memory alone | `core` | S | Checklist on PR review |
-| E28.05 | Secrets redaction; unauthorized repos never receive findings | `core` | S | Isolation test |
-| E28.06 | Lessons UI in Forge’s app and the panel Library; pin/correct/archive; what was injected per session | `web` | M | Per-session “Relevant lessons” |
+| E28.01 | EngineeringMemoryStore schema + eng.* RPCs + core/tests/eng_memory_test.cpp | `core` | M | Record → supersede → search round trip |
+| E28.02 | eng_* tools in the engine and in jarvis-mcp (session-scoped) for laptop Claude Code | `cu` | S | Claude Code records a finding |
+| E28.03 | Engineering context pack when cwd is a git repo; revalidate against the current commit | `daemon` | M | Fresh session on the other provider gets the lesson |
+| E28.04 | Debrief + checkpoint on turn end, PreCompact and cancel | `daemon` | M | Failed session still records evidence |
+| E28.05 | Redactor on eng evidence and memory writes | `core` | S | No secret patterns stored |
+| E28.06 | Regression checklist and test recommendations on PR review; never mark verified from memory | `core` | S | Checklist shown on review |
+| E28.07 | Lessons UI: per-session “relevant lessons” and repo view (Forge’s app + panel Library) | `web` | M | Shows what was injected per session |
 
 ### E29 — Shared skills and Skill Studio
 
 **Milestone:** M6 · **Plan directions:** 013, 017, 008 · **Builds on:** core SkillStore
 
+**In the code today**
+
+- core SkillStore is filesystem only: ~/.local/share/jarvis/skills/<group>/<name>/SKILL.md + scripts/; flat frontmatter (name, description, tags, group, self_authored, extra); _stats.json sidecar; create() overwrites in place (no versions, history or hash); edit_skill just calls create again.
+- mirrorToCli (~435) copies to ~/.codex/skills/<group>/<name> and ~/.claude/skills/<group>/<name> when the dirs exist; Claude Code documents ~/.claude/skills/<name>/SKILL.md, so group-nested discovery must be verified. listAll also scans CLI dirs (Jarvis copy wins).
+- Archive/unarchive/sweepStale hourly; built-in skills seeded (docs, phone, planning) with group builtin; RPCs skills.list/get/create/invoke/remove/today/pin/list_archived/unarchive; jarvis-mcp exposes skill tools with one global bearer. No skill sync or file watcher in outpost-mcp/outpost-agent.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `core/src/SkillStore.cpp` | Versioned snapshots + content hash; create() refuses silent overwrite without expected_version; flat <name> mirror for Claude if needed; atomic temp+rename mirrors; origin in frontmatter metadata; lossless nested YAML round trip |
+| `daemon handleSkillsCreate (~7009)` | Audit + version + approval path for scripts |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/SkillRegistry.cpp` | skills(id, name, scope, owner_agent, project_ref, status draft\|active\|disabled\|archived, current_version, origin, compat, permissions), skill_versions, skill_sync_state, skill_tombstones |
+| `Laptop skill bridge (outpost-agent skillsync.go or jarvis-mcp skill_bridge.py)` | fsnotify on ~/.claude/skills and project .claude/skills; hash dedupe; Git-tracked project skills read-only |
+| `RPCs` | skills.update/history/diff/rollback/set_status/assign/search/sync_status/test |
+| `seedDashboardDevSkill()` | Built-in dashboard-development skill |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E29.01 | Canonical registry: IDs, scope, version/hash, SKILL.md, files, compatibility, permissions, audit | `core` | M | Index-first loading |
-| E29.02 | Adapters for Claude Code (~/.claude/skills, project .claude/skills) and Codex where supported; flag non-portable fields | `outpost` | M | Round-trip keeps metadata |
-| E29.03 | Laptop skill bridge: watch, import, dedupe, materialize, conflicts, tombstones, offline catch-up, no loops; respects Git-tracked project skills | `outpost` | L | Claude-made skill appears in Cindro and back |
-| E29.04 | Reverse MCP for Claude Code: list/search/get/propose/update/test | `outpost` | M | Session-scoped |
-| E29.05 | Untrusted scripts/hooks tested in a sandbox; skills never grant permissions | `core` | M | New capability needs approval |
-| E29.06 | Skill Studio (phone/desktop/web): catalog, assignments, sync state, diff, history/rollback, enable/disable, tests, create/improve via chat | `desktop` | L | Matches prototype Skill Studio |
-| E29.07 | Built-in dashboard-development skill: App Engine manifest/SDK, tokens, bot identity, drill-down, states, accessibility, tests; versioned and synced to Claude Code | `docs` | M | Used by E32 builds |
+| E29.01 | SkillRegistry tables + versioned snapshots + hash; skills.update/history/diff/rollback/set_status | `core` | M | Rollback restores the previous body |
+| E29.02 | Verify Claude Code/Codex discovery of group-nested mirrors; switch to a flat layout if needed | `core` | S | Mirrored skill appears in a real Claude Code /skills |
+| E29.03 | Lossless frontmatter round trip; flag non-portable fields | `core` | S | Round-trip test lossless |
+| E29.04 | Laptop skill bridge: watch, import, dedupe, tombstones, offline catch-up, Git-tracked read-only | `outpost` | L | Claude-made skill appears in Cindro and back |
+| E29.05 | Reverse MCP for Claude Code (list/search/get/propose/update/test), session-scoped | `outpost` | M | Repo-scoped token |
+| E29.06 | Sandbox tests + approval for skill scripts; skills never grant permissions | `core` | M | New script needs approval |
+| E29.07 | Skill proposals and approval for executive improvements | `core` | S | Proposal needs approval |
+| E29.08 | Skill Studio upgrade (desktop SkillsPage, web skills.tsx, Android SkillsScreen): history/diff/status/sync | `desktop` | L | Matches the prototype |
+| E29.09 | Seed the versioned dashboard-development skill, mirrored to Claude Code | `docs` | M | Used by App Engine builds |
 
 ### E30 — Verification and recovery
 
 **Milestone:** M6 · **Plan directions:** 016, 012, 020, 021 · **Builds on:** core KanbanStore/tasks
 
+**In the code today**
+
+- A queue item resolves done the moment its turn ends using only subagentSummary (~3556) — no criteria or evidence. Recovery = ToolLoopGuard, Python selfheal.run and ApiBrain 429 backoff.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `daemon onTurnFinished (~3482)` | Queue/task workers go to verifying, not done |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/Verifier.cpp` | Adapter interface verify(task, criterion) → {state, evidence}; first adapters: dev (diff present, test exit code, GitHub check-runs), files (exists/hash); criteria and failures tables |
+| `core/src/RecoveryPolicy.cpp` | max attempts, backoff, budget, transient vs deterministic vs unsafe, irreversible → escalate |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E30.01 | Acceptance criteria required before execution; completion claims trigger verification | `core` | M | Claimed ≠ done |
-| E30.02 | Verifier with domain adapters: development (tests, CI, diff, live Minecraft), UI (browser/responsive/a11y), scheduling, files (hash/sync), research, infrastructure, skills, communications | `core` | L | Each adapter has fixtures |
-| E30.03 | Criterion states claimed/observed/verified/failed/blocked/n-a; missing evidence never passes; limits shown | `core` | S | UI shows per-criterion state |
-| E30.04 | Recovery loop: failure record, lessons lookup, bounded retry/backoff, reassign, escalate; idempotency; no blind replay of irreversible actions | `core` | M | Repeated failure escalates |
-| E30.05 | Verification UI: criteria, evidence, re-verify, accept as unverified (explicit, retained) | `desktop` | M | Matches prototype task rows |
+| E30.01 | Acceptance criteria required before execution; completion → verifying | `core` | M | Claimed ≠ done |
+| E30.02 | Verifier framework + dev and files adapters | `core` | L | Missing tests keep the task blocked |
+| E30.03 | More adapters: UI (browser/responsive/a11y), scheduling, research, infrastructure, skills, communications, live Minecraft | `core` | L | Each adapter has fixtures |
+| E30.04 | Failure records + RecoveryPolicy with idempotency and no blind replay | `core` | M | Repeated failure escalates |
+| E30.05 | Verification UI: per criterion, evidence, re-verify, accept as unverified (explicit, retained) | `desktop` | M | Matches prototype task rows |
 
 ### E31 — Objectives, dependencies and capacity
 
 **Milestone:** M6 · **Plan directions:** 015, 020, 029, 032 · **Builds on:** core KanbanStore
 
+**In the code today**
+
+- No objective model exists. Nearest: work_queue.parent_item_id (decomposition), sessions.goals (free text), memory graph links.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/ObjectiveStore.cpp` | objectives(owner, title, priority, deadline, tz, constraints, criteria, state, locked, rev, source), objective_revisions, deps(from, to, hard\|soft) with DFS cycle check, milestones(weight, criteria, needs_user, verified_at); progress = verified milestone weights or null |
+| `core/src/CapacityForecaster.cpp` | Pure: calendar blocks + p50/p90 estimates → per-day load, at-risk deadlines |
+| `RPCs` | objective.*, deps.*, capacity.forecast, plan.proposal.*; replan via event-bus subscription |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E31.01 | Objective model with owner, priority, deadline/time zone, constraints, criteria, evidence, revisions; dependency graph with hard/soft edges and cycle detection | `core` | M | Cycle rejected |
-| E31.02 | Tasks/milestones with criteria and “needs you personally” | `core` | S | No AI substitution for personal work |
-| E31.03 | Replanning on events; locked commitments kept; external changes proposed, not made | `core` | M | Deadline change recalculates |
-| E31.04 | Capacity forecast from calendar + estimates with uncertainty; collisions, critical path, at-risk deadlines; no fake percentages | `core` | L | Progress from verified milestones only |
-| E31.05 | Plans UI: objectives, graph, tasks, capacity, proposals to approve | `desktop` | M | Matches prototype Plans |
-| E31.06 | Typed objective/task API shared by agents, apps and CLI sessions | `core` | S | Used by E32 SDK |
+| E31.01 | ObjectiveStore with cycle-checked dependency graph and revisions | `core` | M | Cycle rejected |
+| E31.02 | Milestones with criteria and “needs you personally” | `core` | S | No AI substitution for personal work |
+| E31.03 | Replanning on events; locked commitments kept; external changes only proposed | `core` | M | Deadline change recalculates |
+| E31.04 | CapacityForecaster (pure, unit-tested); progress null when unverified | `core` | L | At-risk deadline flagged |
+| E31.05 | Plans UI: objectives, graph, tasks, capacity, proposals to approve (desktop, web, Android) | `desktop` | M | Matches prototype Plans |
+| E31.06 | Typed objective/task API for agents, apps and CLI sessions | `core` | S | Used by the App SDK |
 
 ### E32 — App Engine: bots build their own apps
 
 **Milestone:** M7 · **Plan directions:** 008, 013, 003, 040, 016 · **Builds on:** core UiManifest (keep for simple widgets), WidgetLeaseRegistry
 
+**In the code today**
+
+- No App Engine exists. Apps today are the widget DSL (WidgetRenderer.qml / web WidgetRenderer.tsx / tui widgets, docs/WIDGETS_CANVAS.md) with WidgetLeaseRegistry viewer leases — keep for inline cards. core UiManifest is a surface manifest (pages, commands, settings sections) consumed only by tui/, not the widget DSL.
+- The desktop does not link QtWebEngine (BrowserPage.qml: “We do NOT embed QtWebEngine”) — hosting real apps on desktop is a new dependency for both desktop/ and windows/ builds.
+- Codex runs workspace-write but is forced to danger-full-access whenever MCP is injected (CodexBrain.cpp ~109–115); no worktree or app-project concept. The web dashboard keeps the control token in localStorage, so generated apps must never share its origin.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/AppEngine.cpp` | apps(id, owner_agent_id, version, source_dir, build_dir, manifest, state, last_good_version); build pipeline as TaskStore task type app_build run by a Codex worker without MCP injection (narrow sandbox) |
+| `App static server + broker` | Separate origin from the dashboard; per-app short-lived scoped sessions; SDK calls go through policy.decide |
+| `desktop AppHost.qml (QtWebEngine), web AppFrame.tsx, Android AppWebView` | Sandboxed isolated origins, no Cindro cookies/storage |
+| `RPCs` | apps.list/get/versions/rollback/detach, app.build events (code stream, stages, preview) |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E32.01 | App lifecycle: plan from the bot’s job → generate code with a Codex worker on the server (Claude Code only via the laptop) → isolated build → type/lint/unit/browser tests at 390px and 1280px → dependency scan → manifest validation → preview → immutable publish → rollback | `core` | L | Failed test keeps last good version live |
-| E32.02 | Manifest: app/owner IDs, version, routes, capability requests, exported summary widgets, backend needs; validated server-side, never grants | `core` | M | Manifest cannot widen scope |
-| E32.03 | Hosting: static builds from the server in sandboxed webviews/isolated origins on desktop, Android and web; CSP; no Cindro cookies/storage | `web` | L | Sandbox escape tests |
-| E32.04 | App SDK + data/action broker: queries, pagination, streaming, policy-checked actions, deep links, shared summaries, app-to-agent messages | `web` | L | Actions report real outcomes |
-| E32.05 | Optional isolated Node backend per app (container, limits, no host sockets/credentials) | `core` | M | Only when needed |
-| E32.06 | Change by conversation (“ask Forge to change this app”), layout proposals previewed, pinned/locked elements kept, versions + rollback + detach | `core` | M | Matches prototype version menu |
-| E32.07 | First-run builds: each hired bot and the executive plan and build v1 live in the chat (shared with E21) | `core` | M | Every bot has its own app after setup |
-| E32.08 | Where apps appear: Home gallery, panel “Its app”, Open big, bot page; Android home-screen summary widgets | `desktop` | M | One canonical owner per widget |
-| E32.09 | Domain apps v1: Forge dev control room (PR → diff → CI logs → actions), Sage study desk, Brief trial prep, Cipher cyber range, Ledger books, Rack fleet, executive Today | `web` | L | Deep drill-down acceptance passes |
-| E32.10 | Keep UiManifest widget DSL for inline chat widgets and simple cards | `core` | S | Hybrid retained |
+| E32.01 | QtWebEngine AppHost decision + packaging spike (size on Linux and Windows, sandbox flags) | `desktop` | M | Sandboxed origin loads; size measured |
+| E32.02 | AppEngine project store + app_build task (Codex worker without MCP); lifecycle plan → code → isolated build → tests 390/1280 → dependency scan → manifest validation → preview → immutable publish → rollback | `core` | L | Failed test keeps the last good version live |
+| E32.03 | Manifest: IDs, version, routes, capability requests, exported summary widgets, backend needs; validated server-side, never grants | `core` | M | Manifest cannot widen scope |
+| E32.04 | Static app server on its own origin + per-app scoped sessions; CSP; no access to dashboard token/cookies | `web` | L | Sandbox escape tests |
+| E32.05 | App SDK + data/action broker through policy.decide; deep links; shared summaries; app-to-agent messages | `web` | L | Actions report real outcomes |
+| E32.06 | Optional isolated Node backend per app (container, limits, no host sockets/credentials) | `core` | M | Only when needed |
+| E32.07 | Change by conversation, layout proposals previewed, pinned elements kept, versions/rollback/detach | `core` | M | Matches prototype version menu |
+| E32.08 | First-run builds: every hired bot and the executive plan and build v1 live in the setup chat | `core` | M | Every bot has its own app after setup |
+| E32.09 | Where apps appear: Home gallery (opens big), panel “Its app”, bot page; Android home-screen summary widgets | `desktop` | M | One canonical owner per widget |
+| E32.10 | Domain apps v1: Forge dev control room (PR → diff → CI logs → actions), Sage study desk, Brief trial prep, Cipher cyber range, Ledger books, Rack fleet, executive Today | `web` | L | Deep drill-down acceptance passes |
+| E32.11 | Keep the widget DSL (WidgetRenderer + WidgetLeaseRegistry) for inline chat cards and simple widgets | `core` | S | Hybrid retained |
+
+**Risks and dependencies**
+
+- QtWebEngine adds size to AppImage/Flatpak/winget and needs its own sandbox review.
+- Windows builds glob desktop/qml non-recursively — new QML must stay flat or windows/CMakeLists.txt must change.
 
 ### E33 — Phone capability provider
 
 **Milestone:** M8 · **Plan directions:** 025, 009, 019 · **Builds on:** android/ phone permissions work, PhonePolicyStore
 
+**In the code today**
+
+- No device-local phone tools exist (no torch, battery, volume, timer, location or intents; no CameraManager/setTorchMode anywhere). Today’s “phone tools” (computer-use tools_phone.py: call_user, device_sms, twilio_*, notify_user, request_approval_by_phone) are telephony tools on the vendored server, proxied by ControlServer::handlePhoneMcp behind PhonePolicyStore (capabilities outbound_calls, send_sms, device_sms, answer_calls, spend_money, computer_use_on_call, access_files/memory). The tool→capability map is duplicated in PhonePolicyStore.cpp buildToolMap() and policy.py _PHONE_TOOL_CAPS.
+- There is no server→phone RPC direction at all (events only). Naming hazard: phone.* and PhonePolicyStore already mean telephony.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `daemon DeviceServer.cpp` | Accept device.capabilities.report; route device.invoke to the owning socket; add methods to capabilityMap()/tierFor() |
+| `android ui/phone/PhonePermissionsScreen.kt` | Becomes the “Telephony” section of the new Phone Tools page |
+| `android AndroidManifest.xml` | ACCESS_COARSE/FINE_LOCATION, SET_ALARM, <queries> entries (not QUERY_ALL_PACKAGES), camera.flash required=false |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/DeviceCapabilityStore.cpp` | Separate from telephony PhonePolicyStore; wire names device.* |
+| `android device/CapabilityRegistry.kt + DeviceExecutor.kt` | Re-check user toggle, OS permission, keyguard and grant expiry before every call; status ok\|denied\|unavailable\|locked\|expired\|unsupported |
+| `android device/tools/` | TorchTool (setTorchMode / strength on API 33+), BatteryTool, VolumeTool, TimerTool (ACTION_SET_TIMER), AppOpenTool (allow-list), LocationTool (approximate first), ShareComposeTool, DialComposeTool, NotificationPostTool, FilesPickTool (SAF), ScreenCaptureRequestTool |
+| `computer-use tools_device.py` | device.call{device_id, tool, args} → event device.invoke{call_id, tool, args, actor, task_id, expires_at} → device.result{call_id, status, result} |
+| `android ui/phonetools/PhoneToolsScreen.kt` | Toggles, OS status, grants, active indicators, history, tests, emergency stop |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E33.01 | Typed capability registry + phone-local executor that re-checks permission on the device | `android` | L | Server cannot bypass device policy |
-| E33.02 | Server MCP adapter routes over the device WebSocket (no public listener on the phone) | `daemon` | M | Tools appear only when phone online |
-| E33.03 | Tools: torch, battery, volume, timer, app open, location (off by default, approximate first), share/dial compose, notification post, files pick, screen-capture request, interaction request/stop | `android` | L | Each returns real outcomes |
-| E33.04 | Unavailable/denied/locked return structured results; simple local actions work offline; server-dependent ones queue | `android` | S | No fabricated success |
-| E33.05 | Phone Tools page: toggles, OS permission status, grants, active indicators, history, test buttons, stop | `android` | M | Matches prototype |
+| E33.01 | DeviceCapabilityStore separate from telephony PhonePolicyStore (naming ADR) | `core` | S | No phone.* collision |
+| E33.02 | device.invoke/device.result reverse RPC + device.capabilities.report | `daemon` | M | Tools visible only while the phone is online |
+| E33.03 | CapabilityRegistry + DeviceExecutor with local re-check and structured status | `android` | L | Revoked/locked/expired → denied or unavailable |
+| E33.04 | Tools: torch, battery, volume, timer, app.open, location, share/dial compose, notification.post, files.pick | `android` | L | Each has a real outcome on the user’s phone |
+| E33.05 | tools_device.py MCP adapter through policy | `cu` | M | Brain toggles the torch with policy honoured |
+| E33.06 | Phone Tools page with emergency stop | `android` | M | Matches the prototype |
+| E33.07 | Torch voice command runs locally without waiting on the server (on-device intent parse) | `android` | M | Works offline; server records it on reconnect |
 
 ### E34 — Default assistant, voice and screen help
 
 **Milestone:** M8 · **Plan directions:** 026, 025, 009, 004 · **Builds on:** core VoiceService/VoiceProvider, android/
 
+**In the code today**
+
+- voice/VoiceController.kt: push-to-talk; whole WAV to voice.stt (daemon → Mistral Voxtral), replies via voice.tts + TtsPlayer; no streaming partials, VAD or barge-in on the Cindro side (vendored agentphone VadSegmenter, HalfDuplexGate, LocalTtsEngine (sherpa-onnx) could be reused). voice/WakeService.kt loops SpeechRecognizer in a microphone foreground service for “Hey Cindro”.
+- None of these exist: VoiceInteractionService, ROLE_ASSISTANT, TileService, app shortcuts, MediaProjection, AccessibilityService. A RoleManager request pattern exists only for ROLE_CALL_SCREENING (agentphone CallScreeningCard.kt). Core has VoiceService/VoiceProvider. Desktop has Bridge voiceDictate/voiceSpeak and a sway --toggle binding; Windows hotkey Ctrl+Alt+J.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `android assist/CindroVoiceInteractionService.kt, CindroVoiceSessionService.kt, CindroVoiceSession.kt, res/xml/voice_interaction_service.xml` | Manifest service with BIND_VOICE_INTERACTION + stub RecognitionService (required for a valid assistant); ACTION_ASSIST activity fallback |
+| `android assist/AssistSheet.kt` | Face/orb, captions, push-to-talk, waveform, typed fallback, stop, inline approvals (signed), link to app |
+| `android assist/CindroTileService.kt, res/xml/shortcuts.xml` | QS tile, shortcuts, notification action fallbacks |
+| `android capture/ScreenShareService.kt` | FGS type mediaProjection, consent activity, stop action, screen.frame upload |
+| `android a11y/CindroAccessibilityService.kt` | Only in a private product flavor; playstore flavor without it |
+| `Voice protocol` | voice.stream.start/chunk/end, events voice.partial/final, voice.cancel |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E34.01 | VoiceInteractionService + session; guided RoleManager selection; side-key invocation where supported; Quick Settings tile, notification action, shortcut fallbacks | `android` | L | Works on the user’s phone per spike |
-| E34.02 | Assistant sheet: live face, streaming captions, push-to-talk, waveform, typed fallback, stop, approvals, link to app; router places work (no device picker) | `android` | M | Matches prototype sheet |
-| E34.03 | Voice pipeline: pluggable STT/TTS, VAD, barge-in, cancellation, latency budgets, visible mic state | `core` | L | Interrupt within budget |
-| E34.04 | Lock-screen limits; voice never approves; sensitive work needs unlock/fingerprint | `android` | S | Locked request refused |
-| E34.05 | Screen context: assist data and MediaProjection with consent, indicators, secure-content exclusions | `android` | M | Cancel means no capture |
-| E34.06 | Optional private AccessibilityService with scope, visible state and stop; Play variant excludes autonomous accessibility | `android` | M | Two build flavours |
-| E34.07 | Desktop voice: global shortcut, overlay, computer-use without hijacking real input | `desktop` | M | Meta/Win+Space |
-| E34.08 | Optional wake phrase only where supported and opted in | `android` | S | Off by default |
+| E34.01 | VoiceInteractionService + session + RecognitionService stub; guided ROLE_ASSISTANT selection | `android` | L | Cindro selectable as default assistant; side key opens the sheet on the user’s phone (per spike) |
+| E34.02 | AssistSheet (router places work; no device picker) | `android` | M | Matches the prototype sheet |
+| E34.03 | QS tile, shortcuts and notification action fallbacks | `android` | S | Each opens the sheet |
+| E34.04 | Streaming STT/TTS with VAD and barge-in (reuse agentphone pieces) | `core` | L | Interrupt within budget |
+| E34.05 | MediaProjection screen share with consent, indicator and stop | `android` | M | Cancel means no frames |
+| E34.06 | Product flavors private/playstore; optional AccessibilityService in private only | `android` | M | Play build has no autonomous accessibility |
+| E34.07 | Lock-screen limits; voice never approves | `android` | S | Locked request refused |
+| E34.08 | WakeService off by default; HotwordDetector only where supported | `android` | S | Opt-in only |
+| E34.09 | Desktop voice: Meta+Space push-to-talk overlay using the engine without hijacking input | `desktop` | M | Overlay works on Linux and Windows |
 
 ### E35 — Universal capture
 
 **Milestone:** M8 · **Plan directions:** 027, 003, 030 · **Builds on:** extension/, android share target
 
+**In the code today**
+
+- No capture/inbox backend (no CaptureStore or capture.* RPC). Desktop “Inbox” today is PhoneInboxTab.qml (Twilio SMS). Android has no ACTION_SEND share target; JarvisRepository.pushFile (file.push, single-frame base64) has no callers. Extension has captureVisibleTab for the engine but no capture-to-inbox and no contextMenus.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/CaptureStore.cpp + pipeline` | capture.begin{name, mime, size, sha256, note, target_bot} → capture.chunk → capture.commit, capture.list/update/retry/archive, event capture.updated; isolated parsing |
+| `android capture/ShareReceiverActivity.kt, CaptureQueue.kt, CaptureUploadWorker.kt` | SEND/SEND_MULTIPLE for image/*, PDF, text (links), audio/*; offline queue; resumable chunked WorkManager upload |
+| `desktop InboxPage.qml (DropArea), web pages/inbox.tsx, extension “Send to Cindro” context menu` | Same capture protocol |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E35.01 | Inputs: Android share sheet, desktop drop, explicit screenshot, browser extension, web upload, voice note, text | `android` | M | All create inbox items |
-| E35.02 | Pipeline: validate → extract (text/vision/transcription) → classify/dedupe → facts/tasks/dates → route → reconcile → propose/execute authorized → evidence | `core` | L | Mock-trial photo routed to Brief |
-| E35.03 | Isolated parsing, type/malware checks, quotas, encryption; embedded instructions are data | `core` | M | Injection test |
-| E35.04 | Inbox UI: states, previews, destination bot, editable extracted fields, approve, retry, archive; offline queue and resumable upload | `android` | M | Works on all surfaces |
+| E35.01 | capture.* protocol: chunked, resumable, sha-verified; CaptureStore | `core` | L | Items persist; states broadcast |
+| E35.02 | Pipeline: validate → extract (text/vision/transcribe) → classify/dedupe → facts/tasks/dates → route → reconcile → propose/execute authorized → evidence | `core` | L | Mock-trial photo routed to Brief |
+| E35.03 | Isolated parsing, type/malware checks, quotas, encryption; embedded instructions are data | `core` | M | Injection test passes |
+| E35.04 | Android share target + offline queue + chunked upload | `android` | M | PDF shared offline uploads after reconnect |
+| E35.05 | Android Inbox tab: states, preview, destination bot, editable fields, retry, archive | `android` | M | Matches the prototype |
+| E35.06 | Desktop InboxPage with drop + web inbox upload | `desktop` | M | Dropped file becomes an inbox item |
+| E35.07 | Extension contextMenus “Send to Cindro” (page, link, selection, image, screenshot) | `ext` | S | Lands in the inbox |
 
 ### E36 — Global search
 
 **Milestone:** M9 · **Plan directions:** 030, 011, 012, 013, 032 · **Builds on:** core MemoryStore FTS5
 
+**In the code today**
+
+- Two separate FTS indexes: memories_fts and events_fts (events_fts indexes per-delta Thinking rows from ApiBrain, filling search with reasoning fragments; SessionStore.cpp ~25). Skills, tasks, schedules and connectors are not indexed.
+- Palettes only jump between pages (web CommandPalette.tsx, desktop CommandPalette.qml + 6 recent sessions, legacy TUI); content search only via `cindro search` and Memory pages; searchEvents capped at 50.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/SearchIndex.cpp` | search_docs(uri cindro://<type>/<id>, type, title, snippet_src, domain, acl_labels, owner_agent, source_version, ts, indexed_at, deleted) + search_fts (+ vectors per ADR); ACL filter in SQL before ranking and again on open |
+| `RPCs` | search.query{q, types, filters} → {results{uri, type, title, snippet, ts, deep_link}, coverage{source, last_indexed, status}}, search.open, search.reindex; device mirror |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E36.01 | Common resource identity and index with permission labels (FTS5 + embeddings per ADR) | `core` | L | One index, many sources |
-| E36.02 | Permission checks before ranking and again before open/summarize; no leaking counts, titles, snippets or embeddings | `core` | M | Cross-domain leak test |
-| E36.03 | Federated connector search, incremental indexing, invalidation on revoke/delete | `core` | M | Revoked grant hides results |
-| E36.04 | Search UI: palette, grouped results, filters, snippets, deep links, coverage and last-indexed time | `desktop` | M | Matches prototype palette |
-| E36.05 | Semantic answers cite evidence and separate fact from inference | `core` | S | Citations required |
+| E36.01 | Stop indexing per-delta Thinking rows; backfill to remove them | `core` | S | Search no longer returns reasoning fragments |
+| E36.02 | SearchIndex with URIs and ACL labels fed by sessions, memory, skills, tasks and engineering memory | `core` | L | One query returns a session, memory, skill and finding |
+| E36.03 | ACL filter before ranking; leak tests for counts/titles/snippets across domains | `core` | M | Cross-domain test passes |
+| E36.04 | Federated connector search; invalidation on revoke/delete; coverage + last-indexed | `core` | M | Revoked grant hides results immediately |
+| E36.05 | Content results in every palette (desktop, web, tui/) and phone search | `desktop` | M | Deep links open native detail views |
+| E36.06 | Semantic answers cite evidence and separate fact from inference | `core` | S | Citations required |
 
 ### E37 — Living knowledge graph
 
 **Milestone:** M9 · **Plan directions:** 032, 011, 015, 030 · **Builds on:** SQLite node/edge tables
 
+**In the code today**
+
+- Graph phase 1 already exists inside MemoryStore: entities + memory_links; autoExtractEntities (tags → topic, project:X → project, up to 5 capitalised phrases → misc “mentions” — noisy, speculative); upsertEntity/link/unlink/neighborIds (BFS); graph(root, depth) capped at 300 nodes; RPCs memory.entities.list/entity.get/link/graph; UIs MemoryGraphPage.qml, memorygraph.tsx.
+- Types limited to person/project/topic/place/misc; edges have no validity, confidence, verification, source or access labels; no merge, impact traversal or ACL filtering.
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `core/src/MemoryStore.cpp` | valid_from/valid_to/confidence/verified/source_ref/domain/acl on entities and links; mark auto-extracted misc as inferred; ACL-filter graph() |
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/KnowledgeGraph.cpp (same tables)` | graph.node.upsert/merge/delete, graph.edge.upsert/correct, graph.impact{node, relation_types, depth}; ingestors from tasks, schedules, devices/Outpost/Proxmox, agents and engineering memory |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E37.01 | Node/edge tables: identities, sources, domains, validity, confidence, verification, access labels | `core` | M | Schema + API |
-| E37.02 | Incremental build from confirmed info, connectors, tasks, engineering memory and capture; careful dedupe; corrections and deletions propagate | `core` | M | Removing a source removes derived links |
-| E37.03 | Graph-aware retrieval and impact detection (R710 → CI VM → pipeline → deadline) without cross-domain leaks | `core` | M | Restricted edges never returned |
-| E37.04 | Optional graph explorer: search, filters, evidence, edit/merge/delete | `web` | M | Linked from Rack/Settings |
+| E37.01 | Graph schema upgrade: device/VM/agent/task/deadline/skill/repo types, validity, confidence, verified, source, domain | `core` | M | Migration + tests |
+| E37.02 | Ingestors (tasks, devices, agents, engineering memory, capture) with careful dedupe; corrections and deletions propagate | `core` | M | Removing a source removes derived links |
+| E37.03 | graph.impact traversal with ACLs (R710 → CI VM → pipeline → deadline) | `core` | M | Restricted edges never returned |
+| E37.04 | Graph explorer merge/correct/delete controls (desktop, web) | `web` | M | Merging keeps edges |
 
 ### E38 — Apprenticeship and shadow mode
 
 **Milestone:** M9 · **Plan directions:** 031, 019, 024 · **Builds on:** core policy engine
 
+**In the code today**
+
+- Nothing exists. Agents come from core AgentStore (agents.create/dispatch); skill curation (sweepStaleSkills) is the only lifecycle automation.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/AgentStageStore.cpp` | observe/recommend/supervised/scoped; only an admin call with a fingerprint proof changes it |
+| `policy.decide hook` | Observe/recommend stages turn every non-read into a proposal record and never execute |
+| `core/src/ShadowReplay.cpp` | Replays sanitized approvals/audit rows + synthetic + adversarial cases through a candidate PolicyEngine/SecurityJudge; false allow/block, latency, cost, disagreements |
+| `Action envelope flag simulated` | Every executor rejects it |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E38.01 | Agent stages Observe / Recommend / Supervised / Scoped autonomy; only the user promotes or downgrades | `core` | M | No self-promotion |
-| E38.02 | Record proposals, decisions and outcomes → suggested rules/skills (approval required) | `core` | M | Suggestions only |
-| E38.03 | Shadow replay for classifiers and workflows: sanitized history + synthetic + adversarial; false allow/block, escalation, latency, cost; promote and roll back explicitly | `core` | L | Report shows disagreements |
-| E38.04 | Simulated actions can never reach live executors | `core` | S | Test with a generated app trying |
-| E38.05 | Apprenticeship UI: stage, scope, feedback, evaluation report, promote/revoke | `desktop` | M | Matches prototype Cipher app |
+| E38.01 | AgentStageStore; stage changes only by the user with a proof | `core` | M | No self-promotion |
+| E38.02 | Proposal-only execution for observe/recommend stages | `core` | M | Observe agent provably writes nothing |
+| E38.03 | Record proposals, decisions and outcomes → suggested rules/skills (approval required) | `core` | M | Suggestions only |
+| E38.04 | ShadowReplay harness with promotion and rollback | `core` | L | Disagreement report; explicit promote |
+| E38.05 | simulated flag rejected by every executor (incl. a generated app trying) | `core` | S | Test passes |
+| E38.06 | Apprenticeship UI: stage, scope, feedback, evaluation report, promote/revoke | `desktop` | M | Matches the prototype Cipher app |
 
 ### E39 — Event bus and automation studio
 
 **Milestone:** M9 · **Plan directions:** 021, 002, 016, 024 · **Builds on:** E15 ingestion, core Scheduler, HookStore
 
+**In the code today**
+
+- “Workflows” are schedules rows with target_ref, report_thread and webhook_token; HookStore fire points (SessionStart, UserPromptSubmit, Pre/PostToolUse, Stop, SubagentStop, Notification) are observational sh -c hooks; polling precedents: pollProxmoxMailboxes (5 min, dedupe file) and Proxmox Pinged rules. UIs: web workflows.tsx/schedules.tsx, desktop SchedulesPage.qml, legacy TUI.
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/EventBus.cpp` | events_in(id, source, type, object_ref, occurred_at, received_at, dedupe_key UNIQUE, payload, sig_ok) + cursors(consumer, last_id); Scheduler becomes one source |
+| `core/src/RuleEngine.cpp` | rules(version, match, action notify\|enqueue_task\|wake_agent\|deterministic_op, cooldown, aggregate_window, budget, enabled), rule_runs; recursion guard on cause chains |
+| `RPCs` | events.list/replay/ingest, rules.*, rules.test{recorded\|synthetic} dry run → proposed side effects |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E39.01 | Unified event bus: checkpoint, replay, filters, rate limits, correlation | `core` | M | Replay is idempotent |
-| E39.02 | Rules → deterministic actions, agent investigation or notifications; data never grants permissions; no arbitrary shell | `core` | M | Policy checked per action |
-| E39.03 | Studio: build by conversation or visual editor; test on recorded/synthetic events; preview side effects; versioned publish; pause/rollback; run history | `desktop` | L | Matches prototype Automations |
-| E39.04 | Storm and recursion protection: cooldown, aggregation, bounded budgets, escalation | `core` | S | Storm test |
+| E39.01 | EventBus with checkpoint/cursor replay | `core` | M | Replay is idempotent |
+| E39.02 | GitHub poller fallback (check-runs, PRs, assigned issues) with daemon-held token | `core` | M | New assigned issue becomes an event |
+| E39.03 | RuleEngine: notify / enqueue / wake / deterministic op; data never grants permissions; no arbitrary shell | `core` | M | Policy checked per action |
+| E39.04 | Storm and recursion protection: cooldown, aggregation, correlation, budgets | `core` | S | Storm test passes |
+| E39.05 | Automation Studio: conversational or visual, test on recorded/synthetic events, preview side effects, versioned publish, pause/rollback, history | `desktop` | L | Matches prototype Automations |
+| E39.06 | DeviceServer denylist covers rules/events/task/profile writes | `daemon` | S | Phone cannot run deterministic ops |
 
 ### E40 — Memory consolidation (“dreaming”)
 
 **Milestone:** M9 · **Plan directions:** 011, 028 · **Builds on:** E16 memory
 
+**In the code today**
+
+- No consolidation job exists; firePostTurnReview writes memories directly from a cloud model; skill sweep runs on an hourly timer (m_skillSweepTimer) that can host the job.
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E40.01 | Event-driven fact extraction after useful turns/tasks; low-priority scheduled consolidation within budget: merge duplicates, flag contradictions, compact old episodes, keep evidence; never rewrite preferences or permissions | `core` | M | Budgeted; defers under pressure |
-| E40.02 | Quality metrics: retrieval relevance, corrections, stale detection, token/latency budgets | `core` | S | Dashboard in Memory settings |
+| E40.01 | Memory candidate queue replacing direct writes (FTS dedupe, optional local reviewer) | `daemon` | M | Candidates need approval or a threshold; no duplicates |
+| E40.02 | Dreaming job on the hourly timer: merge duplicates, flag contradictions, compact old episodes, token budget, never touch origin=user_stated | `core` | M | Budgeted; defers under pressure; preferences untouched |
+| E40.03 | Memory quality metrics: retrieval hits, corrections, stale counts | `core` | S | Shown in Memory settings |
 
 ### E41 — Disaster recovery and safe upgrades
 
 **Milestone:** M10 · **Plan directions:** 033, 022, 009, 010 · **Builds on:** core Updater, packaging
 
+**In the code today**
+
+- Updater (core Updater.h, packaging/update.sh) does AppImage atomic rename with .old backup (Updater.cpp ~385–412), a Windows Inno installer and git pull + rebuild; it only checks ELF/MZ magic — no checksum, signature, provenance, preflight, DB backup, migration staging, smoke test or auto-rollback.
+- CI publishes no checksums (no sha256/cosign/attest in workflows).
+
+**Change**
+
+| Path | Change |
+|---|---|
+| `core/src/Updater.cpp releaseApply` | Verify signed SHA256SUMS (minisign or cosign), snapshot the DB before swap, post-restart health probe, auto-revert to .old on failure |
+| `.github/workflows/linux-release.yml, windows build` | Publish SHA256SUMS + signature |
+
 **Issues**
 
 | # | Issue | Area | Size | Done when |
 |---|---|---|---|---|
-| E41.01 | Restore tests in an isolated environment with connectors, outbound actions and schedules disabled; measured RPO/RTO | `pkg` | M | Numbers recorded |
-| E41.02 | Safe upgrade pipeline: provenance, preflight, backup, staged migrations, smoke test, atomic activation, rollback path, maintenance windows, approval for high-impact upgrades | `pkg` | L | Failed upgrade rolls back |
-| E41.03 | Migration/failover: restore identities and checkpoints, re-pair devices, rotate credentials, reconcile workers, no split-brain or duplicate actions | `core` | M | Clean-host restore test |
-| E41.04 | Disk pressure and crash-loop handling | `pkg` | S | Degrades gracefully |
-| E41.05 | Recovery UI: last backup, restore-test status, storage, release, health, incidents, protected manual backup/restore | `desktop` | M | Matches prototype Backups |
-| E41.06 | Agents can never rewrite their own enforcement layer or deploy unreviewed privilege changes | `core` | S | Guard test |
-| E41.07 | Guided export/import and recovery documentation | `docs` | S | No provider lock-in |
+| E41.01 | Release checksums + signature in linux-release and the Windows build | `ci` | S | SHA256SUMS.sig attached to releases |
+| E41.02 | Updater: verify signature, pre-upgrade DB snapshot, health-probe rollback; maintenance windows; approval for high-impact upgrades | `core` | L | A failed upgrade reverts automatically |
+| E41.03 | Isolated restore test with connectors, outbound actions and schedules disabled; measured RPO/RTO | `pkg` | M | Numbers recorded |
+| E41.04 | Migration/failover: restore identities and checkpoints, re-pair devices, rotate credentials, reconcile workers, no split-brain | `core` | M | Clean-host restore test passes |
+| E41.05 | Disk pressure and crash-loop handling | `pkg` | S | Degrades gracefully |
+| E41.06 | Recovery UI: last backup, restore-test status, storage, release, health, incidents, protected manual backup/restore | `desktop` | M | Matches prototype Backups |
+| E41.07 | Agents can never rewrite their own enforcement layer or deploy unreviewed privilege changes | `core` | S | Guard test |
+| E41.08 | Guided export/import and recovery documentation | `docs` | S | Published |
 
 ### E42 — End-to-end acceptance, hardening and release
 
@@ -838,7 +1848,7 @@ Exit criteria:
 | 006 | E06, E13 |
 | 007 | E13, E15 |
 | 008 | E00, E18, E21, E29, E32 |
-| 009 | E00, E03, E04, E05, E06, E25, E33, E34, E41 |
+| 009 | E00, E03, E04, E05, E06, E25, E33, E34, E41, E43 |
 | 010 | E00, E26, E41 |
 | 011 | E00, E16, E28, E36, E37, E40 |
 | 012 | E00, E16, E28, E30, E36 |
@@ -848,12 +1858,12 @@ Exit criteria:
 | 016 | E02, E27, E28, E30, E32, E39, E42 |
 | 017 | E24, E27, E29 |
 | 018 | E03, E25 |
-| 019 | E08, E09, E10, E24, E26, E33, E38 |
+| 019 | E08, E09, E10, E24, E26, E33, E38, E44 |
 | 020 | E06, E25, E30, E31 |
 | 021 | E15, E30, E39 |
-| 022 | E07, E08, E11, E25, E41, E42 |
+| 022 | E07, E08, E11, E25, E41, E42, E44 |
 | 023 | E00, E09, E14 |
-| 024 | E00, E08, E09, E24, E38, E39 |
+| 024 | E00, E08, E09, E24, E38, E39, E44 |
 | 025 | E04, E10, E19, E33, E34 |
 | 026 | E00, E10, E21, E34 |
 | 027 | E00, E35 |
@@ -866,20 +1876,20 @@ Exit criteria:
 | 034 | E01, E18, E19, E20 |
 | 035 | E01, E18, E19, E20 |
 | 036 | E00, E12, E23 |
-| 037 | E00, E03, E04, E06, E21, E22, E23 |
+| 037 | E00, E03, E04, E06, E21, E22, E23, E43 |
 | 038 | E02, E42 |
-| 039 | E10, E18, E19, E21 |
-| 040 | E04, E18, E19, E20, E22, E23, E27, E32 |
+| 039 | E10, E18, E19, E21, E44 |
+| 040 | E04, E18, E19, E20, E22, E23, E27, E32, E43 |
 | 041 | E00, E22, E27 |
 
 ## Global rules → where they are enforced
 
 | Rule | Epics |
 |---|---|
-| 1 One authoritative system (server owns state; laptop not required for routine work) | E04, E05, E06, E23 |
+| 1 One authoritative system (server owns state; laptop not required for routine work) | E43, E04, E05, E06, E23 |
 | 2 Claude Code only on the paired laptop; no server fallback | E03, E14, E27 |
-| 3 Intent and permissions; independent judge cannot grant authority; fail closed | E08, E09, E10 |
-| 4 No bypass path at any execution boundary; credentials stay in brokers | E08, E12, E24, E33 |
+| 3 Intent and permissions; independent judge cannot grant authority; fail closed | E44, E08, E09, E10 |
+| 4 No bypass path at any execution boundary; credentials stay in brokers | E44, E08, E12, E24, E33 |
 | 5 Live apps, not decorative dashboards | E32, E29 |
 | 6 Low-clutter and transparent by choice | E01, E18, E19, E20 |
 | 7 Proactive but bounded; verification needs real evidence | E15, E30, E14, E39 |
@@ -891,12 +1901,12 @@ Exit criteria:
 
 | Scenario | Milestone | Epics |
 |---|---|---|
-| First run | M4 | E03, E04, E21, E32, E15 |
+| First run | M4 | E03, E43, E04, E21, E32, E15 |
 | Busy April morning | M3 | E15, E13, E17, E31 |
 | Deep development app | M7 | E32, E27, E08 |
 | Remote coding | M6 | E27, E28, E29, E30, E06 |
 | Automatic file sync | M5 | E26, E08 |
-| Intent/security stress | M2 | E08, E09, E10, E38, E25 |
+| Intent/security stress | M2 | E44, E08, E09, E10, E38, E25 |
 | Android assistant | M8 | E34, E33, E10 |
 | Recovery and learning | M10 | E41, E07, E14, E16 |
 
