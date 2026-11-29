@@ -72,3 +72,14 @@ def test_every_loop_and_trick_has_an_exact_curve():
 def test_face_fixtures_up_to_date():
     r = subprocess.run([sys.executable, str(DESIGN / "gen_face_fixtures.py"), "--check"], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_desktop_face_motion_matches_fixtures():
+    """desktop/qml/FaceMotion.js must reproduce face-fixtures.json (Android has its own JVM test)."""
+    import shutil
+    import pytest
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    r = subprocess.run([node, str(DESIGN / "test_face_motion_qml.mjs")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr

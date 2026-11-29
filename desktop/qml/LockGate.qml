@@ -116,10 +116,6 @@ Item {
         anchors.fill: parent
         color: Theme.bgDeep
     }
-    HudFx {
-        anchors.fill: parent
-        dense: true
-    }
 
     // Swallow ALL input so nothing underneath is interactable while locked.
     MouseArea {
@@ -134,13 +130,10 @@ Item {
         width: Math.min(parent.width - 64, 420)
         spacing: 22
 
-        ArcReactor {
+        BotFace {
             anchors.horizontalCenter: parent.horizontalCenter
             size: 96
-            spinning: true
-            thinking: gate.phase === "waiting" || gate.phase === "starting"
-            tint: gate.phase === "denied" || gate.phase === "expired"
-                      || gate.phase === "timeout" ? Theme.danger : Theme.accent
+            state: (gate.phase === "denied" || gate.phase === "expired" || gate.phase === "timeout") ? "alert" : (gate.phase === "waiting" || gate.phase === "starting") ? "blocked" : "idle"
         }
 
         Text {

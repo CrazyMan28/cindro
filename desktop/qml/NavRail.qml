@@ -1,9 +1,8 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Effects
 import CindroSidebar
 
-// Vertical HUD nav rail: a small arc-reactor logo at the top, glowing line-icons
+// Vertical HUD nav rail: the bot face at the top, glowing line-icons
 // with UPPERCASE tracked labels, an animated neon active-indicator bar that
 // glides between items, and a faint vertical circuit line down the rail.
 Item {
@@ -99,15 +98,15 @@ Item {
         anchors.rightMargin: 10
         spacing: 10
 
-        // ---- reactor logo + wordmark (HORIZONTAL, like the mockup) ---------
+        // ---- bot face + wordmark (HORIZONTAL, like the mockup) ---------
         RowLayout {
             Layout.fillWidth: true
             Layout.leftMargin: 4
             spacing: 9
-            ArcReactor {
+            BotFace {
                 size: 30
                 Layout.alignment: Qt.AlignVCenter
-                tint: Theme.accent
+                state: bridge.connected ? "idle" : "offline"
             }
             Text {
                 Layout.alignment: Qt.AlignVCenter
@@ -157,7 +156,7 @@ Item {
             preferredHighlightEnd: height
             highlightRangeMode: ListView.NoHighlightRange
 
-            // the gliding neon pill
+            // the gliding highlight pill
             highlight: Item {
                 z: 2
                 Rectangle {
@@ -173,8 +172,6 @@ Item {
                         anchors.leftMargin: 2
                         width: 3; height: 22; radius: 1.5
                         color: Theme.accent
-                        layer.enabled: true
-                        layer.effect: MultiEffect { blurEnabled: true; blur: 0.6; blurMax: 10 }
                     }
                 }
             }
@@ -310,7 +307,8 @@ Item {
         }
     }
 
-    // ---- hand-drawn 18x18 line icons (Canvas), optional glow ---------------
+    // ---- hand-drawn 18x18 line icons (Canvas) --------------------------------
+    // (`glow` is kept for call-site compatibility; black-first draws no glow.)
     component NavIcon: Item {
         id: ic
         property string glyph: "chat"
@@ -321,13 +319,6 @@ Item {
         Canvas {
             id: cv
             anchors.fill: parent
-            layer.enabled: ic.glow
-            layer.effect: MultiEffect {
-                blurEnabled: true
-                blur: 0.5
-                blurMax: 12
-                brightness: 0.15
-            }
             onPaint: {
                 var ctx = getContext("2d"); ctx.reset()
                 ctx.strokeStyle = ic.color

@@ -1392,7 +1392,12 @@ Item {
                         spacing: 8
                         RowLayout {
                             spacing: 8
-                            ArcReactor { size: 18; tint: Theme.danger; Layout.alignment: Qt.AlignVCenter }
+                            Rectangle {
+                                // semantic red marker (a face would invent an "alert" state)
+                                Layout.alignment: Qt.AlignVCenter
+                                implicitWidth: 8; implicitHeight: 8; radius: 4
+                                color: Tokens.red
+                            }
                             Text { text: "RED ALERT broadcasts to every agent and opens a war-room thread."; color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 10; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                         }
                         RowLayout {

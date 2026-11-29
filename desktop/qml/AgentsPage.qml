@@ -82,10 +82,10 @@ Item {
                 spacing: 12
                 width: parent.width - 60
 
-                ArcReactor {
+                BotFace {
                     Layout.alignment: Qt.AlignHCenter
                     size: 84
-                    tint: Theme.violet
+                    state: "idle"
                 }
                 Text {
                     Layout.alignment: Qt.AlignHCenter

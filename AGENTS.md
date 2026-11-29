@@ -101,6 +101,19 @@ the build order (milestones → epics → issues) is [`docs/redesign/IMPLEMENTAT
 - **Design source:** [`design/`](design/) holds `tokens.json` (palette, type, spacing, motion) and `face-spec.json`
   (bot bodies, personalities, states). `python3 design/gen_tokens.py` writes every surface's generated files;
   `python3 design/gen_tokens.py --check` (CI) fails when they are stale. Never hand-edit the generated files.
+- **Bot faces (E01):** one face, two renderers that must match: desktop `desktop/qml/BotFace.qml` (Linux + Windows)
+  and Android `ui/face/BotFace.kt`. All motion maths lives in `desktop/qml/FaceMotion.js` / the Kotlin motion class and
+  follows `face-spec.json` `motionModel` + `details`; `design/face-fixtures.json` (`python3 design/gen_face_fixtures.py`)
+  holds reference transforms both must reproduce within 1e-3 (`node design/test_face_motion_qml.mjs`, Android unit
+  test). Never tweak timings, curves, amplitudes or sizes in one renderer: change the spec and regenerate. A face takes
+  its `state` as input (daemon `session.list` `face_state` from core `BotFaceState`, plus offline/listening/talking
+  that only the client knows) and never invents one. `cindro-sidebar --page faces` opens the face gallery;
+  `--reduced-motion` or `CINDRO_REDUCED_MOTION=1` stops loops and tricks. `AgentPointer.qml` replaced `GlowCursor`.
+- **Qt 6.8 desktop gotchas from E01:** a `layer.effect: MultiEffect` inside a singleton's inline component (the old
+  `Widgets.qml` glows) segfaults at creation — don't put effects there. Qt 6.8 can't select weights from a variable
+  application font, so `desktop/fonts/` ships fixed-weight Geist files (`make_static_fonts.py`). A new `.js` in
+  `desktop/qml` must be listed in `desktop/CMakeLists.txt` QML_FILES (the Windows glob picks up `*.qml` and `*.js`).
+  Building the Linux desktop needs layer-shell-qt ≥ 6.6 (`LayerShellQt::Window::setScreen`).
 
 ## Hard rules / gotchas (learned the hard way)
 
@@ -2134,8 +2147,9 @@ follow-up mid-turn, and a reopened Sonnet chat showed `gpt-5.5` in the model pic
 - C++: match surrounding Qt style; logic in `core` with a `core/tests` ctest; daemon/desktop stay thin.
 - QML: take colours, type, spacing and motion from the generated design tokens (`Tokens.qml`, `FaceSpec.js`, from
   `design/tokens.json` + `design/face-spec.json` via `design/gen_tokens.py`) and reuse existing components
-  (`WidgetRenderer`, `FloatingWidgetLayer`). The arc-reactor HUD (`ArcReactor`, `HudFrame`, Orbitron, cyan glow) is
-  being retired in E01 — don't add new uses of it. Keep pages stateless where possible; the `Bridge` is the single client.
+  (`WidgetRenderer`, `FloatingWidgetLayer`, `BotFace`, `AgentPointer`). The arc-reactor HUD (`ArcReactor`, `HudFrame`,
+  `HudFx`, `HudStatusStrip`, `GlowCursor`, Orbitron, cyan glow) was removed in E01 — use `BotFace` and plain `Theme`
+  panels (s2 fill, radius, `line2` hairline). Keep pages stateless where possible; the `Bridge` is the single client.
 - Design: edit `design/*.json`, then run `python3 design/gen_tokens.py`; CI runs `--check` and `pytest design`.
 - Android: MVVM, `StateFlow<UiState>`, Room/DataStore (not raw SharedPreferences for new code),
   one `@Composable` screen per file. After any Android change, build the APK and push it to the phone.

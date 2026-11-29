@@ -1247,5 +1247,101 @@
   "repeat": "repeat N plays the frames N times within N*ms",
   "tempo": "loops with tempo:true and all timers are multiplied by the personality tempo",
   "compose": "per layer: translate(pivot) * translate(tx,ty) * rotate(rot deg) * scale(sx,sy) * translate(-pivot); pivot = trick.pivot or layers.pivot"
+ },
+ "details": {
+  "comment": "Fine face details copied from the prototype CSS so every renderer (desktop QML, Android Compose) draws and moves the same. Units are viewBox units, ms and 0..1 opacity.",
+  "blinkScaleY": 0.1,
+  "blinkMs": 85,
+  "eyeNormal": {
+   "rx": 4.4,
+   "ry": 7,
+   "at": [
+    [
+     41,
+     -6
+    ],
+    [
+     59,
+     6
+    ]
+   ],
+   "cy": 48,
+   "glint": {
+    "dx": -1.4,
+    "cy": 45,
+    "r": 1.5,
+    "opacity": 0.9
+   }
+  },
+  "arcStroke": 3.6,
+  "arcStrokeThin": 2.4,
+  "mouthFlap": [
+   0.4,
+   1.25
+  ],
+  "heartBeatScale": 1.2,
+  "dizzyDash": 20,
+  "dizzyStroke": 2.2,
+  "orbitOpacity": 0.85,
+  "dotOpacity": [
+   0.15,
+   1.0
+  ],
+  "dotCurve": [
+   0.25,
+   0.1,
+   0.25,
+   1.0
+  ],
+  "wave": {
+   "stroke": 3,
+   "peakAt": 0.4,
+   "peak": 0.9,
+   "dx": [
+    -3,
+    4
+   ],
+   "curve": [
+    0.0,
+    0.0,
+    0.58,
+    1.0
+   ]
+  },
+  "zz": {
+   "size": 14,
+   "peakAt": 0.3,
+   "peak": 0.9,
+   "drift": [
+    8,
+    -18
+   ],
+   "curve": [
+    0.42,
+    0.0,
+    1.0,
+    1.0
+   ]
+  },
+  "badgeStroke": 2,
+  "lookCurve": [
+   0.3,
+   1.45,
+   0.5,
+   1
+  ],
+  "hoverCurve": [
+   0.3,
+   1.5,
+   0.5,
+   1
+  ],
+  "pressCurve": [
+   0.25,
+   0.1,
+   0.25,
+   1.0
+  ],
+  "zzStaggerMs": 1300
  }
 }

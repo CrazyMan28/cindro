@@ -9,6 +9,7 @@
 // no LayerShellQt) while "Bridge.h"/"FrameProvider.h" still resolve to the shared,
 // read-only desktop sources. The Linux original is never edited.
 
+#include <QFont>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -132,6 +133,18 @@ int main(int argc, char **argv)
                                               parser.value(pageOpt).toInt());
     engine.rootContext()->setContextProperty(QStringLiteral("startPeek"),
                                               parser.isSet(peekOpt));
+
+    // Same look as the Linux app: Geist (bundled with the shared QML, loaded by
+    // Theme.qml) is the default family for text that names none, and reduced motion
+    // for the bot faces follows CINDRO_REDUCED_MOTION=1 (Theme.reducedMotion).
+    {
+        QFont appFont = QGuiApplication::font();
+        appFont.setFamilies({QStringLiteral("Geist"), appFont.family()});
+        QGuiApplication::setFont(appFont);
+    }
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("reducedMotionDefault"),
+        qEnvironmentVariableIntValue("CINDRO_REDUCED_MOTION") == 1);
 
     // WindowController is QML_SINGLETON; register the concrete instance so C++
     // and QML share one object that survives engine teardown order.

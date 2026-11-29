@@ -6,7 +6,7 @@ import QtQuick.Effects
 import CindroSidebar
 
 // VoiceMode — the "spinny thing": a full-page voice UI built around a big glowing
-// ORB (an ArcReactor wrapped in a reactive concentric-ring Canvas). The orb's
+// ORB (the bot face wrapped in a reactive concentric-ring Canvas). The orb's
 // animation reflects bridge.voiceState:
 //   idle      slow pulse / gentle spin
 //   listening reactive ripple (audio-in)
@@ -357,30 +357,13 @@ Item {
                     }
                 }
 
-                // --- the ArcReactor core (brand centerpiece) -----------------
+                // --- the bot face (brand centerpiece; state = the voice state) ---
                 // thinking == orbiting dots; spinning always on so idle has motion.
-                ArcReactor {
+                BotFace {
                     id: reactor
                     anchors.centerIn: parent
                     size: orbCluster.width * 0.66
-                    tint: Theme.accent
-                    spinning: true
-                    thinking: page.vstate === "thinking"
-                    // Smooth, tasteful motion: gentle "breathing" while thinking/speaking
-                    // (no abrupt size jump), and a soft swell with the live mic level while
-                    // listening so you can see it hearing you. idle rests at 1.0.
-                    property real pulse: 0.0
-                    coreScale: page.vstate === "listening" ? (1.0 + 0.14 * bridge.voiceLevel)
-                               : (page.vstate === "thinking" || page.vstate === "speaking")
-                                 ? (1.0 + reactor.pulse)
-                                 : 1.0
-                    Behavior on coreScale { NumberAnimation { duration: 110; easing.type: Easing.OutQuad } }
-                    SequentialAnimation on pulse {
-                        running: page.vstate === "thinking" || page.vstate === "speaking"
-                        loops: Animation.Infinite
-                        NumberAnimation { from: 0.0; to: 0.08; duration: 620; easing.type: Easing.InOutSine }
-                        NumberAnimation { from: 0.08; to: 0.0; duration: 620; easing.type: Easing.InOutSine }
-                    }
+                    state: page.vstate === "listening" ? "listening" : page.vstate === "thinking" ? "thinking" : page.vstate === "speaking" ? "talking" : "idle"
                 }
 
                 // tap the orb to start/stop the hands-free conversation

@@ -258,13 +258,15 @@ Item {
             spacing: 14
 
             // ===== LIVE PREVIEW of the nested agent desktop ==================
-            HudFrame {
+            Rectangle {
+                // plain black-first panel (was HudFrame)
                 Layout.fillHeight: true
                 Layout.preferredWidth: parent.width * 0.62
                 Layout.minimumWidth: 260
-                fill: Theme.bgDeep
-                active: page.hasLiveDesktop
-                sweep: bridge.mirroring && page.hasLiveDesktop
+                color: Tokens.s2
+                radius: Tokens.radiusR2
+                border.width: 1
+                border.color: Tokens.line2
 
                 // frame + caption header
                 ColumnLayout {
@@ -331,17 +333,16 @@ Item {
                             source: ""
                         }
 
-                        // empty / connecting state — arc reactor centerpiece
+                        // empty / connecting state — bot face centerpiece
                         ColumnLayout {
                             anchors.centerIn: parent
                             width: parent.width - 40
                             spacing: 16
                             visible: !liveFrame.visible
-                            ArcReactor {
+                            BotFace {
                                 Layout.alignment: Qt.AlignHCenter
                                 size: 96
-                                tint: Theme.accent
-                                thinking: page.hasLiveDesktop && !(bridge.frameSeq > 0)
+                                state: "idle"
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -394,9 +395,9 @@ Item {
                                 }
                             }
 
-                            GlowCursor {
+                            AgentPointer {
                                 id: agentGlow
-                                diameter: 84
+                                diameter: 56
                                 active: agentGlowLayer.gx >= 0 && page.hasLiveDesktop
                                 // center the hotspot on the mapped pointer position
                                 x: agentGlowLayer.ox + (agentGlowLayer.gx / agentGlowLayer.sw) * liveFrame.paintedWidth - width / 2
@@ -441,13 +442,15 @@ Item {
             }
 
             // ===== session transcript side panel =============================
-            HudFrame {
+            Rectangle {
+                // plain black-first panel (was HudFrame)
                 Layout.fillHeight: true
                 Layout.fillWidth: true
                 Layout.minimumWidth: 200
-                fill: Theme.panel
-                active: page.hasCoworker
-                sweep: page.thinking
+                color: Tokens.s2
+                radius: Tokens.radiusR2
+                border.width: 1
+                border.color: Tokens.line2
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -511,7 +514,7 @@ Item {
                                 anchors.left: parent.left
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 9
-                                ArcReactor { anchors.verticalCenter: parent.verticalCenter; size: 20; thinking: page.thinking; tint: Theme.accent }
+                                BotFace { anchors.verticalCenter: parent.verticalCenter; size: 20; state: page.thinking ? "working" : "idle" }
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: "WORKING…"

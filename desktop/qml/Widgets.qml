@@ -2,13 +2,13 @@ pragma Singleton
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
-import QtQuick.Effects
 import CindroSidebar
 
 // Shared, fully-restyled HUD controls used by the multi-page shell. Exposed as
 // inline components on a single QML type so pages can do `Widgets.PillButton{}`.
 // No default-Qt chrome anywhere — every control is hand-drawn from Theme.qml,
-// with neon glow on accented states.
+// black-first: no glows (a MultiEffect layer.effect inside these singleton inline
+// components also crashed Qt 6.8 at creation — see the E01 notes).
 QtObject {
     id: kit
 
@@ -25,20 +25,6 @@ QtObject {
         implicitWidth: pbText.implicitWidth + 34
         implicitHeight: 34
         opacity: enabledBtn ? 1.0 : 0.40
-
-        // glow halo behind primary buttons (hover/press)
-        Rectangle {
-            anchors.fill: parent
-            anchors.margins: -2
-            radius: Theme.radiusSm + 2
-            color: "transparent"
-            border.color: Theme.accentGlow
-            border.width: 2
-            opacity: (pb.primary && pb.enabledBtn && pbMa.containsMouse) ? 0.6 : 0.0
-            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
-            layer.enabled: opacity > 0.01
-            layer.effect: MultiEffect { blurEnabled: true; blur: 0.8; blurMax: 18 }
-        }
 
         Rectangle {
             anchors.fill: parent
@@ -150,8 +136,6 @@ QtObject {
                 color: sw.checked ? Theme.accentBright : Theme.textMuted
                 Behavior on x { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                 Behavior on color { ColorAnimation { duration: Theme.durMid } }
-                layer.enabled: sw.checked
-                layer.effect: MultiEffect { blurEnabled: true; blur: 0.6; blurMax: 12; brightness: 0.2 }
             }
         }
         MouseArea {

@@ -1014,7 +1014,7 @@ Item {
         anchors.fill: parent
         anchors.leftMargin: 16
         // Shrink to make room for the agent peek panel (a root-level sibling overlay
-        // anchored to the right). Reliable here at the root, unlike inside HudFrame.
+        // anchored to the right). Reliable here at the root, unlike inside the transcript panel.
         anchors.rightMargin: 16 + (panel.peekOpen ? panel.peekWidth + 22 : 0)
         Behavior on anchors.rightMargin { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
         anchors.topMargin: 6
@@ -1501,13 +1501,15 @@ Item {
             }
         }
 
-        // ===== Chat transcript (HUD framed) ==================================
-        HudFrame {
+        // ===== Chat transcript (plain panel) ==================================
+        Rectangle {
+            // plain black-first panel (was HudFrame)
             Layout.fillWidth: true
             Layout.fillHeight: true
-            fill: Theme.panel
-            active: bridge.connected
-            sweep: panel.thinking
+            color: Tokens.s2
+            radius: Tokens.radiusR2
+            border.width: 1
+            border.color: Tokens.line2
 
             ListView {
                 id: chatView
@@ -1623,7 +1625,7 @@ Item {
                     }
                 }
 
-                // empty-state hint — the large arc reactor centerpiece
+                // empty-state hint — the large bot face centerpiece
                 Item {
                     anchors.fill: parent
                     visible: chatModel.count === 0
@@ -1632,11 +1634,10 @@ Item {
                         width: parent.width - 50
                         spacing: 20
 
-                        ArcReactor {
+                        BotFace {
                             Layout.alignment: Qt.AlignHCenter
                             size: 132
-                            tint: Theme.accent
-                            thinking: !bridge.connected
+                            state: bridge.connected ? "idle" : "offline"
                         }
                         Text {
                             Layout.fillWidth: true
@@ -1710,12 +1711,10 @@ Item {
                         anchors.leftMargin: 2
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 13
-                        ArcReactor {
+                        BotFace {
                             anchors.verticalCenter: parent.verticalCenter
                             size: 46
-                            spinning: true
-                            thinking: true
-                            tint: Theme.accent
+                            state: "thinking"
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter

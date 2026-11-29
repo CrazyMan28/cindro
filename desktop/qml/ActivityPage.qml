@@ -133,7 +133,7 @@ Item {
                 anchors.centerIn: parent
                 width: parent.width - 60
                 spacing: 12
-                ArcReactor { Layout.alignment: Qt.AlignHCenter; size: 84; tint: Theme.accent }
+                BotFace { Layout.alignment: Qt.AlignHCenter; size: 84; state: "idle" }
                 Text {
                     Layout.alignment: Qt.AlignHCenter
                     text: "NO ACTIVITY"

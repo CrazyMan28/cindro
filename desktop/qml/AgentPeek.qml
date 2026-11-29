@@ -101,17 +101,15 @@ Rectangle {
         }
     }
 
-    // ---- Idle / waiting placeholder: the spinning reactor + a label -------
+    // ---- Idle / waiting placeholder: the bot face + a label -------
     Column {
         anchors.centerIn: parent
         spacing: 9
         visible: !frame.visible
-        ArcReactor {
+        BotFace {
             anchors.horizontalCenter: parent.horizontalCenter
             size: Math.max(30, Math.min(46, peek.height * 0.34))
-            tint: bridge.driving ? Theme.danger : Theme.accent
-            thinking: peek.active
-            spinning: true
+            state: bridge.driving ? "working" : (peek.active ? "thinking" : "idle")
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
