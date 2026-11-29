@@ -2,6 +2,7 @@
 
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QProcess>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
 
@@ -90,7 +91,33 @@ bool PluginSandbox::systemdRunAvailable()
 
 bool PluginSandbox::bwrapAvailable()
 {
-    return !QStandardPaths::findExecutable(QStringLiteral("bwrap")).isEmpty();
+    // The binary alone is not enough: inside containers (CI, some VMs) or with
+    // unprivileged user namespaces disabled, bwrap exists but every run fails
+    // with "Creating new namespace failed". Probe once with a trivial confined
+    // run and cache the answer, so callers fail closed (or take the explicit
+    // unsandboxed recovery path) instead of handing hooks to a broken sandbox.
+    static const bool usable = [] {
+        const QString bwrap = QStandardPaths::findExecutable(QStringLiteral("bwrap"));
+        if (bwrap.isEmpty())
+            return false;
+        QProcess probe;
+        probe.setProcessChannelMode(QProcess::MergedChannels);
+        probe.start(bwrap, {QStringLiteral("--ro-bind"), QStringLiteral("/"), QStringLiteral("/"),
+                            QStringLiteral("--dev"), QStringLiteral("/dev"),
+                            QStringLiteral("--proc"), QStringLiteral("/proc"),
+                            QStringLiteral("--unshare-pid"), QStringLiteral("--unshare-ipc"),
+                            QStringLiteral("--unshare-uts"), QStringLiteral("--unshare-net"),
+                            QStringLiteral("true")});
+        if (!probe.waitForStarted(2000))
+            return false;
+        if (!probe.waitForFinished(5000)) {
+            probe.kill();
+            probe.waitForFinished(1000);
+            return false;
+        }
+        return probe.exitStatus() == QProcess::NormalExit && probe.exitCode() == 0;
+    }();
+    return usable;
 }
 
 SandboxPlan PluginSandbox::commandPlan(const QString &shellCommand,
