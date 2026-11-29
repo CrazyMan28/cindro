@@ -71,7 +71,6 @@ android {
         // FaceRenderPngTest (Robolectric native graphics → PNG parity sheets) downloads an
         // android-all jar, so it only runs with -PfaceRender; the default run stays pure JVM.
         unitTests.all {
-            if (!project.hasProperty("faceRender")) it.exclude("**/FaceRenderPngTest*")
             (project.findProperty("faceRenderOut") as String?)?.let { out -> it.systemProperty("faceRenderOut", out) }
             // Optional pre-fetched android-all jars (robolectric.offline) for flaky networks.
             (project.findProperty("robolectricDeps") as String?)?.let { dir ->
@@ -79,6 +78,13 @@ android {
                 it.systemProperty("robolectric.dependency.dir", dir)
             }
         }
+    }
+
+    // FaceRenderPngTest needs Robolectric (native graphics, ~200 MB android-all jar), so it
+    // lives in its own source dir and is only compiled with -PfaceRender. The default unit-test
+    // run (and CI) never resolves Robolectric.
+    if (project.hasProperty("faceRender")) {
+        sourceSets.getByName("test").java.srcDir("src/testFaceRender/java")
     }
 
     packaging {
@@ -154,6 +160,8 @@ dependencies {
     implementation(libs.firebase.messaging)
 
     testImplementation(libs.junit)
-    // Only exercised by the opt-in FaceRenderPngTest (see testOptions above).
-    testImplementation("org.robolectric:robolectric:4.14.1")
+    // Only for the opt-in FaceRenderPngTest (-PfaceRender, see sourceSets above).
+    if (project.hasProperty("faceRender")) {
+        testImplementation("org.robolectric:robolectric:4.14.1")
+    }
 }
