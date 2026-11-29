@@ -34,6 +34,8 @@ pkg_check_modules(LIBSECRET QUIET IMPORTED_TARGET libsecret-1)
 add_library(jarvis-core STATIC
     src/Protocol.cpp
     src/Config.cpp
+    # E44.01 admin vs engine control tokens (admin/admin_token vs control_token).
+    src/ControlTokens.cpp
     src/SessionStore.cpp
     src/SettingsStore.cpp
     src/McpRegistry.cpp
@@ -111,6 +113,7 @@ add_library(jarvis-core STATIC
     # generating their staticMetaObject + vtable into this static lib.
     include/jarvis/Protocol.h
     include/jarvis/Config.h
+    include/jarvis/ControlTokens.h
     include/jarvis/DataPaths.h
     include/jarvis/SessionStore.h
     include/jarvis/SettingsStore.h
@@ -494,3 +497,11 @@ target_link_libraries(settings_modes_comprehensive_test
     PRIVATE jarvis-core Qt6::Core)
 add_test(NAME settings_modes_comprehensive_test
          COMMAND settings_modes_comprehensive_test)
+
+# E44 (close today's bypass paths): admin vs engine control tokens + rotation of
+# the pre-E44 single token, audit actor stamping/migration, the hook sandbox
+# argv, and the done-when proof that a hook cannot write outside its allowed
+# paths (a REAL bwrap run when bubblewrap is installed; fail-closed otherwise).
+add_executable(e44_security_test tests/e44_security_test.cpp)
+target_link_libraries(e44_security_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME e44_security_test COMMAND e44_security_test)

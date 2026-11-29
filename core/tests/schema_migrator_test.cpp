@@ -122,7 +122,7 @@ void expectCurrentSchema(Probe &p, const char *label)
     c(p.version("memory") == 1, "memory at v1");
     c(p.version("scheduler") == 1, "scheduler at v1");
     c(p.version("work_queue") == 1, "work_queue at v1");
-    c(p.version("audit") == 2, "audit at v2 (hash chain)");
+    c(p.version("audit") == 3, "audit at v3 (hash chain + actor)");
     c(p.col("sessions", "parent_session_id") && p.col("sessions", "agent") &&
           p.col("sessions", "goals") && p.col("sessions", "continuation_count") &&
           p.col("sessions", "target_ref"),
@@ -133,7 +133,8 @@ void expectCurrentSchema(Probe &p, const char *label)
     c(p.col("schedules", "target_ref") && p.col("schedules", "report_thread") &&
           p.col("schedules", "webhook_token"),
       "schedules workflow columns");
-    c(p.col("audit", "prev_hash") && p.col("audit", "hash"), "audit chain columns");
+    c(p.col("audit", "prev_hash") && p.col("audit", "hash") && p.col("audit", "actor"),
+      "audit chain + actor columns");
     c(p.count(QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE name IN "
                              "('tasks','push_tokens','entities','memory_links','memories_fts')")) == 5,
       "tables added after the fixture exist");
@@ -155,8 +156,8 @@ int main(int argc, char **argv)
         expectCurrentSchema(p, "fresh");
         check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_version")) == 5,
               "fresh: one schema_version row per component");
-        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 6,
-              "fresh: six steps logged (5 baselines + audit v2)");
+        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 7,
+              "fresh: seven steps logged (5 baselines + audit v2, v3)");
         check(p.str(QStringLiteral("SELECT description FROM schema_migrations WHERE component='sessions'"))
                   .indexOf(QStringLiteral("adopted")) < 0,
               "fresh: baseline not marked as adopted");
@@ -201,6 +202,8 @@ int main(int argc, char **argv)
               "v0: secret in a legacy audit summary redacted by the chain backfill");
         check(p.count(QStringLiteral("SELECT COUNT(*) FROM audit WHERE id=3 AND risk='low'")) == 1,
               "v0: NULL legacy risk normalised to low");
+        check(p.count(QStringLiteral("SELECT COUNT(*) FROM audit WHERE actor='daemon'")) == 3,
+              "v0: legacy rows without an actor read as 'daemon'");
         AuditLog a;
         check(a.open(path, QStringLiteral("v0-a")), "v0: audit reopen");
         const AuditVerifyResult vr = a.verify();

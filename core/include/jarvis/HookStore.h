@@ -32,6 +32,16 @@
 // tool hooks are observational callbacks — the brain's CLI executes MCP tools
 // directly, so a PreToolUse hook runs as a side effect and cannot abort an
 // in-flight MCP call (documented honestly in docs/HOOKS.md).
+//
+// E44.05 — hooks run CONFINED (PluginSandbox::commandPlan: bwrap, else a
+// transient `systemd-run --user` service): the filesystem is read-only except
+// the hook's work dir (<dataDir>/hooks/work) plus any paths listed in the
+// hook's own "allow_write": [...]; /tmp is private; no network unless
+// "network": true; the admin-token dir is masked; the environment is scrubbed
+// to PATH/HOME/LANG/LC_ALL/TZ. When NO sandbox backend exists (Windows, a box
+// without bwrap/systemd --user) hooks FAIL CLOSED (skipped, noted) unless the
+// user turned on the `hooks_allow_unsandboxed` setting (admin-only) — the
+// documented recovery path.
 
 #include <QJsonObject>
 #include <QString>
@@ -49,7 +59,10 @@ struct HookOutcome {
 
 class HookStore {
 public:
-    HookStore() = default;
+    // JARVIS_HOOKS_ALLOW_UNSANDBOXED=1 seeds allowUnsandboxed() (tests / a box
+    // with no sandbox backend). JARVIS_HOOK_SANDBOX=auto|bwrap|systemd-run|none
+    // picks the backend (default auto).
+    HookStore();
 
     // ~/.config/jarvis/hooks.json
     static QString configPath();
@@ -72,17 +85,32 @@ public:
     // CRUD (persists to hooks.json). add/remove return false on bad input.
     bool addHook(const QString &event, const QString &matcher,
                  const QString &command, int timeoutSec = 60);
+    // Same, with the hook's sandbox grants (absolute paths it may write; network).
+    bool addHook(const QString &event, const QString &matcher,
+                 const QString &command, int timeoutSec,
+                 const QStringList &allowWrite, bool network);
     bool removeHook(const QString &event, int index);
     bool setConfig(const QJsonObject &config);
 
     bool save() const;
     QString lastError() const { return m_lastError; }
 
+    // Where a hook may always write (created on demand): <dataDir>/hooks/work.
+    static QString workDir();
+    // Recovery switch (setting `hooks_allow_unsandboxed`): run hooks UNCONFINED
+    // when no sandbox backend is available. Default false = fail closed.
+    void setAllowUnsandboxed(bool on) { m_allowUnsandboxed = on; }
+    bool allowUnsandboxed() const { return m_allowUnsandboxed; }
+    // Extra directories hidden from every hook (the admin-token dir is always masked).
+    void setMaskPaths(const QStringList &paths) { m_maskPaths = paths; }
+
 private:
     QJsonObject m_config; // { "hooks": { Event: [ {matcher, hooks:[...]} ] } }
     mutable QString m_lastError;
+    bool m_allowUnsandboxed = false;
+    QStringList m_maskPaths;
 
-    void runOne(const QString &command, int timeoutSec, const QByteArray &stdinJson,
+    void runOne(const QJsonObject &hook, const QByteArray &stdinJson,
                 HookOutcome &out, const QString &label) const;
 };
 

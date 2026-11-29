@@ -69,7 +69,8 @@ audit.jsonl          the audit log, one row per line, hash-chained (E07.01)
 
 ## 3. What is never in a backup
 
-Excluded by name from `~/.config/jarvis`: `secrets.json*`, `control_token`, `identity.key`,
+Excluded by name from `~/.config/jarvis`: the whole `admin/` dir (E44 `admin_token`),
+`secrets.json*`, `control_token` (E44 engine token), `identity.key`,
 `*.key`, `*.pem`, `*_token`, `*token*`, `*api_key*`, `*secret*`, `*password*`, `*.env`
 (`phone.env`), `plugin_keys.json`, `fcm-service-account.json`, `*credentials*`, ssh keys, `*.age`.
 In the database snapshot every column named like a credential is blanked (`mcp_servers.token`,
@@ -120,10 +121,12 @@ this on any machine with Python 3 and age.
 
 ## 5. Audit chain in `audit.jsonl`
 
-Each line: `{"id","ts","tool","ok","risk","summary","session_id","remote","prev_hash","hash"}`.
+Each line: `{"id","ts","tool","ok","risk","summary","session_id","remote","actor","prev_hash","hash"}`
+(`actor`: `admin`, `engine`, `device:<id>` or `daemon`, E44.02).
 `prev_hash` of the first row is 64 zeros; each later row's `prev_hash` is the previous row's
-`hash`; `hash = sha256("cindro-audit-v1\n" + for f in [id, ts, tool, ok?"1":"0", risk, summary,
-session_id, remote?"1":"0", prev_hash]: str(len(utf8(f))) + ":" + utf8(f) + "\n")`, hex. The head
+`hash`; `hash = sha256("cindro-audit-v2\n" + for f in [id, ts, tool, ok?"1":"0", risk, summary,
+session_id, remote?"1":"0", actor, prev_hash]: str(len(utf8(f))) + ":" + utf8(f) + "\n")`, hex
+(an empty actor is encoded as `daemon`). The head
 (`head_id`, `head_hash`) is copied into the outer manifest, so a later backup whose chain no
 longer contains that head proves the log was truncated (`audit.verify` with `anchor_id` /
 `anchor_hash`, or `jarvisd --audit-verify --anchor-id N --anchor-hash H`).

@@ -886,49 +886,40 @@ def register(mcp: FastMCP) -> None:
             return _err(exc)
 
     # ---- Claude-Code-style lifecycle hooks --------------------------------
+    # E44.05: hooks run shell commands on the user's machine, so they are
+    # ADMIN-only — the daemon refuses hooks.* from the engine token. These tools
+    # stay registered (skills/docs reference them) but only tell the model the
+    # truth instead of making a call that is always forbidden.
+    _HOOKS_ADMIN_ONLY = json.dumps({
+        "error": "forbidden: hooks are admin-only. Ask the user to add, remove or "
+                 "test hooks in Cindro Settings -> Hooks; the agent cannot change "
+                 "or list them.",
+    })
+
     @mcp.tool()
     def hooks_list() -> str:
-        """List configured Claude-Code-style lifecycle hooks + the available event
-        names. Hooks are shell commands that fire at session/turn/tool events;
-        config lives in ~/.config/jarvis/hooks.json (same schema as Claude Code)."""
-        try:
-            return json.dumps(daemon_client.call("hooks.list"))
-        except Exception as exc:  # noqa: BLE001
-            return _err(exc)
+        """Hooks (Claude-Code-style lifecycle shell commands) are managed by the
+        USER in Settings -> Hooks; the agent cannot list or change them. Always
+        returns a 'forbidden' explanation."""
+        return _HOOKS_ADMIN_ONLY
 
     @mcp.tool()
     def hooks_add(event: str, command: str, matcher: str = "",
                   timeout: int = 60) -> str:
-        """Add a hook: run `command` (a shell command) on `event`. Events:
-        PreToolUse, PostToolUse, UserPromptSubmit, Notification, Stop, SubagentStop,
-        SessionStart, SessionEnd, PreCompact. `matcher` (regex) filters by tool name
-        (Pre/PostToolUse) / source / agent type; empty = always. The command gets a
-        JSON event on stdin; exit 2 — or stdout {"decision":"block","reason":...} —
-        BLOCKS where supported (UserPromptSubmit), and {"additionalContext":"..."}
-        (or plain non-JSON stdout) injects context into the turn."""
-        try:
-            return json.dumps(daemon_client.call("hooks.add", {
-                "event": event, "command": command,
-                "matcher": matcher, "timeout": int(timeout)}))
-        except Exception as exc:  # noqa: BLE001
-            return _err(exc)
+        """NOT available to the agent: hooks run shell commands on the user's
+        machine, so only the user can add one (Settings -> Hooks). If a hook would
+        help, describe it (event, matcher, command) and ask the user to add it.
+        Always returns a 'forbidden' explanation."""
+        return _HOOKS_ADMIN_ONLY
 
     @mcp.tool()
     def hooks_remove(event: str, index: int) -> str:
-        """Remove the hook group at `index` under `event` (indices from hooks_list)."""
-        try:
-            return json.dumps(daemon_client.call("hooks.remove",
-                                                 {"event": event, "index": int(index)}))
-        except Exception as exc:  # noqa: BLE001
-            return _err(exc)
+        """NOT available to the agent (hooks are user-managed in Settings -> Hooks).
+        Always returns a 'forbidden' explanation."""
+        return _HOOKS_ADMIN_ONLY
 
     @mcp.tool()
     def hooks_test(event: str, match_key: str = "", input: dict | None = None) -> str:
-        """Fire the hooks for `event` NOW with a test payload and return what they
-        did: ran_any, blocked, block_reason, injected_context, notes. Use to verify a
-        hook before relying on it."""
-        try:
-            return json.dumps(daemon_client.call("hooks.test", {
-                "event": event, "match_key": match_key, "input": input or {}}))
-        except Exception as exc:  # noqa: BLE001
-            return _err(exc)
+        """NOT available to the agent (hooks are user-managed in Settings -> Hooks).
+        Always returns a 'forbidden' explanation."""
+        return _HOOKS_ADMIN_ONLY

@@ -121,8 +121,8 @@ the build order (milestones → epics → issues) is [`docs/redesign/IMPLEMENTAT
   the venv.
 - **Never** broad-kill `foot` / `sway` / `kwin` / a running `cindro-sidebar`/`jarvisd`. Stop by
   PID or systemd unit only.
-- Secrets live in `~/.config/jarvis/` (0600) — `control_token`, `mistral_api_key`, `secrets.json`,
-  device keys — **never** in git. OAuth/refresh tokens for connectors go in `secrets.json`.
+- Secrets live in `~/.config/jarvis/` (0600) — `admin/admin_token` (dir 0700), `control_token`
+  (since E44 the restricted ENGINE token), `mistral_api_key`, `secrets.json`, device keys — **never** in git. OAuth/refresh tokens for connectors go in `secrets.json`.
   `secrets.json` is additionally OS-protected at rest via `SecretCipher` (Windows DPAPI always;
   Linux Secret Service when a keyring daemon is reachable) — see the 2026-07-15 entry below.
 - **MCP isolation is intentional:** codex runs `--ignore-user-config` with an isolated `CODEX_HOME`;
@@ -2154,8 +2154,12 @@ follow-up mid-turn, and a reopened Sonnet chat showed `gpt-5.5` in the model pic
   than the build (a rollback) is accepted untouched. Exceptions on purpose: `events_fts` stays outside
   the steps (soft-fail when FTS5 is missing) and data seeding (built-in MCP row) is not a migration.
   Legacy fixtures: `core/tests/fixtures/legacy_jarvis_db_*.sql` (`schema_migrator_test`).
-- **The audit log is a hash chain (audit v2).** `AuditLog::record()` reads the head, inserts, hashes and
-  links in one transaction; `rowHash()` = SHA-256 of a length-prefixed encoding, reimplemented in
+- **The audit log is a hash chain (audit v3 = chain + E44 actor).** `AuditLog::record()`/`recordAs()`
+  reads the head, inserts, hashes and links in one transaction; `rowHash()` = SHA-256 of a
+  length-prefixed encoding (`cindro-audit-v2`: id, ts, tool, ok, risk, summary, session_id, remote,
+  **actor**, prev_hash — the actor is under the hash, so who-did-it can't be rewritten; an empty actor
+  is stored and hashed as `daemon`). Step 2 adds the chain columns + redacts old summaries, step 3 adds
+  `actor` (E44 DBs may already have it) and (re)chains every row. Reimplemented in
   Python in `packaging/cindro-backup` (`audit_row_hash`) — the known-answer vector in
   `audit_chain_test` pins both; change one, change both. **Never UPDATE/DELETE audit rows** (verify
   flags it — that is the point). Summaries pass through `core/Redactor` before storage;
@@ -2172,7 +2176,10 @@ follow-up mid-turn, and a reopened Sonnet chat showed `gpt-5.5` in the model pic
   `[Unit]` (ignored in `[Service]`); `OnFailure=cindro-watchdog-alert.service`.
 - **`packaging/cindro-watchdog` (timer, every 2 min, stdlib Python, no LLM).** Liveness = Contract A
   `ping` with its own tiny WebSocket client, reading `~/.config/jarvis/control_token` and passing
-  `?token=` — **if E44 changes control-channel auth, update `control_url()` there too.** Restarts only
+  `?token=`: `control_url("engine")` (legacy `control_token`, engine scope — enough for `ping`) for
+  liveness and `control_url("admin")` (`<config>/admin/admin_token`) for `emergency-stop`; the engine
+  token is FORBIDDEN from emergency.stop/resume and audit.export (E44 `engineMayCall`; it may read
+  `emergency.status` and `audit.verify`). Restarts only
   after 2 failed checks, exponential backoff, at most 3 restarts / 30 min; then it TRIPS (flag
   `~/.local/state/cindro/watchdog.tripped`, no more restarts until `cindro-watchdog reset` or a healthy
   check). Phone alerts use the phone server's `notify_user` MCP tool with `phone.env`'s
@@ -2182,7 +2189,8 @@ follow-up mid-turn, and a reopened Sonnet chat showed `gpt-5.5` in the model pic
   A unit stopped with `systemctl stop` (inactive/success) is left alone.
 - **`packaging/cindro-backup` (timer, nightly 03:17, `Persistent=true`).** age X25519 recipients only:
   the server holds the PUBLIC key (`backup_recipients.txt`); `init-key` writes the identity only via
-  `age -p` (recovery passphrase). Secrets are excluded by file name, any DB column whose name matches
+  `age -p` (recovery passphrase). Secrets are excluded by file name (plus E44's whole `admin/` dir;
+  both the admin and engine token VALUES are in the byte-grep), any DB column whose name matches
   `token|secret|password|api_key|bearer|credential|private_key` is BLANKED in the snapshot (so a new
   column named like that is never backed up — intended), known secret values are replaced everywhere
   else, FTS optimized + VACUUM with secure_delete, and a final byte-grep refuses the backup (exit 5) on
@@ -2193,7 +2201,11 @@ follow-up mid-turn, and a reopened Sonnet chat showed `gpt-5.5` in the model pic
   resume=`biometric`). Stop engages the persisted latch `<data>/emergency_stop.json` FIRST (core
   `EmergencyStop`, fails CLOSED when the file is corrupt), pauses `Scheduler`, cancels every busy brain
   (children too), marks running queue items `stopped by emergency stop`, drops held turns / subagent
-  wakes, denies parked approvals. While engaged `sendToSession` refuses (session.send →
+  wakes, and DENIES every pending approval — E44 registry asks (`approval.request`, plan, install)
+  resolve to `deny` with note `emergency stop` (so the asker's `approval.status` poll returns at once,
+  `approval.resolved` is broadcast), operator gates are released; new `approval.request`s are refused
+  with `emergency_stop`. Stop/resume need an ADMIN connection or a device; the engine token can't.
+  While engaged `sendToSession` refuses (session.send →
   `emergency_stop`), `tickWorkQueue` and `fireScheduledJob` (incl. `run_now`) do nothing, and a restart
   comes back still stopped. Resume skips (does not replay) schedule runs missed while paused. **Any new
   path that starts a turn must go through `sendToSession` or check `m_emergency`.**
@@ -2206,6 +2218,78 @@ follow-up mid-turn, and a reopened Sonnet chat showed `gpt-5.5` in the model pic
   (needs `JARVIS_ACCEPT_KILL_CMD` + `JARVIS_ACCEPT_WATCHDOG_CMD`, disposable daemons only), `recovery.b01`.
 - **Building the daemon standalone** (`cmake -S daemon -B <dir>`) puts the core ctests under
   `<dir>/jarvis-core-build` — run `ctest --test-dir <dir>/jarvis-core-build`.
+
+## New subsystems (2026-11-29) — E44: today's bypass paths closed (admin vs engine token)
+
+Before E44 any shell-capable brain (Codex `danger-full-access`, Claude `bypassPermissions`) could read
+the single `control_token` and call `policy.set_default allow`, `approval.respond`, `plan.approve`,
+`settings.set`, `hooks.add` (= RCE), and "approve" its own trust-policy asks by writing a predictable
+`questions/<qid>.answer` file. Load-bearing rules now:
+
+- **Two tokens (core `ControlTokens`).** `<config>/admin/admin_token` (dir 0700, file 0600) = ADMIN:
+  the desktop Bridge, the extension (`/control/pair` hands it out), the frozen web/TUI/CLI and
+  acp-bridge (minimal compat: they read `admin/admin_token` first), the Proxmox dashboard.
+  `<config>/control_token` (the LEGACY path) = ENGINE: the computer-use engine (`daemon_client.py`),
+  cindro-mcp, old scripts, anything a model can reach. The first start after the split ROTATES the old
+  single token (it may have leaked to a model). Brain / engine / hook child envs are scrubbed of admin
+  creds (`ControlTokens::scrubChildEnvironment`). **Never make an engine-side component read the
+  admin token**, and never hand it to a brain.
+- **Engine scope is a fail-closed ALLOWLIST** (`ControlServer::engineMayCall`, gate at the top of
+  `handleRequest`). A new engine tool that needs a new daemon method must be added there on purpose;
+  never add a mutation that grants authority (policy/settings/hooks/plan.approve/approval.respond/
+  mcp/plugins/connectors/devices/take_over/update/outpost/diff). `settings.set` is allowed for the
+  engine ONLY when every patch key is `video_*` (video_configure). Unknown = forbidden.
+- **Audit has an actor** (`audit.actor`: `admin` / `engine` / `device:<id>` / `daemon`, stamped by
+  `ControlServer::ActorScope` via `AuditLog::setActorProvider`). Every method in
+  `isAuthorityMutation()` is audited on BOTH channels (DeviceServer too), refusals included. Add new
+  authority-granting methods to that set.
+- **Security asks use the daemon approval registry, never files.** `approval.request` (engine) →
+  random `ask-`/`plan-`/`install-` id + `approval.requested` event to ADMIN clients only → answered by
+  `approval.respond` with exactly `allow|always|deny` (free text is rejected; a deny may carry a
+  `note`) → engine polls `approval.status`. `computer_use_mcp.ask_bus.request_approval()` is the only
+  way a gate may ask (policy.py's four gates + present_plan); it fails CLOSED when the daemon is
+  unreachable. `ask_bus.ask()` + the questions/ file bus stay ONLY for `ask_user` Q&A (no authority).
+  `is_affirmative()` must never decide a security approval again. A `plan` approval is granted by the
+  daemon itself (removes the self-plan flag + `m_planApprovedSessions`); `plan.approve` is admin-only.
+  Desktop: `Bridge::surfaceDaemonAsk` renders registry asks with the existing question card (kind
+  `approval` hides the free-text box; kind `plan` keeps Request Changes → deny+note);
+  `answerQuestion()` allows only on the exact approve-button label. `approval.list` replays on connect.
+  The phone does not render registry asks yet (it never rendered the old file asks either).
+- **Real screen needs an approved take-over (E44.04).** `makeBrain()` injects the GLOBAL :8794 engine
+  (coworker without a nested desk incl. `sandbox_busy`, Windows v1, auto-global chats) and the nested
+  sessions' `real_screen` server ONLY while `m_takeOverActive` holds the session. Otherwise the brain
+  is built without it, a take-over approval is requested (at create for explicit `target=real`/coworker,
+  lazily on the first turn for v1/auto-global), and `setTakeOverActive()` marks
+  `m_pendingTakeOverRebind` so the next idle turn rebuilds the brain. `session.create` returns
+  `real_screen {injected, awaiting_take_over, approval_id}`. Trade-off: such a session has NO MCP
+  tools (incl. other user MCP servers) until the take-over is approved.
+- **Hooks are sandboxed + admin-only (E44.05).** `HookStore::runOne` runs every hook under
+  `PluginSandbox::commandPlan` — bwrap (preferred; no user manager needed) or `systemd-run --user
+  --pipe --wait`: FS read-only except `<dataDir>/hooks/work` + the hook's own `allow_write` paths,
+  `/tmp` read-only (TMPDIR = work dir), no network unless `"network": true`, admin dir masked, env
+  scrubbed. NO backend ⇒ hooks fail closed (skipped, noted) unless the admin setting
+  `hooks_allow_unsandboxed` (or env `JARVIS_HOOKS_ALLOW_UNSANDBOXED=1`, used by the protocol tests)
+  is on; `JARVIS_HOOK_SANDBOX=auto|bwrap|systemd-run|none` forces a backend. The Windows
+  `PluginSandbox` copy mirrors `commandPlan()`/`bwrapAvailable()` as the empty plan (Windows hooks need
+  the recovery switch). Engine `hooks_*` tools now just return the admin-only explanation.
+- **Install approvals are real (E44.06).** `mcp.add` (OSV hit) / `plugins.install` with
+  `approve:true` proceed only with an `approval_id` the user ALLOWED for exactly that subject;
+  otherwise `needs_approval` + a fresh `install-` id. Allowing it replays the held request.
+- **Threat model, honestly:** same-uid processes can still `cat ~/.config/jarvis/admin/admin_token`
+  or rewrite `trust_policies.json` directly (the engine still reads that file). E44 removes the
+  well-known path, the env leaks, the engine/MCP authority and the forgeable file approvals; hiding the
+  admin dir and config files from brain processes needs the brain sandbox (E08) / separate identity
+  (E10). The phone's "biometric tier" is still only a label (E10).
+- **Recovery:** the desktop finds the new admin token by itself. Re-pair the Chrome extension
+  (Settings → Extension pair code) after the upgrade rotates the token. Scripts that need admin read
+  `admin/admin_token` (or `JARVIS_CONTROL_TOKEN`). Hooks on a box without bwrap: install bubblewrap or
+  set `hooks_allow_unsandboxed`. A stuck session waiting on take-over: approve or cancel it.
+- **Verification:** `ctest -R 'e44_security_test|engine_token_gate_test'`,
+  `computer-use/tests/test_approval_registry.py`, and the live smoke
+  `env -u PYTHONPATH computer-use/.venv/bin/python3 scripts/engine_token_gate.py --spawn build/daemon/jarvisd`
+  (52 checks against a disposable isolated-HOME jarvisd, incl. the real `policy.gate` engine path with a
+  forger writing `.answer` files). Acceptance: `policy` c05 and `security` c11 are live now
+  (`LiveContext.engine_call` opens a second, engine-token connection).
 
 ## Conventions
 

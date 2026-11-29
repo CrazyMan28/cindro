@@ -8,6 +8,7 @@
 #include "jarvis/CliResolve.h"
 #include "jarvis/CodexBrain.h"
 #include "jarvis/Connectors.h"
+#include "jarvis/ControlTokens.h"
 #include "jarvis/GitOps.h"
 #include "jarvis/InjectionGuard.h"
 #include "jarvis/ModelCatalog.h"
@@ -138,6 +139,8 @@ QString cloneRefAudioB64(const QString &voiceSlug)
 ControlServer::ControlServer(Config config, QString controlToken, QObject *parent)
     : QObject(parent), m_config(std::move(config)), m_controlToken(std::move(controlToken))
 {
+    // E44.02: every audit row is stamped with whoever is acting right now.
+    m_audit.setActorProvider([this]() { return currentActor(); });
 }
 
 ControlServer::~ControlServer()
@@ -246,6 +249,10 @@ bool ControlServer::start()
     // no-op fast-path when an event has no hooks, so fire points cost ~nothing by
     // default.
     m_hooks.load();
+    // E44.05: hooks run sandboxed; with no sandbox backend they fail closed
+    // unless the user opted into the hooks_allow_unsandboxed recovery switch.
+    m_hooks.setAllowUnsandboxed(m_settings.hooksAllowUnsandboxed() ||
+                                m_hooks.allowUnsandboxed());
     // MISTRAL key bootstrap: if ~/.config/jarvis/mistral_api_key exists and the
     // SettingsStore doesn't already carry a "mistral" secret, load it in-memory
     // so settings.get reports api_keys_set.mistral=true and the api brain can use
@@ -417,14 +424,20 @@ void ControlServer::onNewConnection()
             continue;
         }
 
-        // Verify request path and ?token=.
+        // Verify request path and ?token=. E44.01: the ADMIN token gets full
+        // Contract A; the ENGINE token (computer-use engine / anything a model
+        // can reach) gets the restricted scope enforced in handleRequest().
         const QString token = query.queryItemValue(QStringLiteral("token"));
-        if (url.path() != QStringLiteral("/control/ws") || token != m_controlToken) {
+        const bool isAdmin = ControlTokens::equals(token, m_controlToken);
+        const bool isEngine = !isAdmin && ControlTokens::equals(token, m_engineToken);
+        if (url.path() != QStringLiteral("/control/ws") || (!isAdmin && !isEngine)) {
             client->close(QWebSocketProtocol::CloseCodePolicyViolated,
                           QStringLiteral("unauthorized"));
             client->deleteLater();
             continue;
         }
+        if (isAdmin)
+            m_adminClients.insert(client);
 
         connect(client, &QWebSocket::textMessageReceived,
                 this, &ControlServer::onTextMessage);
@@ -441,6 +454,7 @@ void ControlServer::onSocketDisconnected()
     if (!client)
         return;
     m_clients.remove(client);
+    m_adminClients.remove(client);
     m_scopedClients.remove(client);
     m_subscriptions.remove(client);
     m_widgetClients.remove(client);
@@ -496,6 +510,26 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
     QPointer<QWebSocket> clientGuard(client);
     Response resp;
     const QString &m = req.method;
+
+    // E44.01/E44.02: identify the caller, then gate. A client that is not an
+    // authenticated ADMIN is engine scope (fail closed).
+    const bool isAdmin = m_adminClients.contains(client);
+    const QString actor = isAdmin ? QStringLiteral("admin") : QStringLiteral("engine");
+    ActorScope actorScope(this, actor);
+    if (!isAdmin) {
+        QString why;
+        if (!engineMayCall(m, req.params, &why)) {
+            const Response denied = Response::failure(
+                req.id, QStringLiteral("forbidden"),
+                QStringLiteral("forbidden: ") + why +
+                    QStringLiteral(" (this connection uses the engine token; admin "
+                                   "actions need the desktop app's admin token)"));
+            m_audit.record(m, false, QStringLiteral("high"),
+                           QStringLiteral("FORBIDDEN for engine token: ") + why);
+            sendResponse(clientGuard, denied);
+            return;
+        }
+    }
 
     if (m == QStringLiteral("ping"))
         resp = handlePing(req);
@@ -585,6 +619,14 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
         resp = handlePhoneEventSubscribe(client, req);
     else if (m == QStringLiteral("approval.respond"))
         resp = handleApprovalRespond(req);
+    else if (m == QStringLiteral("approval.request"))
+        resp = handleApprovalRequest(req);
+    else if (m == QStringLiteral("approval.status"))
+        resp = handleApprovalStatus(req);
+    else if (m == QStringLiteral("approval.cancel"))
+        resp = handleApprovalCancel(req);
+    else if (m == QStringLiteral("approval.list"))
+        resp = handleApprovalList(req);
     else if (m == QStringLiteral("mcp.list"))
         resp = handleMcpList(req);
     else if (m == QStringLiteral("mcp.add"))
@@ -675,9 +717,157 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
         resp = Response::failure(req.id, QStringLiteral("unknown_method"),
                                  QStringLiteral("unknown method: ") + m);
 
+    // E44.02: every authority/config mutation is audited with its actor.
+    if (isAuthorityMutation(m))
+        auditRpc(req, resp, actor);
+
     // clientGuard is nullptr if a nested-event-loop handler above let this
     // socket's disconnect free it; sendResponse() no-ops on nullptr.
     sendResponse(clientGuard, resp);
+}
+
+// --- E44.01/E44.02: roles + audit -------------------------------------------
+
+bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, QString *why)
+{
+    // Fail-closed ALLOWLIST: exactly what the computer-use engine's tools (and
+    // the cindro-mcp bridge) need. Read-only views and the model's own
+    // self-management (memory/skills/agents/schedules/queue/slash commands/TUI
+    // pages) — never anything that grants authority or rewrites guardrails.
+    static const QSet<QString> exact = {
+        QStringLiteral("ping"), QStringLiteral("status.get"),
+        QStringLiteral("ui.manifest.get"), QStringLiteral("settings.get"),
+        QStringLiteral("model.list"),
+        QStringLiteral("session.create"), QStringLiteral("session.send"),
+        QStringLiteral("session.wake"), QStringLiteral("session.cancel"),
+        QStringLiteral("session.list"), QStringLiteral("session.history"),
+        QStringLiteral("session.search"), QStringLiteral("session.set_goals"),
+        QStringLiteral("session.subscribe"),
+        // Plan Mode: the model may restrict itself / lift a SELF restriction;
+        // plan.approve (lifting the user's Settings plan mode) is admin-only —
+        // present_plan now asks through approval.request{kind:"plan"}.
+        QStringLiteral("plan.enter"), QStringLiteral("plan.exit"),
+        QStringLiteral("plan.status"),
+        // E44.03 approval registry: ask + poll + withdraw, never answer.
+        QStringLiteral("approval.request"), QStringLiteral("approval.status"),
+        QStringLiteral("approval.cancel"),
+        // E07 read-only views (the watchdog's liveness token may be the engine
+        // one). emergency.stop/resume and audit.export are admin-only.
+        QStringLiteral("emergency.status"), QStringLiteral("audit.verify"),
+        // Read-only guardrail views (policy.test == "decide").
+        QStringLiteral("policy.list"), QStringLiteral("policy.test"),
+        QStringLiteral("phone.policy.list"), QStringLiteral("phone.policy.test"),
+        // phone.mcp is hard-gated daemon-side by Phone Permissions.
+        QStringLiteral("phone.mcp"),
+        QStringLiteral("file.push"), QStringLiteral("file.get"),
+        QStringLiteral("widget.viewing"), QStringLiteral("widget.subscribe"),
+        QStringLiteral("phone.event.subscribe"),
+        // The Proxmox agent tools the engine exposes (tools_jarvis_ops.py).
+        QStringLiteral("proxmox.status"), QStringLiteral("proxmox.scout"),
+        QStringLiteral("proxmox.scout_status"), QStringLiteral("proxmox.report"),
+        QStringLiteral("proxmox.questions"), QStringLiteral("proxmox.answer"),
+        QStringLiteral("proxmox.ask_agent"), QStringLiteral("proxmox.agent_reply"),
+        QStringLiteral("proxmox.pinged_add"), QStringLiteral("proxmox.pinged_list"),
+        QStringLiteral("proxmox.pinged_remove"), QStringLiteral("proxmox.send_directive"),
+        QStringLiteral("proxmox.vm_profile"),
+    };
+    static const QStringList families = {
+        QStringLiteral("memory."), QStringLiteral("skills."), QStringLiteral("agents."),
+        QStringLiteral("schedule."), QStringLiteral("command."), QStringLiteral("queue."),
+        QStringLiteral("tui.layout."),
+    };
+    if (exact.contains(m))
+        return true;
+    for (const QString &f : families)
+        if (m.startsWith(f))
+            return true;
+    if (m == QStringLiteral("settings.set")) {
+        // The engine's video_configure tool writes its own video_* prefs. Any
+        // other key (agent_mode, permission_level, hooks_allow_unsandboxed,
+        // api keys, ...) is admin-only.
+        const QJsonObject patch = params.value(QStringLiteral("patch")).toObject();
+        bool onlyVideo = !patch.isEmpty();
+        for (auto it = patch.constBegin(); it != patch.constEnd(); ++it)
+            if (!it.key().startsWith(QStringLiteral("video_")))
+                onlyVideo = false;
+        if (onlyVideo)
+            return true;
+        if (why)
+            *why = QStringLiteral("settings.set is admin-only (the engine may only "
+                                  "write video_* keys)");
+        return false;
+    }
+    if (why)
+        *why = m + QStringLiteral(" is admin-only");
+    return false;
+}
+
+bool ControlServer::isAuthorityMutation(const QString &m)
+{
+    static const QSet<QString> set = {
+        QStringLiteral("settings.set"),
+        QStringLiteral("policy.add"), QStringLiteral("policy.update"),
+        QStringLiteral("policy.remove"), QStringLiteral("policy.set_default"),
+        QStringLiteral("phone.policy.set"), QStringLiteral("phone.policy.reset"),
+        QStringLiteral("phone.config"),
+        QStringLiteral("hooks.add"), QStringLiteral("hooks.remove"),
+        QStringLiteral("hooks.test"),
+        QStringLiteral("plan.approve"),
+        QStringLiteral("approval.respond"),
+        QStringLiteral("mcp.add"), QStringLiteral("mcp.remove"),
+        QStringLiteral("mcp.set_enabled"), QStringLiteral("mcp.cli_set_enabled"),
+        QStringLiteral("plugins.install"), QStringLiteral("plugins.set_enabled"),
+        QStringLiteral("plugins.remove"),
+        QStringLiteral("connectors.add"), QStringLiteral("connectors.set_client"),
+        QStringLiteral("connectors.remove"),
+        QStringLiteral("devices.pair_start"), QStringLiteral("devices.revoke"),
+        QStringLiteral("extension.pair_start"),
+        QStringLiteral("take_over.request"), QStringLiteral("take_over.cancel"),
+        QStringLiteral("update.apply"),
+        QStringLiteral("proxmoxop.policy_set"),
+    };
+    return set.contains(m);
+}
+
+void ControlServer::auditRpc(const Request &req, const Response &resp, const QString &actor)
+{
+    // Param KEYS only (values can carry secrets: tokens, api keys, commands),
+    // plus a few scalar fields that identify WHAT changed without leaking.
+    QStringList keys = req.params.keys();
+    QStringList detail;
+    if (req.method == QStringLiteral("settings.set")) {
+        const QStringList pk = req.params.value(QStringLiteral("patch")).toObject().keys();
+        detail << (QStringLiteral("patch=[") + pk.join(QLatin1Char(',')) + QLatin1Char(']'));
+    }
+    for (const char *k : {"decision", "action", "event", "matcher", "id", "name",
+                          "transport", "enabled", "default", "capability", "value"}) {
+        const QJsonValue v = req.params.value(QLatin1String(k));
+        if (v.isString() && !v.toString().isEmpty())
+            detail << (QLatin1String(k) + QLatin1Char('=') + v.toString().left(60));
+        else if (v.isBool())
+            detail << (QLatin1String(k) + QLatin1Char('=') +
+                       (v.toBool() ? QStringLiteral("true") : QStringLiteral("false")));
+    }
+    const QString aid = req.params.value(QStringLiteral("approval_id")).toString();
+    if (!aid.isEmpty())
+        detail << (QStringLiteral("approval_id=") + aid.left(aid.indexOf(QLatin1Char('-')) + 7) +
+                   QStringLiteral("…"));
+    const bool needsApproval = resp.ok &&
+                               resp.result.value(QStringLiteral("needs_approval")).toBool();
+    const bool ok = resp.ok && !needsApproval &&
+                    resp.result.value(QStringLiteral("ok")).toBool(true);
+    QString summary = req.method + QStringLiteral(" by ") + actor;
+    if (!detail.isEmpty())
+        summary += QStringLiteral(": ") + detail.join(QStringLiteral(" "));
+    else if (!keys.isEmpty())
+        summary += QStringLiteral(": keys=[") + keys.join(QLatin1Char(',')) + QLatin1Char(']');
+    if (!resp.ok)
+        summary += QStringLiteral(" -> ") + resp.errorCode;
+    else if (needsApproval)
+        summary += QStringLiteral(" -> needs_approval");
+    m_audit.recordAs(actor, req.method, ok, QStringLiteral("high"), summary,
+                     req.params.value(QStringLiteral("session_id")).toString(),
+                     actor.startsWith(QStringLiteral("device:")));
 }
 
 // --- method handlers -------------------------------------------------------
@@ -1168,6 +1358,13 @@ Response ControlServer::handleSettingsGet(const Request &req)
     // a plain chat can drive the computer/Chrome on demand.
     s.insert(QStringLiteral("let_jarvis_use_computer"),
              m_settings.letJarvisUseComputer());
+    // E44.05 recovery switch (default false = hooks fail closed with no sandbox).
+    s.insert(QStringLiteral("hooks_allow_unsandboxed"), m_settings.hooksAllowUnsandboxed());
+    s.insert(QStringLiteral("hooks_sandbox"),
+             PluginSandbox::bwrapAvailable()
+                 ? QStringLiteral("bwrap")
+                 : (PluginSandbox::systemdRunAvailable() ? QStringLiteral("systemd-run")
+                                                         : QStringLiteral("none")));
 
     // "Require phone+fingerprint to open Jarvis" (2FA + fingerprint cross-device
     // unlock; default ON — no-brick). When on, the desktop shows a LockGate on
@@ -1245,6 +1442,12 @@ Response ControlServer::handleSettingsSet(const Request &req)
     if (patch.contains(QStringLiteral("let_jarvis_use_computer"))) {
         m_settings.setLetJarvisUseComputer(
             patch.value(QStringLiteral("let_jarvis_use_computer")).toBool());
+        prefsTouched = true;
+    }
+    if (patch.contains(QStringLiteral("hooks_allow_unsandboxed"))) {
+        const bool on = patch.value(QStringLiteral("hooks_allow_unsandboxed")).toBool();
+        m_settings.setHooksAllowUnsandboxed(on);
+        m_hooks.setAllowUnsandboxed(on);
         prefsTouched = true;
     }
     if (patch.contains(QStringLiteral("auth_lock_enabled"))) {
@@ -1412,7 +1615,13 @@ Response ControlServer::handleHooksAdd(const Request &req)
     const QString matcher = req.params.value(QStringLiteral("matcher")).toString();
     const QString command = req.params.value(QStringLiteral("command")).toString();
     const int timeout = req.params.value(QStringLiteral("timeout")).toInt(60);
-    if (!m_hooks.addHook(event, matcher, command, timeout))
+    // E44.05: the hook's sandbox grants — absolute paths it may write (besides
+    // its own work dir) and whether it may use the network.
+    QStringList allowWrite;
+    for (const QJsonValue &v : req.params.value(QStringLiteral("allow_write")).toArray())
+        allowWrite << v.toString();
+    const bool network = req.params.value(QStringLiteral("network")).toBool(false);
+    if (!m_hooks.addHook(event, matcher, command, timeout, allowWrite, network))
         return Response::failure(req.id, QStringLiteral("bad_request"), m_hooks.lastError());
     QJsonObject ok;
     ok.insert(QStringLiteral("ok"), true);
@@ -2451,6 +2660,30 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
                           (m_settings.agentMode() == QStringLiteral("plan") ||
                            m_selfPlanModeSessions.contains(row.id));
 
+    // E44.04: the GLOBAL :8794 engine drives the user's REAL screen. It used to
+    // be injected for EVERY coworker session without a nested desk (incl. the
+    // transient sandbox_busy case), every Windows-v1 chat and every
+    // auto-global-engine chat — real-screen use with no approval at all. Now it
+    // is injected ONLY while the session holds an ACTIVE, user-approved
+    // take-over (take_over.request -> approval card -> setTakeOverActive).
+    // Until then the brain is built without it; createSession()/sendToSession()
+    // request the take-over approval, and setTakeOverActive() marks the brain
+    // for a rebind so the next idle turn picks the engine up.
+    const bool hasNestedDesk =
+        !agentMcpOverrides.args.isEmpty() || m_agentDesktops.has(row.id);
+    const bool wantsGlobalEngine =
+        !hasNestedDesk && (row.profile == QStringLiteral("coworker") || v1TakeoverFallback ||
+                           m_autoGlobalEngineSessions.contains(row.id));
+    const bool globalEngineOk = wantsGlobalEngine && realScreenApproved(row.id);
+    if (wantsGlobalEngine && !globalEngineOk)
+        m_realScreenWanted.insert(row.id);
+    else
+        m_realScreenWanted.remove(row.id);
+    if (globalEngineOk || (hasNestedDesk && realScreenApproved(row.id)))
+        m_realScreenInjected.insert(row.id);
+    else
+        m_realScreenInjected.remove(row.id);
+
     if (row.brain == QStringLiteral("codex")) {
         CodexBrain::Options opts;
         opts.cwd = cwdOverride.isEmpty() ? m_config.effectiveCwd() : cwdOverride;
@@ -2486,9 +2719,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             // computer-use engine.
             opts.configOverrides = agentMcpOverrides.args;
             opts.extraEnv = agentMcpOverrides.env;
-        } else if ((row.profile == QStringLiteral("coworker") || v1TakeoverFallback ||
-                    m_autoGlobalEngineSessions.contains(row.id)) &&
-                   m_mcp) {
+        } else if (globalEngineOk && m_mcp) {
+            // E44.04: only with an approved take-over (see globalEngineOk).
             const CodexMcpOverrides cu = m_mcp->codexOverrides(
                 [this](const QString &ref) { return resolveConnectorEnv(ref); });
             opts.configOverrides = cu.args;
@@ -2546,9 +2778,10 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             // nested desktop (never the user's real screen), so bypass prompts
             // for this session so the brain can actually call the tools.
             opts.permissionMode = QStringLiteral("bypassPermissions");
-        } else if (row.profile == QStringLiteral("coworker")) {
+        } else if (globalEngineOk && row.profile == QStringLiteral("coworker")) {
+            // E44.04: real-screen engine only with an approved take-over.
             mcpJson = claudeMcpConfigFromRegistry();
-        } else if (v1TakeoverFallback || m_autoGlobalEngineSessions.contains(row.id)) {
+        } else if (globalEngineOk) {
             mcpJson = claudeMcpConfigFromRegistry();
             // Same rationale as the nested-agent path above: headless `claude -p`
             // stalls on MCP permission prompts, so the injected computer-use
@@ -2637,9 +2870,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             if (desk.up) {
                 opts.mcpEndpoint = desk.mcpUrl;
                 opts.mcpBearer = desk.bearer;
-            } else if (row.profile == QStringLiteral("coworker") ||
-                       v1TakeoverFallback ||
-                       m_autoGlobalEngineSessions.contains(row.id)) {
+            } else if (globalEngineOk) {
+                // E44.04: real-screen engine only with an approved take-over.
                 opts.mcpEndpoint = McpRegistry::builtinEndpoint();
                 opts.mcpBearer = McpRegistry::computerUseBearer();
             }
@@ -2678,7 +2910,9 @@ CodexMcpOverrides ControlServer::agentMcpOverridesFor(const AgentDesktopInfo &de
     // actions ("skipped: engine bound to nested agent desktop"); real_screen is
     // bound to the active session and uses which="active". The model chooses per
     // the co-work preamble (agent desktop by default; real screen only on request).
-    {
+    // E44.04: ONLY while the user has approved a real-screen take-over for this
+    // session — otherwise the nested session has no path to the real screen.
+    if (realScreenApproved(desk.sessionId)) {
         const QString realUrl = McpRegistry::builtinEndpoint();
         out.args << QStringLiteral("mcp_servers.real_screen.url=%1").arg(realUrl);
         out.args << QStringLiteral("mcp_servers.real_screen.tool_timeout_sec=7200");
@@ -2863,7 +3097,8 @@ QString ControlServer::claudeMcpConfigForAgent(const AgentDesktopInfo &desk) con
     // ALSO expose the GLOBAL :8794 engine as "real_screen" so claude can drive the
     // USER'S real KDE screen (the "computer_use" entry above is the nested agent
     // desktop, which can't reach the host). Same rationale as the codex path.
-    {
+    // E44.04: only with an approved take-over (see agentMcpOverridesFor).
+    if (realScreenApproved(desk.sessionId)) {
         QJsonObject real;
         real.insert(QStringLiteral("type"), QStringLiteral("http"));
         real.insert(QStringLiteral("url"), McpRegistry::builtinEndpoint());
@@ -3392,6 +3627,16 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
     connect(brain, &Brain::turnFinished, this, &ControlServer::onTurnFinished);
     m_brains.insert(row.id, brain);
 
+    // E44.04: a session that wants the real-screen engine but has no approved
+    // take-over gets the approval card now when the user explicitly asked for
+    // the real screen / a co-work session; other fallback paths (Windows v1,
+    // auto-global chats) ask lazily on their first turn (sendToSession).
+    if (m_realScreenWanted.contains(row.id) && (explicitTakeOver || isCoworker)) {
+        m_realScreenAsked.insert(row.id);
+        QString tErr;
+        requestTakeOver(row.id, &tErr);
+    }
+
     // Session is now fully live (persisted + brain wired). Surface it everywhere:
     // signal the apps to OPEN/FOCUS this session's chat. This fires on the SINGLE
     // shared success exit so it covers BOTH the control-WS caller path and the
@@ -3793,6 +4038,15 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         return false;
     }
 
+    // E44.04: lazily ask for the real-screen take-over the first time a session
+    // that wants the global engine (Windows v1 / auto-global chat) is used.
+    if (m_realScreenWanted.contains(sessionId) && !realScreenApproved(sessionId) &&
+        !m_realScreenAsked.contains(sessionId)) {
+        m_realScreenAsked.insert(sessionId);
+        QString tErr;
+        requestTakeOver(sessionId, &tErr);
+    }
+
     // BATTERY (re-provision): if this session's auto agent-desktop was idle-torn-
     // down while you weren't watching, bring it back NOW — at its RESERVED port +
     // bearer, so the brain's baked MCP config still resolves and computer-use just
@@ -3850,7 +4104,11 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // so they can't rebuild the brain that's currently running them. Rebind
     // the first time it's next found idle so the restriction (or its lifting)
     // actually takes effect, instead of only the next NEW session/restart.
-    if (m_pendingPlanModeRebind.contains(sessionId) && !brain->isBusy()) {
+    // E44.04: the same rebuild also applies a take-over change (approve -> the
+    // real-screen engine appears; release -> it is removed).
+    if ((m_pendingPlanModeRebind.contains(sessionId) ||
+         m_pendingTakeOverRebind.contains(sessionId)) &&
+        !brain->isBusy()) {
         if (auto row = m_store.get(sessionId)) {
             CodexMcpOverrides planOverrides;
             if (m_agentDesktops.has(sessionId))
@@ -3875,6 +4133,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             }
         }
         m_pendingPlanModeRebind.remove(sessionId);
+        m_pendingTakeOverRebind.remove(sessionId);
     }
     m_deskLastActive.insert(sessionId, QDateTime::currentMSecsSinceEpoch());
 
@@ -4019,7 +4278,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // instead of spinning up its own invisible sway thing"). The no-isolation
     // branch below tells the model the truth so it asks instead of faking it.
     QString guide;
-    const bool autoGlobalEngine = m_autoGlobalEngineSessions.contains(sessionId);
+    const bool autoGlobalEngine = m_autoGlobalEngineSessions.contains(sessionId) &&
+                                  m_realScreenInjected.contains(sessionId);
     if (!isSubagent && (m_agentDesktops.has(sessionId) || autoGlobalEngine) &&
         !m_coworkGuided.contains(sessionId)) {
         m_coworkGuided.insert(sessionId);
@@ -4138,7 +4398,17 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                 "desktop_screenshot here captures the user's REAL screen, not a private one. If "
                 "asked to show/screenshot \"your desktop\", call ask_user first (per the rule "
                 "above) rather than silently sending a capture of their real screen.\n");
-        guide = coworkClause + showingWorkClause
+        // E44.04: tell the model the truth when the real-screen tools are absent.
+        const QString realScreenNote =
+            (m_agentDesktops.has(sessionId) && !realScreenApproved(sessionId))
+                ? QStringLiteral(
+                      "NOTE (real screen): the real_screen tools are NOT connected right "
+                      "now — the user has not approved a real-screen take-over for this "
+                      "session. If the user wants you on THEIR screen, tell them to approve "
+                      "a take-over (Computer page -> Take over); never try to reach their "
+                      "screen any other way.\n")
+                : QString();
+        guide = coworkClause + realScreenNote + showingWorkClause
             + QStringLiteral(JARVIS_WINDOWS_TOOLS_CLAUSE) + QStringLiteral(
             "VMs / REMOTE DESKTOPS IN CHROME: a VM, remote desktop or canvas app open in one "
             "of the user's Chrome tabs (Proxmox/noVNC, Guacamole, SPICE, VMware consoles, "
@@ -4472,6 +4742,10 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     m_autoComputerSessions.remove(sessionId);
     m_autoGlobalEngineSessions.remove(sessionId);
     m_pendingComputerUseRebind.remove(sessionId);
+    m_realScreenWanted.remove(sessionId);
+    m_realScreenInjected.remove(sessionId);
+    m_realScreenAsked.remove(sessionId);
+    m_pendingTakeOverRebind.remove(sessionId);
     m_selfPlanModeSessions.remove(sessionId);
     m_planApprovedSessions.remove(sessionId);
     m_pendingPlanModeRebind.remove(sessionId);
@@ -4518,6 +4792,70 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
     // be actually pending for THIS exact session (defeats a forged / enumerated
     // "takeover-<sid>"/"inject-<sid>"). Brain-issued tool approvals use ids that
     // are never in the registry, so they fall through to the brain below.
+    // E44.03/E44.06: security asks + install approvals from the daemon
+    // registry. Structured decision ONLY (allow|always|deny) — never free text.
+    // Matched by the unguessable id; a non-empty caller session must match.
+    const bool registryAsk = approvalId.startsWith(QStringLiteral("ask-")) ||
+                             approvalId.startsWith(QStringLiteral("plan-")) ||
+                             approvalId.startsWith(QStringLiteral("install-"));
+    if (registryAsk) {
+        auto it = m_pendingApprovals.find(approvalId);
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (it == m_pendingApprovals.end() || (it->expiresAt != 0 && now > it->expiresAt) ||
+            (!sessionId.isEmpty() && it->sessionId != sessionId)) {
+            if (err)
+                *err = QStringLiteral("no pending approval matches this id/session");
+            return false;
+        }
+        if (decision != QStringLiteral("allow") && decision != QStringLiteral("always") &&
+            decision != QStringLiteral("deny")) {
+            if (err)
+                *err = QStringLiteral("decision must be exactly allow, always or deny");
+            return false;
+        }
+        const PendingApproval pa = it.value();
+        m_pendingApprovals.erase(it); // single-use
+        const bool allow = decision != QStringLiteral("deny");
+        ResolvedApproval ra;
+        ra.decision = allow ? QStringLiteral("allow") : QStringLiteral("deny");
+        ra.kind = pa.kind;
+        ra.sessionId = pa.sessionId;
+        ra.subject = pa.payload.value(QStringLiteral("subject")).toString();
+        ra.at = now;
+        m_resolvedApprovals.insert(approvalId, ra);
+        m_audit.record(QStringLiteral("approval.") + pa.kind, allow, QStringLiteral("high"),
+                       QStringLiteral("%1 %2 (%3) by %4")
+                           .arg(allow ? QStringLiteral("allowed") : QStringLiteral("denied"),
+                                pa.askKind, pa.question.left(80), currentActor()),
+                       pa.sessionId);
+        QJsonObject ev;
+        ev.insert(QStringLiteral("approval_id"), approvalId);
+        ev.insert(QStringLiteral("decision"), ra.decision);
+        ev.insert(QStringLiteral("session_id"), pa.sessionId);
+        broadcastAdminEvent(QStringLiteral("approval.resolved"), ev);
+        if (pa.kind == QStringLiteral("plan") && allow && !pa.sessionId.isEmpty()) {
+            // present_plan "Approve & Build": the DAEMON grants the per-session
+            // override (what plan.exit + plan.approve used to do from the engine).
+            m_selfPlanModeSessions.remove(pa.sessionId);
+            m_planApprovedSessions.insert(pa.sessionId);
+            markPlanRebindIfClaudeLive(pa.sessionId);
+        }
+        if (pa.kind == QStringLiteral("install") && allow) {
+            // Replay the held mcp.add / plugins.install with this approval.
+            Request replay;
+            replay.id = 0;
+            replay.method = pa.payload.value(QStringLiteral("method")).toString();
+            replay.params = pa.payload.value(QStringLiteral("params")).toObject();
+            replay.params.insert(QStringLiteral("approve"), true);
+            replay.params.insert(QStringLiteral("approval_id"), approvalId);
+            const Response r = replay.method == QStringLiteral("mcp.add")
+                                   ? handleMcpAdd(replay)
+                                   : handlePluginsInstall(replay);
+            auditRpc(replay, r, currentActor());
+        }
+        return true;
+    }
+
     const bool daemonKind = approvalId.startsWith(QStringLiteral("takeover-")) ||
                             approvalId.startsWith(QStringLiteral("inject-")) ||
                             approvalId.startsWith(QStringLiteral("proxmox-op-"));
@@ -4632,6 +4970,15 @@ Response ControlServer::handleSessionCreate(const Request &req)
     // device video pump can find it.
     if (const AgentDesktopInfo desk = agentDesktopFor(sessionId); desk.up)
         result.insert(QStringLiteral("agent_desktop"), desk.toJson());
+    // E44.04: whether this session has the real-screen engine, and the pending
+    // take-over approval it is waiting on (if any).
+    QJsonObject rs;
+    rs.insert(QStringLiteral("injected"), m_realScreenInjected.contains(sessionId));
+    rs.insert(QStringLiteral("awaiting_take_over"), m_realScreenWanted.contains(sessionId));
+    for (auto it = m_pendingApprovals.constBegin(); it != m_pendingApprovals.constEnd(); ++it)
+        if (it->sessionId == sessionId && it->kind == QStringLiteral("takeover"))
+            rs.insert(QStringLiteral("approval_id"), it.key());
+    result.insert(QStringLiteral("real_screen"), rs);
     return Response::success(req.id, result);
 }
 
@@ -5045,7 +5392,246 @@ Response ControlServer::handleApprovalRespond(const Request &req)
     QString err;
     if (!respondApprovalFor(sessionId, approvalId, decision, &err))
         return Response::failure(req.id, QStringLiteral("no_session"), err);
+    // E44.03: a DENY may carry the user's free-text note (present_plan's
+    // "Request Changes" feedback). Text can only ever revise — never approve.
+    if (auto it = m_resolvedApprovals.find(approvalId);
+        it != m_resolvedApprovals.end() && it->decision == QStringLiteral("deny"))
+        it->note = req.params.value(QStringLiteral("note")).toString().left(8000);
     return Response::success(req.id);
+}
+
+// --- E44.03: daemon approval registry for security asks ---------------------
+
+static constexpr int kMaxPendingAsks = 64;
+
+void ControlServer::reapResolvedApprovals()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (auto it = m_pendingApprovals.begin(); it != m_pendingApprovals.end();) {
+        const bool registry = it->kind == QStringLiteral("ask") ||
+                              it->kind == QStringLiteral("plan") ||
+                              it->kind == QStringLiteral("install");
+        if (registry && it->expiresAt != 0 && now > it->expiresAt) {
+            ResolvedApproval ra;
+            ra.decision = QStringLiteral("expired");
+            ra.kind = it->kind;
+            ra.sessionId = it->sessionId;
+            ra.at = now;
+            m_resolvedApprovals.insert(it.key(), ra);
+            it = m_pendingApprovals.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = m_resolvedApprovals.begin(); it != m_resolvedApprovals.end();) {
+        if (now - it->at > 10 * 60 * 1000)
+            it = m_resolvedApprovals.erase(it);
+        else
+            ++it;
+    }
+}
+
+QString ControlServer::registerAsk(const QString &kind, const QString &askKind,
+                                   const QString &sessionId, const QString &question,
+                                   const QJsonArray &options, const QString &risk,
+                                   const QJsonObject &payload, qint64 ttlMs)
+{
+    reapResolvedApprovals();
+    const QString id = genApprovalId(kind);
+    PendingApproval pa;
+    pa.sessionId = sessionId;
+    pa.kind = kind;
+    pa.createdAt = QDateTime::currentMSecsSinceEpoch();
+    pa.expiresAt = pa.createdAt + ttlMs;
+    pa.askKind = askKind;
+    pa.question = question;
+    pa.options = options;
+    pa.risk = risk;
+    pa.payload = payload;
+    m_pendingApprovals.insert(id, pa);
+    broadcastAdminEvent(QStringLiteral("approval.requested"), pendingAskJson(id, pa));
+    return id;
+}
+
+QJsonObject ControlServer::pendingAskJson(const QString &id, const PendingApproval &pa) const
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("approval_id"), id);
+    o.insert(QStringLiteral("session_id"), pa.sessionId);
+    o.insert(QStringLiteral("kind"), pa.askKind);
+    o.insert(QStringLiteral("question"), pa.question);
+    o.insert(QStringLiteral("options"), pa.options);
+    o.insert(QStringLiteral("risk"), pa.risk);
+    o.insert(QStringLiteral("created_at"), pa.createdAt);
+    o.insert(QStringLiteral("expires_at"), pa.expiresAt);
+    return o;
+}
+
+void ControlServer::broadcastAdminEvent(const QString &event, const QJsonObject &data)
+{
+    // Approval cards go to ADMIN control clients only (the desktop): an engine
+    // connection can neither answer them nor needs to see them.
+    QJsonObject frame;
+    frame.insert(QStringLiteral("v"), 1);
+    frame.insert(QStringLiteral("event"), event);
+    frame.insert(QStringLiteral("data"), data);
+    const QString payload =
+        QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
+    for (QWebSocket *client : std::as_const(m_adminClients))
+        client->sendTextMessage(payload);
+}
+
+Response ControlServer::handleApprovalRequest(const Request &req)
+{
+    const QJsonObject p = req.params;
+    const QString sessionId = p.value(QStringLiteral("session_id")).toString();
+    QString askKind = p.value(QStringLiteral("kind")).toString(QStringLiteral("tool"));
+    static const QRegularExpression kindRe(QStringLiteral("^[a-z_.]{1,32}$"));
+    if (!kindRe.match(askKind).hasMatch())
+        askKind = QStringLiteral("tool");
+    const QString question = p.value(QStringLiteral("question")).toString().left(20000);
+    if (question.trimmed().isEmpty())
+        return Response::failure(req.id, QStringLiteral("bad_request"),
+                                 QStringLiteral("question is required"));
+    const bool plan = askKind == QStringLiteral("plan");
+    if (plan && sessionId.isEmpty())
+        return Response::failure(req.id, QStringLiteral("bad_request"),
+                                 QStringLiteral("a plan approval needs session_id"));
+    // E07.05: no new asks while stopped (callers treat a failure as deny).
+    if (m_emergency.isEngaged())
+        return Response::failure(req.id, QStringLiteral("emergency_stop"),
+                                 QStringLiteral("emergency stop is engaged; nothing may be "
+                                                "approved until emergency.resume"));
+    reapResolvedApprovals();
+    int pending = 0;
+    for (const PendingApproval &pa : std::as_const(m_pendingApprovals))
+        if (pa.kind == QStringLiteral("ask") || pa.kind == QStringLiteral("plan"))
+            ++pending;
+    if (pending >= kMaxPendingAsks)
+        return Response::failure(req.id, QStringLiteral("too_many_pending"),
+                                 QStringLiteral("too many unanswered approval requests"));
+    QJsonArray options;
+    for (const QJsonValue &v : p.value(QStringLiteral("options")).toArray())
+        if (v.isString() && options.size() < 8)
+            options.append(v.toString().left(80));
+    if (options.isEmpty()) {
+        options.append(plan ? QStringLiteral("Approve & Build") : QStringLiteral("Allow"));
+        options.append(plan ? QStringLiteral("Request Changes") : QStringLiteral("Deny"));
+    }
+    // Default 120 s (policy asks); a plan may wait up to a day.
+    const qint64 maxTtl = plan ? 24LL * 3600 * 1000 : 3600LL * 1000;
+    const qint64 ttl = qBound<qint64>(5000, qint64(p.value(QStringLiteral("timeout_ms"))
+                                                       .toDouble(plan ? 86400000.0 : 120000.0)),
+                                      maxTtl);
+    const QString id = registerAsk(plan ? QStringLiteral("plan") : QStringLiteral("ask"),
+                                   askKind, sessionId, question, options,
+                                   p.value(QStringLiteral("risk")).toString(QStringLiteral("high")),
+                                   QJsonObject(), ttl);
+    m_audit.record(QStringLiteral("approval.request"), true, QStringLiteral("medium"),
+                   askKind + QStringLiteral(": ") + question.left(80), sessionId);
+    QJsonObject r;
+    r.insert(QStringLiteral("approval_id"), id);
+    r.insert(QStringLiteral("expires_at"), m_pendingApprovals.value(id).expiresAt);
+    return Response::success(req.id, r);
+}
+
+Response ControlServer::handleApprovalStatus(const Request &req)
+{
+    const QString id = req.params.value(QStringLiteral("approval_id")).toString();
+    reapResolvedApprovals();
+    QJsonObject r;
+    r.insert(QStringLiteral("approval_id"), id);
+    if (auto it = m_pendingApprovals.constFind(id);
+        it != m_pendingApprovals.constEnd() &&
+        (it->kind == QStringLiteral("ask") || it->kind == QStringLiteral("plan") ||
+         it->kind == QStringLiteral("install"))) {
+        r.insert(QStringLiteral("state"), QStringLiteral("pending"));
+        return Response::success(req.id, r);
+    }
+    if (auto it = m_resolvedApprovals.constFind(id); it != m_resolvedApprovals.constEnd()) {
+        r.insert(QStringLiteral("state"), it->decision);
+        if (!it->note.isEmpty())
+            r.insert(QStringLiteral("note"), it->note);
+        return Response::success(req.id, r);
+    }
+    r.insert(QStringLiteral("state"), QStringLiteral("unknown"));
+    return Response::success(req.id, r);
+}
+
+Response ControlServer::handleApprovalCancel(const Request &req)
+{
+    // The asker withdrew (its own timeout). Equivalent to a deny; only registry
+    // asks (ask-/plan-) can be withdrawn this way.
+    const QString id = req.params.value(QStringLiteral("approval_id")).toString();
+    auto it = m_pendingApprovals.find(id);
+    if (it == m_pendingApprovals.end() ||
+        (it->kind != QStringLiteral("ask") && it->kind != QStringLiteral("plan")))
+        return Response::failure(req.id, QStringLiteral("not_found"),
+                                 QStringLiteral("no pending ask with that id"));
+    ResolvedApproval ra;
+    ra.decision = QStringLiteral("cancelled");
+    ra.kind = it->kind;
+    ra.sessionId = it->sessionId;
+    ra.at = QDateTime::currentMSecsSinceEpoch();
+    m_pendingApprovals.erase(it);
+    m_resolvedApprovals.insert(id, ra);
+    QJsonObject ev;
+    ev.insert(QStringLiteral("approval_id"), id);
+    ev.insert(QStringLiteral("decision"), ra.decision);
+    ev.insert(QStringLiteral("session_id"), ra.sessionId);
+    broadcastAdminEvent(QStringLiteral("approval.resolved"), ev);
+    return Response::success(req.id);
+}
+
+Response ControlServer::handleApprovalList(const Request &req)
+{
+    reapResolvedApprovals();
+    QJsonArray arr;
+    for (auto it = m_pendingApprovals.constBegin(); it != m_pendingApprovals.constEnd(); ++it) {
+        if (it->kind == QStringLiteral("ask") || it->kind == QStringLiteral("plan") ||
+            it->kind == QStringLiteral("install"))
+            arr.append(pendingAskJson(it.key(), it.value()));
+    }
+    QJsonObject r;
+    r.insert(QStringLiteral("approvals"), arr);
+    return Response::success(req.id, r);
+}
+
+// --- E44.06: mcp.add / plugins.install approve:true needs a REAL approval ----
+
+bool ControlServer::consumeInstallApproval(const QString &approvalId, const QString &subject)
+{
+    reapResolvedApprovals();
+    auto it = m_resolvedApprovals.find(approvalId);
+    if (approvalId.isEmpty() || it == m_resolvedApprovals.end() ||
+        it->kind != QStringLiteral("install") || it->decision != QStringLiteral("allow") ||
+        it->consumed || it->subject != subject)
+        return false;
+    it->consumed = true;
+    return true;
+}
+
+Response ControlServer::needsInstallApproval(const Request &req, const QString &subject,
+                                             const QString &summary, QJsonObject result)
+{
+    // Register (or re-issue) a registry approval the user answers with
+    // approval.respond; on "allow" the daemon replays this exact request.
+    QJsonObject payload;
+    payload.insert(QStringLiteral("method"), req.method);
+    QJsonObject params = req.params;
+    params.remove(QStringLiteral("approve"));
+    params.remove(QStringLiteral("approval_id"));
+    payload.insert(QStringLiteral("params"), params);
+    payload.insert(QStringLiteral("subject"), subject);
+    QJsonArray options;
+    options.append(QStringLiteral("Allow"));
+    options.append(QStringLiteral("Deny"));
+    const QString id = registerAsk(QStringLiteral("install"), req.method, QString(), summary,
+                                   options, QStringLiteral("high"), payload, kApprovalTtlMs);
+    result.insert(QStringLiteral("ok"), false);
+    result.insert(QStringLiteral("needs_approval"), true);
+    result.insert(QStringLiteral("approval_id"), id);
+    return Response::success(req.id, result);
 }
 
 // Enumerate the MCP servers configured in the BRAINS' OWN CLI configs
@@ -5264,7 +5850,16 @@ Response ControlServer::handleMcpAdd(const Request &req)
         if (const auto pkg = OsvAdvisory::parseStdioEndpoint(endpoint)) {
             const OsvAdvisory::Result osv = OsvAdvisory::check(*pkg);
             if (osv.ok && osv.hasMalware) {
-                if (!p.value(QStringLiteral("approve")).toBool()) {
+                // E44.06: approve:true alone is NOT an approval — it must carry
+                // an approval_id the user ALLOWED (approval.respond) for exactly
+                // this package+endpoint.
+                const QString subject = QStringLiteral("mcp:") + pkg->name +
+                                        QLatin1Char('|') + endpoint;
+                const bool approved =
+                    p.value(QStringLiteral("approve")).toBool() &&
+                    consumeInstallApproval(p.value(QStringLiteral("approval_id")).toString(),
+                                           subject);
+                if (!approved) {
                     m_audit.record(QStringLiteral("mcp.add"), false,
                                    QStringLiteral("high"),
                                    QStringLiteral("OSV malware advisory on %1: %2")
@@ -5283,7 +5878,13 @@ Response ControlServer::handleMcpAdd(const Request &req)
                     r.insert(QStringLiteral("advisory_ids"),
                              QJsonArray::fromStringList(osv.advisoryIds));
                     r.insert(QStringLiteral("package"), pkg->name);
-                    return Response::success(req.id, r);
+                    return needsInstallApproval(
+                        req, subject,
+                        QStringLiteral("Install MCP server '%1' (%2) despite an OSV "
+                                       "malware advisory (%3)?")
+                            .arg(name, pkg->name,
+                                 osv.advisoryIds.join(QStringLiteral(", "))),
+                        r);
                 }
                 m_audit.record(QStringLiteral("mcp.add"), true, QStringLiteral("high"),
                                QStringLiteral("user approved DESPITE OSV advisory: ")
@@ -5710,7 +6311,13 @@ Response ControlServer::handlePluginsInstall(const Request &req)
     const QString id = req.params.value(QStringLiteral("id")).toString();
     // The client may pre-approve an unverified / permission-escalating plugin
     // (biometric tier on the device): plugins.install{id,approve:true}.
-    const bool approve = req.params.value(QStringLiteral("approve")).toBool();
+    // E44.06: approve:true counts only with an approval_id the user ALLOWED
+    // through the registry (approval.respond) for exactly this plugin.
+    const QString subject = QStringLiteral("plugin:") + id;
+    const bool approve =
+        req.params.value(QStringLiteral("approve")).toBool() &&
+        consumeInstallApproval(req.params.value(QStringLiteral("approval_id")).toString(),
+                               subject);
 
     auto man = m_plugins->get(id);
     if (!man)
@@ -5743,7 +6350,11 @@ Response ControlServer::handlePluginsInstall(const Request &req)
         for (const QString &p : man->permissions)
             perms.append(p);
         result.insert(QStringLiteral("permissions"), perms);
-        return Response::success(req.id, result);
+        return needsInstallApproval(
+            req, subject,
+            QStringLiteral("Install UNVERIFIED plugin '%1' with permissions [%2]?")
+                .arg(id, man->permissions.join(QStringLiteral(", "))),
+            result);
     }
 
     // A verified plugin that nonetheless asks for computer-use (the highest
@@ -5760,7 +6371,11 @@ Response ControlServer::handlePluginsInstall(const Request &req)
         for (const QString &p : man->permissions)
             perms.append(p);
         result.insert(QStringLiteral("permissions"), perms);
-        return Response::success(req.id, result);
+        return needsInstallApproval(
+            req, subject,
+            QStringLiteral("Install plugin '%1'? It requests the computer-use permission.")
+                .arg(id),
+            result);
     }
 
     // Record verified + the granted permission set (the manifest's declared
@@ -6114,6 +6729,10 @@ bool ControlServer::setTakeOverActive(const QString &sessionId, bool active)
     else
         m_takeOverActive.remove(sessionId);
     if (was != active) {
+        // E44.04: the brain's real-screen engine follows the take-over state;
+        // rebuild it on the next idle turn (never mid-turn).
+        if (m_brains.contains(sessionId))
+            m_pendingTakeOverRebind.insert(sessionId);
         emit agentDrivingChanged(sessionId, active);
         // Push the take-over state to every connected surface so the distinct-
         // cursor overlay maps/unmaps. The desktop Bridge consumes this in
@@ -11587,7 +12206,30 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
     m_pendingTurns.clear();
     m_injectionHeld.clear();
     m_subagentPendingWake.clear();
+    // Every pending approval is DENIED (never silently dropped): registry asks
+    // (E44.03 approval.request: tool/phone/cmd_scan/plan) and install approvals
+    // resolve to "deny" so the asker's approval.status poll returns a decision
+    // at once; take-over / injection gates are simply released.
     int approvals = int(m_pendingApprovals.size());
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    for (auto it = m_pendingApprovals.constBegin(); it != m_pendingApprovals.constEnd(); ++it) {
+        if (it->kind != QStringLiteral("ask") && it->kind != QStringLiteral("plan") &&
+            it->kind != QStringLiteral("install"))
+            continue;
+        ResolvedApproval ra;
+        ra.decision = QStringLiteral("deny");
+        ra.note = QStringLiteral("emergency stop");
+        ra.kind = it->kind;
+        ra.sessionId = it->sessionId;
+        ra.at = nowMs;
+        m_resolvedApprovals.insert(it.key(), ra);
+        QJsonObject ev;
+        ev.insert(QStringLiteral("approval_id"), it.key());
+        ev.insert(QStringLiteral("decision"), ra.decision);
+        ev.insert(QStringLiteral("session_id"), ra.sessionId);
+        ev.insert(QStringLiteral("note"), ra.note);
+        broadcastAdminEvent(QStringLiteral("approval.resolved"), ev);
+    }
     m_pendingApprovals.clear();
     for (auto it = m_operatorApprovals.begin(); it != m_operatorApprovals.end(); ++it) {
         it->decision = 1; // deny

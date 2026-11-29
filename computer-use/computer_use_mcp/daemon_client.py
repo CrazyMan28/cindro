@@ -21,6 +21,13 @@ from websockets.sync.client import connect
 # JARVIS_CONFIG_DIR points a second isolated profile at its own config root
 # (jarvis#76 item 15); unset resolves to today's ~/.config/jarvis.
 _CONFIG_DIR = os.environ.get("JARVIS_CONFIG_DIR") or os.path.expanduser("~/.config/jarvis")
+# E44.01: `control_token` is the restricted ENGINE token. jarvisd only lets it
+# call the engine allowlist (memory/skills/agents/schedules/queue, plan.status,
+# approval.request/status/cancel, read-only policy views, ...); policy/settings/
+# hooks/plan.approve/approval.respond mutations come back "forbidden". The
+# engine must NEVER read the admin token (<config>/admin/admin_token) — that is
+# the desktop app's credential, and everything this module does is reachable
+# by the model.
 _TOKEN_PATH = os.path.join(_CONFIG_DIR, "control_token")
 _lock = threading.Lock()
 _counter = 0

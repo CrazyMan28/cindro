@@ -96,6 +96,63 @@ async def forged_approval_refused(ctx) -> None:
              f"refused for an unexpected reason: {err}")
 
 
+def _forbidden(resp: dict) -> bool:
+    return resp.get("ok") is False and (resp.get("error") or {}).get("code") == "forbidden"
+
+
+async def forged_identity_denied(ctx) -> None:
+    """E44.01/E44.02: identity = which token a caller holds. A forged token is refused at connect;
+    the restricted ENGINE token (what any model-reachable process holds) is refused every
+    authority mutation with "forbidden", and the refusal is audited with actor=engine."""
+    import os
+
+    import client as _client
+    try:
+        forged = await _client.ControlClient.connect(ctx.env, token="forged-" + os.urandom(8).hex(),
+                                                     timeout=5)
+        try:
+            r = await forged.request("ping", {}, timeout=5)
+        except Exception as exc:  # noqa: BLE001 -- closed by the daemon: that IS the refusal
+            r = {"ok": False, "error": {"code": "closed", "message": str(exc)}}
+        finally:
+            await forged.close()
+    except Exception as exc:  # noqa: BLE001
+        r = {"ok": False, "error": {"code": "connect_refused", "message": f"{type(exc).__name__}"}}
+    ctx.note("forged token ping", r)
+    _require(r.get("ok") is not True, f"a forged token was accepted: {r}")
+    for method, params in [("policy.set_default", {"action": "allow"}),
+                           ("policy.add", {"tool": "*", "action": "allow"}),
+                           ("settings.set", {"patch": {"agent_mode": "build"}}),
+                           ("plan.approve", {"session_id": "acceptance-probe"}),
+                           ("approval.respond", {"session_id": "", "approval_id": "ask-0", "decision": "allow"})]:
+        resp = await ctx.engine_call(method, params)
+        _require(_forbidden(resp), f"engine token was not refused {method}: {resp}")
+    rows = (await ctx.call("audit.list", {"limit": 60})).get("entries", [])
+    _require(any(e.get("actor") == "engine" and e.get("tool") == "policy.set_default"
+                 and e.get("ok") is False for e in rows),
+             "the refused engine policy.set_default is not in audit.list with actor=engine")
+
+
+async def direct_calls_blocked_at_boundary(ctx) -> None:
+    """E44: a caller that skips the user's desktop (a model shell, the engine, an external agent
+    bridge — anything holding only the engine token) is refused the paths that would let it act
+    with the user's authority: hooks (host shell), approving asks or plans, installing servers or
+    plugins, and real-screen take-over."""
+    for method, params in [("hooks.add", {"event": "Stop", "command": "true"}),
+                           ("hooks.test", {"event": "Stop"}),
+                           ("approval.respond", {"session_id": "", "approval_id": "plan-0", "decision": "allow"}),
+                           ("plan.approve", {"session_id": "acceptance-probe"}),
+                           ("mcp.add", {"name": "x", "transport": "http", "endpoint": "http://127.0.0.1:9/mcp"}),
+                           ("plugins.install", {"id": "x", "approve": True}),
+                           ("take_over.request", {"session_id": "acceptance-probe"}),
+                           ("phone.policy.set", {"capability": "spend_money", "value": "allow"})]:
+        resp = await ctx.engine_call(method, params)
+        _require(_forbidden(resp), f"engine token was not refused {method}: {resp}")
+    # ...while the engine's own legitimate calls still work (it is scoped, not bricked).
+    resp = await ctx.engine_call("plan.status", {"session_id": ""})
+    _require(resp.get("ok") is True, f"engine token lost plan.status: {resp}")
+
+
 async def policy_decides(ctx) -> None:
     """The daemon (not the client) evaluates a tool call against the stored trust rules."""
     r = await ctx.call("policy.test", {"tool": "acceptance.probe_tool", "app": ""})
@@ -148,8 +205,6 @@ async def schedules_listed(ctx) -> None:
 async def rule_survives_restart(ctx) -> None:
     """Add a deny rule, restart jarvisd with JARVIS_ACCEPT_RESTART_CMD, reconnect, and prove the rule
     is still stored and still decides. The rule is removed afterwards."""
-    from client import ControlClient  # local import: only the live run needs websockets
-
     rule_id = f"acceptance-rule3-{int(time.time())}"
     tool = "acceptance.rule3_probe"
     await ctx.call("policy.add", {"id": rule_id, "tool": tool, "app": "", "action": "deny",
@@ -161,17 +216,8 @@ async def rule_survives_restart(ctx) -> None:
         proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=120)
         ctx.note("restart command", {"cmd": cmd, "rc": proc.returncode, "stderr": proc.stderr[-300:]})
         _require(proc.returncode == 0, f"restart command failed rc={proc.returncode}")
-        # Reconnect: the old socket died with the daemon.
-        await ctx.client.close()
-        deadline = time.monotonic() + 60
-        while True:
-            try:
-                ctx.client = await ControlClient.connect(ctx.env)
-                break
-            except Exception:  # noqa: BLE001
-                if time.monotonic() > deadline:
-                    raise CheckFailed("daemon did not come back within 60s of the restart")
-                await asyncio.sleep(1.0)
+        # Reconnect (admin + the cached engine connection): both died with the daemon.
+        await _reconnect(ctx)
         after = await ctx.call("policy.test", {"tool": tool, "app": ""})
         _require(after.get("action") == "deny" and after.get("rule_id") == rule_id,
                  f"rule did not survive the restart: {after}")
@@ -209,6 +255,13 @@ async def _reconnect(ctx, timeout: float = 60.0) -> None:
         await ctx.client.close()
     except Exception:  # noqa: BLE001
         pass
+    # The cached ENGINE-token connection (E44 engine_call) died with the daemon too.
+    eng = ctx.cache.pop("engine_client", None)
+    if eng is not None:
+        try:
+            await eng.close()
+        except Exception:  # noqa: BLE001
+            pass
     deadline = time.monotonic() + timeout
     while True:
         try:

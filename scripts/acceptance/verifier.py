@@ -239,6 +239,22 @@ class LiveContext:
         self._cleanup.append(("session.delete", {"session_id": sid}))
         return sid
 
+    async def engine_call(self, method: str, params: Optional[dict] = None, timeout: float = 30.0) -> dict:
+        """Call ``method`` over a SECOND connection authenticated with the restricted ENGINE token
+        (E44.01) and return the raw response ({ok, result|error}). Recorded as evidence."""
+        if "engine_client" not in self.cache:
+            import client as _client
+            self.cache["engine_client"] = await _client.ControlClient.connect(
+                self.env, token=_client.engine_token(self.env))
+        params = params or {}
+        t0 = time.monotonic()
+        resp = await self.cache["engine_client"].request(method, params, timeout=timeout)
+        ok = bool(resp.get("ok"))
+        body = resp.get("result", {}) if ok else resp.get("error", {})
+        self.evidence.append(Evidence("[engine token] " + method, redact(params), ok, snippet(body),
+                                      int((time.monotonic() - t0) * 1000)))
+        return resp
+
     async def close(self) -> None:
         for method, params in reversed(self._cleanup):
             try:
@@ -246,6 +262,12 @@ class LiveContext:
             except Exception:  # best effort; a leftover probe session is harmless
                 pass
         self._cleanup.clear()
+        eng = self.cache.pop("engine_client", None)
+        if eng is not None:
+            try:
+                await eng.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 # --------------------------------------------------------------------------- verifier

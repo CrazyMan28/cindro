@@ -1,5 +1,6 @@
 #include "jarvis/AgentDesktop.h"
 #include "jarvis/DataPaths.h"
+#include "jarvis/ControlTokens.h"
 
 #include <signal.h> // kill, SIGTERM, SIGKILL
 #include <sys/types.h>
@@ -384,6 +385,7 @@ AgentDesktopInfo AgentDesktop::ensure(const QString &sessionId, QString *err)
     d.sway = new QProcess(this);
     {
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        ControlTokens::scrubChildEnvironment(env); // E44.01: no admin creds in children
         env.remove(QStringLiteral("PYTHONPATH"));
         env.insert(QStringLiteral("WLR_BACKENDS"), QStringLiteral("headless"));
         env.insert(QStringLiteral("WLR_LIBINPUT_NO_DEVICES"), QStringLiteral("1"));
@@ -490,6 +492,7 @@ AgentDesktopInfo AgentDesktop::ensure(const QString &sessionId, QString *err)
     d.engine = new QProcess(this);
     {
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        ControlTokens::scrubChildEnvironment(env); // E44.01: engine gets the ENGINE token only
         env.remove(QStringLiteral("PYTHONPATH")); // host 3.14 PYTHONPATH breaks the venv
         // Bind the engine at the nested compositor (engine session.py reads
         // these to target the agent desktop instead of the host seat).

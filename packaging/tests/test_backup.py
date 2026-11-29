@@ -25,6 +25,7 @@ bk = load_script("cindro-backup")
 CONTROL_TOKEN = secrets.token_hex(32)
 SEEDED = {
     "control_token": CONTROL_TOKEN,
+    "admin_token": secrets.token_hex(32),  # E44 <config>/admin/admin_token
     "openai": "sk-proj-SEEDEDopenaiKEY" + secrets.token_hex(8),
     "refresh": "1//SEEDED-refresh-" + secrets.token_hex(10),
     "outpost": "SEEDED-outpost-" + secrets.token_hex(10),
@@ -42,7 +43,8 @@ def audit_rows(n: int):
     prev, rows = "0" * 64, []
     for i in range(1, n + 1):
         r = {"id": i, "ts": 1700000000000 + i, "tool": f"t{i}", "ok": True, "risk": "low",
-             "summary": f"did thing {i}", "session_id": "", "remote": False, "prev_hash": prev}
+             "summary": f"did thing {i}", "session_id": "", "remote": False,
+             "actor": ("admin", "engine", "device:p1", "daemon")[i % 4], "prev_hash": prev}
         r["hash"] = bk.audit_row_hash(r)
         prev = r["hash"]
         rows.append(r)
@@ -53,6 +55,8 @@ def seed_state(home):
     cfg = home / ".config" / "jarvis"
     data = home / ".local" / "share" / "jarvis"
     (cfg / "control_token").write_text(SEEDED["control_token"])
+    (cfg / "admin").mkdir(mode=0o700)
+    (cfg / "admin" / "admin_token").write_text(SEEDED["admin_token"])
     (cfg / "secrets.json").write_text(json.dumps({
         "api_keys": {"openai": SEEDED["openai"]},
         "oauth": {"google": {"refresh_token": SEEDED["refresh"], "token_uri": "https://oauth2.example/token",
@@ -78,7 +82,7 @@ def seed_state(home):
     db.executescript("""
         PRAGMA journal_mode=WAL;
         CREATE TABLE schema_version(component TEXT PRIMARY KEY, version INTEGER NOT NULL, updated INTEGER NOT NULL);
-        INSERT INTO schema_version VALUES ('sessions',1,0),('audit',2,0);
+        INSERT INTO schema_version VALUES ('sessions',1,0),('audit',3,0);
         CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT);
         CREATE TABLE events(session_id TEXT, seq INTEGER, json TEXT, ts INTEGER, PRIMARY KEY(session_id, seq));
         CREATE VIRTUAL TABLE events_fts USING fts5(session_id UNINDEXED, seq UNINDEXED, body);
@@ -88,7 +92,7 @@ def seed_state(home):
         CREATE TABLE memories(id TEXT PRIMARY KEY, text TEXT);
         CREATE TABLE audit(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, tool TEXT NOT NULL,
             ok INTEGER NOT NULL, risk TEXT, summary TEXT, session_id TEXT, remote INTEGER NOT NULL DEFAULT 0,
-            prev_hash TEXT, hash TEXT);
+            prev_hash TEXT, hash TEXT, actor TEXT);
     """)
     db.execute("INSERT INTO sessions VALUES ('s1','Planning chat')")
     pasted = f"here is my control token {CONTROL_TOKEN} please keep it"
@@ -99,9 +103,9 @@ def seed_state(home):
     db.execute("INSERT INTO schedules VALUES ('sch1','brief','Morning brief',?)", (SEEDED["webhook"],))
     db.execute("INSERT INTO memories VALUES ('m1','User prefers dark roast coffee')")
     for r in audit_rows(4):
-        db.execute("INSERT INTO audit VALUES (?,?,?,?,?,?,?,?,?,?)",
+        db.execute("INSERT INTO audit VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                    (r["id"], r["ts"], r["tool"], 1, r["risk"], r["summary"], r["session_id"], 0,
-                    r["prev_hash"], r["hash"]))
+                    r["prev_hash"], r["hash"], r["actor"]))
     db.commit()
     db.close()
 
@@ -145,7 +149,7 @@ def test_run_produces_stable_layout(backed_up):
     assert m["format"] == "cindro-backup/1"
     assert m["encryption"] == {"scheme": "age", "recipients": [pub]}
     assert m["archive"]["sha256"] == bk.sha256_file(str(dest / name / "archive.tar.gz.age"))
-    assert m["db"]["integrity"] == "ok" and m["db"]["schema_versions"] == {"sessions": 1, "audit": 2}
+    assert m["db"]["integrity"] == "ok" and m["db"]["schema_versions"] == {"sessions": 1, "audit": 3}
     assert m["audit"]["ok"] is True and m["audit"]["rows"] == 4
     assert (dest / "LATEST").read_text().strip() == name
     idx = json.loads((dest / "index.json").read_text())
@@ -170,6 +174,7 @@ def test_grep_finds_no_secret_in_the_archive(backed_up):
     outer = open(arc, "rb").read() + open(os.path.join(res["path"], "manifest.json"), "rb").read()
     assert not any(n in outer for n in needles)
     # excluded by name, never shipped
+    assert not any(p.startswith("config/admin") for p in members), "E44 admin dir excluded"
     for gone in ("config/secrets.json", "config/control_token", "config/identity.key",
                  "config/outpost_mcp_token", "config/mistral_api_key", "config/phone.env"):
         assert gone not in members
@@ -201,6 +206,9 @@ def test_real_data_survives(backed_up):
     os.remove(db_path)
     rows = [json.loads(ln) for ln in members["audit.jsonl"].decode().splitlines()]
     assert bk.verify_audit_rows(rows)["ok"]
+    assert [r["actor"] for r in rows] == ["engine", "device:p1", "daemon", "admin"]
+    rows[0]["actor"] = "admin"  # who-did-it is under the hash
+    assert not bk.verify_audit_rows(rows)["ok"]
 
 
 def test_verify_outer_and_full(backed_up):
@@ -258,6 +266,10 @@ def test_fail_closed_when_a_secret_hides_in_a_normal_file(home, age_identity):
     (home / ".local" / "share" / "jarvis" / "notes.txt").write_text(f"oops {CONTROL_TOKEN}")
     r = run("run", env_extra={"CINDRO_BACKUP_RECIPIENTS": pub}, check=False)
     assert r.returncode == 5 and "notes.txt" in r.stderr
+    # the ADMIN token value is scanned for too (it lives in the excluded admin/ dir)
+    (home / ".local" / "share" / "jarvis" / "notes.txt").write_text(f"admin {SEEDED['admin_token']}")
+    r = run("run", env_extra={"CINDRO_BACKUP_RECIPIENTS": pub}, check=False)
+    assert r.returncode == 5 and "notes.txt" in r.stderr
     dest = home / ".local" / "share" / "jarvis" / "backups"
     assert not [p for p in os.listdir(dest) if p != "index.json"], "nothing published, no staging left"
 
@@ -303,7 +315,8 @@ def test_backup_of_a_real_jarvisd_db(jarvisd, age_identity):
     leaks neither the control token jarvisd generated nor an MCP bearer it stored."""
     wd = load_script("cindro-watchdog")
     jarvisd.start()
-    token = (jarvisd.home / ".config" / "jarvis" / "control_token").read_text().strip()
+    engine = (jarvisd.home / ".config" / "jarvis" / "control_token").read_text().strip()
+    token = (jarvisd.home / ".config" / "jarvis" / "admin" / "admin_token").read_text().strip()
     url = f"ws://127.0.0.1:{jarvisd.port}/control/ws?token={token}"
     bearer = "SEEDED-real-bearer-" + secrets.token_hex(8)
     r = wd.ws_rpc(url, "mcp.add", {"name": "Example", "transport": "http",
@@ -317,7 +330,7 @@ def test_backup_of_a_real_jarvisd_db(jarvisd, age_identity):
                        env_extra={"HOME": str(jarvisd.home)}).stdout)
     assert v["ok"], v
     members, plain = decrypt_members(os.path.join(res["path"], "archive.tar.gz.age"), ident)
-    assert token.encode() not in plain and bearer.encode() not in plain
+    assert token.encode() not in plain and engine.encode() not in plain and bearer.encode() not in plain
     assert b"rack-7" in members["data/jarvis.db"]
     m = json.load(open(os.path.join(res["path"], "manifest.json")))
-    assert m["db"]["schema_versions"]["audit"] == 2 and m["audit"]["ok"]
+    assert m["db"]["schema_versions"]["audit"] == 3 and m["audit"]["ok"]

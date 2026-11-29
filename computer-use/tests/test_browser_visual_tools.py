@@ -363,7 +363,8 @@ def test_policy_inspect_is_plan_safe_but_actions_are_not():
 
 def test_typed_vm_commands_go_through_command_scanner(monkeypatch):
     asked = []
-    monkeypatch.setattr(policy.ask_bus, "ask", lambda q, opts, timeout=0: asked.append(q) or {"answer": "Deny"})
+    monkeypatch.setattr(policy.ask_bus, "request_approval",
+                        lambda q, opts=None, **k: asked.append(q) or {"approved": False, "decision": "deny"})
     monkeypatch.setattr(policy, "_log_cmd", lambda *a, **k: None)
     with pytest.raises(PermissionError, match="blocked by scanner"):
         policy._scan_command("browser_type_trusted", {"text": "rm -rf / --no-preserve-root\n"})

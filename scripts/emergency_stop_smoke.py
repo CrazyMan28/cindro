@@ -260,10 +260,26 @@ async def run(args) -> int:
            "E07.02 a stopped event loop sends no WATCHDOG=1 (systemd would kill it); pings resume after",
            f"{len(hung)} pings while stopped, {resumed.count('WATCHDOG=1')} after SIGCONT")
 
-        token = open(os.path.join(home, ".config", "jarvis", "control_token")).read().strip()
+        # E44.01: admin actions (pairing, emergency.resume) need the ADMIN token; the legacy
+        # control_token path holds the restricted engine token (pre-E44 daemons: the only one).
+        cfg = os.path.join(home, ".config", "jarvis")
+        admin_path = os.path.join(cfg, "admin", "admin_token")
+        token = open(admin_path if os.path.exists(admin_path)
+                     else os.path.join(cfg, "control_token")).read().strip()
+        engine_token = open(os.path.join(cfg, "control_token")).read().strip()
         cws = await websockets.connect(f"ws://127.0.0.1:{cport}/control/ws?token={token}", max_size=None)
         ctl = Rpc(cws)
         ok((await ctl.call("ping")).get("pong") is True, "control ping")
+        ews = None
+        eng = None
+        if engine_token != token:  # E44 daemon: a second, engine-scoped connection
+            ews = await websockets.connect(f"ws://127.0.0.1:{cport}/control/ws?token={engine_token}",
+                                           max_size=None)
+            eng = Rpc(ews)
+            forb = await eng.call("emergency.stop", {"reason": "a model tries"})
+            ok(forb.get("__error__", {}).get("code") == "forbidden",
+               "E44: the ENGINE token cannot call emergency.stop (admin/device only)", forb.get("__error__"))
+            ok("engaged" in await eng.call("emergency.status"), "E44: the engine token may read emergency.status")
 
         # --- 2) a hung chat turn + a work-queue worker ---------------------------------------
         s = await ctl.call("session.create", {"profile": "coder", "brain": "codex",
@@ -287,6 +303,13 @@ async def run(args) -> int:
         sch = await ctl.call("schedule.create", {"name": "estop-sched", "when": "every 1h",
                                                  "prompt": "should not fire"})
         ok(bool(sch.get("id")), "schedule.create", sch)
+        ask_id = None
+        if eng:  # E44.03: a security ask parked in the daemon approval registry
+            ask = await eng.call("approval.request", {"session_id": sid, "kind": "tool",
+                                                      "question": "Allow rm -rf build/?"})
+            ask_id = ask.get("approval_id")
+            st0 = await eng.call("approval.status", {"approval_id": ask_id})
+            ok(st0.get("state") == "pending", "E44 approval.request is pending before the stop", st0)
 
         # --- 3) emergency.stop over the DEVICE channel ------------------------------------------
         dev_ws, device_id, caps = await device_session(dport, ctl)
@@ -342,6 +365,31 @@ async def run(args) -> int:
            stop_rows[0].get("summary") if stop_rows else audit[:3])
         v = await ctl.call("audit.verify")
         ok(v.get("ok") is True, "audit.verify: hash chain intact", v)
+        if eng:
+            st1 = await eng.call("approval.status", {"approval_id": ask_id})
+            ok(st1.get("state") == "deny" and st1.get("note") == "emergency stop",
+               "the pending approval.request was DENIED by the stop (asker sees it at once)", st1)
+            again = await eng.call("approval.request", {"session_id": sid, "question": "and now?"})
+            ok(again.get("__error__", {}).get("code") == "emergency_stop",
+               "no new approval.request while stopped", again.get("__error__"))
+            ok(all(a.get("actor") for a in (await ctl.call("audit.list", {"limit": 50})).get("entries", [])),
+               "every audit row carries an actor (E44.02, covered by the chain hash)")
+            await ews.close()
+            # E44.05 hooks still run (and stay confined) while the stop is engaged: the stop
+            # pauses automation, it does not break the admin's own tooling.
+            work = tempfile.mkdtemp(prefix="estop-hook-", dir=home)
+            allowed, outside = os.path.join(work, "allowed"), os.path.join(work, "outside")
+            os.makedirs(allowed)
+            os.makedirs(outside)
+            cmd = f"echo in > {allowed}/in.txt; echo pwned > {outside}/out.txt; true"
+            add = await ctl.call("hooks.add", {"event": "Stop", "command": cmd, "timeout": 20,
+                                               "allow_write": [allowed]})
+            t = await ctl.call("hooks.test", {"event": "Stop"}, timeout=40)
+            sb = (await ctl.call("settings.get")).get("hooks_sandbox", "")
+            ok(add.get("ok") is True and t.get("ran_any") is True and not os.path.exists(f"{outside}/out.txt")
+               and (sb == "none" or os.path.exists(f"{allowed}/in.txt")),
+               "E44.05 sandboxed hook runs confined while stopped", {"sandbox": sb, "notes": t.get("notes")})
+            await ctl.call("hooks.remove", {"event": "Stop", "index": 0})
         await dev_ws.close()
         await cws.close()
 

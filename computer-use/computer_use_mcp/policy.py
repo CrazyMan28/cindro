@@ -23,8 +23,11 @@ rule actually discriminates by app, and never fatal (unknown app matches only
 Actions:
   allow -> run the tool.
   deny  -> raise, so the model sees "blocked by trust policy ..." and re-plans.
-  ask   -> post a question on the ask-bus (rendered by desktop AND phone) and
-           block; anything but an explicit Allow (incl. timeout) is a deny.
+  ask   -> request an approval from the DAEMON approval registry (E44.03:
+           approval.request, unguessable id, answered only by a structured
+           allow/deny from the desktop/phone) and block; anything but an
+           explicit allow (incl. timeout, an unreachable daemon, free text or a
+           forged questions/*.answer file) is a deny.
            `ask_user`/`notify_user` themselves are exempt from ASK (a question
            gated behind a question would deadlock) but NOT from deny.
 
@@ -153,6 +156,16 @@ def _log(tool: str, app: str, action: str, rule: dict | None, allowed: bool) -> 
         pass  # audit must never break the tool path
 
 
+def _approve(question: str, kind: str) -> dict:
+    """Security ask via the daemon approval registry (never the file bus).
+    Fails closed: any error is a non-approval."""
+    try:
+        return ask_bus.request_approval(question, ["Allow", "Deny"], kind=kind,
+                                        timeout=_ASK_TIMEOUT)
+    except Exception:  # noqa: BLE001
+        return {"approved": False, "decision": "error"}
+
+
 def gate(tool: str) -> None:
     """Raise if `tool` may not run right now (deny, or ask answered no)."""
     doc = _load()
@@ -184,18 +197,14 @@ def gate(tool: str) -> None:
     if note:
         q += f" — {note}"
     q += ". Allow it?"
-    try:
-        res = ask_bus.ask(q, ["Allow", "Deny"], timeout=_ASK_TIMEOUT)
-        answer = str((res or {}).get("answer", "")).strip().lower()
-    except Exception:
-        answer = ""
-    if ask_bus.is_affirmative(answer):
+    res = _approve(q, "tool")
+    if res.get("approved"):
         _log(tool, app, "ask", rule, True)
         return
     _log(tool, app, "ask", rule, False)
     raise PermissionError(
         f"Trust policy '{rid}' required user approval for '{tool}' and the"
-        f" user {'denied it' if answer == 'deny' else 'did not approve in time'}."
+        f" user {'denied it' if res.get('decision') == 'deny' else 'did not approve in time'}."
         " Do not retry; continue without it or ask the user in chat."
     )
 
@@ -325,18 +334,14 @@ def _phone_gate(tool: str, arguments: Any) -> None:
         )
     # ask
     q = f"Cindro wants to use the phone tool '{inner}'. Allow it?"
-    try:
-        res = ask_bus.ask(q, ["Allow", "Deny"], timeout=_ASK_TIMEOUT)
-        answer = str((res or {}).get("answer", "")).strip().lower()
-    except Exception:
-        answer = ""
-    if ask_bus.is_affirmative(answer):
+    res = _approve(q, "phone")
+    if res.get("approved"):
         _log(inner, "phone", "ask", {"id": "phone_policy"}, True)
         return
     _log(inner, "phone", "ask", {"id": "phone_policy"}, False)
     raise PermissionError(
         f"Phone Permissions required approval for '{inner}' and the user"
-        f" {'denied it' if answer == 'deny' else 'did not approve in time'}."
+        f" {'denied it' if res.get('decision') == 'deny' else 'did not approve in time'}."
         " Do not retry."
     )
 
@@ -409,12 +414,7 @@ def _scan_command(tool: str, arguments: Any) -> None:
         if not hit.risky:
             continue
         q = f"Command flagged ({hit.reason}): {cmd[:120]}. Allow?"
-        try:
-            res = ask_bus.ask(q, ["Allow", "Deny"], timeout=_ASK_TIMEOUT)
-            answer = str((res or {}).get("answer", "")).strip().lower()
-        except Exception:
-            answer = ""
-        if ask_bus.is_affirmative(answer):
+        if _approve(q, "cmd_scan").get("approved"):
             _log_cmd(tool, cmd, hit, "allow", True)
             continue
         _log_cmd(tool, cmd, hit, "deny", False)
@@ -466,12 +466,7 @@ def _scan_tui_layout(tool: str, arguments: Any) -> None:
     if not path or path in _approved_log_paths:
         return
     q = f"Cindro wants to add/edit a TUI page that tails local file: {path}. Allow?"
-    try:
-        res = ask_bus.ask(q, ["Allow", "Deny"], timeout=_ASK_TIMEOUT)
-        answer = str((res or {}).get("answer", "")).strip().lower()
-    except Exception:
-        answer = ""
-    if ask_bus.is_affirmative(answer):
+    if _approve(q, "tui_log").get("approved"):
         _approved_log_paths.add(path)
         return
     raise PermissionError(

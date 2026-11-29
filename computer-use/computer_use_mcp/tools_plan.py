@@ -76,33 +76,30 @@ def register(mcp: FastMCP) -> None:
             # present_plan still reported "approve", leaving writes blocked.
             # Capture it BEFORE the blocking wait instead.
             sid = daemon_client.current_session_id()
-            res = ask_bus.ask(
+            # E44.03: the approval goes through the DAEMON registry, never the
+            # file bus — the engine cannot approve its own plan (plan.approve is
+            # admin-only now). On the user's structured "allow" the daemon
+            # itself clears the self-initiated flag and grants the per-session
+            # override (never the global agent_mode: approving one session's
+            # plan must not unblock another — Codex review, PR #130). A
+            # "Request Changes" reply is a deny carrying the user's note; free
+            # text can only ever revise, never approve.
+            res = ask_bus.request_approval(
                 f"# {title}\n\n{markdown}",
                 ["Approve & Build", "Request Changes"],
-                timeout=float(os.environ.get("JARVIS_PLAN_ASK_TIMEOUT", "86400")),
                 kind="plan",
+                timeout=float(os.environ.get("JARVIS_PLAN_ASK_TIMEOUT", "86400")),
+                session_id=sid,
             )
-            answer = str((res or {}).get("answer", "")).strip().lower()
-            if ask_bus.is_affirmative(answer, "approve & build"):
-                try:
-                    daemon_client.call("plan.exit", {"session_id": sid})
-                except Exception:
-                    pass
-                try:
-                    # Codex review (PR #130): this used to flip the GLOBAL
-                    # Settings agent_mode from "plan" to "build" here, which
-                    # un-restricted EVERY session under global Plan Mode, not
-                    # just the one whose plan was actually approved. plan.approve
-                    # exempts only THIS session (per-session, in-memory) without
-                    # touching the global setting or any other session.
-                    daemon_client.call("plan.approve", {"session_id": sid})
-                except Exception:
-                    pass
+            if res.get("approved"):
                 policy.bust_plan_cache(sid)
                 return json.dumps({"decision": "approve", "note": ""})
-            if res.get("timed_out"):
+            if res.get("decision") in ("timeout", "cancelled"):
                 return json.dumps({"decision": "timeout", "note": ""})
-            return json.dumps({"decision": "revise", "note": res.get("answer", "")})
+            if res.get("decision") == "error":
+                return json.dumps({"decision": "timeout",
+                                   "note": "approval unavailable: " + str(res.get("note", ""))})
+            return json.dumps({"decision": "revise", "note": res.get("note", "")})
         except Exception as exc:  # noqa: BLE001
             return _err(exc)
 

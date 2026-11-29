@@ -12,8 +12,10 @@ Where to connect (same environment variables as the other scripts, the TUI and c
                            (for a remote cindro-core once E43 lets clients leave loopback)
     JARVIS_CONTROL_HOST    default 127.0.0.1      (ignored when JARVIS_CONTROL_URL is set)
     JARVIS_CONTROL_PORT    default 8795
-    JARVIS_CONTROL_TOKEN   the control token; otherwise read from JARVIS_CONTROL_TOKEN_FILE or
-                           ~/.config/jarvis/control_token
+    JARVIS_CONTROL_TOKEN   the ADMIN control token; otherwise read from JARVIS_CONTROL_TOKEN_FILE,
+                           else <config>/admin/admin_token (E44.01), else <config>/control_token
+                           (a pre-E44 daemon). <config> = JARVIS_CONFIG_DIR or ~/.config/jarvis.
+    JARVIS_ENGINE_TOKEN    the restricted ENGINE token (E44 checks); otherwise <config>/control_token
 
 Needs the ``websockets`` package (like every other live script):
 
@@ -42,19 +44,53 @@ def control_url(env: Optional[dict] = None) -> str:
     return base
 
 
+def _config_dir(env: dict) -> str:
+    return env.get("JARVIS_CONFIG_DIR") or os.path.expanduser("~/.config/jarvis")
+
+
+def _read_token(path: str) -> str:
+    with open(path, "r", encoding="utf-8") as fh:
+        return fh.read().strip()
+
+
 def control_token(env: Optional[dict] = None) -> str:
+    """The ADMIN token: the suite plays the user's own desktop client."""
     env = os.environ if env is None else env
     tok = env.get("JARVIS_CONTROL_TOKEN", "").strip()
     if tok:
         return tok
-    path = os.path.expanduser(env.get("JARVIS_CONTROL_TOKEN_FILE", "~/.config/jarvis/control_token"))
+    if env.get("JARVIS_CONTROL_TOKEN_FILE"):
+        candidates = [os.path.expanduser(env["JARVIS_CONTROL_TOKEN_FILE"])]
+    else:
+        cfg = _config_dir(env)
+        candidates = [os.path.join(cfg, "admin", "admin_token"), os.path.join(cfg, "control_token")]
+    errors = []
+    for path in candidates:
+        try:
+            tok = _read_token(path)
+        except OSError as exc:
+            errors.append(f"{path} ({exc.__class__.__name__})")
+            continue
+        if tok:
+            return tok
+        errors.append(f"{path} (empty)")
+    raise ConfigError("no control token: set JARVIS_CONTROL_TOKEN or create " + ", ".join(errors))
+
+
+def engine_token(env: Optional[dict] = None) -> str:
+    """The restricted ENGINE token (E44.01) — what the computer-use engine and anything a model can
+    reach hold. Used only by the checks that prove it cannot grant authority."""
+    env = os.environ if env is None else env
+    tok = env.get("JARVIS_ENGINE_TOKEN", "").strip()
+    if tok:
+        return tok
+    path = os.path.join(_config_dir(env), "control_token")
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            tok = fh.read().strip()
+        tok = _read_token(path)
     except OSError as exc:
-        raise ConfigError(f"no control token: set JARVIS_CONTROL_TOKEN or create {path} ({exc})") from exc
+        raise ConfigError(f"no engine token: set JARVIS_ENGINE_TOKEN or create {path} ({exc})") from exc
     if not tok:
-        raise ConfigError(f"control token file {path} is empty")
+        raise ConfigError(f"engine token file {path} is empty")
     return tok
 
 
@@ -75,7 +111,8 @@ class ControlClient:
         self.closed_reason: Optional[str] = None
 
     @classmethod
-    async def connect(cls, env: Optional[dict] = None, timeout: float = 10.0) -> "ControlClient":
+    async def connect(cls, env: Optional[dict] = None, timeout: float = 10.0,
+                      token: Optional[str] = None) -> "ControlClient":
         try:
             import websockets
         except ImportError as exc:
@@ -83,7 +120,7 @@ class ControlClient:
                               "python scripts/acceptance/run.py") from exc
         base = control_url(env)
         sep = "&" if "?" in base else "?"
-        url = f"{base}{sep}token={control_token(env)}"
+        url = f"{base}{sep}token={token if token is not None else control_token(env)}"
         ws = await asyncio.wait_for(websockets.connect(url, max_size=None), timeout=timeout)
         return cls(ws)
 
@@ -129,7 +166,14 @@ class ControlClient:
         mid = self._next_id
         fut = asyncio.get_running_loop().create_future()
         self._pending[mid] = fut
-        await self.ws.send(json.dumps({"v": 1, "id": mid, "method": method, "params": params or {}}))
+        try:
+            await self.ws.send(json.dumps({"v": 1, "id": mid, "method": method, "params": params or {}}))
+        except Exception:
+            # The daemon closed us (e.g. a refused token): drop the future so it isn't left
+            # holding an exception nobody retrieves.
+            self._pending.pop(mid, None)
+            fut.cancel()
+            raise
         try:
             return await asyncio.wait_for(fut, timeout=timeout)
         finally:

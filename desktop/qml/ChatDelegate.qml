@@ -942,6 +942,10 @@ Item {
             // rather than a generic question, and (b) give "Request Changes" richer
             // behavior below (see requestingChanges).
             property bool isPlanDecision: qRoot.parsed.kind === "plan"
+            // E44.03: a SECURITY approval from the daemon registry (trust-policy
+            // ask, phone permission, command scanner, install). Tap Allow/Deny
+            // only — no free-text box, because typed text can never approve.
+            property bool isApproval: qRoot.parsed.kind === "approval"
             // Tapping "Request Changes" used to submit that literal label as the
             // answer — present_plan then got back note:"Request Changes" with no
             // actual feedback, leaving the model nothing to act on (it would go
@@ -983,7 +987,9 @@ Item {
                 spacing: 11
 
                 Text {
-                    text: qRoot.isPlanDecision ? "📋 CINDRO PRESENTS A PLAN" : "❔ CINDRO IS ASKING"
+                    text: qRoot.isPlanDecision ? "📋 CINDRO PRESENTS A PLAN"
+                          : (qRoot.isApproval ? "🔒 CINDRO NEEDS YOUR APPROVAL"
+                                              : "❔ CINDRO IS ASKING")
                     color: Theme.accent
                     font.weight: Font.DemiBold
                     font.letterSpacing: Theme.trackMid
@@ -1063,7 +1069,7 @@ Item {
                 }
                 Rectangle {
                     Layout.fillWidth: true
-                    visible: !qRoot.answered
+                    visible: !qRoot.answered && !qRoot.isApproval
                     radius: Theme.radiusSm
                     color: Qt.rgba(1, 1, 1, 0.05)
                     border.color: qRoot.requestingChanges ? Theme.accent : Theme.hairline

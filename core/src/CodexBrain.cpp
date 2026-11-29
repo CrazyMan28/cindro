@@ -2,6 +2,7 @@
 
 #include "jarvis/CliResolve.h"
 #include "jarvis/CodexParser.h"
+#include "jarvis/ControlTokens.h"
 
 #include <QProcessEnvironment>
 #include <QStringList>
@@ -246,8 +247,10 @@ void CodexBrain::send(const QString &text, const QStringList &images)
     // codex starts the HTTP MCP server with no Authorization header and the engine
     // rejects every tool call.
     const QString isoHome = ensureIsolatedHome();
-    if (!m_opts.extraEnv.isEmpty() || !isoHome.isEmpty()) {
+    {
+        // E44.01: a brain never inherits an admin control credential.
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        ControlTokens::scrubChildEnvironment(env);
         for (auto it = m_opts.extraEnv.constBegin(); it != m_opts.extraEnv.constEnd(); ++it)
             env.insert(it.key(), it.value());
         if (!isoHome.isEmpty())

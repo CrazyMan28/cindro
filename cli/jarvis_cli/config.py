@@ -33,10 +33,16 @@ def control_token() -> str:
     env = os.environ.get("JARVIS_CONTROL_TOKEN")
     if env:
         return env.strip()
-    try:
-        return (config_dir() / "control_token").read_text().strip()
-    except OSError:
-        return ""
+    # E44.01 compat (frozen surface, minimal fix): prefer the ADMIN token;
+    # <config>/control_token is now the restricted engine token (pre-E44 fallback).
+    for path in (config_dir() / "admin" / "admin_token", config_dir() / "control_token"):
+        try:
+            tok = path.read_text().strip()
+        except OSError:
+            continue
+        if tok:
+            return tok
+    return ""
 
 
 def control_port() -> int:
