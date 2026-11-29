@@ -1,5 +1,6 @@
 /* Shared UI: icons, bot faces, device frames, live bot desktops, common cards. */
 const ICONS = {
+  pin:'M9 4h6l-1 6 3 3H7l3-3zM12 13v7',
   list:'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
   mail:'M3 6h18v12H3zM3 7l9 6 9-6',
   panel:'M3 4h18v16H3zM15 4v16',
@@ -128,7 +129,7 @@ function LaptopFrame({maxH=640, maxW}){
   const W=1280, H=800, pad=28;
   return html`<div style="width:100%;display:flex;flex-direction:column;align-items:center">
     <${Scaled} w=${W+pad} h=${H+pad+30} maxH=${maxH} maxW=${maxW}>
-      <div style=${`width:${W+pad}px`}><div class="laptop-frame"><div class="screen" style=${`width:${W}px;height:${H}px`}><${DeskApp}/></div></div><div class="laptop-base"></div></div>
+      <div style=${`width:${W+pad}px`}><div class="laptop-frame"><div class="screen" style=${`width:${W}px;height:${H}px;position:relative`}><${DeskApp}/>${!S.w.devices.laptop.online?html`<${LaptopOff}/>`:null}</div></div><div class="laptop-base"></div></div>
     <//></div>`;
 }
 function PhoneFrame({maxH=640}){
@@ -244,3 +245,15 @@ function appCode(id){ const P=appPlan(id); const b=bot(id); const comp=P.name.re
 function AppThumb({id, size='md', onClick}){ const P=appPlan(id); const b=bot(id); const v=S.w.appCur[id];
   const inner=html`<div class="athumb-bar"><${Face} b=${b} size=${size==='sm'?18:22} still/><b>${P.name}</b>${v?html`<span class="faint">${v}</span>`:null}</div><div class="athumb-grid">${P.feats.map((f,k)=>html`<div class="athumb-tile" style=${`animation-delay:${k*.06}s`}><span>${f}</span><i style=${`width:${38+((k*23+f.length*7)%50)}%`}></i></div>`)}</div>`;
   return onClick?html`<button class=${'athumb '+size} style=${`--c:${b.color}`} onClick=${onClick} aria-label=${`Open ${b.name}’s workspace, ${P.name}`}>${inner}</button>`:html`<div class=${'athumb '+size} style=${`--c:${b.color}`}>${inner}</div>`; }
+
+function DevicesCard({dev='laptop'}){ const w=S.w; const ds=deviceTools(w); const ph=dev==='phone';
+  return html`<section class="card col devcard" style="gap:4px"><div class="row sp"><span class="h3">Devices</span><span class="faint" style="font-size:12px">${ph?'bots run on the server':'Bots run on cindro-core · devices only connect'}</span></div>
+    ${ds.map(d=>html`<div class="dev-row" key=${d.id}><span class=${'dev-ic'+(d.online?' on':'')}>${I(d.icon,16)}</span><div class="grow" style="min-width:0"><div class="row" style="gap:6px"><b style="font-size:13.5px">${d.name}</b><span class=${'dot '+(d.online?'on':'off')}></span><span class="faint" style="font-size:12px">${d.online?'online':'down'}</span></div><div class="mut" style="font-size:12px">${d.line}</div>
+      <div class="row wrap" style="gap:4px;margin-top:6px">${d.tools.map(([t,st])=>html`<span class=${'tool-chip '+(!d.online?'paused':st)} title=${!d.online?'Paused while the device is down':st==='ask'?'Asks you first':st==='off'?'Off in your permissions':'Available to bots'}>${t}${!d.online?'':st==='ask'?' · asks':st==='off'?' · off':''}</span>`)}</div></div></div>`)}
+  </section>`; }
+
+function LaptopOff(){ const w=S.w; const run=w.bots.filter(b=>['working','thinking'].includes(b.state)).length; const q=w.tasks.filter(t=>t.device==='laptop'&&['queued','unknown'].includes(t.state)).length;
+  return html`<div class="lap-off"><div class="col" style="align-items:center;gap:14px;text-align:center;max-width:520px"><div class="row" style="gap:8px">${w.bots.map(b=>html`<${Face} b=${b} size=40 state=${b.state}/>`)}</div>
+    <h2 style="margin:0;font-size:28px;letter-spacing:-.02em">Your laptop is off</h2>
+    <div class="mut" style="font-size:16px;line-height:1.5">Nothing stopped. All ${w.bots.length} bots are still running on cindro-core${run?`, ${run} working right now`:''}. ${q?`${q} laptop task${q>1?'s wait':' waits'} for it. `:''}Check in from your phone.</div>
+    <button class="btn pri" onClick=${()=>up(w2=>setLaptop(w2,true))}>${I('power',14)} Turn the laptop on</button></div></div>`; }

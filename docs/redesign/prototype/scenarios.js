@@ -50,8 +50,9 @@ const SCENARIOS = [
  {id:'setupview', title:'Setup on every device', dirs:['037','003','026','039'], blurb:'The Setup view plays the real install on each device: one prompt on the Proxmox host (asks before changing it), laptop install and pairing over Tailscale, phone install, QR pairing, notifications, fingerprint and default assistant, then the chat setup.',
   steps:[
    ['Open Setup → Server: the one-prompt installer runs on the R710', async()=>{ up((w,u)=>{ u.setupFast=true; u.view='setup'; }); await pause(1200); const t=document.querySelector('.term-body'); ctx.server=t?t.textContent:''; }],
-   ['Laptop tab: install, find cindro-core on the tailnet, enter the code', async()=>{ await click(document.querySelector('.setup-view'),'Laptop','.seg button'); await pause(1300); ctx.lap=document.querySelector('.setup-pane').textContent; }],
+   ['Laptop tab: install, find cindro-core on the tailnet, enter the code', async()=>{ await click(document.querySelector('.setup-view'),'Linux laptop','.seg button'); await pause(1300); ctx.lap=document.querySelector('.setup-pane').textContent; }],
    ['Phone tab: install, scan, notifications, fingerprint, default assistant', async()=>{ await click(document.querySelector('.setup-view'),'Phone','.seg button'); await pause(1500); ctx.ph=document.querySelector('.setup-pane').textContent; }],
+   ['Windows PC tab: installer, Tailscale check, pairing, what bots may use, tray', async()=>{ await click(document.querySelector('.setup-view'),'Windows PC','.seg button'); await pause(1300); ctx.win=document.querySelector('.setup-pane').textContent; }],
    ['“Try the chat setup” opens the first-run chat on the laptop', async()=>{ await click(document,'Try the chat setup'); await pause(400); ctx.onb=!!document.querySelector('.onb-chat') && S.ui.view==='laptop'; ctx.fresh=!S.w.user.name && !S.w.appCur.forge; up((w,u)=>{ u.setupFast=false; u.view='scenarios'; u.lap.onb=null; u.onbChat=null; }); }],
   ],
   checks:[
@@ -60,6 +61,7 @@ const SCENARIOS = [
    ['Installer ends with pairing codes for laptop and phone', ()=>/cindro pair 4821-77/.test(ctx.server) && /Cindro is awake/.test(ctx.server)],
    ['Laptop finds cindro-core and reaches the chat setup', ()=>/Chat setup starts/.test(ctx.lap) && /what should I look like/.test(ctx.lap)],
    ['Phone sets fingerprint approvals and the default assistant', ()=>/Fingerprint approvals/.test(ctx.ph) && /Default assistant/.test(ctx.ph) && /Hold the side key/.test(ctx.ph)],
+   ['Computers choose what bots may borrow (Windows and Linux)', ()=>/Choose what bots may use here/.test(ctx.win) && /lives in the tray/.test(ctx.win) && /Choose what bots may use here/.test(ctx.lap)],
    ['Setup hands off to the chat with the bot on a fresh server (no settings screens, no apps yet)', ()=>ctx.onb===true && ctx.fresh===true],
   ]},
 
@@ -77,6 +79,45 @@ const SCENARIOS = [
    ['The app opens big with real drill-down tiles, and closes cleanly', ()=>/Open PRs/.test(ctx.big2) && ctx.closed],
    ['Library shows its folder, memory and skills', ()=>/Files/.test(ctx.lib) && /Remembers/.test(ctx.lib) && /Skills/.test(ctx.lib)],
    ['Phone opens the same panel as a sheet; a suggestion becomes a message to that bot', w=>ctx.phPanel && ctx.phClosed && (w.threads.sage||[]).some(m=>m.from==='user'&&/study block/.test(m.text))],
+  ]},
+
+ {id:'lend', title:'Laptop down, bots keep going', dirs:['009','037','025','040'], blurb:'Bots run on cindro-core. When the laptop is down they keep working and the device list says so; laptop work waits. When it comes back the server gets its tools again, only the ones you allow. Same for the phone. Pinned bots move to the top, never shown twice.',
+  steps:[
+   ['Laptop goes down; you look at your phone', async w=>{ setLaptop(w,false); ph({app:true, tab:'home', bot:null, panel:null}); await flush(); ctx.ph1=(($ph().querySelector('.devcard')||{}).textContent)||''; ctx.down=activeDeviceTools(w,'laptop'); }],
+   ['Bots keep working on the server; laptop-only work waits', w=>{ ctx.srv=perform(w,{actor:'sage',tool:'browser.open',target:'site:canvas'}); ctx.q=routeWork(w,'forge','Open notes.md on my laptop and fix the typo'); }],
+   ['You stop lending Claude Code from the laptop', w=>{ w.lend.claude=false; }],
+   ['Laptop comes back: the server gets its tools again', async w=>{ setLaptop(w,true); await flush(); ctx.up=activeDeviceTools(w,'laptop'); ctx.ph2=$ph().querySelector('.devcard').textContent; ctx.qAfter=w.tasks.find(t=>t.id===ctx.q.task); }],
+   ['Phone goes down: approvals and phone tools wait', async w=>{ setPhone(w,false); lap({page:'home', big:null}); await flush(); ctx.lapCard=$lap().querySelector('.devcard').textContent; ctx.phTools=activeDeviceTools(w,'phone'); setPhone(w,true); }],
+   ['You pin Ledger; it moves up from the list', async w=>{ lap({page:'chat', chatBot:'ledger', panel:true}); await flush(); const pb=$lap().querySelector('[aria-label="Pin Ledger"]'); if(!pb) throw new Error('No pin button'); pb.click(); await flush(); ctx.p1={grid:[...$lap().querySelectorAll('.bot-grid .bot-pick')].map(e=>e.textContent.trim()), list:[...$lap().querySelectorAll('.chat-row')].map(e=>e.textContent)}; }],
+   ['You unpin Forge from its panel; it moves back down', async w=>{ lap({chatBot:'forge'}); await flush(); await click($lap().querySelector('.bpanel'),'Unpin'); ctx.p2={grid:[...$lap().querySelectorAll('.bot-grid .bot-pick')].map(e=>e.textContent.trim()), list:[...$lap().querySelectorAll('.chat-row')].map(e=>e.textContent)}; }],
+  ],
+  checks:[
+   ['Phone shows the laptop down while bots keep working on cindro-core', ()=>/Victus laptop/.test(ctx.ph1) && /bots keep working on cindro-core/.test(ctx.ph1) && ctx.down.length===0],
+   ['Server work continued; laptop-file work queued for the laptop', ()=>ctx.srv.decision==='allow' && ctx.q.where==='queued' && !!ctx.q.task],
+   ['Laptop back: its tools return, minus the one you turned off', ()=>ctx.up.includes('Your files') && ctx.up.includes('Laptop apps') && !ctx.up.includes('Claude Code') && /Claude Code · off/.test(ctx.ph2)],
+   ['Queued laptop work picked up on reconnect', ()=>ctx.qAfter && ctx.qAfter.state!=='queued'],
+   ['Phone down: laptop sees it, phone tools pause, approvals wait on the server', ()=>/approvals and alerts wait on the server/.test(ctx.lapCard) && ctx.phTools.length===0],
+   ['Pinned bots sit on top and are never listed twice', ()=>ctx.p1.grid.includes('Ledger') && !ctx.p1.list.some(t=>/Ledger/.test(t)) && !ctx.p2.grid.includes('Forge') && ctx.p2.list.some(t=>/Forge/.test(t)) && ctx.p2.grid.length+ctx.p2.list.length===S.w.bots.length],
+  ]},
+
+ {id:'ccmgr', title:'Claude Code sessions in Cindro', dirs:['041','014','040','009'], blurb:'Forge watches the issues your dad assigns you on family-shop and starts Claude Code CLI sessions on your laptop through its claude-sessions MCP server. No terminal window opens: you watch every session live in Forge’s panel, open one full screen, talk to it, stop it. Same on the phone.',
+  steps:[
+   ['Open Forge’s panel: assigned issues and the running session', async()=>{ lap({page:'chat', chatBot:'forge', panel:true, big:null}); up(); await pause(250); ctx.p0=$lap().querySelector('.bpanel').textContent; }],
+   ['You start Claude Code for shop#41', async()=>{ await click($lap().querySelector('.bpanel'),'Start','button'); await pause(150); ctx.s41=S.w.sessions.find(s=>s.issue==='shop#41'); }],
+   ['Claude works; the CLI streams into the panel', async w=>{ for(let k=0;k<4;k++) advanceSession(w,ctx.s41.id); up(); await pause(150); ctx.card=(($lap().querySelector(`[aria-label="Open Claude Code ${ctx.s41.id}"]`)||{}).textContent)||''; }],
+   ['Open it full screen and tell it something', async()=>{ $lap().querySelector(`[aria-label="Open Claude Code ${ctx.s41.id}"]`).click(); await flush(); await type($lap(),'#cc-input','Also add a test for a trailing space'); await click($lap().querySelector('.bigview'),'Send'); ctx.big=$lap().querySelector('.bigview').textContent; }],
+   ['A second issue waits: two sessions is your cap', async w=>{ up((x,u)=>{ u.lap.big=null; }); await flush(); ctx.s44=startIssueSession(w,'shop#44'); const t=w.tasks.find(t=>t.issue==='shop#44'); ctx.t44={state:t.state, note:t.note}; }],
+   ['You stop the old CI session; shop#44 starts in the free slot', w=>{ stopSession(w,'cs-7a41'); ctx.after44=w.sessions.find(s=>s.issue==='shop#44'); }],
+   ['On the phone: Forge’s panel, then the live CLI full screen', async w=>{ goPh({app:true, tab:'chat', chatBot:'forge', bot:null, panel:'forge', cc:null}); await flush(); const c=$ph().querySelector(`[aria-label="Open Claude Code ${ctx.s41.id}"]`); if(!c) throw new Error('No session card on phone'); c.click(); await flush(); ctx.ph=(($ph().querySelector('.cc-phone')||{}).textContent)||''; goPh({cc:null, panel:null}); }],
+  ],
+  checks:[
+   ['Forge lists the issues your dad assigned and the running session', ()=>/shop#41/.test(ctx.p0) && /shop#44/.test(ctx.p0) && /Dad/.test(ctx.p0) && /Claude Code on your laptop/.test(ctx.p0)],
+   ['Started on Victus through the claude-sessions MCP, headless (no window)', w=>ctx.s41 && ctx.s41.device==='victus' && ctx.s41.headless && /claude-sessions/.test(ctx.s41.via) && noClaudeOnServer(w)],
+   ['The CLI streams live into the panel', ()=>/Found it: code is looked up before \.trim\(\)/.test(ctx.card)],
+   ['Full screen shows the whole CLI and your message reached the session', w=>/Claude Code CLI/.test(ctx.big) && /> you: Also add a test/.test(ctx.big) && w.sessions.find(s=>s.id===ctx.s41.id).msgs.includes('Also add a test for a trailing space')],
+   ['Cap respected: the second issue waited instead of starting', ()=>ctx.s44===null && ctx.t44.state==='queued' && /2\/2/.test(ctx.t44.note)],
+   ['Stopping a session frees the slot and the waiting issue starts', w=>w.sessions.find(s=>s.id==='cs-7a41').state==='stopped' && ctx.after44 && ctx.after44.state==='running'],
+   ['Phone shows the same sessions and the live CLI', ()=>/Claude Code/.test(ctx.ph) && /shop#41/.test(ctx.ph)],
   ]},
 
  {id:'april', title:'Busy April morning', dirs:['002','009','015','029','007'], blurb:'Laptop is off. The server’s scheduler fires the briefing at 6:58 on its own, specialists talk to each other, a calendar fix is held for you, and non-urgent coding noise waits.',
@@ -326,9 +367,9 @@ const SCENARIOS = [
 
  {id:'desktops', title:'Every bot, its own desktop', dirs:['036','004','017','037'], blurb:'Bots work side by side on their own server desktops, share tools not screens, respect profile locks and the active cap, lend their desktop to workers or use throwaway ones; you take one over from your phone.',
   steps:[
-   ['Desktops page', w=>{ lap({page:'desktops', desk:null}); }],
+   ['Server view: every bot’s desktop on cindro-core', async w=>{ up((x,u)=>{ u.view='server'; }); await flush(); ctx.canvases=document.querySelectorAll('.desk canvas').length; up((x,u)=>{ u.view='scenarios'; }); await flush(); }],
    ['Brief wants Forge’s GitHub browser profile', w=>{ ctx.pl=lockProfile(w,'brief','profile:github'); }],
-   ['You share the general profile with Brief', w=>{ w.profileShares=['profile:general:brief']; ctx.pl2=lockProfile(w,'brief','profile:general'); ctx.canvases=document.querySelectorAll('.lap .desk canvas').length; }],
+   ['You share the general profile with Brief', w=>{ w.profileShares=['profile:general:brief']; ctx.pl2=lockProfile(w,'brief','profile:general'); }],
    ['Cipher’s desktop wakes at the cap', w=>{ wakeDesktop(w,'cipher'); }],
    ['Sage: shared browser tool, then the terminal', w=>{ ctx.sb=perform(w,{actor:'sage',tool:'browser.open',target:'site:canvas'}); ctx.st=perform(w,{actor:'sage',tool:'terminal.exec',target:'desktop:sage'}); }],
    ['Forge spawns two workers (Borrow policy)', w=>{ w.desktopPolicy.workers='Borrow'; ctx.b1=spawnWorker(w,'forge','Browser',['browser']); ctx.b2=spawnWorker(w,'forge','Browser',['browser']); }],
@@ -638,7 +679,7 @@ const SCENARIOS = [
    ['Open Bot Studio', async()=>{ lap({page:'settings', set:'bots'}); await flush(); ctx.faces=$lap().querySelectorAll('.set-pane svg.bf').length; ctx.states=[...$lap().querySelectorAll('.set-pane svg.bf')].map(f=>[...f.classList].find(c=>c.startsWith('st-'))); }],
    ['Simple mode on Home with things pending', async()=>{ setDetail('simple'); lap({page:'home'}); await flush(); ctx.simpleNeeds=onScreen($lap(),'Needs you') && onScreen($lap(),Pending()[0].title); ctx.simpleTools=onScreen($lap(),'google.calendar.list'); }],
    ['Switch to Detailed', async()=>{ setDetail('detailed'); await flush(); ctx.detTools=onScreen($lap(),'google.calendar.list'); let v=null; try{ v=localStorage.getItem('cindro.detail'); }catch(e){ v='detailed'; } ctx.saved=v; setDetail('simple'); }],
-   ['Forge finishes; its face changes', async(w)=>{ bot('forge').state='happy'; lap({page:'team'}); await flush(); ctx.forgeFace=[...$lap().querySelectorAll('svg.bf')].some(f=>/Forge, happy/.test(f.getAttribute('aria-label')||'')); }],
+   ['Forge finishes; its face changes', async(w)=>{ bot('forge').state='happy'; lap({page:'chat'}); await flush(); ctx.forgeFace=[...$lap().querySelectorAll('svg.bf')].some(f=>/Forge, happy/.test(f.getAttribute('aria-label')||'')); }],
    ['Turn on reduced motion', async()=>{ S.ui.motion='reduced'; document.documentElement.classList.add('reduced'); await flush(); ctx.reduced=document.documentElement.classList.contains('reduced'); document.documentElement.classList.remove('reduced'); S.ui.motion='full'; }],
   ],
   checks:[

@@ -170,7 +170,13 @@ function seedWorld(){
       {n:210, title:'chore(deps): bump vite to 6.2.4', author:'dependabot', branch:'deps/vite', base:'dev', state:'open', checks:'passing', add:3, del:3, updated:'2d', labels:['deps'], body:'Dependency update.', commits:[{h:'c0ffee1',m:'bump vite',a:'dependabot',t:'2d'}], files:[{p:'web/package.json',add:1,del:1,lines:[['h','@@ -12 +12 @@'],['-',12,null,'    "vite": "6.2.1",'],['+',null,12,'    "vite": "6.2.4",']]}], ci:[{name:'web build',status:'passed',dur:'1m 2s',steps:[{n:'vite build',s:'ok',log:['built in 9.8s']}]}], comments:[]},
       {n:209, title:'docs: per-bot desktops design note', author:'forge', branch:'docs/desktops', base:'dev', state:'open', checks:'passing', add:84, del:0, updated:'3h', labels:['docs'], body:'Design note for direction 036.', commits:[{h:'d35c0de',m:'docs: desktops',a:'forge',t:'3h'}], files:[{p:'docs/DESKTOPS.md',add:84,del:0,lines:[['h','@@ -0,0 +1,84 @@'],['+',null,1,'# Per-bot desktops']]}], ci:[{name:'docs lint',status:'passed',dur:'12s',steps:[{n:'markdownlint',s:'ok',log:['0 issues']}]}], comments:[]},
     ],
-    sessions:[{id:'cs-7a41', provider:'Claude Code', device:'victus', repo:'cindro', worktree:'wt/fix-212', state:'running', started:'5:38', turns:14, task:'T-212', msgs:[], delivered:{}, ctx:['EM-31','EM-12'], seq:14}],
+    sessions:[{id:'cs-7a41', provider:'Claude Code', device:'victus', repo:'cindro', worktree:'wt/fix-212', state:'running', started:'5:38', turns:14, task:'T-212', msgs:[], delivered:{}, ctx:['EM-31','EM-12'], seq:14, headless:true, via:'claude-sessions MCP',
+      lines:['$ claude · wt/fix-212 · started by Forge via claude-sessions (no window)','● Read core/SessionStore.cpp (412 lines)','● Lessons injected: EM-31, EM-12','● ctest -R session_store … 1 failed','● Edit core/SessionStore.cpp (+4 −2): inclusive cursor'], script:['● ctest -R session_store … all passed','● Added regression test reconnectKeepsLastTurn','● git push · CI running on #212']}],
+    issues:[
+      {id:'shop#41', repo:'family-shop', title:'Checkout fails when a coupon code has a space', from:'Dad', labels:['bug'], t:'6:41', session:null},
+      {id:'shop#44', repo:'family-shop', title:'Add a pickup-time field to the order form', from:'Dad', labels:['feature'], t:'Yesterday', session:null},
+      {id:'shop#38', repo:'family-shop', title:'Export last month’s orders to CSV for taxes', from:'Dad', labels:['help'], t:'Apr 11', session:null},
+    ],
     findings:[
       {id:'EM-31', title:'Windowed history is off by one after reconnect', repo:'cindro', sub:'core/SessionStore', status:'verified', conf:'high', sym:'SessionStore::window', fix:'Use an inclusive cursor; before=-1 means newest.', failed:['Bumping limit by one (broke pagination)'], tests:['session_store_test::reconnectKeepsLastTurn'], t:'Mar 30'},
       {id:'EM-12', title:'Replay cursor resets when the phone backgrounds', repo:'cindro', sub:'android/ws', status:'verified', conf:'medium', sym:'DeviceSocket.resume', fix:'Persist last seq before onStop.', failed:[], tests:['DeviceSocketTest.resumeKeepsSeq'], t:'Feb 11'},
@@ -197,7 +203,7 @@ function seedWorld(){
     mcp:[
       {id:'computer-use', label:'computer-use engine', kind:'stdio', tools:46, health:'ok', ver:'pinned 3.8.1', lat:'18ms'},
       {id:'outpost', label:'Outpost relay', kind:'remote', tools:22, health:'ok', ver:'pinned 1.4.0', lat:'41ms'},
-      {id:'outpost-claude', label:'Claude Code supervisor (laptop)', kind:'remote', tools:16, health:'ok', ver:'pinned 0.3.0', lat:'38ms'},
+      {id:'outpost-claude', label:'claude-sessions · starts & streams Claude Code CLI on the laptop', kind:'laptop', tools:6, health:'ok', ver:'pinned 0.4.0', lat:'38ms'},
       {id:'proxmox', label:'Proxmox (least-privilege)', kind:'stdio', tools:12, health:'ok', ver:'pinned 0.9.2', lat:'22ms'},
       {id:'github', label:'GitHub', kind:'remote', tools:58, health:'ok', ver:'pinned', lat:'120ms'},
       {id:'google', label:'Google (Calendar, Gmail, Drive)', kind:'remote', tools:31, health:'ok', ver:'pinned', lat:'140ms'},
@@ -301,7 +307,7 @@ function seedWorld(){
     vault:[{id:'v1',site:'canvas.college.edu',user:'student id',profile:'profile:school'},{id:'v2',site:'github.com',user:'(passkey)',profile:'profile:github'},{id:'v3',site:'bank.example',user:'business',profile:'profile:business'}],
     leaks:0,
     appVersions:{forge:[{v:'v6',t:'Apr 9',note:'PR list + CI drill-down'},{v:'v7',t:'Apr 12',note:'Added sessions & findings tiles'}], rack:[{v:'v3',t:'Apr 1',note:'Fleet map'}], sage:[{v:'v4',t:'Apr 3',note:'Assignments + study plan'}], cindro:[{v:'v2',t:'Apr 2',note:'Today + team strip'}], brief:[{v:'v2',t:'Apr 5',note:'Witness prep board'}], cipher:[{v:'v1',t:'Mar 30',note:'Practice range'}], ledger:[{v:'v3',t:'Apr 8',note:'Invoice detail'}]},
-    appCur:{forge:'v7', rack:'v3', sage:'v4', cindro:'v2', brief:'v2', cipher:'v1', ledger:'v3'}, appBuilds:{},
+    appCur:{forge:'v7', rack:'v3', sage:'v4', cindro:'v2', brief:'v2', cipher:'v1', ledger:'v3'}, appBuilds:{}, pinned:['cindro','forge','sage'],
     appExtra:{},
   };
 }

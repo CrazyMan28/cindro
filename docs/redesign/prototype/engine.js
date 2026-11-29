@@ -271,8 +271,25 @@ function sendToSession(w, sid, text, msgId=nid('q')){
   const s = w.sessions.find(x=>x.id===sid); if(!s) return 'missing';
   if(!w.devices.laptop.online){ if(!w.lapQueue.some(q=>q.id===msgId)) w.lapQueue.push({id:msgId, sid, text}); log(w,'you','session',`Queued follow-up for ${sid} (laptop offline)`); return 'queued'; }
   if(s.delivered[msgId]) { log(w,'system','session',`Dropped duplicate follow-up ${msgId}`); return 'duplicate'; }
-  s.delivered[msgId]=1; s.msgs.push(text); s.turns++; s.seq++; log(w,'you','session',`Delivered follow-up to ${sid}`); return 'delivered';
+  s.delivered[msgId]=1; s.msgs.push(text); if(s.lines) s.lines.push('> you: '+text); s.turns++; s.seq++; log(w,'you','session',`Delivered follow-up to ${sid}`); return 'delivered';
 }
+/* Claude Code session manager (041): a bot watches issues assigned to you and starts headless Claude Code CLI
+   sessions on the laptop through the laptop's claude-sessions MCP server. The CLI streams into Cindro; no terminal window opens. */
+function issueScript(is){ const f=is.id==='shop#41'?'src/checkout/coupon.ts':is.id==='shop#44'?'src/orders/OrderForm.tsx':'scripts/export_orders.py';
+  return [`● Read issue ${is.id}: “${is.title}” (from ${is.from})`, `● Searching family-shop for the cause…`, `● Read ${f}`, is.id==='shop#41'?'● Found it: code is looked up before .trim()':is.id==='shop#44'?'● Plan: add pickupTime to the form, API and email':'● Plan: query last month, write orders-2027-03.csv',
+    `● Edit ${f} (+${6+is.title.length%9} −${1+is.title.length%3})`, '● npm test … 48 passed', `● Opened draft PR “${is.title.slice(0,38)}…” · waiting for your review`]; }
+function startIssueSession(w, issueId, owner='forge'){ const is=(w.issues||[]).find(x=>x.id===issueId); if(!is) return null; if(is.session) return w.sessions.find(s=>s.id===is.session)||null;
+  let t=w.tasks.find(x=>x.issue===issueId);
+  if(!t){ t={id:`T-${++w.taskSeq}`, title:`${is.id} · ${is.title}`, owner, state:'queued', device:'laptop', needs:'claude-code', repo:is.repo, issue:is.id, origin:'issue', retries:0, maxRetries:2, criteria:[{key:'tests',c:'Tests pass',s:'pending'},{key:'pr',c:'Draft PR opened for your review',s:'pending'}]}; w.tasks.unshift(t); }
+  const s=startSession(w, t, 'victus'); if(!s){ is.queued=true; log(w,owner,'session',`${is.id} waiting: ${t.note||'laptop not available'}`); return null; }
+  Object.assign(s,{headless:true, via:'claude-sessions MCP', issue:is.id, lines:[`$ claude · ${s.worktree} · started by ${bot(owner).name} via claude-sessions on Victus (no window)`], script:issueScript(is)});
+  is.session=s.id; is.queued=false; log(w,owner,'session',`claude-sessions MCP → started Claude Code ${s.id} on Victus for ${is.id}`); return s; }
+function advanceSession(w, sid){ const s=w.sessions.find(x=>x.id===sid); if(!s||s.state!=='running'||!s.script||!s.script.length||!w.devices.laptop.online) return false; s.lines.push(s.script.shift()); s.seq++; return true; }
+function advanceSessions(w){ let any=false; w.sessions.forEach(s=>{ if(advanceSession(w,s.id)) any=true; }); return any; }
+function stopSession(w, sid){ const s=w.sessions.find(x=>x.id===sid); if(!s||s.state!=='running') return false; s.state='stopped'; (s.lines=s.lines||[]).push('■ Stopped by you'); w.devices.laptop.claudeProcs=Math.max(0,w.devices.laptop.claudeProcs-1);
+  const t=w.tasks.find(x=>x.session===sid); if(t&&t.state==='in_progress') t.state='paused'; w.workers=w.workers.filter(k=>!(k.kind==='Claude Code'&&k.label.endsWith(sid)));
+  log(w,'you','session',`Stopped Claude Code ${sid}`);
+  const next=(w.issues||[]).find(i=>i.queued&&!i.session); if(next) startIssueSession(w,next.id); return true; }
 function claudePermission(w, sid, what){ const s=w.sessions.find(x=>x.id===sid); s.pending=what; return perform(w,{actor:'forge', tool:'claude.permission', target:'session:'+sid, args:{session:sid, what}, title:`Claude Code (${sid}) wants to ${what}`, why:'Permission prompt from the laptop session, mirrored to every device'}); }
 function setLaptop(w, on){
   const L = w.devices.laptop; if(L.online===on) return; L.online = on;
@@ -576,7 +593,7 @@ function planReply(w, botId, text, origin){
       reply:(r,w)=> w.devices.laptop.online ? 'Forge has it. Forge plans and reviews on cindro-core and sent the coding session to Claude Code on your laptop, in its own worktree. Watch it from Forge’s workspace on any device.' : 'Your laptop is offline, so the Claude Code part is queued and starts when it reconnects. Nothing runs Claude Code on the server. If you’d rather not wait, approve moving it to Codex on the server; it’s in Needs you.',
       after:w=>{ const tk=w.tasks[0]; if(tk && tk.needs==='claude-code' && !tk.session && !w.devices.laptop.online) perform(w,{actor:'forge',tool:'task.switch_provider',target:'task:'+tk.id,args:{task:tk.id,to:'Codex'},title:`Run ${tk.id} on Codex (server) instead of waiting for the laptop?`,why:'Claude Code is laptop-only and the laptop is offline'}); }};
   }
-  if(/desktop/.test(t)) return {acts:[A('Opening the bot desktops','ui.open',{page:'desktops'}, ()=>{ S.ui.lap.page='desktops'; return 'opened'; })], reply:'Every bot has its own desktop on cindro-core. They share tools, not screens.'};
+  if(/desktop/.test(t)) return {acts:[A('Opening Forge’s computer','ui.open',{big:'desk:forge'}, ()=>{ S.ui.lap.page='chat'; S.ui.lap.chatBot='forge'; S.ui.lap.big={kind:'desk', id:'forge'}; return 'opened'; })], reply:'Every bot has its own desktop on cindro-core. They share tools, not screens.'};
   return {acts:[A('Looking through what I know','memory.search',{q:text, scope:b.domain}, ()=> `${2+text.length%4} relevant notes`)],
     reply:`${b.exec?'Here’s what I’ve got':'From the '+b.role.toLowerCase()+' side'}: nothing urgent on that. I’ll keep an eye on it and tell you if anything changes.`};
 }
@@ -601,6 +618,16 @@ function advanceAppBuild(w, id){ const B=w.appBuilds&&w.appBuilds[id]; if(!B||B.
   if(B.stage>=BUILD_STAGES.length-1){ const v=buildApp(w,id,'first workspace: '+appPlan(id).name); B.v=v.v; B.done=!v.failed; B.stage=BUILD_STAGES.length; B.tests=v.steps.map(x=>x.s);
     w.workers=w.workers.filter(x=>x.id!==B.worker); bot(id).state='happy'; }
   return B; }
+function togglePin(w, id){ w.pinned=w.pinned||[]; if(w.pinned.includes(id)) w.pinned=w.pinned.filter(x=>x!==id); else w.pinned.push(id); }
+/* What each device gives the server right now. Bots always run on cindro-core; clients only lend tools, within your permissions. */
+function deviceTools(w){ const L=w.devices.laptop, P=w.devices.phone, s=w.devices.server; const q=w.tasks.filter(t=>t.device==='laptop'&&['queued','unknown'].includes(t.state)).length+(w.lapQueue||[]).length;
+  const perm=v=>v==='granted'||v===true?'on':v==='ask'||v==='asks'?'ask':'off';
+  return [
+    {id:'server', icon:'server', name:'cindro-core', online:s.online, line:s.online?'Runs every bot, always':'Unreachable · devices show cached state', tools:[['Every bot’s brain, memory & schedule','on'],['A desktop per bot','on'],['Shared tools (MCP)','on'],['Codex coding workers','on']]},
+    {id:'laptop', icon:'laptop', name:L.label, online:L.online&&!L.revoked, line:L.revoked?'Revoked':L.online?'Connected · lends its tools to the server':`Down since ${L.lastSeen} · bots keep working on cindro-core${q?` · ${q} waiting for it`:''}`, tools:[['Your files',perm(w.lend.files)],['Laptop apps',perm(w.lend.desktop)],['Claude Code',perm(w.lend.claude)],['Your real screen',w.lend.real==='never'?'off':'ask']]},
+    {id:'phone', icon:'phone', name:P.label, online:P.online&&!P.revoked, line:P.revoked?'Revoked':P.online?'Connected · approvals and phone tools':'Down · approvals and alerts wait on the server', tools:[['Fingerprint approvals','on'],['Notifications',perm(P.perms.notifications)],['Torch',perm(P.perms.torch)],['Camera',perm(P.perms.camera)],['Screen share',perm(P.perms.screen)],['Location',perm(P.perms.location)]]},
+  ]; }
+function activeDeviceTools(w, id){ const d=deviceTools(w).find(x=>x.id===id); return d&&d.online?d.tools.filter(t=>t[1]!=='off').map(t=>t[0]):[]; }
 function firstRunWorld(w){ w.user.name=''; w.connectors=null; w.paired=['victus']; w.life=[]; w.teamAccepted=[]; w.workflows.find(x=>x.id==='wf2').on=false;
   w.appCur={}; w.appVersions={}; w.appExtra={}; w.appBuilds={}; w.bots.forEach(b=>{ b.state='idle'; }); }
 function startFirstRun(){ if(!(S.ui.run&&S.ui.run.status==='running')) resetWorld(); firstRunWorld(S.w); S.ui.lap.onb={step:0}; S.ui.onbChat=null; S.ui.lap.page='home'; }

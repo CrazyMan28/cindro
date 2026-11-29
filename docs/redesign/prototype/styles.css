@@ -736,3 +736,37 @@ button.athumb:hover{transform:translateY(-2px);border-color:color-mix(in srgb,va
 .bv-head{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line)}
 .bv-body{flex:1;overflow:auto;padding:18px 22px}
 .bp-sheet{max-height:88%;overflow:auto;padding:6px 6px 18px}
+/* pinning + devices */
+.chat-row{display:flex;align-items:center;border-radius:12px;position:relative}
+.chat-row.on{background:var(--s3)}.chat-row .li{min-width:0}
+.pin-btn{opacity:0;padding:6px;border-radius:8px;color:var(--mut);transition:opacity .2s}
+.chat-row:hover .pin-btn,.pin-btn:focus-visible{opacity:1}.pin-btn:hover{color:var(--fg);background:var(--s3)}
+.dev-row{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
+.devcard .dev-row:nth-child(2){border-top:0}
+.dev-ic{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;background:var(--s2);color:var(--faint);flex:none}
+.dev-ic.on{color:var(--green);background:color-mix(in srgb,var(--green) 12%,transparent)}
+.tool-chip{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line2);transition:all .3s var(--ease)}
+.tool-chip.on{color:var(--green);border-color:color-mix(in srgb,var(--green) 35%,transparent)}
+.tool-chip.ask{color:var(--amber);border-color:color-mix(in srgb,var(--amber) 35%,transparent)}
+.tool-chip.off{color:var(--faint);text-decoration:line-through}
+.tool-chip.paused{color:var(--faint);opacity:.55}
+.srv-wrap{display:flex;gap:8px;align-items:stretch}.srv-wrap .srv-strip{flex:1;min-width:0}
+.dev-toggles{display:flex;gap:6px;align-items:center}
+.winwin{background:#f3f3f3;color:#111;border-radius:10px;width:min(420px,100%);box-shadow:0 30px 60px -20px #000;overflow:hidden;animation:pop .3s var(--spring)}
+.winbar{display:flex;justify-content:space-between;padding:8px 12px;font-size:12px;background:#e6e6e6}.winbar .faint{color:#666}
+.winbody{padding:16px;font-size:13.5px}.winbody .faint{color:#666}
+.winbtn{padding:5px 18px;border-radius:5px;border:1px solid #bbb;font-size:13px}.winbtn.pri{background:#0067c0;color:#fff;border-color:#0067c0}
+.wintoast{background:#1f2937;border:1px solid #334155;border-radius:10px;padding:12px 14px;margin-bottom:10px;animation:rise .35s var(--ease) both}
+.wintask{position:absolute;left:0;right:0;bottom:0;height:30px;background:rgba(20,24,32,.92);display:flex;align-items:center;gap:8px;padding:0 10px}
+.mini-screen .ss{position:relative}
+.lap-off{position:absolute;inset:0;z-index:40;background:radial-gradient(circle at 50% 40%,#0b0b0d,#000 70%);display:grid;place-items:center;animation:bigin .4s var(--ease) both}
+/* Claude Code sessions in Cindro */
+.cc-card{padding:0;display:block}.cc-card:hover{border-color:var(--c)}
+.cc-ic{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;background:#000;color:#e8a26a;flex:none}
+.ccterm{font-family:var(--mono);font-size:10.5px;line-height:1.6;background:#000;color:#c9c9ce;padding:8px 11px;border-top:1px solid var(--line);max-height:84px;overflow:hidden;text-align:left}
+.ccterm.big{font-size:13px;max-height:none;flex:1;min-height:200px;overflow:auto;border:1px solid var(--line2);border-radius:14px;padding:14px 16px}
+.ccl{white-space:pre-wrap;word-break:break-word;animation:rise .3s var(--ease) both}
+.ccl.cmd{color:#e8a26a}.ccl.you{color:#7dd3fc}.ccl.stop{color:var(--red)}
+.cc-phone{position:absolute;inset:0;z-index:30;background:#000;display:flex;flex-direction:column}
+.ccterm:not(.big){display:flex;flex-direction:column;justify-content:flex-end;height:74px}
+.ccterm:not(.big) .ccl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

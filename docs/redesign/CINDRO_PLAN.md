@@ -1,6 +1,6 @@
 # Cindro — Personal AI Manager Redesign
 
-**Status:** Consolidated, user-approved product design (001–040), audited against the planning conversation on 2026-11-29. This is a requirements and architecture plan, not a claim of implementation or a finalized technical specification. All 33 design directions are approved; implementation mechanisms and additional safeguards remain proposals unless explicitly fixed. Laptop-only Claude Code CLI is a fixed deployment requirement.
+**Status:** Consolidated, user-approved product design (001–041), audited against the planning conversation on 2026-11-29. This is a requirements and architecture plan, not a claim of implementation or a finalized technical specification. All 33 design directions are approved; implementation mechanisms and additional safeguards remain proposals unless explicitly fixed. Laptop-only Claude Code CLI is a fixed deployment requirement.
 
 ## Project vision
 
@@ -351,7 +351,7 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 - Recovery UI: last successful backup, verification/restore test status, storage usage, current release, service health, incidents, recovery options and manual backup/restore controls; expose honest unavailable/stale status and protect destructive recovery operations with trusted user confirmation.
 - Acceptance: simulate daemon crash, corrupt database copy, disk exhaustion, lost server, failed update and disconnected worker; demonstrate bounded recovery, verified encrypted restore to clean host, preserved identities/policies/tasks, no duplicate external actions, no credential exposure, measured recovery objectives and accessible emergency stop without LLM availability.
 
-## Confirmed redesign, per-bot desktops and topology (034–040)
+## Confirmed redesign, per-bot desktops and topology (034–041)
 
 ### 034 — Black-first visual identity, dark boot sequence and bot animation system (approved)
 
@@ -420,13 +420,24 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 - **Activity:** a few bot-specific suggestions (each becomes a message to that bot; hideable), **its computer** (a live thumbnail of its own desktop on cindro-core with Asleep/Awake/Working/You have control; press it to open it big), **its app** (preview of the workspace it built; "Open big" for full screen), what it is doing now, and voice and brain.
 - **Tasks:** its tasks and objectives. **Library:** its files (its synced folders), what it remembers, and the skills it uses.
 - **Big view:** the computer and the app open full screen over the laptop window, with a switch between them and Close/Esc. On the phone they open the bot's desktop or workspace.
-- The bot page, desktop page and settings remain for depth; Team cards now open the chat with the panel, and Home's app gallery opens apps big.
+- **Even simpler navigation (clarified 2026-11-29):** the app opens on the dashboard (Home), and has one place for bots and chat ("Bots"), plus Inbox, Search and Settings. There is no separate Team page and no Desktops page: a bot's computer lives in its panel and opens big. The simulation (not the app) keeps an all-desktops server view for inspection.
+- **Pinning:** the user pins favourite bots. Pinned bots show as faces at the top; the rest are listed below as chats. A bot is never shown twice: pinning moves it up, unpinning moves it back down. Pins sync across devices.
+- **Devices lend tools; bots never move (clarified 2026-11-29):** every bot always runs on cindro-core. The laptop/PC and phone only connect. The dashboard on every device lists the server, laptop and phone with what each currently lends: when the laptop is down, bots keep working, the list shows it down with its tools paused and how much work waits for it; when it comes back the server gains its tools again (files, laptop apps in an isolated desktop, Claude Code, real screen on request), only those the user allowed. The phone works the same way (fingerprint approvals, notifications, torch, camera, screen share, location per Android permission). Each computer chooses what bots may borrow during install (Windows PC and Linux laptop alike).
+- The bot page and settings remain for depth; Home's app gallery opens apps big.
+
+### 041 — A bot manages Claude Code sessions; you watch them inside Cindro (approved)
+
+**Confirmed user direction (2026-11-29):** The user works on their dad's business repositories and constantly has to look for issues assigned to them or help with things. A bot (the development specialist by default) takes this over: it watches the issues assigned to the user and starts Claude Code CLI sessions on the laptop to work on them. The user does not want a separate terminal window: sessions run headless on the laptop and are shown inside the Cindro app.
+
+- **How sessions start:** a small MCP server on the laptop (`claude-sessions`, extending the existing Outpost Claude supervisor) exposes start/stream/send/stop for Claude Code CLI sessions. The bot on cindro-core calls it through the MCP gateway; the CLI runs on the laptop in its own worktree with the laptop's own Claude credentials. Claude Code never runs on the server (014). Starting needs the laptop online and the user's "lend Claude Code" permission; otherwise the issue waits and starts when the laptop returns.
+- **Where you see them:** the bot's panel (040) has a "Claude Code on your laptop" section: one card per session with a live mini view of the CLI (last lines), the repo, issue and state, plus the issues assigned to you with a Start button. Tapping a card opens the CLI full screen inside Cindro (the big view), with tabs to switch between sessions, a box to tell Claude Code something, and Stop. The phone shows the same cards in the bot's panel sheet and opens the CLI full screen.
+- **Limits and safety:** the Claude concurrency cap (028) holds; extra issues wait for a free slot and start when one frees up. Permission prompts from the CLI become normal approvals (019/039). Follow-ups sent while the laptop is off queue and are delivered once on reconnect. Sessions, issues and outcomes are recorded on the server; results still go through verification (016) and nothing merges without the user.
 
 ## Conversation coverage audit and non-negotiable integration contracts
 
 **Audit date:** 2026-11-29. Reviewed the complete conversation leading to this revision, not only the 33 headings. This appendix consolidates the user’s requirements across sections and resolves potential ambiguities. It does not authorize additional implementation or expand any agent's permissions.
 
-### Requirement traceability (all 40 approved directions)
+### Requirement traceability (all 41 approved directions)
 
 | ID | Approved product requirement | Where detailed |
 |---|---|---|
@@ -470,6 +481,7 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 | 038 | Interactive prototype and simulated acceptance harness with verifier subagents | 038, 016 |
 | 039 | Server-sent approval notifications to the phone, confirmed by fingerprint for every approval | 039, 019, 024, 025 |
 | 040 | One simple per-bot panel beside the chat (phone: a sheet) with its computer and app openable full screen | 040, 001, 008, 036 |
+| 041 | A bot watches assigned issues and starts headless Claude Code sessions on the laptop through a claude-sessions MCP server; sessions stream into the bot's panel and open full screen in Cindro | 041, 014, 017, 040 |
 
 ### Global rules and precedence (consolidated from approved directions)
 
@@ -543,7 +555,9 @@ These scenarios supplement the per-feature acceptance criteria; they test the en
 
 - 2026-11-29: User asked that every action needing approval produce a phone notification sent by the server, approved with their fingerprint (039). Also asked for smoother animations, more bot animations and better bot looks on desktop and phone, and for the whole plan to be proposed to main in a PR.
 
-- 2026-11-29: User asked that bots never have hand-picked animations: like Grok, each bot's personality decides how it moves, bots stay animated when idle or done, act out their work, and react randomly when pressed (034). Setup must happen first time as a chat with the bot, picking its looks first (003), with the server, laptop and phone install/pair steps shown. User pointed out that the plan's bot-built dashboards were missing from first run: every bot, the main one included, codes its own workspace during setup and the user can see them in sensible places (003, 008). User asked for an even simpler per-bot panel with its computer, library, tasks and app, openable big (040).
+- 2026-11-29: User asked that bots never have hand-picked animations: like Grok, each bot's personality decides how it moves, bots stay animated when idle or done, act out their work, and react randomly when pressed (034). Setup must happen first time as a chat with the bot, picking its looks first (003), with the server, laptop and phone install/pair steps shown. User pointed out that the plan's bot-built dashboards were missing from first run: every bot, the main one included, codes its own workspace during setup and the user can see them in sensible places (003, 008). User asked for an even simpler per-bot panel with its computer, library, tasks and app, openable big (040). Then: no duplicated bots (pinned move to the top), open on a dashboard with one Bots place, remove the Desktops and Team pages from the app, show setup for server, Windows PC and phone in the simulation, and make clear that bots only run on the server while laptop and phone connect and lend tools within the user's permissions (040, 009, 037).
+
+- 2026-11-29: User asked for a bot that manages Claude Code sessions for their work on their dad's business: it watches assigned issues and starts Claude Code CLI on the laptop through an MCP server, with no separate window; the sessions are visible in the bot's side panel inside Cindro, can be opened full screen, and several can run at once (041).
 
 ## Planning process
 
