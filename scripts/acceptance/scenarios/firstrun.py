@@ -41,7 +41,7 @@ SCENARIO = scenario(
         pending("Morning briefing turned on at 6:58 from the chat", "E15"),
         pending("Laptop Home greets you by name after setup", "E18"),
         pending("No Claude Code on the server, no credentials copied", "E03",
-                note="DECISIONS.md E00.04 amended this: the server may run only the pinned, sandboxed Claude Code 2.1.112 for Claude-subscription bots; coding sessions and the newest CLI stay on the laptop"),
+                note="DECISIONS.md E00.04 amended this: the server may run only the pinned, sandboxed Claude Code 2.1.112 for Claude-subscription bots; coding sessions and the newest CLI stay on the laptop. E03 built the guard (packaging/cindro-core/claude-guard.sh, static:claude_guard runs it against fake versions and copied laptop credentials); proof on the real server is still owed"),
     ],
     baseline=[
         live("Today: Contract A control socket answers ping", probes.ping),

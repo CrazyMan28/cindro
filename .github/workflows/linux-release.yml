@@ -2,14 +2,16 @@
 # cindro-sidebar + Qt6 + LayerShellQt + the computer-use engine). On a v* tag it is
 # attached to the GitHub Release next to the Windows Cindro-Setup.exe.
 #
-# Built INSIDE a PREBUILT image (Qt 6.11, layer-shell-qt 6.7, matching libwayland —
-# the exact environment the local build succeeds in). All deps are baked into the
-# image (infra/ci-image/Dockerfile, served from the runner's local registry), so a
-# run does NO per-build package download or install. The earlier ubuntu-24.04 path
-# fought endless version skew (apt Qt 6.4.2 segfaulted qmlcachegen); the distro image
-# sidesteps it. Trade-off: the AppImage needs a recent glibc (fedora:44 -> 2.41);
-# older systems use the install script. Rebuild the image when deps change:
-#   infra/ci-image/build.sh
+# E03.09 glibc baseline: the AppImage is built in fedora:42 (glibc 2.41, Qt 6.10,
+# layer-shell-qt 6.6 — the newest stack whose glibc is not newer than Debian
+# trixie's 2.41). A fedora:44 build (glibc 2.43) pulled 2.42/2.43 symbols in through
+# the bundled distro extras and would not start on the Debian-trixie Proxmox host.
+# Two gates keep it that way: packaging/check-glibc-baseline.sh fails the build if
+# any bundled ELF needs a glibc > 2.41, and the appimage-distro-smoke job runs the
+# artifact UNPATCHED on debian:trixie and fedora:44. (linux-ci still builds and
+# tests on fedora:44.) Fedora 42 is past its end of life: if its repos move to
+# archives.fedoraproject.org, point dnf there; see AGENTS.md "E03" notes.
+# The self-hosted variant (prebuilt infra/ci-image) is in .github/workflows-selfhosted/.
 name: linux-release
 
 on:
@@ -44,11 +46,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     container:
-      image: fedora:44
+      # glibc 2.41 baseline (Debian trixie) — see the header. Not fedora:44.
+      image: fedora:42
     steps:
-      # GitHub-hosted: the same fedora:44 environment as the self-hosted jarvis-ci
-      # image, with infra/ci-image/Dockerfile's package list installed per run
-      # (the local registry that served the prebuilt image isn't reachable here).
+      # infra/ci-image/Dockerfile's package list installed per run on the baseline
+      # image (the local registry that served the prebuilt image isn't reachable here).
       - name: Install build deps (infra/ci-image/Dockerfile package set)
         run: |
           dnf -y install --setopt=install_weak_deps=False \
@@ -60,7 +62,7 @@ jobs:
             extra-cmake-modules libsodium-devel qrencode-devel libsecret-devel \
             python3 python3-pip python3-devel python3-pytest \
             desktop-file-utils fuse fuse-libs xcb-util-cursor \
-            mesa-libGL-devel mesa-libEGL-devel unzip
+            mesa-libGL-devel mesa-libEGL-devel unzip binutils
 
       - name: Verify toolchain
         run: |
@@ -102,6 +104,10 @@ jobs:
 
       # Gate: the AppImage MUST load the full UI (offscreen) or we don't ship it.
       # Catches the "bundled libs segfault" class of failures before release.
+      # E03.09 gate: nothing inside may need a glibc newer than Debian trixie's 2.41.
+      - name: glibc baseline gate (<= 2.41)
+        run: packaging/check-glibc-baseline.sh dist/Cindro-*.AppImage 2.41
+
       - name: Smoke-test the AppImage (offscreen --selftest)
         run: |
           chmod +x dist/Cindro-*.AppImage
@@ -125,10 +131,11 @@ jobs:
         # The AppImage is already built + selftested above; a transient GitHub
         # artifact-storage-quota hit must not red the whole PR. Short retention
         # keeps the quota from re-accumulating (dev builds are throwaway).
+        # (The appimage-distro-smoke job below needs this artifact.)
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: Cindro-${{ steps.ver.outputs.version }}-AppImage
+          name: Cindro-AppImage
           path: dist/Cindro-*.AppImage
           if-no-files-found: error
           retention-days: 7
@@ -165,3 +172,26 @@ jobs:
             dist/Cindro-*.AppImage
             outpost-mcp/agent-bin/outpost-agent-*
             dist/cindro-proxmox-dashboard.tgz
+
+  # E03.09: the artifact must run UNPATCHED on the distros we promise: Debian trixie
+  # (the Proxmox host, glibc 2.41) and current Fedora (the cindro-core VM).
+  appimage-distro-smoke:
+    needs: appimage
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:trixie", "fedora:44"]
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Cindro-AppImage
+          path: dist
+      - name: Run the AppImage on ${{ matrix.image }} (selftest + headless jarvisd)
+        run: |
+          chmod +x dist/Cindro-*.AppImage
+          bash packaging/appimage-distro-smoke.sh dist/Cindro-*.AppImage

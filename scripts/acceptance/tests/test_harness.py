@@ -246,3 +246,30 @@ def test_client_and_session_probes_over_a_socket():
     res, state = asyncio.run(main())
     assert [r.status for r in res] == [PASS, PASS, PASS], [r.reason for r in res]
     assert state["sessions"] == []  # the probe session was cleaned up
+
+
+# --------------------------------------------------------------------------- local (no-daemon) checks
+
+def test_local_checks_run_in_static_mode_and_need_evidence():
+    from verifier import local
+
+    async def records(ctx):
+        ctx.note("script x", "PASS  something real happened")
+
+    async def claims_only(ctx):
+        return None
+
+    sc = scenario("t", "T", ["001"], [step("s", "E03")],
+                  [local("ran", records, note="sandbox only"), local("claimed", claims_only, note="sandbox only")])
+    res = _run(Verifier(None, static=True).verify(sc))
+    assert [r.status for r in res] == [PASS, FAIL]
+    assert res[0].evidence[0].snippet.endswith('PASS  something real happened"')
+    with pytest.raises(ValueError):
+        local("no note", records)
+
+
+def test_installer_criteria_are_local_checks():
+    install = next(s for s in registry.load_all() if s.id == "install")
+    kinds = [(c.key, c.local, c.implemented) for c in install.criteria]
+    assert kinds[:4] == [("c01", True, True), ("c02", True, True), ("c03", True, True), ("c04", True, True)]
+    assert kinds[4] == ("c05", False, True)   # pairing: live, against an installed cindro-core

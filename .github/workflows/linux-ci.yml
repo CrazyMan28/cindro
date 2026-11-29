@@ -57,7 +57,7 @@ jobs:
             python3 python3-pip python3-devel python3-pytest \
             desktop-file-utils fuse fuse-libs xcb-util-cursor \
             mesa-libGL-devel mesa-libEGL-devel unzip \
-            chromium age
+            chromium age openssl ShellCheck
 
       - name: Verify toolchain
         run: |
@@ -77,7 +77,9 @@ jobs:
 
       # E07: cindro-watchdog / cindro-backup / unit files, against the jarvisd just built
       # (crash-loop stop + phone alert, secrets-grep over a decrypted backup, ...).
-      - name: Packaging script tests (watchdog, backup, units)
+      # E03: the cindro-core installer, guard, provision host flow, cindro-pair, migration
+      # (openssl for the re-wrapped secrets, ShellCheck for the shell scripts).
+      - name: Packaging script tests (watchdog, backup, units, cindro-core installer)
         env:
           PYTHONPATH: ""
           CINDRO_TEST_JARVISD: build/daemon/jarvisd

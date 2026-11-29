@@ -1,0 +1,55 @@
+// cindro-core tailnet policy template (E03.05).
+//
+// Paste the parts you need into your tailnet policy file (Tailscale admin
+// console > Access controls), replacing YOUR-LOGIN@example.com with your own
+// login. The installer runs:
+//     tailscale up --hostname=cindro-core --advertise-tags=tag:cindro-core
+// which only works once `tagOwners` below lets you own tag:cindro-core.
+//
+// What this allows (and nothing more, for cindro-core):
+//   * your own devices (the laptop, the phone) -> cindro-core:
+//       8796  jarvisd device channel (phone, Contract C; Ed25519-paired devices only)
+//       8798  Outpost hub (laptop pairing + its agent)
+//       8795  control socket, ONLY after E43 makes it listen beyond loopback (it is loopback-only today)
+//       22    SSH for you (administration, cindro-migrate push)
+//   * nothing else reaches cindro-core, and cindro-core starts no connection to any
+//     tailnet device: the laptop's Outpost agent DIALS OUT to the hub on 8798
+//     (outpost-agent/main.go), so lent tools need no inbound port on the laptop.
+// Being on the tailnet is not enough by itself: jarvisd still requires a paired
+// device key (8796) or the Outpost pairing token (8798) on top of these rules.
+{
+  "tagOwners": {
+    "tag:cindro-core": ["YOUR-LOGIN@example.com"]
+  },
+
+  "acls": [
+    // your devices -> the server's Cindro ports
+    {
+      "action": "accept",
+      "src": ["YOUR-LOGIN@example.com"],
+      "dst": ["tag:cindro-core:8796,8798,22"]
+    }
+    // E43 (remote desktop clients): add this once the control socket leaves loopback
+    // { "action": "accept", "src": ["YOUR-LOGIN@example.com"], "dst": ["tag:cindro-core:8795"] },
+
+    // ...keep your other existing rules. Do NOT add a rule that lets "*" or
+    // "autogroup:member" reach tag:cindro-core, or lets tag:cindro-core reach
+    // your devices: a tagged server has no reason to open connections to them.
+  ],
+
+  // Tailscale SSH is not used: cindro-core runs normal sshd with the installer's key.
+  "ssh": [],
+
+  // Checked by Tailscale every time you save the policy: these must hold.
+  "tests": [
+    {
+      "src": "YOUR-LOGIN@example.com",
+      "accept": ["tag:cindro-core:8796", "tag:cindro-core:8798"],
+      "deny": ["tag:cindro-core:8794", "tag:cindro-core:8810"]
+    },
+    {
+      "src": "tag:cindro-core",
+      "deny": ["YOUR-LOGIN@example.com:22", "YOUR-LOGIN@example.com:8795"]
+    }
+  ]
+}

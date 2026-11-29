@@ -1,0 +1,56 @@
+[Unit]
+Description=Cindro daemon on cindro-core (jarvisd, role=server)
+Documentation=https://github.com/CrazyMan28/jarvis/blob/main/docs/CINDRO_CORE_INSTALL.md
+# A system unit (not a user unit): it starts at boot with nobody logged in (E03.03).
+After=network-online.target tailscaled.service
+Wants=network-online.target
+# E07.02 (same settings as packaging/jarvisd.service, the laptop's user unit): more
+# than 5 starts in 10 minutes and systemd gives up and starts the alert unit; the
+# cindro-watchdog timer then makes a few backed-off attempts before it trips too.
+# StartLimit* belong in [Unit] (ignored in [Service]).
+StartLimitIntervalSec=600
+StartLimitBurst=5
+OnFailure=cindro-watchdog-alert.service
+
+[Service]
+# Type=notify: jarvisd sends READY=1 once both WebSocket servers listen and
+# WATCHDOG=1 every WatchdogSec/2 from its main loop (core SdNotify). `env` execs
+# jarvisd in place, so the notifying process IS the main PID (NotifyAccess=main).
+Type=notify
+NotifyAccess=main
+WatchdogSec=90
+TimeoutStartSec=120
+TimeoutStopSec=30
+User=cindro
+Group=cindro
+# Profile isolation that already exists in core (Config.cpp / DataPaths.h):
+Environment=JARVIS_CONFIG_DIR=/srv/cindro/state/config
+Environment=JARVIS_DATA_DIR=/srv/cindro/state/data
+Environment=HOME=/srv/cindro/state/home
+Environment=SHELL=/bin/bash
+Environment=JARVIS_ROLE=server
+# Headless: no display; per-bot desktops are nested headless Sway (ADR 0001) and
+# need a private runtime dir, which a system service does not get from logind.
+Environment=QT_QPA_PLATFORM=offscreen
+RuntimeDirectory=cindro
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/cindro
+# The host exports a Python PYTHONPATH that breaks the bundled venvs (AGENTS.md).
+Environment=PYTHONPATH=
+# /opt/cindro/bin first: there `claude` IS the guard (packaging/cindro-core/claude-guard.sh).
+Environment=PATH=/opt/cindro/bin:/usr/local/bin:/usr/bin:/bin
+Environment=DISABLE_AUTOUPDATER=1
+WorkingDirectory=/srv/cindro/workspaces
+ExecStart=/usr/bin/env LD_LIBRARY_PATH=/opt/cindro/app/usr/lib /opt/cindro/app/usr/bin/jarvisd
+Restart=on-failure
+RestartSec=5
+# Hardening that does not get in the way of nested desktops / brains:
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+ReadWritePaths=/srv/cindro
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

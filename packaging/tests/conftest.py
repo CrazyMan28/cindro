@@ -54,9 +54,9 @@ def home(tmp_path, monkeypatch):
     (h / ".config" / "jarvis").mkdir(parents=True)
     (h / ".local" / "share" / "jarvis").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(h))
-    for var in ("XDG_DATA_HOME", "XDG_STATE_HOME", "JARVIS_DATA_DIR", "CINDRO_BACKUP_DIR",
+    for var in ("XDG_DATA_HOME", "XDG_STATE_HOME", "JARVIS_DATA_DIR", "JARVIS_CONFIG_DIR", "CINDRO_BACKUP_DIR",
                 "CINDRO_BACKUP_RECIPIENTS", "CINDRO_BACKUP_IDENTITY", "CINDRO_NTFY_URL",
-                "DBUS_SESSION_BUS_ADDRESS", "SSH_ORIGINAL_COMMAND"):
+                "DBUS_SESSION_BUS_ADDRESS", "SSH_ORIGINAL_COMMAND", "CINDRO_WATCHDOG_SCOPE"):
         monkeypatch.delenv(var, raising=False)
     for k in list(os.environ):
         if k.startswith("CINDRO_WATCHDOG_"):

@@ -1,0 +1,31 @@
+[Unit]
+Description=Outpost hub on cindro-core (pairs the laptop and other machines over Tailscale)
+Documentation=https://github.com/CrazyMan28/jarvis/blob/main/docs/CINDRO_CORE_INSTALL.md
+# The hub topology inverts with cindro-core: the hub lives here, the laptop is an agent.
+After=network-online.target tailscaled.service
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=cindro
+Group=cindro
+Environment=JARVIS_CONFIG_DIR=/srv/cindro/state/config
+Environment=JARVIS_DATA_DIR=/srv/cindro/state/data
+Environment=HOME=/srv/cindro/state/home
+Environment=PYTHONPATH=
+# The AppImage bundles outpost-mcp (PyInstaller) and the Go agent binaries next to it.
+Environment=OUTPOST_AGENT_BIN_DIR=/opt/cindro/app/usr/bin/outpost/agent-bin
+ExecStart=/opt/cindro/app/usr/bin/outpost/outpost-mcp/outpost-mcp
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+ReadWritePaths=/srv/cindro
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

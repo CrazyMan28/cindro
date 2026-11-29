@@ -7,6 +7,10 @@ and a list of criteria. Each criterion is one of:
   whose issues make it testable) and never counts as a failure.
 * ``live(title, check)``   -- a real check that runs today against a live jarvisd over Contract A.
   ``check`` is an ``async def check(ctx)`` that reads daemon state through ``ctx.call(...)``.
+* ``local(title, check)``  -- a real check that needs no daemon: it runs a repo script (e.g. the
+  cindro-core installer against a sandbox root) and records that script's own output with
+  ``ctx.note(...)``. It runs in ``--static`` mode too (so CI runs it on every PR). Its note must
+  say what it does NOT prove (e.g. "sandbox with fake system commands; the R710 run is still owed").
 
 The verifier's rule (E02.03): a criterion passes only on evidence it gathered itself from the
 daemon -- RPC results, events, errors -- never on what a worker, a model or a script *claims*.
@@ -52,6 +56,7 @@ class Criterion:
                                  # acceptance clause the prototype does not simulate) | "baseline" (today's daemon)
     note: str = ""
     needs: tuple = ()            # env vars that must be set for the live check to run
+    local: bool = False          # True: needs no daemon, runs in --static mode too
 
     @property
     def implemented(self) -> bool:
@@ -80,6 +85,14 @@ def pending(title: str, epic: str, note: str = "") -> dict:
     return {"title": title, "epic": epic, "note": note}
 
 
+def local(title: str, check, epic: Optional[str] = None, note: str = "") -> dict:
+    """A real check that needs no daemon (see the module docstring). ``note`` is required: it states
+    what the check does not prove."""
+    if not note:
+        raise ValueError(f"local check {title!r} needs a note saying what it does not prove")
+    return {"title": title, "check": check, "epic": epic, "note": note, "needs": (), "local": True}
+
+
 def live(title: str, check, epic: Optional[str] = None, note: str = "", needs: tuple = ()) -> dict:
     """A real check. ``epic`` is optional: set it when the check is a partial baseline of a
     feature that a later epic completes (the report still shows the check as implemented)."""
@@ -94,13 +107,16 @@ def scenario(id: str, title: str, dirs, steps, checks, plan=(), baseline=(), blu
     crit = []
     for i, c in enumerate(checks, 1):
         crit.append(Criterion(key=f"c{i:02d}", kind="prototype", title=c["title"], epic=c.get("epic"),
-                              check=c.get("check"), note=c.get("note", ""), needs=c.get("needs", ())))
+                              check=c.get("check"), note=c.get("note", ""), needs=c.get("needs", ()),
+                              local=c.get("local", False)))
     for i, c in enumerate(plan, 1):
         crit.append(Criterion(key=f"p{i:02d}", kind="plan", title=c["title"], epic=c.get("epic"),
-                              check=c.get("check"), note=c.get("note", ""), needs=c.get("needs", ())))
+                              check=c.get("check"), note=c.get("note", ""), needs=c.get("needs", ()),
+                              local=c.get("local", False)))
     for i, c in enumerate(baseline, 1):
         crit.append(Criterion(key=f"b{i:02d}", kind="baseline", title=c["title"], epic=c.get("epic"),
-                              check=c.get("check"), note=c.get("note", ""), needs=c.get("needs", ())))
+                              check=c.get("check"), note=c.get("note", ""), needs=c.get("needs", ()),
+                              local=c.get("local", False)))
     return Scenario(id=id, title=title, dirs=tuple(dirs), steps=tuple(steps), criteria=tuple(crit),
                     blurb=blurb, prototype=prototype)
 
@@ -288,6 +304,7 @@ class Verifier:
         self.static = static or client is None
         self.check_timeout = check_timeout
         self.ctx = None if self.static else LiveContext(client, self.env)
+        self.local_ctx = LiveContext(None, self.env)   # for local checks (no daemon)
 
     async def verify(self, sc: Scenario) -> list:
         out = []
@@ -301,25 +318,30 @@ class Verifier:
             return Result(status=PENDING, reason=f"pending: {c.epic}", **base)
         missing = [n for n in c.needs
                    if self.env.get(n, "").strip().lower() in ("", "0", "false", "no")]
+        if c.local:
+            return await self._run(c, self.local_ctx, base)
         if self.static:
             return Result(status=PENDING, reason="not run: --static", **base)
         if missing:
             return Result(status=PENDING, reason="needs " + ", ".join(f"{n}" for n in missing), **base)
-        self.ctx.evidence = []
+        return await self._run(c, self.ctx, base)
+
+    async def _run(self, c: Criterion, ctx: "LiveContext", base: dict) -> Result:
+        ctx.evidence = []
         try:
-            await asyncio.wait_for(c.check(self.ctx), timeout=self.check_timeout)
+            await asyncio.wait_for(c.check(ctx), timeout=self.check_timeout)
         except (CheckFailed, AssertionError) as exc:
-            return Result(status=FAIL, reason=str(exc) or "assertion failed", evidence=self.ctx.evidence, **base)
+            return Result(status=FAIL, reason=str(exc) or "assertion failed", evidence=ctx.evidence, **base)
         except RpcError as exc:
-            return Result(status=FAIL, reason=f"daemon error: {exc}", evidence=self.ctx.evidence, **base)
+            return Result(status=FAIL, reason=f"daemon error: {exc}", evidence=ctx.evidence, **base)
         except asyncio.TimeoutError:
             return Result(status=FAIL, reason=f"timed out after {self.check_timeout:.0f}s",
-                          evidence=self.ctx.evidence, **base)
+                          evidence=ctx.evidence, **base)
         except Exception as exc:  # noqa: BLE001 -- any harness/transport error is a FAIL with its reason
-            return Result(status=FAIL, reason=f"{type(exc).__name__}: {exc}", evidence=self.ctx.evidence, **base)
-        if not self.ctx.evidence:
+            return Result(status=FAIL, reason=f"{type(exc).__name__}: {exc}", evidence=ctx.evidence, **base)
+        if not ctx.evidence:
             return Result(status=FAIL, reason="no evidence recorded (a check must read real daemon state)", **base)
-        return Result(status=PASS, evidence=self.ctx.evidence, **base)
+        return Result(status=PASS, evidence=ctx.evidence, **base)
 
     async def close(self) -> None:
         if self.ctx is not None:

@@ -1,0 +1,12 @@
+// cindro-core: let the unprivileged `cindro` user (cindro-watchdog runs as it) start,
+// restart and reset-failed EXACTLY cindro-jarvisd.service, nothing else (E03 + E07.03).
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        subject.user == "cindro" &&
+        action.lookup("unit") == "cindro-jarvisd.service") {
+        var verb = action.lookup("verb");
+        if (verb == "start" || verb == "restart" || verb == "reset-failed") {
+            return polkit.Result.YES;
+        }
+    }
+});

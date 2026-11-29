@@ -5,6 +5,7 @@
 #include "jarvis/Brain.h"
 #include "jarvis/DataPaths.h"
 #include "jarvis/ClaudeBrain.h"
+#include "jarvis/ServerClaudePolicy.h"
 #include "jarvis/CliResolve.h"
 #include "jarvis/CodexBrain.h"
 #include "jarvis/Connectors.h"
@@ -1173,7 +1174,9 @@ QString ControlServer::claudeOauthAccessToken() const
 void ControlServer::fetchClaudeModelCatalog()
 {
     const QString brain = QStringLiteral("claude");
-    const QString token = claudeOauthAccessToken();
+    // E03.11: on cindro-core the subscription login belongs to the pinned Claude Code
+    // only (DECISIONS.md E00.04); Cindro's own code never reads or uses it there.
+    const QString token = m_config.isServer() ? QString() : claudeOauthAccessToken();
     if (token.isEmpty()) {
         storeLiveModelCatalog(brain, {}, false);
         return;
@@ -2808,6 +2811,21 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
                                      QStringLiteral("Task")};
         }
         opts.mcpConfigJson = mcpJson;
+        // E03.11: on cindro-core (role=server) Claude Code runs ONLY through the
+        // pinned-2.1.112 guard with the server's own login; without the guard the
+        // brain is refused (and audited) instead of falling back to PATH.
+        {
+            const ServerClaudeLaunch sc = resolveServerClaudeLaunch(m_config, opts.program);
+            if (!sc.allowed) {
+                qWarning("jarvisd: refusing Claude brain on the server: %s", qPrintable(sc.reason));
+                m_audit.record(QStringLiteral("claude.refused"), false, QStringLiteral("high"),
+                               sc.reason, row.id);
+                return nullptr;
+            }
+            opts.program = sc.program;
+            if (!sc.configDir.isEmpty())
+                opts.configDir = sc.configDir;
+        }
         auto *brain = new ClaudeBrain(opts, this);
         brain->setSessionId(row.id);
         return brain;

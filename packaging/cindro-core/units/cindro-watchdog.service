@@ -1,0 +1,25 @@
+[Unit]
+Description=Cindro watchdog check on cindro-core (jarvisd liveness, bounded restarts, alerts; no LLM)
+Documentation=https://github.com/CrazyMan28/jarvis/blob/main/docs/CINDRO_CORE_INSTALL.md
+After=cindro-jarvisd.service
+
+[Service]
+Type=oneshot
+User=cindro
+Group=cindro
+Environment=JARVIS_CONFIG_DIR=/srv/cindro/state/config
+Environment=JARVIS_DATA_DIR=/srv/cindro/state/data
+Environment=HOME=/srv/cindro/state/home
+# The host may export a PYTHONPATH that breaks even stdlib-only scripts.
+Environment=PYTHONPATH=
+# SYSTEM unit: talk to `systemctl` (not --user) about cindro-jarvisd.service. The cindro
+# user may restart exactly that unit through /etc/polkit-1/rules.d/50-cindro-watchdog.rules.
+# Liveness uses the ENGINE token (<config>/control_token), emergency-stop the ADMIN token
+# (<config>/admin/admin_token); both are found through JARVIS_CONFIG_DIR.
+Environment=CINDRO_WATCHDOG_SCOPE=system
+Environment=CINDRO_WATCHDOG_UNIT=cindro-jarvisd.service
+Environment=CINDRO_WATCHDOG_STATE_DIR=/srv/cindro/state/watchdog
+Environment=CINDRO_BACKUP_DIR=/srv/cindro/backups
+EnvironmentFile=-/srv/cindro/state/config/watchdog.env
+ExecStart=/opt/cindro/bin/cindro-watchdog check
+TimeoutStartSec=300

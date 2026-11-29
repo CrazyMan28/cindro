@@ -45,6 +45,8 @@ Configuration (environment, or ~/.config/jarvis/watchdog.env via the unit's Envi
   CINDRO_WATCHDOG_RESTART_CMD    systemctl --user reset-failed + restart jarvisd.service
   CINDRO_WATCHDOG_UNIT           jarvisd.service
   CINDRO_WATCHDOG_SYSTEMD        1 (0 = never ask systemctl about the unit)
+  CINDRO_WATCHDOG_SCOPE          user (system = cindro-core's system units: no --user)
+  JARVIS_CONFIG_DIR              ~/.config/jarvis (same override as jarvisd)
   CINDRO_WATCHDOG_STATE_DIR      ~/.local/state/cindro
   CINDRO_WATCHDOG_DISK_PCT       90
   CINDRO_WATCHDOG_CHECK_EVERY    3600         seconds between the slower checks
@@ -87,6 +89,10 @@ def env_int(name: str, default: int) -> int:
 
 
 def config_dir() -> str:
+    # JARVIS_CONFIG_DIR: same override as core Config::configDir() (cindro-core sets
+    # /srv/cindro/state/config in its system units).
+    if env("JARVIS_CONFIG_DIR"):
+        return env("JARVIS_CONFIG_DIR")
     return os.path.join(os.path.expanduser("~"), ".config", "jarvis")
 
 
@@ -405,6 +411,13 @@ def unit() -> str:
     return env("CINDRO_WATCHDOG_UNIT", "jarvisd.service")
 
 
+def systemctl() -> list:
+    """`systemctl --user` on a laptop; plain `systemctl` for cindro-core's SYSTEM units
+    (CINDRO_WATCHDOG_SCOPE=system; a polkit rule lets the cindro user restart exactly
+    cindro-jarvisd.service, see packaging/cindro-core/50-cindro-watchdog.rules)."""
+    return ["systemctl"] if env("CINDRO_WATCHDOG_SCOPE", "user") == "system" else ["systemctl", "--user"]
+
+
 def use_systemd() -> bool:
     return env("CINDRO_WATCHDOG_SYSTEMD", "1") != "0" and shutil.which("systemctl") is not None
 
@@ -413,7 +426,7 @@ def unit_props() -> dict:
     if not use_systemd():
         return {}
     try:
-        out = subprocess.run(["systemctl", "--user", "show", unit(),
+        out = subprocess.run([*systemctl(), "show", unit(),
                               "-p", "ActiveState,SubState,Result,NRestarts,LoadState"],
                              capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
@@ -426,8 +439,8 @@ def restart() -> tuple[bool, str]:
     if cmd:
         argv_list = [shlex.split(cmd)]
     else:
-        argv_list = [["systemctl", "--user", "reset-failed", unit()],
-                     ["systemctl", "--user", "restart", unit()]]
+        argv_list = [[*systemctl(), "reset-failed", unit()],
+                     [*systemctl(), "restart", unit()]]
     out = ""
     rc = 0
     for argv in argv_list:

@@ -15,6 +15,14 @@ struct Config {
     int controlPort = 8795;                          // ports.control
     int devicePort = 8796;                           // ports.device
     QString defaultCwd;                              // cwd default; empty => $HOME
+    // E03.11: "server" on cindro-core (config key `role`, or env JARVIS_ROLE,
+    // which wins), "client" everywhere else. On a server Claude Code may run
+    // only through the pinned-version guard (see ServerClaudePolicy.h).
+    QString role = QStringLiteral("client");
+    QString serverClaudeGuard = QStringLiteral("/opt/cindro/bin/claude-guard");   // server_claude_guard
+    QString serverClaudeConfigDir = QStringLiteral("/srv/cindro/state/claude");   // server_claude_config_dir
+
+    bool isServer() const { return role == QStringLiteral("server"); }
 
     // Effective working directory: configured cwd, else $HOME.
     QString effectiveCwd() const;
