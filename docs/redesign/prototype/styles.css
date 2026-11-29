@@ -545,3 +545,25 @@ button.li:active{transform:scale(.99)}
 .ph .card{border-radius:20px}
 .ph .need{border-radius:20px}
 .ph-head{backdrop-filter:blur(10px)}
+
+/* review-6 polish */
+.app-wrap{transition:opacity .9s var(--ease),transform .9s var(--ease),filter .9s var(--ease)}
+.app-hide{opacity:0;transform:scale(.97);filter:blur(8px)}
+.seg button{transition:color .3s var(--soft) .08s}
+.fp.done{border-color:var(--green);color:var(--green);background:var(--green-d);animation:pop .4s var(--spring)}
+.fp.done::after{content:none}
+.pulse-phone{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--amber-d);color:var(--amber);animation:micPulse 1.4s ease-in-out infinite;--c:var(--amber)}
+.waiting-finger{padding:6px 0}
+.ph-hero{padding-top:16px}
+.asst .row:first-child{padding-top:8px}
+.bf.st-thinking .think-dots circle{animation:tdot 1s infinite}
+.bf.st-thinking .headg{animation:tilt 2.4s ease-in-out infinite;transform-origin:50px 80px}
+@keyframes tilt{0%,100%{transform:rotate(0)}50%{transform:rotate(-6deg)}}
+.bf.st-listening .eyes{transform:scale(1.12);transform-origin:50px 47px}
+.bf.st-listening .headg{animation:lean 1.6s ease-in-out infinite;transform-origin:50px 90px}
+@keyframes lean{50%{transform:rotate(4deg) translateY(-1px)}}
+@media (max-width:760px){
+  .srv-g{grid-template-columns:minmax(0,1fr)}
+  .world-btn{top:auto;bottom:max(16px,env(safe-area-inset-bottom,0px));right:auto;left:max(16px,env(safe-area-inset-left,0px))}
+  .world{left:max(16px,env(safe-area-inset-left,0px));right:auto}
+}
