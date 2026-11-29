@@ -107,8 +107,8 @@ function DeskCanvas({id, w=480, h=300}){
   const ref = useRef();
   useEffect(()=>{
     const cv = ref.current; const dpr = Math.min(2, window.devicePixelRatio||1); cv.width = w*dpr; cv.height = h*dpr;
-    const ctx = cv.getContext('2d'); ctx.scale(dpr,dpr); let raf, last=0, t0=performance.now()+id.length*900;
-    const loop = (ts)=>{ raf=requestAnimationFrame(loop); if(ts-last<60) return; last=ts; try{ drawDesk(ctx, w, h, (ts-t0)/1000, id); }catch(e){} };
+    const ctx = cv.getContext('2d'); ctx.scale(dpr,dpr); let raf, last=0, t0=performance.now()-id.length*900-2000;
+    const loop = (ts)=>{ raf=requestAnimationFrame(loop); if(ts-last<60) return; last=ts; try{ drawDesk(ctx, w, h, Math.max(0,(ts-t0)/1000), id); }catch(e){} };
     raf=requestAnimationFrame(loop); return ()=>cancelAnimationFrame(raf);
   },[id,w,h]);
   return html`<canvas ref=${ref} style=${`aspect-ratio:${w}/${h}`} aria-label=${`${bot(id).name}’s desktop, live`}></canvas>`;
@@ -167,7 +167,7 @@ function rr(c,x,y,w,h,r){ c.beginPath(); c.moveTo(x+r,y); c.arcTo(x+w,y,x+w,y+h,
 function Spark({data, color='var(--fg)', h=36}){ const max=Math.max(...data,1), n=data.length; const pts=data.map((v,i)=>`${(i/(n-1))*100},${h-2-(v/max)*(h-6)}`).join(' ');
   return html`<svg class="spark-svg" viewBox=${`0 0 100 ${h}`} preserveAspectRatio="none" style=${`height:${h}px`}><polyline points=${`0,${h} ${pts} 100,${h}`} fill=${color} fill-opacity=".08" stroke="none"/><polyline points=${pts} fill="none" stroke=${color} stroke-width="1.6" vector-effect="non-scaling-stroke"/><circle cx="100" cy=${h-2-(data[n-1]/max)*(h-6)} r="2.2" fill=${color}/></svg>`; }
 function Toggle({on, onChange, label}){ return html`<button class="toggle" role="switch" aria-checked=${on?'true':'false'} aria-label=${label} onClick=${()=>onChange(!on)}></button>`; }
-function Seg({opts, val, onChange, sm}){ return html`<div class=${'seg'+(sm?' sm':'')} role="group">${opts.map(o=>{ const [v,l] = Array.isArray(o)?o:[o,o]; return html`<button aria-pressed=${val===v?'true':'false'} onClick=${()=>onChange(v)}>${l}</button>`; })}</div>`; }
+function Seg({opts, val, onChange, sm, wrap}){ return html`<div class=${'seg'+(sm?' sm':'')+(wrap?' wrapseg':'')} role="group">${opts.map(o=>{ const [v,l] = Array.isArray(o)?o:[o,o]; return html`<button aria-pressed=${val===v?'true':'false'} onClick=${()=>onChange(v)}>${l}</button>`; })}</div>`; }
 const STATE_CHIP = {in_progress:['info','In progress'], awaiting_approval:['warn','Needs you'], completed:['ok','Verified'], verifying:['info','Verifying'], blocked:['bad','Blocked'], queued:['','Queued'], unknown:['warn','Unknown (laptop offline)'], ready:['','Ready'], escalated:['bad','Escalated to you'], running:['info','Running'], done:['ok','Done'], disconnected:['warn','Disconnected'], pending:['warn','Pending'], approved:['ok','Approved'], denied:['bad','Denied'], expired:['','Expired']};
 function SChip({s}){ const [k,l]=STATE_CHIP[s]||['',s]; return html`<span class=${'chip '+k}>${l}</span>`; }
 function Activity({a, detail}){
@@ -178,14 +178,14 @@ function Activity({a, detail}){
 }
 function ApprovalCard({ap, dev, compact}){
   const b = bot(ap.bot); const [open,setOpen]=useState(false);
-  const go = ok => { if(ok && ap.biometric && dev==='phone' && !S.w.devices.phone.locked){ up((w,u)=>{ u.ph.sheet={kind:'bio', apId:ap.id}; }); return; } up(w=>{ const r=resolveApproval(w, ap.id, ok, dev); if(r.stale) toast('Already handled on the other device'); else if(r.result&&r.result.ok===false) toast(r.result.reason,'bad'); else toast(ok?'Approved':'Denied'); }); };
+  const go = ok => { if(ok && ap.biometric && dev==='phone' && !S.w.devices.phone.locked){ up((w,u)=>{ u.ph.sheet={kind:'bio', apId:ap.id}; }); return; } up(w=>{ const r=resolveApproval(w, ap.id, ok, dev); if(r.stale) toast('Already handled on the other device'); else if(r.ok===false) toast('Not done: '+r.reason,'bad'); else if(r.result&&r.result.ok===false) toast(r.result.reason,'bad'); else toast(ok?'Approved · done':'Denied'); }); };
   if(ap.status!=='pending') return html`<div class="li noline" style="padding:10px 4px"><${Face} b=${b} size=26 state=${ap.status==='approved'?'happy':'idle'}/><div class="grow"><div class="ell">${ap.title}</div><div class="mut" style="font-size:12px">${STATE_CHIP[ap.status]?.[1]||ap.status} on ${ap.by||'—'} · ${ap.at||ap.t}${ap.result?' · '+ap.result:''}</div></div></div>`;
   return html`<div class="need col" style="gap:10px">
     <div class="row" style="align-items:flex-start;gap:12px"><${Face} b=${b} size=34 state="blocked"/>
       <div class="grow"><div class="row sp"><b style="font-weight:600">${ap.title}</b><span class=${'chip '+(ap.risk==='high'?'bad':'warn')}>${ap.risk} risk</span></div>
       <div class="mut" style="font-size:13px;margin-top:2px">${b.name} · ${ap.t}</div>
       ${!compact||open ? html`<div style="font-size:13px;margin-top:6px;color:#cfcfd4">${ap.why}</div>`:null}</div></div>
-    ${(open||S.ui.detail==='detailed') ? html`<div class="tool"><div class="tool-h">${I('shield',13)} Exact action · rule ${ap.rule} · hash ${ap.hash||'—'}</div><pre>${ap.action.tool}  ${ap.action.target||''}\n${JSON.stringify(ap.action.args||{})}${ap.safer?'\nsafer option: '+ap.safer:''}</pre></div>`:null}
+    ${(open||S.ui.detail==='detailed') ? html`<div class="tool"><div class="tool-h">${I('shield',13)} Exact action · rule ${ap.rule} · hash ${ap.hash||'—'}</div><pre>${'tool    '+ap.action.tool+'\ntarget  '+(ap.action.target||'—')+'\nargs    '}${JSON.stringify(ap.action.args||{})}${ap.safer?'\nsafer option: '+ap.safer:''}</pre></div>`:null}
     <div class="row wrap"><button class="btn amber sm" onClick=${()=>go(true)}>${ap.biometric&&dev==='phone'?I('fingerprint',14):I('check',14)} Approve once</button>${!ap.biometric?html`<button class="btn sm" title="Allow this exact action for the current task (4h)" onClick=${()=>up(w=>{ const r=resolveApproval(w,ap.id,true,dev,'task'); toast(r.ok?'Allowed for this task':r.reason||'Already handled'); })}>For this task</button><button class="btn sm" title="Create a narrow standing rule for this exact tool and target" onClick=${()=>up(w=>{ const r=resolveApproval(w,ap.id,true,dev,'always'); toast(r.ok?'Standing rule created · see Permissions':r.reason||'Already handled'); })}>Always</button>`:null}<button class="btn sm" onClick=${()=>go(false)}>Deny</button>${ap.safer?html`<button class="btn ghost sm" onClick=${()=>{ up(w=>{ ap.status='denied'; ap.by=dev; ap.at=now(); log(w,'you','approval','Chose safer option: '+ap.safer); }); toast('Safer option queued: '+ap.safer); }}>${ap.safer}</button>`:null}<button class="btn ghost sm" onClick=${()=>setOpen(!open)}>${open?'Less':'Why & exact action'}</button></div>
   </div>`;
 }

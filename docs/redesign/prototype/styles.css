@@ -375,3 +375,34 @@ button.tile:hover{border-color:var(--line2);background:var(--s2)}
   .stage-in{gap:10px}
   .stage-r{margin-left:0}
 }
+
+/* ───────── Server-first additions ───────── */
+.srv-strip{width:100%;max-width:1500px;margin:0 auto 18px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;justify-content:space-between;text-align:left;
+  background:linear-gradient(90deg,var(--s1),#0d0d10 50%,var(--s1));border:1px solid var(--line2);border-radius:16px;padding:10px 16px;color:var(--fg)}
+.srv-strip:hover{border-color:var(--mut)}
+.srv-strip .stream{display:inline-flex;gap:5px;align-items:center;color:var(--mut)}
+.srv-clients{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.flow{height:3px;border-radius:9px;background:var(--s3);overflow:hidden;margin-top:6px}
+.flow i{display:block;height:100%;width:30%;border-radius:9px;background:var(--faint)}
+.flow i.on{background:var(--green);animation:flow 1.4s linear infinite}
+@keyframes flow{from{transform:translateX(-100%)}to{transform:translateX(340%)}}
+.grid-auto{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.boot-split svg{overflow:visible}
+.boot-split .bs-eye{transform-box:fill-box;transform-origin:center;animation:split .7s cubic-bezier(.2,1.3,.4,1) both}
+.boot-split .bs-eye.l{--dx:14px}.boot-split .bs-eye.r{--dx:-14px}
+@keyframes split{from{transform:translateX(var(--dx)) scale(.4,.3);opacity:.4}}
+.boot-split .bs-head{stroke-dasharray:340;stroke-dashoffset:340;animation:draw .9s .35s ease-out forwards}
+.seg.wrapseg{flex-wrap:wrap;border-radius:14px}
+.ph .opt{flex-wrap:wrap}
+.ph .opt .t{min-width:180px}
+.ph .grid4{grid-template-columns:1fr 1fr}
+.ph .li > *{min-width:0}
+.scn .dev-col{overflow:hidden}
+.scn-list{padding-bottom:30px;mask-image:linear-gradient(#000 calc(100% - 40px),transparent)}
+.world-btn{bottom:max(18px,env(safe-area-inset-bottom,0px))}
+@media (max-width:640px){
+  .stage .seg{flex-wrap:wrap;border-radius:16px}
+  .world-btn{bottom:auto;top:calc(env(safe-area-inset-top,0px) + 120px)}
+  .srv-clients{grid-template-columns:1fr}
+  .srv-strip > div:nth-child(2){display:none}
+}

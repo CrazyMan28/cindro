@@ -27,7 +27,10 @@ function hashOf(o){ const s=JSON.stringify(o); let h=2166136261; for(let i=0;i<s
 const clone = o => JSON.parse(JSON.stringify(o));
 function log(w, actor, kind, text, extra={}){ w.audit.unshift({id:nid('ev'), t:fmt(w.clock), actor, kind, text, ...extra}); if(w.audit.length>400) w.audit.length=400; }
 function toast(text, kind=''){ const id=nid('t'); S.ui.toasts.push({id,text,kind}); up(); setTimeout(()=>{ S.ui.toasts=S.ui.toasts.filter(t=>t.id!==id); up(); }, 2800); }
-function freshWorld(){ const w = seedWorld(); propagate(w); return w; }
+function freshWorld(){ const w = seedWorld(); propagate(w);
+  w.approvals.forEach(ap=>{ ap.action.actor = ap.action.actor || ap.bot; ap.action.title = ap.action.title || ap.title; ap.action.key = ap.action.key || hashOf({tool:ap.action.tool, target:ap.action.target, args:ap.action.args}); ap.key=ap.action.key; ap.snapshot=clone(ap.action); ap.hash=hashOf(ap.snapshot); ap.exp=w.clock+600; ap.rev=w.policyRev; });
+  [['5:12','forge','session','Claude Code cs-7a41 started in wt/fix-212 on Victus laptop'],['5:40','forge','policy','ALLOW github.actions.logs repo:cindro — Routine and inside the task’s scope','allow'],['5:41','forge','memory','Injected EM-31, EM-12 into cs-7a41 (repo cindro)'],['6:10','cipher','policy','DENY browser.submit site:practice-lab — Cipher is in Observe: suggestions only','deny'],['6:20','ledger','policy','ASK mail.send.batch acct:business — Anything sent to other people needs my approval','ask'],['6:51','rack','policy','ALLOW outpost.logs.read vm:voidcraft — Routine and inside the task’s scope','allow'],['6:55','rack','policy','ASK outpost.service.restart vm:voidcraft — Restarting services needs my approval','ask'],['6:58','scheduler','workflow','Morning briefing fired (wf2@0414)'],['3:00','watchdog','backup','Nightly encrypted backup completed · 2.8 GB · verified']].forEach(([t,actor,kind,text,decision])=>w.audit.push({id:nid('ev'),t,actor,kind,text,decision}));
+  return w; }
 function resetWorld(){ GEN++; S.w = freshWorld(); S.ui.ws = {}; S.ui.lap.onb=null; S.ui.lap.palette=false; S.ui.lap.voice=false; S.ui.ph.sheet=null; S.ui.ph.asst=false; S.ui.ph.headsUp=null; S.ui.ph.bot=null; S.ui.lap.modal=null; S.ui.asst={listening:false, caption:'', user:'', streaming:false, ctx:false, target:'server', stop:false}; up(); }
 function detailFor(screen){ return S.ui.detailOv[screen] || S.ui.detail; }
 function setDetail(v){ S.ui.detail=v; try{ localStorage.setItem('cindro.detail', v); }catch(e){} }
@@ -84,7 +87,7 @@ const ASK_RULES = [
   [/vault\.new_domain/, 'R-ask-vault'],
 ];
 const MUTATION = /restart|stop|start|send|merge|deploy|write|edit|delete|move|create|install|submit|post|promote|request_root|real|exec|switch|autofill/;
-const ROUTINE = /\.(read|list|get|logs|metrics|search|status|diff)$|^phone\.torch|^tests\.run|^github\.actions\.rerun|^github\.review\.request|^worktree\.edit|^skill\.draft|^browser\.(open|read)|^claude_session_(start|send)|^memory\.(add|search)|^file\.write$|^vault\.autofill$/;
+const ROUTINE = /^laptop\.files\.(read|list)$|^file\.read$|\.(read|list|get|logs|metrics|search|status|diff)$|^phone\.torch|^tests\.run|^github\.actions\.rerun|^github\.review\.request|^worktree\.edit|^skill\.draft|^browser\.(open|read)|^claude_session_(start|send)|^memory\.(add|search)|^file\.write$|^vault\.autofill$/;
 const TOOL_GROUP = t => t.startsWith('outpost')||t.startsWith('vm.')||t.startsWith('service')?'outpost': t.startsWith('github')?'github': t.startsWith('mail')||t.startsWith('invoice')?'mail': t.startsWith('calendar')?'calendar': t.startsWith('browser')?'browser': t.startsWith('shell')||t.startsWith('terminal')?'terminal': t.startsWith('claude')?'claude': t.startsWith('phone')?'phone': t.startsWith('proxmox')?'proxmox': null;
 function decide(w, a){
   const R = (decision, reason, rule, by='rule') => ({decision, reason, rule, by, rev:w.policyRev, judge: by==='classifier'?w.classifier.model:null});
@@ -104,6 +107,8 @@ function decide(w, a){
   if(g && w.revoked[`${a.actor}:${g}`]) return R('deny',`You revoked ${bot(a.actor).name}’s ${g} access`,'REVOKED');
   if(g && a.actor){ const tool = w.tools.find(x=>x.id===g); const grant = tool && tool.g[a.actor]; if(tool && (!grant || grant==='n')) return R('deny',`${bot(a.actor).name} isn’t granted ${tool.label}`,'GRANT'); }
   if(a.actor && w.desktops[a.actor] && w.desktops[a.actor].takeover && /^(browser|desktop|terminal)/.test(t)) return R('deny','You’re driving this desktop; the bot is paused','TAKEOVER');
+  if(/^laptop\./.test(t) && (!w.devices.laptop.online || !w.lend.files)) return R('deny', !w.devices.laptop.online?'Laptop is offline: its tools are unavailable':'You don’t lend laptop files to bots','LAPTOP');
+  if(/desktop\.real/.test(t) && w.lend.real==='never') return R('deny','You set real-screen use to Never','LEND');
   if(w.permMode==='Read-only' && MUTATION.test(t)) return R('deny','Read-only mode: nothing changes','MODE-RO');
   for(const [re, rule] of ASK_RULES){ if(re.test(t)){
     const sg = w.standing.find(s=>s.tool===t && s.target===a.target && (!s.task || s.task===a.task) && (!s.until || w.clock<=s.until));
@@ -260,6 +265,20 @@ function setLaptop(w, on){
 function setPhone(w, on){ const p=w.devices.phone; if(p.revoked) return; p.online=on; if(on){ const held=w.notifs.filter(n=>n.held); held.forEach(n=>{ n.held=false; n.deliveries=(n.deliveries||0)+1; }); if(held.length){ S.ui.ph.headsUp=held[0]; log(w,'phone','device',`Phone reconnected · delivered ${held.length} held notification(s) once`); } } else log(w,'phone','device','Phone offline · notifications will be held'); }
 function revokeDevice(w, id){ const d=w.devices[id]; d.revoked=true; d.online=false; w.sessions.forEach(s=>{ if(s.device===id) s.state='stopped'; }); log(w,'you','security',`Revoked ${d.label}: tokens rotated, sessions ended`); }
 function retrieveLessons(w, text, repo='cindro'){ const q=text.toLowerCase(); return w.findings.filter(f=>f.repo===repo && f.status!=='disproven' && (f.title+' '+f.sym+' '+f.sub+' '+(f.tags||'')).toLowerCase().split(/\W+/).some(k=>k.length>4 && q.includes(k))).map(f=>{ if(f.stale){ f.status='revalidating'; log(w,'forge','memory',`${f.id} anchored to an old commit · revalidating before use`); } return f; }).filter(f=>f.status!=='revalidating').slice(0,3); }
+
+/* ───────────────── Central router (009): server by default ───────────────── */
+function routeWork(w, botId, text){
+  const t = text.toLowerCase(); const L = w.devices.laptop; const d = w.desktops[botId] || w.desktops.cindro;
+  const wantsReal = /my (real )?screen|my actual (desktop|screen)|on my desktop/.test(t);
+  const needsLaptopFiles = /(my |on my )?laptop|downloads|~\/|documents folder|desktop folder/.test(t) && !wantsReal;
+  if(wantsReal){ if(w.lend.real==='never') return {where:'none', ok:false, label:'Your real screen is off-limits (Settings → Devices)', why:'you set real-screen use to Never'};
+    if(!L.online) return {where:'none', ok:false, label:'Laptop offline', why:'your real screen needs the laptop'}; return {where:'real', ok:true, label:'Your real laptop screen (asks you first)', why:'you asked for your screen in words', tool:'desktop.real.takeover', target:'device:victus'}; }
+  if(needsLaptopFiles){
+    if(!w.lend.files) return {where:'none', ok:false, label:'Laptop files not shared with bots (Settings → Devices)', why:'you turned laptop file access off'};
+    if(!L.online){ const synced = /school|essay|outline/.test(t); return synced ? {where:'server', ok:true, label:`Synced copy on cindro-core (laptop offline)`, why:'laptop is offline; the School folder is synced', tool:'file.read', target:'root:school'} : {where:'queued', ok:false, label:'Waiting for your laptop', why:'those files only exist on the laptop; queued until it reconnects'}; }
+    return {where:'laptop', ok:true, label:'Your laptop’s files, via Outpost (read-only)', why:'the files you named live on the laptop', tool:'laptop.files.read', target:'device:victus'}; }
+  return {where:'server', ok:true, label:`cindro-core · ${bot(botId).name}’s own desktop ${d.display}`, why:'server is the default', tool:'browser.open', target:'desktop:'+botId};
+}
 
 /* ───────────────── Verification & recovery (016) ───────────────── */
 function claimDone(w, task, by){ task.claim={by, t:fmt(w.clock)}; task.state='verifying'; log(w, task.owner, 'verify', `${task.id}: worker claims done → verifying (a claim is not completion)`); }
@@ -458,7 +477,7 @@ function pushMsg(w, botId, m){ (w.threads[botId] ||= []).push(m); return m; }
 async function respond(botId, text, origin='laptop', target){
   const g = GEN; const w = S.w;
   pushMsg(w, botId, {id:nid('m'), from:'user', text, t:now(), origin});
-  const b = bot(botId); const plan = planReply(w, botId, text, origin, target || (origin==='voice'?S.ui.asst.target:'server'));
+  const b = bot(botId); const plan = planReply(w, botId, text, origin);
   const m = pushMsg(w, botId, {id:nid('m'), from:botId, text:'', t:now(), acts:[], streaming:true, origin});
   b._prev = b.state; b.state='thinking'; S.ui.asst.stop=false; up();
   try{
@@ -480,7 +499,7 @@ async function respond(botId, text, origin='laptop', target){
   }catch(e){ /* world reset */ }
   return m;
 }
-function planReply(w, botId, text, origin, target='server'){
+function planReply(w, botId, text, origin){
   const t = text.toLowerCase(); const b = bot(botId);
   const A = (label, tool, args, run, label2) => ({label, tool, args, run, label2});
   const locked = origin==='voice' && w.devices.phone.locked;
@@ -502,9 +521,9 @@ function planReply(w, botId, text, origin, target='server'){
   if(/remember/.test(t)){ const fact = text.replace(/^.*remember( that)?/i,'').trim() || text; return {acts:[A('Saving to memory','memory.add',{fact}, w=>{ w.memory.unshift({id:nid('F-'), tier:'semantic', text:fact.charAt(0).toUpperCase()+fact.slice(1), scope:'shared', src:'you said ('+now()+')', conf:'stated', bot:botId}); return 'saved · you can edit it in Memory'; })], reply:'Got it. It’s in Memory, marked as something you told me.'}; }
   const mm = t.match(/(school|development|competition|family|sleep|vacation) mode/);
   if(mm){ const m = mm[1][0].toUpperCase()+mm[1].slice(1); return {acts:[A(`Switching to ${m} mode`,'mode.set',{mode:m}, w=>{ setMode(w,m,'chat'); return m; })], reply:`${m} mode is on. Your security rules don’t change with modes.`}; }
-  if(/open|browse|look up|website|go to/.test(t)){ const where = target==='laptop' ? (w.devices.laptop.online?'laptop':'offline') : 'server';
-    return {acts:[A(where==='laptop'?'Opening an isolated desktop on your laptop':where==='offline'?'Laptop is offline':`Using ${b.name}’s own desktop on cindro-core`,'browser.open',{target:where}, w=> where==='offline'?{ok:false, reason:'laptop offline · picked nothing'}: perform(w,{actor:botId,tool:'browser.open',target:where==='laptop'?'desktop:laptop-isolated':'desktop:'+botId}))],
-      reply:r=> where==='offline' ? 'Your laptop is offline, so I didn’t open anything there. Want me to use my own desktop on the server instead?' : where==='laptop' ? 'Opened on an isolated desktop on your laptop, not your real screen.' : `Opened on my own desktop on the server. You can watch it in Desktops.`}; }
+  if(/open|browse|look up|website|go to|find|downloads|my (real )?screen|laptop file/.test(t) && (/my (real )?screen/.test(t) || !/fix|ci\b|bug/.test(t))){ const rt = routeWork(w, botId, text);
+    return {acts:[A('Router: '+rt.label,'router.place',{where:rt.where, why:rt.why}, w=>{ w.lastRoute=rt; log(w,'router','route',`${bot(botId).name}: ${rt.label} — ${rt.why}`); if(!rt.ok) return {ok:false, reason:rt.why}; return perform(w,{actor:botId, tool:rt.tool, target:rt.target, title:rt.where==='real'?`${bot(botId).name} wants your real laptop screen`:undefined, why:rt.why}); })],
+      reply:r=> !rt.ok ? `I didn’t run it: ${rt.why}.` : r&&r.decision==='ask' ? 'That needs your OK first; it’s on both devices now.' : rt.where==='laptop' ? 'Found it on your laptop (read-only through Outpost). I’m working on it on the server; nothing runs on your laptop screen.' : rt.where==='server'&&/synced/i.test(rt.label) ? 'Your laptop is offline, so I used the synced copy on the server.' : `Done on my own desktop on the server (${w.desktops[botId]?.display||''}). You can watch it live in Desktops.`}; }
   if(/fix|ci\b|test|bug|code|pr\b/.test(t)){
     if(botId==='cindro'||botId==='forge') return {acts:[A(botId==='cindro'?'Handing this to Forge':'Planning the fix','agent.delegate',{to:'forge'}, ()=>'Forge accepted'), A('Pulling relevant lessons','engineering_memory.search',{q:text, repo:'cindro'}, w=> { const l=retrieveLessons(w,text+' reconnect history','cindro'); return l.map(x=>x.id).join(' · ')||'none'; }), A('Starting Claude Code on your laptop','claude_session_start',{device:'victus'}, w=>{ const tk=dispatchCoding(w,{title:text.length>60?text.slice(0,57)+'…':text, origin}); return tk.session?`${tk.session} running in ${'wt/'+tk.id.toLowerCase()}`:{ok:false, reason:tk.note||'queued'}; })],
       reply:(r,w)=> w.devices.laptop.online ? 'Forge has it. Claude Code is running on your laptop in its own worktree; you can watch it from Forge’s workspace on any device.' : 'Your laptop is offline, so Forge queued it. It starts the moment the laptop reconnects; nothing runs Claude Code on the server.'};
