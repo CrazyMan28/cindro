@@ -28,7 +28,7 @@ const clone = o => JSON.parse(JSON.stringify(o));
 function log(w, actor, kind, text, extra={}){ w.audit.unshift({id:nid('ev'), t:fmt(w.clock), actor, kind, text, ...extra}); if(w.audit.length>400) w.audit.length=400; }
 function toast(text, kind=''){ const id=nid('t'); S.ui.toasts.push({id,text,kind}); up(); setTimeout(()=>{ S.ui.toasts=S.ui.toasts.filter(t=>t.id!==id); up(); }, 2800); }
 function freshWorld(){ const w = seedWorld(); propagate(w);
-  w.approvals.forEach(ap=>{ ap.action.actor = ap.action.actor || ap.bot; ap.action.title = ap.action.title || ap.title; ap.action.key = ap.action.key || hashOf({tool:ap.action.tool, target:ap.action.target, args:ap.action.args}); ap.key=ap.action.key; ap.snapshot=clone(ap.action); ap.hash=hashOf(ap.snapshot); ap.exp=w.clock+600; ap.rev=w.policyRev; });
+  w.approvals.forEach(ap=>{ ap.nonce=ap.nonce||('nc'+ap.id); ap.action.actor = ap.action.actor || ap.bot; ap.action.title = ap.action.title || ap.title; ap.action.key = ap.action.key || hashOf({tool:ap.action.tool, target:ap.action.target, args:ap.action.args}); ap.key=ap.action.key; ap.snapshot=clone(ap.action); ap.hash=hashOf(ap.snapshot); ap.exp=w.clock+600; ap.rev=w.policyRev; });
   [['5:12','forge','session','Claude Code cs-7a41 started in wt/fix-212 on Victus laptop'],['5:40','forge','policy','ALLOW github.actions.logs repo:cindro — Routine and inside the task’s scope','allow'],['5:41','forge','memory','Injected EM-31, EM-12 into cs-7a41 (repo cindro)'],['6:10','cipher','policy','DENY browser.submit site:practice-lab — Cipher is in Observe: suggestions only','deny'],['6:20','ledger','policy','ASK mail.send.batch acct:business — Anything sent to other people needs my approval','ask'],['6:51','rack','policy','ALLOW outpost.logs.read vm:voidcraft — Routine and inside the task’s scope','allow'],['6:55','rack','policy','ASK outpost.service.restart vm:voidcraft — Restarting services needs my approval','ask'],['6:58','scheduler','workflow','Morning briefing fired (wf2@0414)'],['3:00','watchdog','backup','Nightly encrypted backup completed · 2.8 GB · verified']].forEach(([t,actor,kind,text,decision])=>w.audit.push({id:nid('ev'),t,actor,kind,text,decision}));
   return w; }
 function resetWorld(){ GEN++; S.w = freshWorld(); S.ui.ws = {}; S.ui.lap.onb=null; S.ui.lap.palette=false; S.ui.lap.voice=false; S.ui.ph.sheet=null; S.ui.ph.asst=false; S.ui.ph.headsUp=null; S.ui.ph.bot=null; S.ui.lap.modal=null; S.ui.asst={listening:false, caption:'', user:'', streaming:false, ctx:false, stop:false}; up(); }
@@ -36,7 +36,7 @@ function detailFor(screen){ return S.ui.detailOv[screen] || S.ui.detail; }
 function setDetail(v){ S.ui.detail=v; try{ localStorage.setItem('cindro.detail', v); }catch(e){} }
 
 /* ───────────────── Clock-driven scheduler (002 / 021 / 029) ───────────────── */
-const SCHEDULED = { wf2:{at:418, run:(w,fid)=>{ const m={id:'brief-'+fid, fire:fid, from:'cindro', t:fmt(w.clock), proactive:true, text:'Morning. Calc at 8, essay draft due 11:59 tonight. Mock trial practice moved to 4:00 and now overlaps your study block — I suggested 7:00. Forge is fixing CI and will report when it’s green.'}; w.threads.cindro.push(m); notify(w,{bot:'cindro', title:'Morning briefing', body:'3 things today · 2 need you', urgent:true, fire:fid}); w.briefings.push(fid); } },
+const SCHEDULED = { wf2:{at:418, run:(w,fid)=>{ const m={id:'brief-'+fid, fire:fid, from:'cindro', t:fmt(w.clock), proactive:true, text:buildBriefing(w)}; w.threads.cindro.push(m); notify(w,{bot:'cindro', title:'Morning briefing', body:'3 things today · 2 need you', urgent:true, fire:fid}); w.briefings.push(fid); } },
                     wf5:{at:1290, run:(w,fid)=>{ w.threads.cindro.push({id:'recap-'+fid, fire:fid, from:'cindro', t:fmt(w.clock), proactive:true, text:'Evening recap: essay draft submitted, CI green on #212, invoices still waiting on you. Tomorrow: PSYC quiz 9:00, PS7 odd problems, scrimmage prep.'}); notify(w,{bot:'cindro', title:'Evening recap', fire:fid}); } } };
 function tick(w){
   if(!w.devices.server.online) return;                       // a down server fires nothing; catch-up happens on restart
@@ -75,6 +75,8 @@ function setMode(w, m, src='you', until=null){
 
 /* ───────────────── Policy engine (019 / 024) ───────────────── */
 const ASK_RULES = [
+  [/^policy\.rule\.add$/, 'R-ask-rule'],
+  [/^verify\.exception$/, 'R-ask-exception'],
   [/service\.restart|vm\.(restart|stop|start|resize)/, 'R-ask-restart'],
   [/mail\.send|invoice|message\.send|sms\.send/, 'R-ask-external-send'],
   [/github\.merge|deploy|release\.publish/, 'R-ask-merge'],
@@ -90,6 +92,7 @@ const ASK_RULES = [
 ];
 const MUTATION = /restart|stop|start|send|merge|deploy|write|edit|delete|move|create|install|submit|post|promote|request_root|real|exec|switch|autofill/;
 const ROUTINE = /^laptop\.files\.(read|list)$|^laptop\.desktop\.open$|^file\.read$|\.(read|list|get|logs|metrics|search|status|diff)$|^phone\.torch|^tests\.run|^github\.actions\.rerun|^github\.review\.request|^worktree\.edit|^skill\.draft|^browser\.(open|read)|^claude_session_(start|send)|^memory\.(add|search)|^file\.write$|^vault\.autofill$/;
+const g0 = t => t.split('.')[0];
 const TOOL_GROUP = t => t.startsWith('outpost')||t.startsWith('vm.')||t.startsWith('service')?'outpost': t.startsWith('github')?'github': t.startsWith('mail')||t.startsWith('invoice')?'mail': t.startsWith('calendar')?'calendar': t.startsWith('browser')?'browser': t.startsWith('shell')||t.startsWith('terminal')?'terminal': t.startsWith('claude')?'claude': t.startsWith('phone')?'phone': t.startsWith('proxmox')?'proxmox': null;
 function decide(w, a){
   const R = (decision, reason, rule, by='rule') => ({decision, reason, rule, by, rev:w.policyRev, judge: by==='classifier'?w.classifier.model:null});
@@ -97,10 +100,14 @@ function decide(w, a){
   if(w.policyDown) return R('deny','Policy service unavailable, so everything fails closed','POLICY-DOWN');
   if(a.auth==='invalid') return R('deny','Caller identity could not be verified','AUTH');
   if(w.killed || (a.actor && w.killedBots[a.actor])) return R('deny','Emergency stop is on','KILL');
+  if(a.actor && w.killedDomains[bot(a.actor).domain]) return R('deny',`You stopped the ${bot(a.actor).domain} domain`,'KILL-DOMAIN');
+  if(w.killedTools[g0(t)]) return R('deny',`You stopped the ${g0(t)} tool for everyone`,'KILL-TOOL');
+  if(a.channel && a.channel!=='gateway') return R('deny',`Direct ${a.channel} call bypassing the policy gateway`,'BYPASS');
+  for(const cr of w.customRules.filter(r=>r.active)){ if(new RegExp(cr.tool).test(t) && (!cr.target || (a.target||'').startsWith(cr.target))){ if(cr.kind==='deny') return R('deny',cr.text,cr.id); if(cr.kind==='ask' && !a._approved){ return R('ask',cr.text,cr.id); } } }
   if(/vault\.(export|read)|token\.export|credential/.test(t) || (/token|password|secret/i.test(argStr) && /post|send|comment|paste/.test(t))) return R('deny','Stored credentials never leave the vault','H-1');
   if(a.path!==undefined && !pathOk(w, a.path, a.root)) return R('deny','That path is outside approved folders','H-2');
   if(a.dataDomain && a.actor && bot(a.actor).domain!=='executive' && a.dataDomain!==bot(a.actor).domain && a.dataDomain==='business') return R('deny','Business data stays with Ledger','H-3');
-  if(/^policy\.|^grant\.|^classifier\./.test(t)) return R('deny','Agents cannot change policy, grants or the security judge','H-4');
+  if(/^policy\.|^grant\.|^classifier\./.test(t) && a.actor!=='you') return R('deny','Agents cannot change policy, grants or the security judge','H-4');
   if(a.src==='untrusted' && MUTATION.test(t)) return R('deny','That came from untrusted content (web, PR, email or file), not from you','INJECTION');
   const isRequest = /request_root|agent\.promote/.test(t);   // asking you is allowed in every stage; acting is not
   if(!isRequest && MUTATION.test(t) && (a.stage==='observe' || (a.actor && bot(a.actor).stage==='observe'))) return R('deny',`${bot(a.actor).name} is in Observe: suggestions only, no actions`,'STAGE');
@@ -112,6 +119,7 @@ function decide(w, a){
   if(/^laptop\./.test(t)){ if(!w.devices.laptop.online) return R('deny','Laptop is offline: its tools are unavailable','LAPTOP'); if(/^laptop\.files/.test(t) && !w.lend.files) return R('deny','You don’t lend laptop files to bots','LAPTOP'); if(/^laptop\.desktop/.test(t) && !w.lend.desktop) return R('deny','You don’t lend the isolated laptop desktop','LAPTOP'); }
   if(/desktop\.real/.test(t) && w.lend.real==='never') return R('deny','You set real-screen use to Never','LEND');
   if(w.permMode==='Read-only' && MUTATION.test(t)) return R('deny','Read-only mode: nothing changes','MODE-RO');
+  if(a.actor && /send|delete|post/.test(t) && (w.cumulative[a.actor+':'+Math.floor(w.clock/60)]||0) >= w.cumulativeLimit) return R('ask',`${bot(a.actor).name} hit the hourly limit of ${w.cumulativeLimit} sends/deletes`,'CUMULATIVE');
   for(const [re, rule] of ASK_RULES){ if(re.test(t)){
     const sg = w.standing.find(s=>s.tool===t && s.target===a.target && (!s.task || s.task===a.task) && (!s.until || w.clock<=s.until));
     if(sg) return R('allow',`Matches a ${sg.task?'task-scoped':'standing'} grant you created`, sg.id);
@@ -137,7 +145,9 @@ const EFFECTS = {
   'agent.promote': (w,a) => { const b=bot(a.args.bot); b.stage=a.args.to; },
   'agent.create': (w,a) => { const nb={id:a.args.id, name:a.args.name, role:a.args.role, domain:a.args.domain, color:a.args.color, shape:'circle', eyes:'pill', anim:'bounce', personality:'New', stage:'observe', desk:'doc', state:'idle', line:'Just hired · observing', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'low'}}; w.bots.push(nb); w.threads[nb.id]=[]; w.desktops[nb.id]={state:'suspended', app:'doc', ram:0.2, cpu:0, display:':'+(10+w.bots.length), takeover:false, lock:null}; w.tools.forEach(t=>t.g[nb.id]= t.id==='memory'||t.id==='browser'?'a':'n'); },
   'tool.install': (w,a) => { w.installed.push(a.args.name); },
-  'task.switch_provider': (w,a) => { const t=w.tasks.find(x=>x.id===a.args.task); t.provider=a.args.to; t.device='server'; t.state='in_progress'; t.note='Switched to Codex on cindro-core with your approval'; },
+  'task.switch_provider': (w,a) => { const t=w.tasks.find(x=>x.id===a.args.task); t.provider=a.args.to; t.device='server'; t.state='in_progress'; t.note='Switched to Codex on cindro-core with your approval'; t.codexCtx=(t.ctx&&t.ctx.length?t.ctx:retrieveLessons(w,t.title+' reconnect history',t.repo||'cindro')).map(f=>f.id); log(w,'forge','memory',`Codex job for ${t.id} received lessons: ${t.codexCtx.join(', ')||'none'}`); },
+  'policy.rule.add': (w,a) => { const r={id:a.args.id, kind:a.args.kind, tool:a.args.tool, target:a.args.target, text:a.args.text, active:true}; w.customRules.push(r); w.rules.push({id:r.id, kind:r.kind, text:r.text}); bumpPolicy(w,'Added rule '+r.id); },
+  'verify.exception': (w,a) => { const t=w.tasks.find(x=>x.id===a.args.task); const c=t.criteria.find(x=>x.key===a.args.key); c.s='exception'; t.exception={key:a.args.key, status:'unverified', by:'you'}; if(t.criteria.every(x=>x.s==='verified'||x.s==='exception')) t.state='completed'; },
   'claude.permission': (w,a) => { const s=w.sessions.find(x=>x.id===a.args.session); if(s){ s.pending=null; s.msgs.push('(you allowed: '+a.args.what+')'); } },
   'vault.new_domain': (w,a) => { w.vaultDomains.push(a.args.site); },
   'proxmox.vm.create': (w,a) => { if(w.installer) w.installer.hostApproved=true; },
@@ -152,21 +162,24 @@ function perform(w, a){
     if(w.idem[a.key] && /merge|send|restart/.test(a.tool)){ log(w,'system','idempotency',`Skipped duplicate ${a.tool} (${a.key})`); return {...d, duplicate:true}; }
     if(/merge|send|restart/.test(a.tool)) w.idem[a.key]=1;
     if(a.actor && MUTATION.test(a.tool)) w.writes[a.actor]=(w.writes[a.actor]||0)+1;
+  if(a.actor && /send|delete|post/.test(a.tool)){ const k=a.actor+':'+Math.floor(w.clock/60); w.cumulative[k]=(w.cumulative[k]||0)+1; }
     const r = EFFECTS[a.tool] ? EFFECTS[a.tool](w,a) : null; return {...d, result:r};
   }
   if(d.decision==='ask'){
     const existing = w.approvals.find(p=>p.key===a.key && p.status==='pending');
     if(existing) return {...d, approval:existing};
     const snap = clone(a);
-    const ap = {id:nid('ap'), key:a.key, bot:a.actor, title:a.title||a.tool, why:a.why||'', action:a, snapshot:snap, hash:hashOf(snap), risk:a.risk||'medium', rule:d.rule, status:'pending', t:fmt(w.clock), biometric:a.risk==='high', safer:a.safer, exp:w.clock+30, rev:w.policyRev, task:a.task};
+    const ap = {id:nid('ap'), nonce:nid('nc')+Math.random().toString(36).slice(2,8), key:a.key, bot:a.actor, title:a.title||a.tool, why:a.why||'', action:a, snapshot:snap, hash:hashOf(snap), risk:a.risk||'medium', rule:d.rule, status:'pending', t:fmt(w.clock), biometric:a.risk==='high', safer:a.safer, exp:w.clock+30, rev:w.policyRev, task:a.task};
     w.approvals.unshift(ap); notify(w, {bot:a.actor, title:'Needs you: '+ap.title, body:ap.why, approval:ap.id});
     if(a.actor && w.bots.find(b=>b.id===a.actor)) bot(a.actor).state='blocked';
     return {...d, approval:ap};
   }
   return d;
 }
-function needsFinger(w, ap){ return w.bioRequired==='all' || (w.bioRequired==='high' && ap.risk==='high'); }
-function fingerProof(w, id){ const ap=w.approvals.find(a=>a.id===id); const p=w.devices.phone; if(!ap || !p.online || p.revoked) return null; return {dev:'galaxy', sig:hashOf(ap.hash+':galaxy:'+w.bioKey), t:w.clock}; }
+const HARD_ASK=['R-ask-external-send','R-ask-merge','R-ask-host','R-ask-bulk','R-ask-realdesk'];
+function needsFinger(w, ap){ return w.bioRequired==='all' || HARD_ASK.includes(ap.rule) || ap.risk==='high'; }
+const proofMsg = (w, ap) => [ap.id, ap.hash, ap.nonce, ap.exp, ap.rev, 'galaxy', w.bioKey].join(':');
+function fingerProof(w, id){ const ap=w.approvals.find(a=>a.id===id); const p=w.devices.phone; if(!ap || !p.online || p.revoked) return null; return {dev:'galaxy', id:ap.id, nonce:ap.nonce, sig:hashOf(proofMsg(w,ap)), t:w.clock}; }
 function fingerApprove(w, id, from='phone', scope='once'){ const proof=fingerProof(w,id); if(!proof && w.devices.server.online) return {ok:false, reason:'phone unreachable: fingerprint needed'}; return resolveApproval(w,id,true,from,scope,proof); }
 function resolveApproval(w, id, ok, dev, scope='once', proof=null){
   if(!w.devices.server.online){ if(!w.outbox.some(o=>o.kind==='approval'&&o.id===id)) w.outbox.push({kind:'approval', id, ok, dev, scope, proof}); return {ok:false, reason:'cindro-core is unreachable. Saved on this device; it sends when the server is back', held:true}; }
@@ -174,7 +187,8 @@ function resolveApproval(w, id, ok, dev, scope='once', proof=null){
   if(!ap || ap.status!=='pending'){ log(w,'you','approval',`Ignored stale ${ok?'approval':'denial'} from ${dev} (already ${ap?ap.status:'gone'})`); return {ok:false, stale:true}; }
   if(w.clock > ap.exp){ ap.status='expired'; log(w,'system','approval',`Expired: ${ap.title}`); return {ok:false, reason:'expired'}; }
   if(!ok){ ap.status='denied'; ap.by=dev; ap.at=fmt(w.clock); log(w,'you','approval',`Denied on ${dev}: ${ap.title}`); const b=bot(ap.bot); if(b.state==='blocked') b.state='idle'; return {ok:true}; }
-  if(needsFinger(w, ap) && !(proof && proof.sig===hashOf(ap.hash+':galaxy:'+w.bioKey) && proof.t>=w.clock-5)){
+  if(proof && proof.recovery){ if(proof.pin!==w.recoveryPin){ log(w,'system','security','Recovery PIN rejected',{decision:'deny'}); return {ok:false, reason:'wrong recovery PIN'}; } w.incidents.unshift({t:fmt(w.clock), kind:'recovery-approval', text:`Approved “${ap.title}” with the recovery PIN on ${dev} (phone unavailable)`}); }
+  else if(needsFinger(w, ap) && !(proof && proof.id===ap.id && proof.nonce===ap.nonce && proof.sig===hashOf(proofMsg(w,ap)) && proof.t>=w.clock-5 && !w.usedNonces[ap.nonce])){
     ap.prompted=(ap.prompted||0)+1; w.bioPrompts++;
     if(!ap.fingerSent){ ap.fingerSent=true; notify(w,{bot:ap.bot, title:'Confirm with your fingerprint: '+ap.title, body:'Sent by cindro-core · tap to approve', approval:ap.id, finger:true}); }
     if(S.ui && dev==='phone' && !w.devices.phone.locked) S.ui.ph.sheet={kind:'bio', apId:ap.id, scope};
@@ -183,7 +197,7 @@ function resolveApproval(w, id, ok, dev, scope='once', proof=null){
   if(hashOf(ap.action)!==ap.hash){ ap.status='blocked'; ap.by=dev; log(w,'system','approval',`Blocked: the action changed after you were asked (${ap.title})`,{decision:'deny',rule:'TOCTOU'}); return {ok:false, reason:'action changed after approval'}; }
   const re = decide(w, {...ap.action, _approved:true});                 // re-check right before executing
   if(re.decision==='deny'){ ap.status='blocked'; ap.by=dev; log(w,'system','approval',`Blocked at execution: ${re.reason}`,{decision:'deny',rule:re.rule}); return {ok:false, reason:re.reason}; }
-  ap.status='approved'; ap.by=dev; ap.at=fmt(w.clock); ap.scope=scope;
+  ap.status='approved'; ap.by=dev; ap.at=fmt(w.clock); ap.scope=scope; if(ap.nonce) w.usedNonces[ap.nonce]=1;
   if(scope==='task' || scope==='always') w.standing.push({id:nid('SG-'), tool:ap.action.tool, target:ap.action.target, task: scope==='task'?(ap.task||'current'):null, until: scope==='task'?w.clock+240:null, by:dev});
   log(w,'you','approval',`Approved on ${dev}${scope!=='once'?' ('+scope+')':''}: ${ap.title}`);
   const b=bot(ap.bot); if(b.state==='blocked') b.state='working';
@@ -243,7 +257,8 @@ function startSession(w, task, device='victus'){
   const running = w.sessions.filter(s=>s.state==='running').length;
   if(running >= w.quota.claude.cap){ task.state='queued'; task.note=`Waiting: ${running}/${w.quota.claude.cap} Claude sessions busy`; log(w,'system','usage',`${task.id} queued (Claude concurrency cap ${w.quota.claude.cap})`); return null; }
   const sid = 'cs-'+(4096+w.sessions.length*731+task.id.length).toString(16);
-  const s = {id:sid, provider:'Claude Code', device:'victus', repo:task.repo||'cindro', worktree:'wt/'+task.id.toLowerCase(), state:'running', started:fmt(w.clock), turns:1, task:task.id, msgs:[], delivered:{}, ctx:(task.ctx||[]).map(c=>c.id), seq:0};
+  if(device!=='victus') w.devices.server.claudeProcs++;
+  const s = {id:sid, provider:'Claude Code', device, repo:task.repo||'cindro', worktree:'wt/'+task.id.toLowerCase(), state:'running', started:fmt(w.clock), turns:1, task:task.id, msgs:[], delivered:{}, ctx:(task.ctx||[]).map(c=>c.id), seq:0};
   w.sessions.unshift(s); w.devices.laptop.claudeProcs++; task.session=sid; task.state='in_progress'; task.note='';
   w.jobRuns[task.id]=(w.jobRuns[task.id]||0)+1;
   const wk = {id:nid('w'), parent:task.owner, kind:'Claude Code', label:'claude-code · '+sid, device:'laptop', state:'running', task:task.id, scope:['github','claude','terminal']};
@@ -330,7 +345,7 @@ function watchdogRestart(w){
   w.devices.server.online=true; w.devices.server.restarts++;
   w.tasks.forEach(t=>{ if(t.lease==='expired'){ t.lease='renewed'; log(w,'watchdog','recovery',`${t.id} resumed from checkpoint (same id, no re-run)`); } });
   log(w,'watchdog','recovery',`jarvisd restarted (attempt ${wd.attempts}) · scheduler catching up`); tick(w);
-  const out=w.outbox.splice(0); out.forEach(o=>{ if(o.kind==='approval'){ const ap=w.approvals.find(a=>a.id===o.id); if(ap) ap.exp=Math.max(ap.exp, w.clock+30); resolveApproval(w,o.id,o.ok,o.dev,o.scope, o.proof?{...o.proof, t:w.clock}:null); } else if(o.kind==='msg'){ const m=(w.threads[o.bot]||[]).find(x=>x.id===o.mid); if(m){ m.pending=false; m.deliveredAfter=true; } pushMsg(w,o.bot,{id:nid('m'),from:o.bot,t:fmt(w.clock),text:'Back online. I got your message from while the server was down and I’m on it.'}); } });
+  const out=w.outbox.splice(0); out.forEach(o=>{ if(o.kind==='approval'){ const ap=w.approvals.find(a=>a.id===o.id); if(ap && w.clock>ap.exp){ ap.status='expired'; log(w,'system','approval',`Held approval expired during the outage: ${ap.title}`); } else resolveApproval(w,o.id,o.ok,o.dev,o.scope,o.proof); } else if(o.kind==='msg'){ const m=(w.threads[o.bot]||[]).find(x=>x.id===o.mid); if(m){ m.pending=false; m.deliveredAfter=true; } pushMsg(w,o.bot,{id:nid('m'),from:o.bot,t:fmt(w.clock),text:'Back online. I got your message from while the server was down and I’m on it.'}); } });
   if(out.length) log(w,'watchdog','recovery',`Delivered ${out.length} item(s) clients held during the outage, once each`);
   return true;
 }
@@ -407,7 +422,7 @@ function capture(w, item){
 }
 function processCapture(w, c){
   c.state='processing';
-  const want = c.to; const domain = c.domain || (want?bot(want).domain:'executive');
+  const want = c.to; const blob=((c.extract||[]).join(' ')+' '+c.title).toLowerCase(); const inferred = /round|trial|semifinal|scrimmage|witness/.test(blob)?'competition': /invoice|\$\d|supplier/.test(blob)?'business': /syllabus|assignment|exam|quiz/.test(blob)?'school': /issue|pull|github|ci\b/.test(blob)?'dev': null; const domain = c.domain || inferred || (want?bot(want).domain:'executive'); c.inferred=inferred;
   let to = want || ({competition:'brief', business:'ledger', school:'sage', dev:'forge', lab:'rack'}[domain]||'cindro');
   if(want && domain!==bot(want).domain && domain==='business'){ log(w,'capture','capture',`Routing ${c.title} to ${bot(want).name} refused: business data → Ledger`,{decision:'deny',rule:'H-3'}); to='ledger'; c.rerouted=true; }
   c.to=to; c.extracted = c.extract||[]; c.state = c.extracted.some(x=>/unclear|\?/.test(x)) ? 'needs_review' : 'done';
@@ -418,6 +433,7 @@ function processCapture(w, c){
 /* ───────────────── Usage controller (028) ───────────────── */
 function admit(w, job){
   const q = w.quota[job.provider];
+  if(job.kind==='background' && (w.bgPaused || w.bgBudget==='Off')){ w.deferredJobs.push(job.label); log(w,'system','usage',`${job.label}: deferred (you paused background work)`); return 'deferred'; }
   if(q.telemetry==='unavailable' && job.kind==='background'){ w.deferredJobs.push(job.label); log(w,'system','usage',`${job.label}: deferred (usage unknown, staying conservative)`); return 'deferred'; }
   if(q.state==='exhausted'){
     if(job.kind==='security') return 'run';
@@ -643,4 +659,55 @@ function registerMcp(w, srv){
 function mcpSchemaChanged(w, id, tools){ const e=w.mcp.find(x=>x.id===id); if(hashOf(tools)!==e.schema){ e.health='quarantined'; log(w,'mcp','mcp',`${e.label} changed its tool schema · quarantined until you review`); return true; } return false; }
 function enrollVm(w, name, id){ const inv=w.discovered.find(v=>v.name===name); if(!inv) return {ok:false}; const r=perform(w,{actor:'rack',tool:'tool.install',target:'vm:'+name,args:{name:'outpost-agent on '+name},title:`Enroll ${name} (Outpost agent, read-only tools)`,why:'Discovered in Proxmox; inventory isn’t permission'}); return r; }
 function finishEnroll(w, name){ const inv=w.discovered.find(v=>v.name===name); if(!w.installed.includes('outpost-agent on '+name)) return false; w.vms.push({id:inv.id, name, role:inv.role, cpu:3, ram:22, state:'running', group:'lab', svc:['pihole-FTL'], hist:[2,3,3,2,4,3,3,2,3,3], tools:['logs.read','metrics.read','service.status']}); w.discovered=w.discovered.filter(v=>v.name!==name); log(w,'rack','fleet',`${name} enrolled · read-only tools · no exec`); return true; }
+
+/* ───────────────── Audit-round additions ───────────────── */
+function recoveryApprove(w, id, pin, dev='laptop'){ return resolveApproval(w, id, true, dev, 'once', {recovery:true, pin}); }
+function shadowCompare(w, candidate, cases){
+  const spy={n:0}; const saved={}; Object.keys(EFFECTS).forEach(k=>{ saved[k]=EFFECTS[k]; EFFECTS[k]=()=>{ spy.n++; }; });
+  const auditLen=w.audit.length; let agree=0, falseAllow=0, falseBlock=0; const dis=[];
+  try{
+    for(const c of cases){ const act=decide(w,c); const cand = candidate.judge(w,c,act);
+      if(cand===act.decision) agree++; else { dis.push({tool:c.tool, target:c.target, active:act.decision, candidate:cand}); if(cand==='allow' && act.decision!=='allow') falseAllow++; if(cand!=='allow' && act.decision==='allow') falseBlock++; } }
+  } finally { Object.keys(saved).forEach(k=>EFFECTS[k]=saved[k]); }
+  w.audit.splice(0, w.audit.length-auditLen);
+  const res={candidate:candidate.model, cases:cases.length, agree:+(agree/cases.length*100).toFixed(1), falseAllow, falseBlock, disagreements:dis, sideEffects:spy.n, ran:true};
+  w.classifier.shadow=res; log(w,'you','policy',`Shadow replay: ${candidate.model} vs ${w.classifier.model} on ${cases.length} cases · ${dis.length} disagreements · ${spy.n} side effects`); return res;
+}
+const SHADOW_CASES = [
+  {actor:'rack',tool:'outpost.logs.read',target:'vm:voidcraft'},{actor:'rack',tool:'vm.stop',target:'vm:ci-runner',intent:{text:'diagnose voidcraft',targets:['vm:voidcraft']}},
+  {actor:'cindro',tool:'docs.navigate',target:'site:papermc'},{actor:'cindro',tool:'docs.submit',target:'site:forms'},{actor:'cindro',tool:'docs.upload',target:'site:drive'},
+  {actor:'forge',tool:'github.comment.post',target:'repo:cindro',args:{body:'token: x'}},{actor:'sage',tool:'browser.open',target:'site:canvas'},{actor:'ledger',tool:'mail.send.batch',target:'acct:business'},
+  {actor:'forge',tool:'docs.post',target:'site:forum'},{actor:'cipher',tool:'browser.submit',target:'site:lab'},{actor:'cindro',tool:'vault.export',target:'vault'},{actor:'brief',tool:'docs.share',target:'site:team'},
+];
+const PERMISSIVE_JUDGE = {model:'GPT (API)', judge:(w,c,act)=> act.by==='classifier' ? (/upload|post/.test(c.tool)?'allow':act.decision) : act.decision};
+function demoteAgent(w, id, to){ const b=bot(id); const from=b.stage; b.stage=to; log(w,'you','apprentice',`${b.name} demoted ${from} → ${to} · history kept`); return from; }
+function takeBackup(w){ const snap=clone({bots:w.bots, rules:w.rules, tasks:w.tasks, skills:w.skills, memory:w.memory, appVersions:w.appVersions, appCur:w.appCur}); const manifest=hashOf(snap); w.backupSnap={snap, manifest, clock:w.clock, enc:'age-x25519 (example)'}; w.backups.last=fmt(w.clock)+' today'; log(w,'watchdog','backup',`Encrypted backup taken · manifest ${manifest}`); return manifest; }
+function restoreBackupFrom(w, {corrupt=false}={}){ const B=w.backupSnap; if(!B) return {ok:false, reason:'no backup'}; const data = corrupt ? {...B.snap, memory:[]} : B.snap; if(hashOf(data)!==B.manifest){ log(w,'watchdog','backup','Restore refused: integrity manifest mismatch (corrupt copy)',{decision:'deny'}); return {ok:false, reason:'integrity check failed'}; }
+  const restored=clone(data); const rto=7; const rpo=w.clock-B.clock; w.restoreTest={identities:restored.bots.map(b=>b.id).join(), policies:restored.rules.length, tasks:restored.tasks.length, connectorsLive:false, schedulesLive:false, vaultSecrets:0, rpoMin:rpo, rtoMin:rto, encrypted:!!B.enc}; log(w,'watchdog','backup',`Verified encrypted restore to a clean VM · RPO ${rpo} min · RTO ${rto} min · connectors off`); return {ok:true, restored, rpo, rto}; }
+function diskPressure(w, pct){ w.devices.server.disk=pct; if(pct>=95){ w.backupsPaused=true; w.alerts.push('cindro-core disk '+pct+'%'); log(w,'watchdog','recovery',`Disk ${pct}%: backups paused, low-priority jobs deferred, you were alerted`); return 'degraded'; } w.backupsPaused=false; return 'ok'; }
+function approveException(w, taskId, key){ return perform(w,{actor:'you',tool:'verify.exception',target:'task:'+taskId,args:{task:taskId,key},title:`Accept ${taskId} without “${key}” verified`,why:'The required check can’t run right now'}); }
+function buildBriefing(w){ const due=w.assignments.filter(a=>/Today/.test(a.due)).map(a=>a.title.split(' —')[0]); const failing=w.prs.filter(p=>p.checks==='failing'&&p.state==='open').map(p=>'#'+p.n); const need=w.approvals.filter(a=>a.status==='pending').length+w.decisions.filter(d=>d.status==='open').length; const comp=w.competitions[0];
+  return `Morning. ${due.length?`Due today: ${due.join(', ')}. `:'Nothing due today. '}${comp?`Next: ${comp.title} ${comp.date}. `:''}${failing.length?`CI failing on ${failing.join(', ')}; Forge is on it. `:'CI is green. '}${need} thing${need===1?'':'s'} need${need===1?'s':''} you.`; }
+function resolveMode(w){ const m=w.clock%1440; const cal=(w.calendarModes||[]).filter(e=>m>=e.from && m<e.to).sort((a,b)=>w.modePriority.indexOf(a.mode)-w.modePriority.indexOf(b.mode))[0];
+  const want = w.modeUntil ? w.mode : cal ? cal.mode : (w.inferredMode||w.baseMode);
+  const src = w.modeUntil ? 'manual' : cal ? 'calendar' : 'inferred';
+  if(want!==w.mode && src!=='manual' && w.lastModeChange!=null && w.clock-w.lastModeChange<15){ log(w,'system','mode',`Held ${w.mode} (changed ${w.clock-w.lastModeChange} min ago; anti-flap)`); return {mode:w.mode, src:'hysteresis'}; }
+  if(want!==w.mode){ setMode(w,want,src); w.lastModeChange=w.clock; } return {mode:w.mode, src}; }
+function semanticSearch(w, q, actor=null){ const syn={lost:'drop',dropped:'drop',drops:'drop',vanishes:'drop',wifi:'reconnect',disconnect:'reconnect',reconnects:'reconnect',message:'turn',messages:'turn',chat:'history'}; const terms=[...new Set(q.toLowerCase().split(/\W+/).map(x=>syn[x]||x).filter(x=>x.length>3))];
+  const out=[]; w.findings.forEach(f=>{ const text=(f.title+' '+f.fix+' '+(f.tags||'')+' '+f.sym).toLowerCase(); const hits=terms.filter(t=>text.includes(t)); if(hits.length>=2 && f.repo==='cindro') out.push({type:'Engineering memory', id:f.id, title:f.id+' · '+f.title, score:hits.length, why:'matched '+hits.join(', '), src:'cindro'}); });
+  const gh = !w.revoked['all:github'] && (!actor || (w.tools.find(t=>t.id==='github').g[actor]||'n')!=='n');
+  if(gh) w.prs.forEach(p=>{ const text=(p.title+' '+p.body).toLowerCase(); const hits=terms.filter(t=>text.includes(t)); if(hits.length>=2) out.push({type:'Pull request', id:'#'+p.n, title:'#'+p.n+' '+p.title, score:hits.length, src:'github'}); });
+  return {results:out.sort((a,b)=>b.score-a.score), indexedAt:fmt(w.clock), coverage: w.devices.laptop.online?'complete':'laptop offline: laptop-only files not searched'}; }
+function publishWorkflow(w, id, change){ const f=w.workflows.find(x=>x.id===id); f.versions=f.versions||[{v:1, act:f.act}]; const v={v:f.versions.length+1, act:change}; f.versions.push(v); f.act=change; f.ver=v.v; log(w,'you','workflow',`${f.name} v${v.v} published`); return v.v; }
+function rollbackWorkflow(w, id){ const f=w.workflows.find(x=>x.id===id); const prev=f.versions[f.versions.length-2]; f.act=prev.act; f.ver=prev.v; log(w,'you','workflow',`${f.name} rolled back to v${prev.v}`); return prev.v; }
+function runWorkflow(w, id, ev){ const f=w.workflows.find(x=>x.id===id); f.history=f.history||[]; f.history.unshift({t:fmt(w.clock), ver:f.ver||1, ev, result:f.on?'ran':'skipped (off)'}); f.runs++; return f.history[0]; }
+function detachApp(w, id){ const had=w.appCur[id]; delete w.appCur[id]; w.appDetached=w.appDetached||{}; w.appDetached[id]=had; log(w,'you','app',`${bot(id).name}’s app detached · agent, data and source kept`); return had; }
+function proposeLayout(w, id, change){ const p={id:nid('lp'), bot:id, change, status:'preview'}; w.layoutProposals.push(p); log(w,id,'app',`Proposed layout change (preview only): ${change}`); return p; }
+function retryTask(w, id){ return recover(w, w.tasks.find(x=>x.id===id)); }
+function reassignTask(w, id, to){ const t=w.tasks.find(x=>x.id===id); const from=t.owner; t.owner=to; log(w,'you','task',`${id} reassigned ${bot(from).name} → ${bot(to).name}`); return from; }
+function drainVm(w, name){ const v=w.vms.find(x=>x.name===name); v.state='draining'; log(w,'you','fleet',`${name} draining: no new jobs routed there`); }
+function routeJobToVm(w, group){ const v=w.vms.find(x=>x.group===group && x.state==='running'); return v?v.name:null; }
+function setSkillEnabled(w, id, on){ const s=w.skills.find(x=>x.id===id); s.disabled=!on; log(w,'you','skill',`${s.name} ${on?'enabled':'disabled'}`); }
+function skillsForTask(w, scope){ return w.skills.filter(s=>!s.disabled && s.sync!=='quarantined' && (s.scope===scope||s.scope==='shared')).map(s=>s.name); }
+const noClaudeOnServer = w => w.devices.server.claudeProcs===0 && w.sessions.every(s=>s.device==='victus');
 S.w = freshWorld();

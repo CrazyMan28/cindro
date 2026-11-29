@@ -200,6 +200,6 @@ function ApprovalCard({ap, dev, compact}){
   </div>`;
 }
 function Pending(){ return S.w.approvals.filter(a=>a.status==='pending'); }
-function DetailToggle(){ return html`<${Seg} sm opts=${[['simple','Simple'],['detailed','Detailed']]} val=${S.ui.detail} onChange=${v=>up((w,u)=>{u.detail=v;})}/>`; }
+function DetailToggle(){ return html`<${Seg} sm opts=${[['simple','Simple'],['detailed','Detailed']]} val=${S.ui.detail} onChange=${v=>up(()=>setDetail(v))}/>`; }
 function DevDot({d, label}){ const on = S.w.devices[d].online; return html`<span class="row" style="gap:5px;font-size:12px;color:var(--mut)" title=${`${S.w.devices[d].label} ${on?'online':'offline'} via Tailscale`}><i class=${'dot '+(on?'on':'off')}></i>${label}</span>`; }
 function Toasts(){ return html`<div class="toasts">${S.ui.toasts.map(t=>html`<div class="toast" key=${t.id}>${t.kind==='bad'?I('alert',14):I('check',14)}${t.text}</div>`)}</div>`; }
