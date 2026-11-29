@@ -1,6 +1,7 @@
 #include "ControlServer.h"
 
 #include "jarvis/ApiBrain.h"
+#include "jarvis/BotFaceState.h"
 #include "jarvis/Brain.h"
 #include "jarvis/DataPaths.h"
 #include "jarvis/ClaudeBrain.h"
@@ -4471,6 +4472,7 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     m_toolLoopStopping.remove(sessionId);
     m_pendingTurns.remove(sessionId);
     m_userStopped.remove(sessionId);
+    m_faceTrack.remove(sessionId);
     m_titleGenStarted.remove(sessionId);   // one-shot title-gen guard, per session
     // 4) Drop the row + its event stream from the store.
     if (!m_store.deleteSession(sessionId)) {
@@ -4849,8 +4851,14 @@ Response ControlServer::handleSessionDelete(const Request &req)
 Response ControlServer::handleSessionList(const Request &req)
 {
     QJsonArray arr;
-    for (const SessionRow &row : m_store.list())
-        arr.append(row.toJson());
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (const SessionRow &row : m_store.list()) {
+        QJsonObject o = row.toJson();
+        // Truthful bot-face state (E01.04, design/face-spec.json) from what the
+        // daemon really observes for this session. Additive field.
+        o.insert(QStringLiteral("face_state"), faceStateFor(row.id, now));
+        arr.append(o);
+    }
     QJsonObject result;
     result.insert(QStringLiteral("sessions"), arr);
     return Response::success(req.id, result);
@@ -11211,9 +11219,83 @@ bool ControlServer::gateForInjection(const QString &sessionId, const QString &br
 void ControlServer::publishLifecycleEvent(const QString &sessionId,
                                           const NormalizedBrainEvent &ev)
 {
+    noteFaceEvent(sessionId, ev);
     m_store.appendEvent(sessionId, ev);
     broadcastSessionEvent(sessionId, ev);
     emit sessionEvent(sessionId, ev);
+}
+
+// Truthful bot-face signals (E01.04): fold one event of this session into its
+// FaceTrack. Only what the stream proves — see ControlServer.h FaceTrack.
+void ControlServer::noteFaceEvent(const QString &sessionId, const NormalizedBrainEvent &ev)
+{
+    using K = NormalizedBrainEvent::Kind;
+    FaceTrack &ft = m_faceTrack[sessionId];
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    ft.lastEventMs = now;
+    switch (ev.kind) {
+    case K::TurnStarted:
+        ft.toolRunning = ft.askingUser = ft.turnErrored = false;
+        break;
+    case K::ToolCall: {
+        const QString name = ev.fields.value(QStringLiteral("name")).toString();
+        ft.toolRunning = true;
+        // ask_user (computer-use) / proxmox_ask_user, under any MCP prefix: the
+        // bot is literally waiting on the user's answer.
+        ft.askingUser = name.endsWith(QStringLiteral("ask_user"));
+        break;
+    }
+    case K::ToolResult:
+        ft.toolRunning = ft.askingUser = false;
+        break;
+    case K::Error:
+        ft.turnErrored = true;
+        ft.toolRunning = ft.askingUser = false;
+        break;
+    case K::Final:
+        // "Done" only for a turn that really completed: not cancelled by the
+        // user, no error along the way.
+        if (!ft.turnErrored && !ev.fields.value(QStringLiteral("cancelled")).toBool())
+            ft.completedAtMs = now;
+        ft.toolRunning = ft.askingUser = ft.turnErrored = false;
+        break;
+    default:
+        break;
+    }
+}
+
+QString ControlServer::faceStateFor(const QString &sessionId, qint64 nowMs) const
+{
+    const FaceTrack ft = m_faceTrack.value(sessionId);
+    Brain *brain = m_brains.value(sessionId, nullptr);
+    const bool busy = brain && brain->isBusy();
+
+    BotFaceState::Signals sig;
+    sig.nowMs = nowMs;
+    // The daemon is answering, so the bot is reachable; offline is the
+    // client's call (lost connection / device unreachable).
+    sig.available = true;
+    for (auto it = m_pendingApprovals.cbegin(); it != m_pendingApprovals.cend(); ++it) {
+        if (it->sessionId == sessionId && it->expiresAt > nowMs) {
+            sig.decisionPending = true;
+            break;
+        }
+    }
+    sig.decisionPending = sig.decisionPending || (busy && ft.askingUser);
+    sig.toolRunning = busy && ft.toolRunning;
+    // A dispatched subagent of this session still running = a worker running.
+    for (auto it = m_subagentPendingWake.cbegin(); it != m_subagentPendingWake.cend(); ++it) {
+        if (it.value() != sessionId)
+            continue;
+        if (Brain *child = m_brains.value(it.key(), nullptr); child && child->isBusy()) {
+            sig.workerRunning = true;
+            break;
+        }
+    }
+    sig.turnInProgress = busy;
+    sig.verifiedAtMs = ft.completedAtMs;
+    sig.lastEventAtMs = ft.lastEventMs;
+    return BotFaceState::computeName(sig);
 }
 
 void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrainEvent &ev)
@@ -11232,6 +11314,8 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
     if (ev.kind == NormalizedBrainEvent::Kind::Final
         || ev.kind == NormalizedBrainEvent::Kind::Error)
         m_turnAnnounced.remove(sessionId);
+
+    noteFaceEvent(sessionId, ev);
 
     // Persist first so history is durable even if no client is connected.
     m_store.appendEvent(sessionId, ev);

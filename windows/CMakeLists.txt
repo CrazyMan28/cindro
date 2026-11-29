@@ -144,6 +144,9 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/UiManifest.cpp
     # Dynamic model-discovery parse/merge helpers (must match core/CMakeLists.txt).
     ${CORE_DIR}/src/ModelCatalog.cpp
+    # Truthful bot-face state mapping, used by session.list face_state (must match
+    # core/CMakeLists.txt).
+    ${CORE_DIR}/src/BotFaceState.cpp
     # Headers (AUTOMOC) — same set as core/CMakeLists.txt.
     ${CORE_DIR}/include/jarvis/Protocol.h
     ${CORE_DIR}/include/jarvis/Config.h

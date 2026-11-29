@@ -1119,6 +1119,24 @@ private:
     // session id -> RESOLVED brain working dir (cwd override else the config
     // default, mirroring makeBrain). In-memory only; diff.* runs git here.
     QHash<QString, QString> m_sessionCwd;
+
+    // Truthful bot-face signals (E01.04), observed from the session's own event
+    // stream; session.list folds them + approvals + brain busy into `face_state`
+    // via core BotFaceState. Speaking/streaming (talking) and mic-open
+    // (listening) are NOT visible here — Message events arrive whole and voice
+    // is client-side — so surfaces layer those on locally. In-memory only (a restarted daemon has no live
+    // turns, so empty == idle is truthful). Busy-gated at read time, so a flag
+    // left over from a killed turn can never show.
+    struct FaceTrack {
+        qint64 lastEventMs = 0;   // any event (surprised window)
+        qint64 completedAtMs = 0; // last CLEAN turn end (happy window)
+        bool toolRunning = false; // ToolCall seen, its ToolResult not yet
+        bool askingUser = false;  // the in-flight tool is ask_user (blocked)
+        bool turnErrored = false; // an Error arrived this turn (no "done")
+    };
+    QHash<QString, FaceTrack> m_faceTrack;
+    void noteFaceEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
+    QString faceStateFor(const QString &sessionId, qint64 nowMs) const;
 };
 
 } // namespace jarvis
