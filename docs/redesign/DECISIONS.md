@@ -1,6 +1,6 @@
 # Cindro decisions (E00)
 
-Answers to the open design questions in [CINDRO_PLAN.md](CINDRO_PLAN.md), taken with the user one round at a time. Each row closes or narrows an E00 spike in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). “Pending” means the spike still has to measure or test something before the choice is final.
+Answers to the open design questions in [CINDRO_PLAN.md](CINDRO_PLAN.md), taken with the user one round at a time. **Decisions are not GitHub issues:** they live only in this file, and each build epic in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) lists the decisions it builds on. (The E00 labels below are just names for the questions.) “Pending” means the spike still has to measure or test something before the choice is final.
 
 ## Round 1 — 2026-11-29
 

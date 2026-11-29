@@ -38,6 +38,7 @@ for(const m of B.milestones){ const es=B.epics.filter(e=>e.m===m.id); if(!es.len
   for(const e of es){
     p(`### ${e.id} — ${e.t}`); p('');
     p(`**Milestone:** ${m.id} · **Plan directions:** ${e.dirs.join(', ')}${e.builds?` · **Builds on:** ${e.builds}`:''}`); p('');
+    if(e.decisions&&e.decisions.length){ p('**Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))'); p(''); e.decisions.forEach(x=>p(`- ${x}`)); p(''); }
     if(e.now&&e.now.length){ p('**In the code today**'); p(''); e.now.forEach(x=>p(`- ${x}`)); p(''); }
     if(e.change&&e.change.length){ p('**Change**'); p(''); p('| Path | Change |'); p('|---|---|'); e.change.forEach(([a,b])=>p(`| \`${a}\` | ${b.replace(/\|/g,'\\|')} |`)); p(''); }
     if(e.add&&e.add.length){ p('**Build new**'); p(''); p('| Path | What |'); p('|---|---|'); e.add.forEach(([a,b])=>p(`| \`${a}\` | ${b.replace(/\|/g,'\\|')} |`)); p(''); }
@@ -51,6 +52,6 @@ for(let n=1;n<=41;n++){ const d=String(n).padStart(3,'0'); const es=B.epics.filt
 p('');
 p('## Global rules → where they are enforced'); p(''); p('| Rule | Epics |'); p('|---|---|'); B.rules.forEach(([r,es])=>p(`| ${r} | ${es.join(', ')} |`)); p('');
 p('## End-to-end scenarios → milestone and epics'); p(''); p('| Scenario | Milestone | Epics |'); p('|---|---|---|'); B.e2e.forEach(([n,m,es])=>p(`| ${n} | ${m} | ${es.join(', ')} |`)); p('');
-p('## Open design questions'); p(''); p('Every “Remaining design question” in CINDRO_PLAN.md is an M0 spike in E00 and ends in an ADR under `docs/redesign/adr/` before the dependent epic starts.'); p('');
+p('## Decisions'); p(''); p('Design decisions are made with the user and recorded in [DECISIONS.md](DECISIONS.md). They are not issues; each epic lists the decisions it builds on.'); p('');
 fs.writeFileSync(path.join(__dirname,'IMPLEMENTATION_PLAN.md'), out.join('\n'));
 console.log(`wrote IMPLEMENTATION_PLAN.md: ${B.epics.length} epics, ${all.length} issues`);

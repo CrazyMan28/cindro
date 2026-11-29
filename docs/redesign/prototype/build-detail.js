@@ -294,7 +294,7 @@ Object.assign(BUILD_DETAIL, {
    ['Desktop/web/TUI Approve forwards to the phone (waiting state, resend); no local execution path remains','desktop','M','Clients never execute approvals'],
    ['approval.respond without a valid proof is rejected on every channel; voice never approves','daemon','S','Test passes'],
    ['Recovery PIN (Argon2id, 3 tries / 30 min persisted, incident) + estop.trigger without fingerprint','core','M','Lockout survives restart; stop works with no phone'],
-   ['Decide minSdk (raise to 30) for the approval path','android','S','ADR + build.gradle change'],
+   ['Raise minSdk to 30 for the approval path (S25+, private install)','android','S','build.gradle minSdk 30'],
    ['No setting relaxes fingerprint-for-every-approval','core','S','Test asserts no such toggle'],
    ['approval_proof_check.py live smoke','scripts','S','Passes against a live jarvisd'],
   ]},
@@ -483,7 +483,7 @@ Object.assign(BUILD_DETAIL, {
   add:[['core/src/AppEngine.cpp','apps(id, owner_agent_id, version, source_dir, build_dir, manifest, state, last_good_version); build pipeline as TaskStore task type app_build run by a Codex worker without MCP injection (narrow sandbox)'],['App static server + broker','Separate origin from the dashboard; per-app short-lived scoped sessions; SDK calls go through policy.decide'],['desktop AppHost.qml (QtWebEngine), web AppFrame.tsx, Android AppWebView','Sandboxed isolated origins, no Cindro cookies/storage'],['RPCs','apps.list/get/versions/rollback/detach, app.build events (code stream, stages, preview)']],
   risks:['QtWebEngine adds size to AppImage/Flatpak/winget and needs its own sandbox review.','Windows builds glob desktop/qml non-recursively — new QML must stay flat or windows/CMakeLists.txt must change.'],
   issues:[
-   ['Implement AppHost per the E00 App Engine ADR (QtWebEngine on desktop + windows build, sandbox flags, packaging size)','desktop','M','Sandboxed origin loads; size measured'],
+   ['Implement AppHost with QtWebEngine embedded (decided: DECISIONS.md E00.08) on desktop + windows build: sandbox flags, packaging size','desktop','M','Sandboxed origin loads; size measured'],
    ['AppEngine project store + app_build task (Codex worker without MCP); lifecycle plan → code → isolated build → tests 390/1280 → dependency scan → manifest validation → preview → immutable publish → rollback','core','L','Failed test keeps the last good version live'],
    ['Manifest: IDs, version, routes, capability requests, exported summary widgets, backend needs; validated server-side, never grants','core','M','Manifest cannot widen scope'],
    ['Static app server on its own origin + per-app scoped sessions; CSP; no access to dashboard token/cookies','web','L','Sandbox escape tests'],
@@ -843,7 +843,6 @@ bdMerge(BUILD_DETAIL, {
  E01: {extraIssues:[['Schema test: no surface or spec exposes animation, eye or head pickers','docs','S','Face-spec schema test passes']]},
  E28: {extraIssues:[['Finding → skill proposal; CI/PR outcome capture; cross-repo leak test','core','M','Unrelated repo receives nothing']]},
  E26: {extraIssues:[['Sync mappings/status UI on desktop, web and Android; laptop installer sets up the sync peer; project mirror-mode ADR','pkg','M','Mappings manageable from any device']]},
- E00: {extraIssues:[['Local models on enrolled inference devices: latency, accuracy and resource impact before choosing defaults','core','S','ADR with benchmark']]},
 });
 
 /* Opus review additions */
@@ -903,13 +902,12 @@ BUILD_DETAIL.E02.extraIssues.unshift(['CI runs outpost-mcp and proxmox-mcp pytes
   ['Termux package cindro-backup: nightly at a set time (termux-job-scheduler/Termux:Boot) plus catch-up when Termux opens; pulls the encrypted backup over Tailscale; verifies manifest + hashes; retention; storage check','pkg','L','A missed night is caught up on next Termux open; every copy verifies'],
   ['Restore from the phone to a new cindro-core using the recovery passphrase (key never stored with the backup)','pkg','M','Clean-host restore from the phone copy brings everything back'],
  ]);
- add('E03',[['Installer targets Fedora KDE for the cindro-core VM (decision E00.02)','pkg','S','Installer runs on a fresh Fedora KDE VM']]);
+ add('E03',[['Installer targets Fedora KDE for the cindro-core VM (DECISIONS.md: Fedora KDE)','pkg','S','Installer runs on a fresh Fedora KDE VM']]);
 })();
 
 
 /* Round 3 decisions: memory vision (MEMORY_VISION.md), GitHub App, per-bot folders */
 (function(){ const D=BUILD_DETAIL; const add=(id,iss)=>{ (D[id]=D[id]||{}).extraIssues=((D[id]||{}).extraIssues||[]).concat(iss); };
- add('E00',[['Research Claude Code memory, auto memory, context compaction and context engineering; write the findings that shape the context compiler (MEMORY_VISION §3)','docs','M','Research note merged and linked from the memory ADR']]);
  add('E16',[
   ['MemoryProvider abstraction over the four layers (working, episodic, semantic, procedural); replace the hand-wired Hermes hooks','core','L','Each layer has its own store, API and budget; no single text bucket'],
   ['Per-bot private memory + permission-based shared memory; executive “life model” (responsibilities, preferences, projects, deadlines, goals) kept current','core','M','Each bot sees its own memory and only the shared memory it is allowed'],
@@ -947,6 +945,33 @@ BUILD_DETAIL.E02.extraIssues.unshift(['CI runs outpost-mcp and proxmox-mcp pytes
  ]);
  add('E21',[['Setup chat and “new bot” flow: pick the bot’s laptop folder (per OS on the dual-boot Victus); it syncs both ways with the bot’s server workspace','desktop','M','A new bot’s folder appears on both sides'],]);
  add('E26',[['Bots request more folders through an approval (fingerprint); approved folders join the two-way sync automatically','core','S','Request → approve → syncing']]);
+})();
+
+
+/* E00 removed: decisions live in DECISIONS.md. Technical checks folded into the epics that need them; each epic lists the decisions it builds on. */
+(function(){ const D=BUILD_DETAIL; const add=(id,iss)=>{ (D[id]=D[id]||{}).extraIssues=((D[id]||{}).extraIssues||[]).concat(iss); }; const dec=(id,list)=>{ (D[id]=D[id]||{}).decisions=list; };
+ add('E27',[['Verify the Victus Claude Code CLI before building: version, PTY and stream output, resume by session ID, blocking permission hooks, interrupt, skills folders, `claude setup-token` sign-in','outpost','S','Checklist of supported operations recorded in DECISIONS.md']]);
+ add('E16',[['Research Claude Code memory, auto memory, compaction and context engineering, then benchmark FTS5 + local CPU embeddings and token estimators','core','M','Findings and numbers recorded; compiler budgets set from them']]);
+ add('E13',[['Design doc: private vs shared memory, inbox delivery, which permissions bots inherit, how schedules, notifications and budgets interact','docs','S','Doc merged before E13 build issues start']]);
+ add('E14',[['Find what each provider reports (usage, limits, resets) vs what must be estimated','core','S','Table per provider in the usage code docs']]);
+ add('E45',[['Register the Cindro GitHub App and personal Google OAuth client with minimum scopes','core','S','App and client exist; scopes documented']]);
+ dec('E03',['Server OS: Fedora with KDE','VM budget: 4 vCPU (6 max), RAM as needed','Codex sign-in on the server: under discussion (E00.04)']);
+ dec('E04',['Devices: Android Galaxy S25+ and one Victus laptop dual-booting Fedora and Windows (two OS identities, never online together)']);
+ dec('E09',['Judge: user-selectable — Anthropic, OpenAI, Gemini or any OpenAI-compatible API, Codex CLI on the server, Claude Code CLI on the laptop (fails closed when off); starts in shadow mode']);
+ dec('E10',['Phone: Galaxy S25+, private install (minSdk 30 is fine)']);
+ dec('E19',['Phone: Galaxy S25+, private install; Android only (no iOS)']);
+ dec('E34',['Phone: Galaxy S25+ — verify side key → Digital assistant; private build keeps the accessibility helper']);
+ dec('E12',['Passwords: existing self-hosted Vaultwarden, only a dedicated “Cindro” collection; per site “log in by itself” or “ask me each time” (fingerprint)']);
+ dec('E14',['Each bot picks its brain: ChatGPT subscription (Codex), Claude subscription (Claude Code), Gemini API, OpenAI API or Claude API','GPU only in the Victus; server runs embeddings on CPU']);
+ dec('E22',['“Windows PC” = the Victus booted into Windows']);
+ dec('E23',['VM budget 4 vCPU (6 max): 2–3 bot desktops awake at once']);
+ dec('E26',['Each bot’s laptop folder is chosen when the bot is created or set up; two-way sync; bots ask for more folders (approval); per-OS paths']);
+ dec('E21',['Setup chat picks each bot’s laptop folder','Phone setup on the Galaxy S25+ (private install)']);
+ dec('E27',['Claude Code runs on the user’s Claude subscription','Full interactive Claude Code CLI inside Cindro (hidden PTY on the laptop)','Whether Claude bots can also run on the server: under discussion (E00.04)']);
+ dec('E32',['Embed the web engine in the desktop app (apps open inside Cindro)']);
+ dec('E41',['Nightly encrypted backups to the phone through a custom Termux package; recovery passphrase kept by the user']);
+ dec('E45',['Cindro’s own GitHub App on the personal account and the dad’s org','Personal Google first; school Google and Canvas later']);
+ ['E16','E28','E29','E36','E37','E40'].forEach(id=>dec(id,['Memory vision is binding: MEMORY_VISION.md']));
 })();
 
 if(typeof module!=='undefined'){ module.exports={BUILD_DETAIL, bdApply}; }
