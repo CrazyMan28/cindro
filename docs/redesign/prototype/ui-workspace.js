@@ -22,11 +22,12 @@ function Workspace({dev, id}){
     </div>
     ${S.w.devices.server.online?null:html`<div class="chip warn" style="align-self:flex-start">${I('alert',12)} Offline · cached ${now()} · actions disabled</div>`}
     ${building?html`<div class="card row" style="gap:10px"><span class="act run" style="border:0;background:none;padding:0"><i class="spin"></i></span><span class="grow" style="font-size:13px">Building “${building}”: generate → typecheck → unit → browser 390px & 1280px → dependency scan → manifest scopes</span></div>`:null}
-    <${body} ...${P}/>
+    <div class="pg-in" key=${st.length+':'+top.v+':'+(top.n||top.id||top.name||top.c||'')}><${body} ...${P}/></div>
     ${ver && top.v==='home' ? html`<div class="row" style="gap:8px;border:1px dashed var(--line2);border-radius:14px;padding:6px 6px 6px 12px"><span class="faint" style="font-size:12.5px">${I('spark',14)}</span><input class="grow" style="background:none;border:0;outline:none;font-size:13px" placeholder=${`Ask ${b.name} to change this app…`} value=${ask} onInput=${e=>setAsk(e.target.value)} onKeyDown=${e=>e.key==='Enter'&&change()} id=${'appask-'+dev+id}/><button class="btn sm" disabled=${!ask.trim()||!!building} onClick=${change}>Build</button></div>`:null}
   </div>`;
 }
-function Tile({big, lbl, sub, onClick, tone}){ return html`<button class="tile" onClick=${onClick}><span class="lbl">${lbl}</span><span class="big" style=${tone?`color:var(--${tone})`:''}>${big}</span>${sub?html`<span class="faint" style="font-size:12px">${sub}</span>`:null}</button>`; }
+function CountUp({n}){ const [v,setV]=useState(0); useEffect(()=>{ let raf, t0=performance.now(); const f=t=>{ const k=Math.min(1,(t-t0)/700); setV(Math.round(n*(1-Math.pow(1-k,3)))); if(k<1) raf=requestAnimationFrame(f); }; raf=requestAnimationFrame(f); return ()=>cancelAnimationFrame(raf); },[n]); return v; }
+function Tile({big, lbl, sub, onClick, tone}){ return html`<button class="tile" onClick=${onClick}><span class="lbl">${lbl}</span><span class="big" style=${tone?`color:var(--${tone})`:''}>${typeof big==='number'?html`<${CountUp} n=${big}/>`:big}</span>${sub?html`<span class="faint" style="font-size:12px">${sub}</span>`:null}</button>`; }
 
 /* ── Forge: development ── */
 function WsForge({dev, id, m, r, push, set}){

@@ -108,7 +108,7 @@ function DeskCanvas({id, w=480, h=300}){
   useEffect(()=>{
     const cv = ref.current; const dpr = Math.min(2, window.devicePixelRatio||1); cv.width = w*dpr; cv.height = h*dpr;
     const ctx = cv.getContext('2d'); ctx.scale(dpr,dpr); let raf, last=0, t0=performance.now()-id.length*900-2000;
-    const loop = (ts)=>{ raf=requestAnimationFrame(loop); if(ts-last<60) return; last=ts; try{ drawDesk(ctx, w, h, Math.max(0,(ts-t0)/1000), id); }catch(e){} };
+    const loop = (ts)=>{ raf=requestAnimationFrame(loop); if(ts-last<33) return; last=ts; try{ drawDesk(ctx, w, h, Math.max(0,(ts-t0)/1000), id); }catch(e){} };
     raf=requestAnimationFrame(loop); return ()=>cancelAnimationFrame(raf);
   },[id,w,h]);
   return html`<canvas ref=${ref} style=${`aspect-ratio:${w}/${h}`} aria-label=${`${bot(id).name}’s desktop, live`}></canvas>`;
@@ -127,7 +127,7 @@ function drawDesk(c, W, H, t, id){
   const cx=x+10, cy=y+fs*3, cw=ww-20, ch=wh-fs*3.6; c.save(); c.beginPath(); c.rect(cx,cy,cw,ch); c.clip();
   const mono = `${fs*.95}px Geist Mono, monospace`;
   if(d.app==='code'||d.app==='term'){
-    const L = d.app==='code' ? ['$ ninja -C build session_store_test','[1/3] Building CXX object core/…/SessionStore.cpp.o','[3/3] Linking session_store_test','$ ctest -R session_store --output-on-failure','    Start 14: session_store_test','PASS : SessionStoreTest::windowBasic()','PASS : SessionStoreTest::reconnectKeepsLastTurn()','PASS : SessionStoreTest::windowAfterReconnect()','100% tests passed, 0 tests failed out of 1','$ ctest --test-dir build -j8','…','31/31 Test #31: ui_manifest_test ........ Passed','100% tests passed, 0 tests failed out of 31','$ git commit -m "fix(session): inclusive cursor"']
+    const L = d.app==='code' ? ['$ gh run view 88213 --log-failed   # CI logs (server)','FAIL : SessionStoreTest::windowAfterReconnect()','  expected "4" got "3"  (core/tests:77)','$ cindro memory search "reconnect history"','  EM-31 windowed history off-by-one (verified)','$ cindro claude status cs-7a41   # laptop session','  Victus · running · turn 14 · 2 files changed','  PASS SessionStoreTest::reconnectKeepsLastTurn()','$ gh pr diff 212 | review','  ✓ inclusive cursor · ✓ regression test','$ cindro verify T-212 --wait-ci','  waiting for ctest (linux) on #212…']
       : ['$ lab connect crypto-04','connected · sandboxed practice range','> cipher text: LXFOPVEFRNHR','> key length guess (IoC): 5','> trying key LEMON…','> plaintext: ATTACKATDAWN','✓ flag format matched (practice)','$ notes add "vigenere: IoC→kasiski"','$ lab next forensics-02','> image mounted read-only'];
     const n = Math.floor(t*1.4) % (L.length+6); c.font=mono;
     L.slice(0, Math.min(n, L.length)).slice(-Math.floor(ch/(fs*1.5))).forEach((l,i)=>{ c.fillStyle = /PASS|✓|100%/.test(l)?'#8af0c2': /FAIL/.test(l)?'#ff9a9d': l.startsWith('$')?col:'#bdbdc4'; c.fillText(l, cx+4, cy+fs*1.3+i*fs*1.5); });
@@ -167,7 +167,10 @@ function rr(c,x,y,w,h,r){ c.beginPath(); c.moveTo(x+r,y); c.arcTo(x+w,y,x+w,y+h,
 function Spark({data, color='var(--fg)', h=36}){ const max=Math.max(...data,1), n=data.length; const pts=data.map((v,i)=>`${(i/(n-1))*100},${h-2-(v/max)*(h-6)}`).join(' ');
   return html`<svg class="spark-svg" viewBox=${`0 0 100 ${h}`} preserveAspectRatio="none" style=${`height:${h}px`}><polyline points=${`0,${h} ${pts} 100,${h}`} fill=${color} fill-opacity=".08" stroke="none"/><polyline points=${pts} fill="none" stroke=${color} stroke-width="1.6" vector-effect="non-scaling-stroke"/><circle cx="100" cy=${h-2-(data[n-1]/max)*(h-6)} r="2.2" fill=${color}/></svg>`; }
 function Toggle({on, onChange, label}){ return html`<button class="toggle" role="switch" aria-checked=${on?'true':'false'} aria-label=${label} onClick=${()=>onChange(!on)}></button>`; }
-function Seg({opts, val, onChange, sm, wrap}){ return html`<div class=${'seg'+(sm?' sm':'')+(wrap?' wrapseg':'')} role="group">${opts.map(o=>{ const [v,l] = Array.isArray(o)?o:[o,o]; return html`<button aria-pressed=${val===v?'true':'false'} onClick=${()=>onChange(v)}>${l}</button>`; })}</div>`; }
+function Seg({opts, val, onChange, sm, wrap}){ const ref=useRef(); const [ind,setInd]=useState(null);
+  const measure=()=>{ const el=ref.current; if(!el) return; const b=el.querySelector('button[aria-pressed="true"]'); setInd(b?{x:b.offsetLeft,y:b.offsetTop,w:b.offsetWidth,h:b.offsetHeight}:null); };
+  useLayoutEffect(measure,[val, opts.length]); useEffect(()=>{ const t=setTimeout(measure,400); return ()=>clearTimeout(t); },[]);
+  return html`<div ref=${ref} class=${'seg'+(sm?' sm':'')+(wrap?' wrapseg':'')+(ind?' has-ind':'')} role="group">${ind?html`<i class="seg-ind" style=${`transform:translate(${ind.x}px,${ind.y}px);width:${ind.w}px;height:${ind.h}px`}></i>`:null}${opts.map(o=>{ const [v,l] = Array.isArray(o)?o:[o,o]; return html`<button aria-pressed=${val===v?'true':'false'} onClick=${()=>onChange(v)}>${l}</button>`; })}</div>`; }
 const STATE_CHIP = {in_progress:['info','In progress'], awaiting_approval:['warn','Needs you'], completed:['ok','Verified'], verifying:['info','Verifying'], blocked:['bad','Blocked'], queued:['','Queued'], unknown:['warn','Unknown (laptop offline)'], ready:['','Ready'], escalated:['bad','Escalated to you'], running:['info','Running'], done:['ok','Done'], disconnected:['warn','Disconnected'], pending:['warn','Pending'], approved:['ok','Approved'], denied:['bad','Denied'], expired:['','Expired']};
 function SChip({s}){ const [k,l]=STATE_CHIP[s]||['',s]; return html`<span class=${'chip '+k}>${l}</span>`; }
 function Activity({a, detail}){
@@ -178,7 +181,7 @@ function Activity({a, detail}){
 }
 function ApprovalCard({ap, dev, compact}){
   const b = bot(ap.bot); const [open,setOpen]=useState(false);
-  const go = ok => { if(ok && ap.biometric && dev==='phone' && !S.w.devices.phone.locked){ up((w,u)=>{ u.ph.sheet={kind:'bio', apId:ap.id}; }); return; } up(w=>{ const r=resolveApproval(w, ap.id, ok, dev); if(r.stale) toast('Already handled on the other device'); else if(r.ok===false) toast('Not done: '+r.reason,'bad'); else if(r.result&&r.result.ok===false) toast(r.result.reason,'bad'); else toast(ok?'Approved · done':'Denied'); }); };
+  const go = ok => { if(ok && ap.biometric && dev==='phone' && !S.w.devices.phone.locked){ up((w,u)=>{ u.ph.sheet={kind:'bio', apId:ap.id}; }); return; } up(w=>{ const r=resolveApproval(w, ap.id, ok, dev); if(r.stale) toast('Already handled on the other device'); else if(r.held) toast('Server unreachable · saved on this device','bad'); else if(r.ok===false) toast('Not done: '+r.reason,'bad'); else if(r.result&&r.result.ok===false) toast(r.result.reason,'bad'); else toast(ok?'Approved · done':'Denied'); }); };
   if(ap.status!=='pending') return html`<div class="li noline" style="padding:10px 4px"><${Face} b=${b} size=26 state=${ap.status==='approved'?'happy':'idle'}/><div class="grow"><div class="ell">${ap.title}</div><div class="mut" style="font-size:12px">${STATE_CHIP[ap.status]?.[1]||ap.status} on ${ap.by||'—'} · ${ap.at||ap.t}${ap.result?' · '+ap.result:''}</div></div></div>`;
   return html`<div class="need col" style="gap:10px">
     <div class="row" style="align-items:flex-start;gap:12px"><${Face} b=${b} size=34 state="blocked"/>
