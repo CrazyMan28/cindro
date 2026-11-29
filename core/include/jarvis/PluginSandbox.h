@@ -83,7 +83,8 @@ public:
 
     // True iff `systemd-run --user` is usable (binary on PATH + a user manager).
     static bool systemdRunAvailable();
-    // True iff bubblewrap (`bwrap`) is on PATH.
+    // True iff bubblewrap (`bwrap`) is on PATH AND can actually create a sandbox
+    // here (probed once with a trivial confined run, then cached).
     static bool bwrapAvailable();
 
     // Resolve (without spawning) the confinement plan for a one-shot shell
