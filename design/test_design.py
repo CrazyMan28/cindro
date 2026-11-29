@@ -62,3 +62,13 @@ def test_users_never_pick_animations():
 def test_generated_files_up_to_date():
     r = subprocess.run([sys.executable, str(DESIGN / "gen_tokens.py"), "--check"], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_every_loop_and_trick_has_an_exact_curve():
+    for name, a in list(FACE["stateLoops"].items()) + list(FACE["tricks"].items()):
+        assert len(a.get("curve", [])) == 4, name
+
+
+def test_face_fixtures_up_to_date():
+    r = subprocess.run([sys.executable, str(DESIGN / "gen_face_fixtures.py"), "--check"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr

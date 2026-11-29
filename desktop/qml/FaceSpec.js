@@ -552,6 +552,12 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
    ]
   },
   "working": {
@@ -570,6 +576,12 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
    ]
   },
   "thinking": {
@@ -587,6 +599,12 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
    ]
   },
   "talking": {
@@ -603,6 +621,12 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
    ]
   },
   "listening": {
@@ -619,12 +643,17 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
    ]
   },
   "happy": {
    "ms": 1150,
    "tempo": true,
-   "easing": "spring",
    "frames": [
     {
      "t": 0
@@ -648,6 +677,12 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.3,
+    1.5,
+    0.5,
+    1
    ]
   },
   "blocked": {
@@ -676,6 +711,12 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
    ]
   },
   "alert": {
@@ -697,6 +738,12 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
    ]
   },
   "sleeping": {
@@ -714,12 +761,17 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
    ]
   },
   "surprised": {
    "ms": 550,
    "once": true,
-   "easing": "spring",
    "frames": [
     {
      "t": 0
@@ -733,17 +785,28 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.3,
+    1.6,
+    0.5,
+    1
    ]
   },
   "offline": {
    "ms": 0,
-   "frames": []
+   "frames": [],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
+   ]
   }
  },
  "tricks": {
   "hop": {
    "ms": 900,
-   "easing": "spring",
    "frames": [
     {
      "t": 0
@@ -772,13 +835,24 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.3,
+    1.35,
+    0.5,
+    1
    ]
   },
   "hop2": {
    "ms": 550,
    "repeat": 2,
-   "easing": "spring",
-   "same": "hop"
+   "same": "hop",
+   "curve": [
+    0.3,
+    1.35,
+    0.5,
+    1
+   ]
   },
   "bigjump": {
    "ms": 1100,
@@ -810,6 +884,12 @@ var spec = {
      "t": 1,
      "rot": 360
     }
+   ],
+   "curve": [
+    0.3,
+    1.2,
+    0.5,
+    1
    ]
   },
   "spin": {
@@ -826,6 +906,12 @@ var spec = {
      "t": 1,
      "rot": 360
     }
+   ],
+   "curve": [
+    0.55,
+    0,
+    0.25,
+    1
    ]
   },
   "wiggle": {
@@ -853,11 +939,16 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
    ]
   },
   "tilt": {
    "ms": 1100,
-   "easing": "spring",
    "frames": [
     {
      "t": 0
@@ -873,11 +964,16 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.3,
+    1.3,
+    0.5,
+    1
    ]
   },
   "squish": {
    "ms": 800,
-   "easing": "spring",
    "frames": [
     {
      "t": 0
@@ -900,6 +996,12 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.3,
+    1.5,
+    0.5,
+    1
    ]
   },
   "nod": {
@@ -929,6 +1031,12 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
    ]
   },
   "peek": {
@@ -950,6 +1058,12 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.3,
+    1.2,
+    0.5,
+    1
    ]
   },
   "zoom": {
@@ -958,7 +1072,6 @@ var spec = {
     50,
     52
    ],
-   "easing": "spring",
    "frames": [
     {
      "t": 0
@@ -971,6 +1084,12 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.3,
+    1.6,
+    0.5,
+    1
    ]
   },
   "swoon": {
@@ -992,6 +1111,12 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
    ]
   },
   "scan": {
@@ -1012,6 +1137,12 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
    ]
   },
   "breathe": {
@@ -1028,23 +1159,53 @@ var spec = {
     {
      "t": 1
     }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
    ]
   },
   "love": {
    "same": "hop",
-   "ms": 900
+   "ms": 900,
+   "curve": [
+    0.3,
+    1.35,
+    0.5,
+    1
+   ]
   },
   "blush": {
    "same": "hop",
-   "ms": 900
+   "ms": 900,
+   "curve": [
+    0.3,
+    1.35,
+    0.5,
+    1
+   ]
   },
   "wink": {
    "same": "hop",
-   "ms": 900
+   "ms": 900,
+   "curve": [
+    0.3,
+    1.35,
+    0.5,
+    1
+   ]
   },
   "dizzy": {
    "same": "wiggle",
-   "ms": 1000
+   "ms": 1000,
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
+   ]
   }
  },
  "interaction": {
@@ -1072,5 +1233,22 @@ var spec = {
    "color": "hex colour (botPalette suggested)",
    "personality": "one of personalities"
   }
+ },
+ "motionModel": {
+  "comment": "How every renderer samples a loop or trick so desktop (QML) and Android (Compose) move identically. Checked by design/face-fixtures.json.",
+  "segment": "frames are sorted by t. For progress p in [0,1], find frames a,b with a.t <= p <= b.t; u = (p - a.t)/(b.t - a.t); e = cubicBezier(curve)(u) (CSS cubic-bezier: solve x(s)=u for s, return y(s); y may overshoot); value = a + (b - a) * e.",
+  "curvePerSegment": true,
+  "defaults": {
+   "tx": 0,
+   "ty": 0,
+   "sx": 1,
+   "sy": 1,
+   "rot": 0
+  },
+  "missing": "a property missing from a frame takes its default (identity), never the neighbour value",
+  "same": "a trick with \"same\" uses that trick's frames with its own ms/curve/repeat",
+  "repeat": "repeat N plays the frames N times within N*ms",
+  "tempo": "loops with tempo:true and all timers are multiplied by the personality tempo",
+  "compose": "per layer: translate(pivot) * translate(tx,ty) * rotate(rot deg) * scale(sx,sy) * translate(-pivot); pivot = trick.pivot or layers.pivot"
  }
 };
