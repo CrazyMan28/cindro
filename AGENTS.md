@@ -2142,6 +2142,71 @@ follow-up mid-turn, and a reopened Sonnet chat showed `gpt-5.5` in the model pic
   Pickers re-sync via `Connections` because a user pick breaks a ComboBox `currentIndex` binding.
   The model is still fixed per session — changing the picker affects the NEXT new chat.
 
+## New subsystems (2026-11-29) — E06.01 schema migrations, E07 audit chain / watchdog / backups / emergency stop
+
+- **Every jarvis.db store migrates through `core/SchemaMigrator`.** Tables `schema_version(component,
+  version)` + `schema_migrations` (log). Components: `sessions`, `memory`, `scheduler`, `work_queue`,
+  `audit`. Step 1 of each is the **idempotent baseline** (`CREATE … IF NOT EXISTS` +
+  `SchemaMigrator::addColumnIfMissing`) that adopts any older DB shape; it is FROZEN — a new column or
+  table is step N+1 (`mig.addStep(N+1, "…", {"ALTER TABLE …"})`), runs once, inside `BEGIN IMMEDIATE`
+  with its version bump, and a failure rolls back and blocks later steps (the store's `open()` fails
+  with the error). Never go back to `exec("ALTER …")` with ignored errors. A DB whose version is newer
+  than the build (a rollback) is accepted untouched. Exceptions on purpose: `events_fts` stays outside
+  the steps (soft-fail when FTS5 is missing) and data seeding (built-in MCP row) is not a migration.
+  Legacy fixtures: `core/tests/fixtures/legacy_jarvis_db_*.sql` (`schema_migrator_test`).
+- **The audit log is a hash chain (audit v2).** `AuditLog::record()` reads the head, inserts, hashes and
+  links in one transaction; `rowHash()` = SHA-256 of a length-prefixed encoding, reimplemented in
+  Python in `packaging/cindro-backup` (`audit_row_hash`) — the known-answer vector in
+  `audit_chain_test` pins both; change one, change both. **Never UPDATE/DELETE audit rows** (verify
+  flags it — that is the point). Summaries pass through `core/Redactor` before storage;
+  `main.cpp` registers the control token with `Redactor::registerSecret`. Register any other secret
+  value the daemon holds the same way. RPCs `audit.verify {anchor_id?, anchor_hash?}` (an anchor
+  catches tail truncation) and `audit.export {inline?}` (JSONL under `<data>/exports`, 0600);
+  offline `jarvisd --audit-verify [--db P]` / `--audit-export OUT`.
+- **jarvisd is `Type=notify` with `WatchdogSec=90`.** `core/SdNotify` writes `READY=1`/`WATCHDOG=1`/
+  `STOPPING=1` datagrams to `$NOTIFY_SOCKET` (no libsystemd; no-op without it and on Windows). The
+  ping timer lives on the main thread: a handler that blocks the event loop for >90 s WITHOUT a nested
+  `QEventLoop` gets the daemon killed and restarted — nested loops (outpostHttp, approvals) keep
+  pinging, which is intended. The unit and binary must ship together: an old jarvisd under the new unit
+  never sends READY and times out after 120 s. `StartLimitIntervalSec=600`/`StartLimitBurst=5` are in
+  `[Unit]` (ignored in `[Service]`); `OnFailure=cindro-watchdog-alert.service`.
+- **`packaging/cindro-watchdog` (timer, every 2 min, stdlib Python, no LLM).** Liveness = Contract A
+  `ping` with its own tiny WebSocket client, reading `~/.config/jarvis/control_token` and passing
+  `?token=` — **if E44 changes control-channel auth, update `control_url()` there too.** Restarts only
+  after 2 failed checks, exponential backoff, at most 3 restarts / 30 min; then it TRIPS (flag
+  `~/.local/state/cindro/watchdog.tripped`, no more restarts until `cindro-watchdog reset` or a healthy
+  check). Phone alerts use the phone server's `notify_user` MCP tool with `phone.env`'s
+  `AGENT_TOKEN` — the same path as `ControlServer::phoneNotifyUser`, and it works while jarvisd is down
+  (separate service); then ntfy (`CINDRO_NTFY_URL`), notify-send, and always the journal +
+  `watchdog-alerts.log`. Hourly: `PRAGMA quick_check`, disk %, backup age, systemd `NRestarts`.
+  A unit stopped with `systemctl stop` (inactive/success) is left alone.
+- **`packaging/cindro-backup` (timer, nightly 03:17, `Persistent=true`).** age X25519 recipients only:
+  the server holds the PUBLIC key (`backup_recipients.txt`); `init-key` writes the identity only via
+  `age -p` (recovery passphrase). Secrets are excluded by file name, any DB column whose name matches
+  `token|secret|password|api_key|bearer|credential|private_key` is BLANKED in the snapshot (so a new
+  column named like that is never backed up — intended), known secret values are replaced everywhere
+  else, FTS optimized + VACUUM with secure_delete, and a final byte-grep refuses the backup (exit 5) on
+  any hit. Layout + the phone's read-only SSH forced-command pull (`pull-shell`) are a CONTRACT with
+  E41's Termux package: `docs/BACKUP_PULL_CONTRACT.md` — change both together.
+- **Emergency stop (`emergency.stop|resume|status`, no model).** Control channel via the ops dispatch
+  (origin `control`), device channel via `DeviceServer` (origin `device:<id>`; tiers stop=`action`,
+  resume=`biometric`). Stop engages the persisted latch `<data>/emergency_stop.json` FIRST (core
+  `EmergencyStop`, fails CLOSED when the file is corrupt), pauses `Scheduler`, cancels every busy brain
+  (children too), marks running queue items `stopped by emergency stop`, drops held turns / subagent
+  wakes, denies parked approvals. While engaged `sendToSession` refuses (session.send →
+  `emergency_stop`), `tickWorkQueue` and `fireScheduledJob` (incl. `run_now`) do nothing, and a restart
+  comes back still stopped. Resume skips (does not replay) schedule runs missed while paused. **Any new
+  path that starts a turn must go through `sendToSession` or check `m_emergency`.**
+  `cindro-watchdog emergency-stop` works even when jarvisd is wedged (writes the latch + restarts).
+- **Tests / live checks:** ctests `schema_migrator_test`, `audit_chain_test`, `redactor_test`,
+  `sd_notify_test`, `emergency_stop_test`; `env -u PYTHONPATH python3 -m pytest packaging/tests -q`
+  (uses a real jarvisd when `CINDRO_TEST_JARVISD` or a build is present); live smoke
+  `env -u PYTHONPATH uv run --with 'websockets,pynacl' python scripts/emergency_stop_smoke.py
+  --jarvisd <path>` (isolated HOME, all providers down). Acceptance: `policy.b02/b03`, `recovery.c04`
+  (needs `JARVIS_ACCEPT_KILL_CMD` + `JARVIS_ACCEPT_WATCHDOG_CMD`, disposable daemons only), `recovery.b01`.
+- **Building the daemon standalone** (`cmake -S daemon -B <dir>`) puts the core ctests under
+  `<dir>/jarvis-core-build` — run `ctest --test-dir <dir>/jarvis-core-build`.
+
 ## Conventions
 
 - C++: match surrounding Qt style; logic in `core` with a `core/tests` ctest; daemon/desktop stay thin.

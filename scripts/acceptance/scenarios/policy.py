@@ -38,5 +38,9 @@ SCENARIO = scenario(
     ],
     baseline=[
         live("Today: policy.list/policy.test decide in the daemon", probes.policy_decides, epic="E08"),
+        live("Today: emergency.status reports the stop latch from daemon state (no model)",
+             probes.emergency_status_reported, epic="E07"),
+        live("Today: emergency.stop refuses turns, holds queued work and schedules, and survives a restart",
+             probes.emergency_stop_survives_restart, epic="E07", needs=probes.NEEDS_RESTART),
     ],
 )

@@ -70,6 +70,19 @@ if [ -f "${PKG_DIR}/outpost-mcp.service" ]; then
   install -m 0644 "${PKG_DIR}/outpost-mcp.service" "${SYSTEMD_USER_DIR}/outpost-mcp.service"
 fi
 
+# --- 5c. Watchdog + nightly encrypted backup (E07.03/E07.04, no LLM) ---------
+# Stdlib-only Python scripts + their oneshot services/timers, and the alert unit
+# jarvisd.service names in OnFailure=. Timers are NOT enabled here (see "Next
+# steps"); backups additionally need an age recipient (cindro-backup init-key).
+log "Installing cindro-watchdog / cindro-backup and their units..."
+install -m 0755 "${PKG_DIR}/cindro-watchdog" "${BIN_DIR}/cindro-watchdog"
+install -m 0755 "${PKG_DIR}/cindro-backup"   "${BIN_DIR}/cindro-backup"
+for unit in cindro-watchdog.service cindro-watchdog.timer cindro-watchdog-alert.service \
+            cindro-backup.service cindro-backup.timer; do
+  install -m 0644 "${PKG_DIR}/${unit}" "${SYSTEMD_USER_DIR}/${unit}"
+done
+systemctl --user daemon-reload 2>/dev/null || true
+
 # --- 6. Install the Sway keybind snippet ------------------------------------
 # We only DROP a file into config.d — we never touch the user's main sway
 # config. A sway config that `include`s config.d/* picks this up on reload.
@@ -203,6 +216,13 @@ Next steps:
        systemctl --user enable --now jarvisd
      (or from any terminal:  cindro start · cindro status · cindro doctor —
       and plain \`cindro\` opens the full terminal agent)
+
+  1a. Watchdog (restarts a dead jarvisd a bounded number of times, then alerts
+      your phone) and nightly encrypted backups:
+       systemctl --user enable --now cindro-watchdog.timer
+       cindro-backup init-key     # once: makes your recovery key (keep it OFF this machine)
+       systemctl --user enable --now cindro-backup.timer
+     See docs/BACKUP_PULL_CONTRACT.md for how the phone pulls the backups.
 
   1b. Outpost (pair/exec/screenshot remote machines) needs its own service —
       it's installed but NOT auto-started, same as jarvisd above:

@@ -14,7 +14,11 @@ Everything installs under `$HOME`. **No `sudo` is used or required.**
 | `install.sh`        | Builds the superbuild and installs all of the below. Idempotent.        |
 | `cindro.desktop`    | XDG launcher entry (`__HOME__` is replaced with your `$HOME` on install). |
 | `cindro.svg`        | App icon (glowing hex "C" emblem with an orbit-ring reticle, embedded as a raster PNG in an SVG wrapper). |
-| `jarvisd.service`   | `systemd --user` unit that runs the daemon headless.                    |
+| `jarvisd.service`   | `systemd --user` unit that runs the daemon headless (`Type=notify`, `WatchdogSec=90`, `StartLimitBurst=5`/10 min, `OnFailure=` alert). |
+| `cindro-watchdog` + `.service`/`.timer` | No-LLM health check every 2 min: `ping` RPC, bounded restarts with backoff, crash-loop stop + phone alert (`cindro-watchdog status/reset/alert/emergency-stop`). |
+| `cindro-watchdog-alert.service` | Started by `jarvisd.service` `OnFailure=` when systemd gives up. |
+| `cindro-backup` + `.service`/`.timer` | Nightly age-encrypted backup with manifest, verify, retention, secrets excluded. Contract for the phone: `docs/BACKUP_PULL_CONTRACT.md`. |
+| `tests/`            | `env -u PYTHONPATH python3 -m pytest packaging/tests -q` (uses a real jarvisd when built). |
 | `sway-cindro.conf`  | Reference Sway snippet (the installer writes its own `config.d/90-cindro.conf`). |
 | `mako/config`       | mako notification styling (used in later waves).                        |
 

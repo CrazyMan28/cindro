@@ -14,6 +14,7 @@
 #include "jarvis/AuthChallengeStore.h"
 #include "jarvis/Config.h"
 #include "jarvis/DeviceRegistry.h"
+#include "jarvis/EmergencyStop.h"
 #include "jarvis/FcmSender.h"
 #include "jarvis/McpRegistry.h"
 #include "jarvis/MemoryStore.h"
@@ -146,6 +147,14 @@ public:
     // channel (queue.add/list/get/cancel/remove/set_priority).
     Response dispatchQueueMethod(const Request &req);
     static bool isQueueMethod(const QString &method);
+
+    // E07.05 emergency stop -- emergency.stop / emergency.resume /
+    // emergency.status. No model, provider or network is involved. Reached from
+    // the control channel (via dispatchOpsMethod, origin "control") and the
+    // device channel (DeviceServer passes "device:<id>").
+    static bool isEmergencyMethod(const QString &method);
+    Response dispatchEmergencyMethod(const Request &req, const QString &origin);
+    bool emergencyEngaged() const { return m_emergency.isEngaged(); }
 
     // session.search wire shape (jarvis#76 item 1) — shared with the device
     // channel so both serialize identically.
@@ -1137,6 +1146,14 @@ private:
     QHash<QString, FaceTrack> m_faceTrack;
     void noteFaceEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
     QString faceStateFor(const QString &sessionId, qint64 nowMs) const;
+
+    // E07.05: persisted stop latch. While engaged, sendToSession refuses, the
+    // work-queue dispatcher and the scheduler stay paused.
+    EmergencyStop m_emergency;
+    QJsonObject emergencyStopAll(const QString &reason, const QString &origin);
+    // E07.01: audit.verify (chain check, optional anchor) / audit.export (JSONL).
+    Response handleAuditVerify(const Request &req);
+    Response handleAuditExport(const Request &req);
 };
 
 } // namespace jarvis

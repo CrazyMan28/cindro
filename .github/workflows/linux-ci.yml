@@ -57,7 +57,7 @@ jobs:
             python3 python3-pip python3-devel python3-pytest \
             desktop-file-utils fuse fuse-libs xcb-util-cursor \
             mesa-libGL-devel mesa-libEGL-devel unzip \
-            chromium
+            chromium age
 
       - name: Verify toolchain
         run: |
@@ -74,6 +74,14 @@ jobs:
 
       - name: Test (ctest, offscreen)
         run: QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+
+      # E07: cindro-watchdog / cindro-backup / unit files, against the jarvisd just built
+      # (crash-loop stop + phone alert, secrets-grep over a decrypted backup, ...).
+      - name: Packaging script tests (watchdog, backup, units)
+        env:
+          PYTHONPATH: ""
+          CINDRO_TEST_JARVISD: build/daemon/jarvisd
+        run: python3 -m pytest packaging/tests -q -p no:cacheprovider
 
       # chromium (above) lets computer-use/tests/test_browser_vm_chromium.py run the
       # REAL extension against fake VM consoles (it skips when no browser exists).

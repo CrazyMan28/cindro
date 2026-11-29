@@ -5,6 +5,7 @@ makes it real. Pending checks name that epic. Baseline checks run against today'
 """
 
 from verifier import scenario, step, pending, live
+import probes
 
 SCENARIO = scenario(
     id="recovery",
@@ -31,14 +32,17 @@ SCENARIO = scenario(
         pending("Nothing fired while the server was down", "E06"),
         pending("Clients didn’t pretend: approval and chat were held on the device", "E05"),
         pending("Held items were delivered once after restart", "E05"),
-        pending("Watchdog brought it back", "E07"),
+        live("Watchdog brought it back", probes.watchdog_brings_daemon_back, needs=probes.NEEDS_WATCHDOG),
         pending("Missed briefing fired exactly once after restart", "E15"),
         pending("Work resumed from leases without re-running", "E06"),
         pending("No external action replayed (the held approval ran exactly once)", "E10"),
-        pending("Crash loop: bounded retries with backoff, then an alert", "E07"),
+        pending("Crash loop: bounded retries with backoff, then an alert", "E07",
+                note="built in E07.03; proven by packaging/tests/test_watchdog.py (watchdog state, not daemon "
+                     "state) -- a live check needs a disposable host where jarvisd can be made to crash-loop"),
         pending("Restore kept your memory correction and app versions, not the later change; RPO/RTO measured", "E41"),
         pending("Corrupt backup copy failed its integrity check", "E41"),
-        pending("Disk exhaustion degraded safely and alerted you", "E07"),
+        pending("Disk exhaustion degraded safely and alerted you", "E07",
+                note="the watchdog alerts at CINDRO_WATCHDOG_DISK_PCT (E07.03); safe degradation is E41.05"),
         pending("An approval held past its expiry did not run", "E10"),
         pending("Restore preserved identities, rules and tasks with live actions off", "E41"),
         pending("Quota: interactive reserved, background deferred, security unaffected", "E14"),
@@ -47,6 +51,9 @@ SCENARIO = scenario(
         pending("Claude concurrency cap queued the extra task", "E14"),
         pending("Brains stay on the server: Claude Code refused as a brain; switch kept identity; moving a Claude-only task asked", "E14",
                 note="DECISIONS.md E00.04 amended this: the server may run only the pinned, sandboxed Claude Code 2.1.112 for Claude-subscription bots; coding sessions and the newest CLI stay on the laptop"),
+    ],
+    baseline=[
+        live("Today: the audit log is hash-chained and verifies", probes.audit_chain_verifies, epic="E07"),
     ],
     plan=[
         pending("No credential is exposed in backups, restore logs or the restored host", "E41", note="CINDRO_PLAN.md A033.2 (not simulated in the prototype)"),

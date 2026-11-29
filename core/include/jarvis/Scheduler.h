@@ -162,6 +162,13 @@ public:
     std::optional<QString> runNow(const QString &id,
                                   const QDateTime &now = QDateTime::currentDateTime());
 
+    // Emergency stop (E07.05): while paused, tick() fires nothing. Un-pausing
+    // does NOT replay what was missed: every enabled job whose next_run fell
+    // inside the pause is advanced to its next future occurrence (returns how
+    // many were skipped), so resuming never causes a burst of stale runs.
+    int setPaused(bool paused, const QDateTime &now = QDateTime::currentDateTime());
+    bool isPaused() const { return m_paused; }
+
 signals:
     // Emitted after a job fires (so the daemon can notify-send "schedule done").
     // `sessionId` is whatever the fire callback returned (may be empty).
@@ -173,7 +180,6 @@ private slots:
 private:
     bool exec(const QString &sql, QString *err = nullptr);
     bool migrate();
-    bool hasColumn(const QString &table, const QString &column);
     bool persistRunTimes(const QString &id, qint64 lastRun, qint64 nextRun);
     static QString genId();
 
@@ -182,6 +188,7 @@ private:
     QString m_lastError;
     QTimer *m_timer = nullptr;
     FireFn m_fire;
+    bool m_paused = false;
 };
 
 } // namespace jarvis

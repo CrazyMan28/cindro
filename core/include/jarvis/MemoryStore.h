@@ -191,7 +191,6 @@ public:
 private:
     bool exec(const QString &sql, QString *err = nullptr);
     bool migrate();
-    bool hasColumn(const QString &table, const QString &column);
     void autoExtractEntities(const QString &memId, const QString &text, const QStringList &tags);
     void backfillEntityExtraction();
     // Known agent entity_refs (i.e. every distinct entity_ref with at least

@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly Cindro backup (the phone pulls it later; see docs/BACKUP_PULL_CONTRACT.md)
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+RandomizedDelaySec=15min
+# A night the machine was off is caught up at the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

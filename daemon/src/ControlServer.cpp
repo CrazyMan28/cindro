@@ -225,6 +225,15 @@ bool ControlServer::start()
                 });
         m_scheduler.start(); // ~15s tick
     }
+    // E07.05: an emergency stop survives restarts (watchdog, crash, reboot) --
+    // come back up still stopped until someone calls emergency.resume.
+    if (m_emergency.load().engaged) {
+        m_scheduler.setPaused(true);
+        qWarning("jarvisd: EMERGENCY STOP is engaged (since %lld, by %s): turns, the work "
+                 "queue and schedules stay paused until emergency.resume",
+                 static_cast<long long>(m_emergency.state().since),
+                 qPrintable(m_emergency.state().origin));
+    }
 
     // Contract A v2 stores/registries. SettingsStore loads config.toml prefs +
     // secrets.json; the registries wrap the (now-open) SessionStore tables.
@@ -3734,6 +3743,13 @@ void ControlServer::generateSessionTitle(const QString &sessionId, const QString
 bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                                   const QStringList &images, QString *err)
 {
+    // E07.05: no new turn of any kind (user, phone, scheduler, queue, subagent
+    // wake, auto-continue) while the emergency stop is engaged.
+    if (m_emergency.isEngaged()) {
+        if (err)
+            *err = QStringLiteral("emergency stop is engaged; call emergency.resume first");
+        return false;
+    }
     // Any new send (user, phone, scheduler, subagent) re-arms the session after a Stop.
     m_userStopped.remove(sessionId);
     Brain *brain = m_brains.value(sessionId, nullptr);
@@ -4710,6 +4726,10 @@ Response ControlServer::handleSessionSend(const Request &req)
     m_userStopped.remove(sessionId);   // a real user turn clears the Stop latch
 
     QString err;
+    if (m_emergency.isEngaged())
+        return Response::failure(req.id, QStringLiteral("emergency_stop"),
+                                 QStringLiteral("emergency stop is engaged; call "
+                                                "emergency.resume first"));
     if (!sendToSession(sessionId, text, images, &err))
         return Response::failure(req.id, QStringLiteral("no_session"), err);
 
@@ -8019,6 +8039,9 @@ bool ControlServer::isOpsMethod(const QString &method)
            method.startsWith(QStringLiteral("proxmox.")) ||
            method.startsWith(QStringLiteral("proxmoxop.")) ||
            method.startsWith(QStringLiteral("diff.")) ||
+           isEmergencyMethod(method) ||
+           method == QStringLiteral("audit.verify") ||
+           method == QStringLiteral("audit.export") ||
            method == QStringLiteral("audit.list");
 }
 
@@ -8123,6 +8146,10 @@ Response ControlServer::dispatchQueueMethod(const Request &req)
 // sessions (full memory context; visible in every surface's session list).
 void ControlServer::tickWorkQueue()
 {
+    // E07.05: the dispatcher is paused while the emergency stop is engaged
+    // (pending items stay pending; nothing is claimed or reclaimed).
+    if (m_emergency.isEngaged())
+        return;
     // 1) Liveness: heartbeat every tracked worker whose session still exists.
     for (auto it = m_queueItemBySession.begin(); it != m_queueItemBySession.end();) {
         if (m_store.get(it.key()).has_value()) {
@@ -8238,12 +8265,22 @@ Response ControlServer::dispatchOpsMethod(const Request &req, bool remote)
     if (m == QStringLiteral("proxmox.pinged_add"))   return handleProxmoxPingedAdd(req);
     if (m == QStringLiteral("proxmox.pinged_remove")) return handleProxmoxPingedRemove(req);
     if (m == QStringLiteral("audit.list"))           return handleAuditList(req);
+    if (m == QStringLiteral("audit.verify"))         return handleAuditVerify(req);
+    if (m == QStringLiteral("audit.export"))         return handleAuditExport(req);
+    if (isEmergencyMethod(m))
+        return dispatchEmergencyMethod(req, remote ? QStringLiteral("device")
+                                                   : QStringLiteral("control"));
     return Response::failure(req.id, QStringLiteral("unknown_method"),
                              QStringLiteral("unknown ops method: ") + m);
 }
 
 QString ControlServer::fireScheduledJob(const ScheduleRow &row)
 {
+    if (m_emergency.isEngaged()) {
+        qWarning("jarvisd: scheduled job '%s' not fired: emergency stop engaged",
+                 qPrintable(row.name));
+        return QString();
+    }
     // Create a session for the scheduled prompt and send it. Uses the row's
     // brain/model/profile overrides (else daemon defaults). Returns the new
     // session id, or empty on failure (the Scheduler logs/notifies accordingly).
@@ -11500,6 +11537,184 @@ void ControlServer::broadcastSessionEvent(const QString &sessionId, const Normal
             continue;
         client->sendTextMessage(payload);
     }
+}
+
+// --- E07.05 emergency stop / E07.01 audit verify+export -------------------------
+//
+// emergency.stop needs no model: it only flips daemon state and kills brain
+// processes, so it works with every provider down, no network and no API key.
+
+bool ControlServer::isEmergencyMethod(const QString &method)
+{
+    return method == QStringLiteral("emergency.stop") ||
+           method == QStringLiteral("emergency.resume") ||
+           method == QStringLiteral("emergency.status");
+}
+
+QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString &origin)
+{
+    // Latch FIRST: every cancel below fires turnFinished synchronously, and
+    // onTurnFinished's follow-ups (held-turn replay, goal auto-continue,
+    // subagent wake, queue dispatch) all go through sendToSession, which now
+    // refuses. The scheduler is paused before anything else can tick.
+    m_emergency.engage(reason, origin, QJsonObject{});
+    m_scheduler.setPaused(true);
+
+    QJsonArray stoppedSessions;
+    QJsonArray stoppedItems;
+    const QHash<QString, QString> queueBySession = m_queueItemBySession;
+    QStringList busy;
+    for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it)
+        if (it.value() && it.value()->isBusy())
+            busy << it.key();
+    for (const QString &sid : std::as_const(busy)) {
+        Brain *b = m_brains.value(sid, nullptr);
+        if (!b || !b->isBusy())
+            continue; // already stopped as a child of an earlier session
+        QString err;
+        if (cancelSession(sid, &err))
+            stoppedSessions.append(sid);
+    }
+    // Workers whose sessions were cancelled: record why, so the queue shows it.
+    for (auto it = queueBySession.constBegin(); it != queueBySession.constEnd(); ++it) {
+        m_kanban.updateStatus(it.value(), QStringLiteral("error"), it.key(),
+                              QStringLiteral("stopped by emergency stop"));
+        m_queueItemBySession.remove(it.key());
+        stoppedItems.append(it.value());
+    }
+    // Anything parked to run later is dropped, not deferred.
+    const int heldTurns = int(m_pendingTurns.size() + m_injectionHeld.size());
+    m_pendingTurns.clear();
+    m_injectionHeld.clear();
+    m_subagentPendingWake.clear();
+    int approvals = int(m_pendingApprovals.size());
+    m_pendingApprovals.clear();
+    for (auto it = m_operatorApprovals.begin(); it != m_operatorApprovals.end(); ++it) {
+        it->decision = 1; // deny
+        if (it->loop)
+            it->loop->quit();
+        ++approvals;
+    }
+    int pending = 0;
+    if (m_kanban.isOpen())
+        pending = int(m_kanban.list(QStringLiteral("pending"), 100000).size());
+
+    QJsonObject report;
+    report.insert(QStringLiteral("stopped_sessions"), stoppedSessions);
+    report.insert(QStringLiteral("stopped_queue_items"), stoppedItems);
+    report.insert(QStringLiteral("held_queue_items"), pending);
+    report.insert(QStringLiteral("dropped_held_turns"), heldTurns);
+    report.insert(QStringLiteral("released_approvals"), approvals);
+    report.insert(QStringLiteral("schedules_paused"), m_scheduler.isPaused());
+    report.insert(QStringLiteral("queue_paused"), true);
+    report.insert(QStringLiteral("at"), QDateTime::currentMSecsSinceEpoch());
+    m_emergency.engage(reason, origin, report);
+    return report;
+}
+
+Response ControlServer::dispatchEmergencyMethod(const Request &req, const QString &origin)
+{
+    const QString &m = req.method;
+    const bool remote = origin.startsWith(QStringLiteral("device"));
+    auto liveStatus = [this]() {
+        QJsonObject o = m_emergency.state().toJson();
+        int busy = 0;
+        for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it)
+            if (it.value() && it.value()->isBusy())
+                ++busy;
+        o.insert(QStringLiteral("busy_sessions"), busy);
+        o.insert(QStringLiteral("schedules_paused"), m_scheduler.isPaused());
+        o.insert(QStringLiteral("queue_paused"), m_emergency.isEngaged());
+        o.insert(QStringLiteral("running_queue_items"), int(m_queueItemBySession.size()));
+        if (m_kanban.isOpen())
+            o.insert(QStringLiteral("pending_queue_items"),
+                     int(m_kanban.list(QStringLiteral("pending"), 100000).size()));
+        return o;
+    };
+
+    if (m == QStringLiteral("emergency.status"))
+        return Response::success(req.id, liveStatus());
+
+    if (m == QStringLiteral("emergency.stop")) {
+        const QString reason = req.params.value(QStringLiteral("reason"))
+                                   .toString(QStringLiteral("emergency stop"))
+                                   .left(200);
+        const QJsonObject report = emergencyStopAll(reason, origin);
+        const QJsonArray sessions = report.value(QStringLiteral("stopped_sessions")).toArray();
+        m_audit.record(QStringLiteral("emergency.stop"), true, QStringLiteral("high"),
+                       QStringLiteral("EMERGENCY STOP by %1 (%2): %3 turn(s) stopped, %4 queue "
+                                      "item(s) stopped, %5 held, schedules paused")
+                           .arg(origin, reason)
+                           .arg(sessions.size())
+                           .arg(report.value(QStringLiteral("stopped_queue_items")).toArray().size())
+                           .arg(report.value(QStringLiteral("held_queue_items")).toInt()),
+                       QString(), remote);
+        m_notify.notify(QStringLiteral("Cindro emergency stop"),
+                        QStringLiteral("All work stopped (%1 turn(s)). Resume from Settings or "
+                                       "emergency.resume.").arg(sessions.size()),
+                        NotifyService::Urgency::Critical, QStringLiteral("jarvis.emergency"));
+        qWarning("jarvisd: EMERGENCY STOP by %s: %d turn(s) stopped", qPrintable(origin),
+                 int(sessions.size()));
+        QJsonObject r = liveStatus();
+        r.insert(QStringLiteral("report"), report);
+        if (!m_emergency.lastError().isEmpty())
+            r.insert(QStringLiteral("persist_error"), m_emergency.lastError());
+        return Response::success(req.id, r);
+    }
+
+    if (m == QStringLiteral("emergency.resume")) {
+        const bool was = m_emergency.isEngaged();
+        m_emergency.clear(origin);
+        const int skipped = m_scheduler.setPaused(false);
+        m_audit.record(QStringLiteral("emergency.resume"), true, QStringLiteral("high"),
+                       QStringLiteral("emergency stop released by %1 (was %2); %3 missed "
+                                      "schedule run(s) skipped")
+                           .arg(origin, was ? QStringLiteral("engaged") : QStringLiteral("not engaged"))
+                           .arg(skipped),
+                       QString(), remote);
+        QJsonObject r = liveStatus();
+        r.insert(QStringLiteral("skipped_schedule_runs"), skipped);
+        return Response::success(req.id, r);
+    }
+    return Response::failure(req.id, QStringLiteral("unknown_method"),
+                             QStringLiteral("unknown emergency method: ") + m);
+}
+
+Response ControlServer::handleAuditVerify(const Request &req)
+{
+    if (!m_audit.isOpen())
+        return Response::failure(req.id, QStringLiteral("unavailable"),
+                                 QStringLiteral("audit log unavailable"));
+    const AuditVerifyResult v =
+        m_audit.verify(req.params.value(QStringLiteral("anchor_id")).toInteger(),
+                       req.params.value(QStringLiteral("anchor_hash")).toString());
+    return Response::success(req.id, v.toJson());
+}
+
+Response ControlServer::handleAuditExport(const Request &req)
+{
+    if (!m_audit.isOpen())
+        return Response::failure(req.id, QStringLiteral("unavailable"),
+                                 QStringLiteral("audit log unavailable"));
+    // Always written under <data>/exports (never a caller-chosen path), 0600.
+    const QString dir = dataDir() + QStringLiteral("/exports");
+    QDir().mkpath(dir);
+    QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                   QFileDevice::ExeOwner);
+    const QString path = dir + QStringLiteral("/audit-") +
+                         QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd'T'HHmmsszzz'Z'")) +
+                         QStringLiteral(".jsonl");
+    const AuditVerifyResult v = m_audit.exportJsonlFile(path);
+    QJsonObject r = v.toJson();
+    r.insert(QStringLiteral("path"), path);
+    if (req.params.value(QStringLiteral("inline")).toBool()) {
+        QFile f(path);
+        if (f.size() <= 4 * 1024 * 1024 && f.open(QIODevice::ReadOnly))
+            r.insert(QStringLiteral("jsonl"), QString::fromUtf8(f.readAll()));
+        else
+            r.insert(QStringLiteral("inline_error"), QStringLiteral("export larger than 4 MiB"));
+    }
+    return Response::success(req.id, r);
 }
 
 } // namespace jarvis
