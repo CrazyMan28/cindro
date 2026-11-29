@@ -89,7 +89,6 @@ Object.assign(BUILD_DETAIL, {
    ['Pairing over TLS / tailscale serve; validate or remove the unused pairing_code','outpost','S','No plain-HTTP curl|bash off the tailnet'],
    ['Devices card on Home on every surface (server/laptop/phone, tools on/asks/off/paused, work waiting)','desktop','M','Matches the prototype; updates live'],
    ['Windows PC as a lending client (lend UI; hub no longer local)','windows','M','Windows PC lends tools to cindro-core'],
-   ['Pins sync across devices (server-side preference)','core','S','Pin on phone shows on laptop'],
   ]},
  E05: {
   now:[
@@ -142,7 +141,6 @@ Object.assign(BUILD_DETAIL, {
   issues:[
    ['WorkspaceRegistry with native approval for new roots or wider access','core','M','Agent cannot grant itself folders'],
    ['FileBroker: canonical paths, O_NOFOLLOW, traversal blocking; OS sandbox mounts for CLI workers','core','M','Path escape rejected'],
-   ['GitOps worktrees per task','core','M','Two agents, one repo, separate worktrees'],
    ['Syncthing integration via SyncManager (loopback API, tailnet only, no public relay)','pkg','L','Offline edits catch up; conflicts keep both'],
    ['Per-root sync status and conflict review','core','M','No silent overwrite'],
    ['Default excludes (secrets, .env, vault/CLI auth, browser profiles, sockets, DBs, Cindro state, .git internals, caches)','core','S','Credential sync rejected'],
@@ -173,7 +171,6 @@ Object.assign(BUILD_DETAIL, {
    ['Assigned-issue watcher for chosen repos (e.g. the family business repo) with context pack','core','M','New assigned issue appears in the bot panel'],
    ['Panel “Claude Code on your laptop”: session cards with live CLI tail, assigned issues with Start; full-screen CLI with tabs, send and Stop (desktop, Android, web)','desktop','L','Same stream on every device'],
    ['CLI permission prompts become fingerprint approvals; results go through verification; nothing merges without the user','core','M','Merge requires approval'],
-   ['claude-sessions on a Windows PC when Claude Code is installed there','windows','M','Same MCP contract as Linux'],
   ]},
  E41: {
   now:['Updater (core Updater.h, packaging/update.sh) does AppImage atomic rename with .old backup (Updater.cpp ~385–412), a Windows Inno installer and git pull + rebuild; it only checks ELF/MZ magic — no checksum, signature, provenance, preflight, DB backup, migration staging, smoke test or auto-rollback.','CI publishes no checksums (no sha256/cosign/attest in workflows).'],
@@ -431,7 +428,9 @@ Object.assign(BUILD_DETAIL, {
    ['Schedules target a bot’s standing session instead of a new session','daemon','S','Ten check-ins share one session'],
    ['NotificationRouter with urgency rules, aggregation, digest, notify.event frame replayed on reconnect','core','L','Offline phone receives the briefing on reconnect'],
    ['BriefingBuilder + briefing history + briefing.*/checkin.* RPCs','core','M','Fires on the server with the laptop off and reaches the phone'],
+   ['EventBus core with cursors and replay (moved earlier from E39 so briefings and replanning can use it)','core','M','Replay is idempotent'],
    ['events.ingest with GitHub HMAC and delivery-id dedupe (moved from computer-use)','daemon','M','Duplicate delivery ignored; bad signature 401'],
+   ['One GitHub poller (check-runs, PRs, assigned issues) via the connector broker — shared by briefings, E27 and E39','core','M','New assigned issue becomes one event'],
    ['Calendar poller using the existing Google OAuth secrets','core','M','Calendar change becomes a normalized event'],
    ['Command center (live milestones, active work, blockers) and evening recap/tomorrow prep workflows','desktop','M','Driven by real events'],
    ['Executive skill/memory proposals go to a review queue (no direct writes)','core','S','Proposal needs approval'],
@@ -471,8 +470,6 @@ Object.assign(BUILD_DETAIL, {
   now:['“Workflows” are schedules rows with target_ref, report_thread and webhook_token; HookStore fire points (SessionStart, UserPromptSubmit, Pre/PostToolUse, Stop, SubagentStop, Notification) are observational sh -c hooks; polling precedents: pollProxmoxMailboxes (5 min, dedupe file) and Proxmox Pinged rules. UIs: web workflows.tsx/schedules.tsx, desktop SchedulesPage.qml, legacy TUI.'],
   add:[['core/src/EventBus.cpp','events_in(id, source, type, object_ref, occurred_at, received_at, dedupe_key UNIQUE, payload, sig_ok) + cursors(consumer, last_id); Scheduler becomes one source'],['core/src/RuleEngine.cpp','rules(version, match, action notify|enqueue_task|wake_agent|deterministic_op, cooldown, aggregate_window, budget, enabled), rule_runs; recursion guard on cause chains'],['RPCs','events.list/replay/ingest, rules.*, rules.test{recorded|synthetic} dry run → proposed side effects']],
   issues:[
-   ['EventBus with checkpoint/cursor replay','core','M','Replay is idempotent'],
-   ['GitHub poller fallback (check-runs, PRs, assigned issues) with daemon-held token','core','M','New assigned issue becomes an event'],
    ['RuleEngine: notify / enqueue / wake / deterministic op; data never grants permissions; no arbitrary shell','core','M','Policy checked per action'],
    ['Storm and recursion protection: cooldown, aggregation, correlation, budgets','core','S','Storm test passes'],
    ['Automation Studio: conversational or visual, test on recorded/synthetic events, preview side effects, versioned publish, pause/rollback, history','desktop','L','Matches prototype Automations'],
@@ -486,7 +483,7 @@ Object.assign(BUILD_DETAIL, {
   add:[['core/src/AppEngine.cpp','apps(id, owner_agent_id, version, source_dir, build_dir, manifest, state, last_good_version); build pipeline as TaskStore task type app_build run by a Codex worker without MCP injection (narrow sandbox)'],['App static server + broker','Separate origin from the dashboard; per-app short-lived scoped sessions; SDK calls go through policy.decide'],['desktop AppHost.qml (QtWebEngine), web AppFrame.tsx, Android AppWebView','Sandboxed isolated origins, no Cindro cookies/storage'],['RPCs','apps.list/get/versions/rollback/detach, app.build events (code stream, stages, preview)']],
   risks:['QtWebEngine adds size to AppImage/Flatpak/winget and needs its own sandbox review.','Windows builds glob desktop/qml non-recursively — new QML must stay flat or windows/CMakeLists.txt must change.'],
   issues:[
-   ['QtWebEngine AppHost decision + packaging spike (size on Linux and Windows, sandbox flags)','desktop','M','Sandboxed origin loads; size measured'],
+   ['Implement AppHost per the E00 App Engine ADR (QtWebEngine on desktop + windows build, sandbox flags, packaging size)','desktop','M','Sandboxed origin loads; size measured'],
    ['AppEngine project store + app_build task (Codex worker without MCP); lifecycle plan → code → isolated build → tests 390/1280 → dependency scan → manifest validation → preview → immutable publish → rollback','core','L','Failed test keeps the last good version live'],
    ['Manifest: IDs, version, routes, capability requests, exported summary widgets, backend needs; validated server-side, never grants','core','M','Manifest cannot widen scope'],
    ['Static app server on its own origin + per-app scoped sessions; CSP; no access to dashboard token/cookies','web','L','Sandbox escape tests'],
@@ -494,7 +491,8 @@ Object.assign(BUILD_DETAIL, {
    ['Optional isolated Node backend per app (container, limits, no host sockets/credentials)','core','M','Only when needed'],
    ['Change by conversation, layout proposals previewed, pinned elements kept, versions/rollback/detach','core','M','Matches prototype version menu'],
    ['First-run builds: every hired bot and the executive plan and build v1 live in the setup chat','core','M','Every bot has its own app after setup'],
-   ['Where apps appear: Home gallery (opens big), panel “Its app”, bot page; Android home-screen summary widgets','desktop','M','One canonical owner per widget'],
+   ['Where apps appear: Home gallery (opens big), panel “Its app”, bot page','desktop','M','Same app, same version everywhere'],
+   ['Android home-screen (Glance) summary widgets exported by apps','android','M','One canonical owner per widget'],
    ['Domain apps v1: Forge dev control room (PR → diff → CI logs → actions), Sage study desk, Brief trial prep, Cipher cyber range, Ledger books, Rack fleet, executive Today','web','L','Deep drill-down acceptance passes'],
    ['Keep the widget DSL (WidgetRenderer + WidgetLeaseRegistry) for inline chat cards and simple widgets','core','S','Hybrid retained'],
   ]},
@@ -637,8 +635,8 @@ Object.assign(BUILD_DETAIL, {
   risks:['Rewriting JarvisPanel/ChatDelegate risks reintroducing documented chat bugs; keep and extend tst_session_reconcile.qml.','The docked layer-shell surface is narrow: the panel must collapse to an overlay below ~1100 px.','Shared QML: Windows copies desktop/qml via a non-recursive glob — keep new QML flat.'],
   issues:[
    ['ui.prefs RPC (detail level, per-screen overrides, motion, boot, pins) synced across devices','core','S','Change on desktop shows on web and phone'],
-   ['approval.list + approval.changed across sessions','daemon','S','Home shows approvals from any session'],
-   ['devices.status aggregate (lends, paused, queued work)','daemon','M','DevicesCard reflects laptop down'],
+   ['Home uses approval.list_pending + approval.changed from E05/E08 (no second listing RPC)','desktop','S','Home shows approvals from any session'],
+   ['DevicesCard consumes devices.overview from E04 (no second aggregate)','desktop','S','DevicesCard reflects laptop down'],
    ['Multi-slot FrameProvider + per-bot agent_desktop.info','desktop','M','Two bots’ thumbnails live at once'],
    ['NavRail/AppShell keyed routing (Home/Bots/Inbox/Search/Settings) with all chat gotchas intact','desktop','L','onSessionOpened, palette, leases, --page and tst_session_reconcile green'],
    ['HomePage rewrite','desktop','L','Every tile drills down; Detailed adds grouped audit'],
@@ -690,7 +688,7 @@ Object.assign(BUILD_DETAIL, {
    ['onboarding.state (six resumable stages) + structured card events from the main bot','core','M','Resumes after restart'],
    ['Life interview → proposed team; connector cards wired to connectors.oauth_start/status with scope review','core','L','Connected with the user’s own accounts'],
    ['Phone pairing QR inside the chat (devices.pair_start)','desktop','S','Pairs over Tailscale'],
-   ['Android PhoneSetupFlow (pair, notifications, battery, approval key, assistant role, lends)','android','M','First run ends in the server chat'],
+   ['Android PhoneSetupFlow (pair, notifications, battery exemption, approval key + recovery PIN, lends); default-assistant step added when E34 lands','android','M','First run ends in the server chat'],
    ['Linux laptop and Windows PC installers with “what may bots use here?”','pkg','L','Matches the prototype Setup tab'],
    ['Settings rows: run first-run chat again; run server setup again','desktop','S','Both idempotent'],
   ]},
@@ -811,7 +809,7 @@ bdMerge(BUILD_DETAIL, {
  ]},
  E19: {extraIssues:[
    ['Android handles notify.event: urgency channels, digest, reconnect replay, bot face icon','android','M','Briefing arrives with the laptop off; no duplicate after reconnect'],
-   ['Android nav per 040: Home / Bots / Inbox tabs with Search and Settings always reachable (More only for phone tools, files, modes)','android','S','Parity checklist'],
+   ['Android nav per 040: Home / Bots / Inbox / Search / Settings (phone tools, files and modes live inside Settings)','android','S','Same five destinations as desktop'],
    ['Android boot sequence from real status: tap to skip, setting, reduced-motion fade','android','S','Parity with desktop'],
  ]},
  E11: {extraIssues:[['Global stop control on desktop, web, Android, assistant sheet and TUI + per-agent/device/tool/domain switches in Security; no fingerprint needed','desktop','M','Stop reachable in ≤2 taps everywhere with all models down; reconciliation report shown']]},
@@ -846,6 +844,43 @@ bdMerge(BUILD_DETAIL, {
  E28: {extraIssues:[['Finding → skill proposal; CI/PR outcome capture; cross-repo leak test','core','M','Unrelated repo receives nothing']]},
  E26: {extraIssues:[['Sync mappings/status UI on desktop, web and Android; laptop installer sets up the sync peer; project mirror-mode ADR','pkg','M','Mappings manageable from any device']]},
  E00: {extraIssues:[['Local models on enrolled inference devices: latency, accuracy and resource impact before choosing defaults','core','S','ADR with benchmark']]},
+});
+
+/* Opus review additions */
+bdMerge(BUILD_DETAIL, {
+ E24: {m:'M2'},
+ E45: {extraIssues:[
+   ['OAuth for a headless cindro-core: consent started on a paired client, refresh tokens kept server-side only, short-lived scoped tokens','core','M','Google and GitHub connect from the laptop; no token in any worker context or tool output'],
+   ['Calendar writes are a policy ask, separate from suggestions; approved edit writes exactly once','core','M','A suggestion never writes'],
+   ['Gmail/Drive feed the event bus (mail events) and capture email references','core','S','A new mail produces one normalized event'],
+ ]},
+ E27: {extraIssues:[
+   ['Blocking permission hook in the supervisor → approval.request → fingerprint proof → allow/deny (timeout denies)','outpost','L','A native Bash call blocks until a valid proof'],
+   ['Supervisor writes --mcp-config pointing laptop Claude at the cindro-core gateway with a session-scoped token','outpost','M','Laptop Claude sees exactly the granted tools'],
+   ['claude_session_approvals/respond_approval operations; diff and test tabs in the CLI big view (desktop, web, Android)','outpost','M','Phone and laptop see the same diffs and test results'],
+ ]},
+ E03: {extraIssues:[
+   ['Server role retires ClaudeBrain: no ~/.claude mirrors, no Claude config generation; guard runs after skills and MCP tests','core','S','server_no_claude_guard.sh passes after the full test run'],
+   ['Migrate today’s laptop state (sessions, memories, skills, agents, schedules, secrets re-wrapped) to cindro-core, then disable the laptop jarvisd','pkg','M','One authority; store diff shows no data loss'],
+ ]},
+ E09: {extraIssues:[
+   ['A judge profile that uses the Claude CLI routes to the laptop and fails closed when the laptop is offline','core','S','Laptop off → ask, never allow'],
+   ['Judge runs shadow-only (logs verdicts, decides nothing) until a minimal shadow replay is promoted with a fingerprint proof and eval report','core','M','No autonomous verdicts before promotion'],
+ ]},
+ E20: {extraIssues:[['Extension connects through the laptop lend agent; driving the real Chrome is an approval-gated lent tool','ext','M','browser_* on the real Chrome needs a fingerprint approval']]},
+ E10: {extraIssues:[
+   ['Recovery PIN set up during onboarding; entry on an admin client; lost-phone flow (revoke, enrol the new phone’s keys with the recovery PIN or the old phone)','core','M','Lost phone revoked, new keys enrolled, incident logged'],
+   ['Device-PIN key usable only after a BiometricPrompt error/lockout; method recorded in audit','android','S','PIN without a fingerprint failure is impossible'],
+ ]},
+ E26: {extraIssues:[['workspace.history/restore with a restore panel; lend agent installs and maps the sync peer on Linux laptop and Windows PC (windows/ separately), mapping approved by fingerprint','outpost','M','A deleted file is restored; mapping syncs both ways']]},
+ E31: {extraIssues:[['Propagation tests: a blocked prerequisite never completes downstream work; duplicate events or restarts create no duplicate tasks; locked events stay intact','core','S','015 acceptance passes']]},
+ E42: {extraIssues:[['Global-rules conformance suite: one CI test per rule 1–9 (rules survive compaction, model swap and restart; Bot Studio/bots.identity.set schema has no animation, trick or idle fields)','scripts','M','Runs on every PR']]},
+ E02: {extraIssues:[
+   ['Per-surface prototype parity checklist (desktop, web, tui, Android) used by the M4 exit criterion','docs','S','Checklist committed'],
+   ['Nightly acceptance run on a disposable cindro-core VM starts once E03’s installer lands (M1)','ci','S','First nightly run green on the installer VM'],
+ ]},
+ E18: {extraIssues:[['Honest “not available yet” states for panel/nav features that land in later milestones (search, inbox, computer, app, library)','desktop','S','No dead or fake UI before the feature lands']]},
+ E13: {extraIssues:[['Newly hired bots start in Observe or Supervised (default until the E38 stage store lands)','core','S','A new bot cannot write on day one without approval']]},
 });
 
 BUILD_DETAIL.E02.extraIssues.unshift(['CI runs outpost-mcp and proxmox-mcp pytest and go test ./outpost-agent/... (none run in CI today)','ci','S','Jobs green on every PR']);
