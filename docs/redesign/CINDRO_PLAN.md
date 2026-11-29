@@ -2,6 +2,8 @@
 
 **Status:** Consolidated, user-approved product design (001–041), audited against the planning conversation on 2026-11-29. This is a requirements and architecture plan, not a claim of implementation or a finalized technical specification. All 41 design directions are approved; the implementation plan grounded in today's code is in `IMPLEMENTATION_PLAN.md`; implementation mechanisms and additional safeguards remain proposals unless explicitly fixed. Laptop-only Claude Code CLI is a fixed deployment requirement.
 
+**Surfaces (user decision, 2026-11-29):** the redesign ships only on the **Linux desktop app, the Windows desktop app, Android and the server (cindro-core)**. `web/`, `tui/`, `cli/` and `iphone_app/` stay in the repo as they are (not deleted) but get no new features or docs. Wherever a direction below says “web”, “TUI” or “mobile and web”, read it as desktop app + Android. The Chrome extension stays only as a browser tool the laptop lends.
+
 ## Project vision
 
 Evolve Cindro into a proactive personal AI manager that can coordinate school, competitions, business responsibilities, personal projects, and coding agents. Reuse the existing Cindro infrastructure wherever practical. The user chose Cindro itself as the primary assistant rather than depending on Grok Bot or Claude Duet. Their interaction patterns are inspiration, not required runtime dependencies. The immediate motivation is the expected April 2027 workload: three college classes, math, mock trial, cybersecurity competition preparation and competitions, helping with the family business, and managing project coding agents. The product must reduce the user’s own coordination workload, not become another system requiring constant supervision. Exact academic deadlines and workload hours are not established by this planning conversation.
@@ -21,7 +23,7 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 **Implementation refinements (proposed details within approved design direction):**
 - Group activity by task or agent instead of displaying a noisy chronological stream.
 - Make approvals, failures, blockers, and decisions visible even when technical details are collapsed.
-- Keep the design consistent across desktop, mobile, and web, with layouts appropriate to each screen size.
+- Keep the design consistent across the desktop app (Linux, Windows) and Android, with layouts appropriate to each screen size. *(Web and TUI are frozen — see Surfaces above.)*
 - Use truthful status updates driven by actual events. Expose available reasoning summaries, not private model chain-of-thought that providers do not return.
 
 ### 002 — Persistent executive agent and proactive management
@@ -373,7 +375,7 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 - **Bot face system:** one vector face component used on every surface (desktop, phone, assistant sheet, web, Android widget, notifications). Each bot is defined by its body shape, signature colour and personality; its motion comes from its personality (see the clarification below; the earlier head-shape/eye-style/idle-animation picker is superseded). The same state vocabulary maps to real agent state: idle (blinks), listening, thinking (eyes look around), talking (mouth moves with speech), working (ring spins), happy (task verified), blocked (needs the user, amber), alert (urgent), sleeping (quiet hours / paused), offline (device or bot unavailable). Faces may follow the pointer on desktop. A face never shows a state the agent is not actually in.
 - **Bot Studio:** the user customizes every bot's shape, colour, name and personality in onboarding (by chat) or later in Settings, with a live preview of every state.
 - **Clarified (2026-11-29): users never pick animations.** Like Grok's bots, each bot has its own body (blob, cloud, star, clover, flower, drop, circle), colour and personality, and its personality decides how it moves: tempo plus a set of signature tricks (hop, spin, wiggle, peek, nod, swoon, scan…). Bots are always alive: they blink and glance on their own, play a random trick from their personality every few seconds when idle or done, act out what they are doing (working, thinking, listening, talking, needs-you), and do a random reaction when pressed. Reduced-motion is honoured.
-- **Proposed implementation:** shared face spec (JSON) rendered by QML on desktop, Compose on Android, SolidJS on web; animation timings defined once as tokens. Retire `ArcReactor.qml`/`HudFrame.qml`-style chrome on all surfaces as the redesign lands.
+- **Proposed implementation:** shared face spec (JSON) rendered by QML on desktop (Linux and Windows) and Compose on Android; animation timings defined once as tokens. Retire `ArcReactor.qml`/`HudFrame.qml`-style chrome on all surfaces as the redesign lands.
 
 ### 035 — Simple by default, depth on demand, Grok-style settings (approved)
 
@@ -580,6 +582,8 @@ These scenarios supplement the per-feature acceptance criteria; they test the en
 - 2026-11-29: Third decision round (see `DECISIONS.md`): the user's full memory vision becomes binding (`MEMORY_VISION.md`, extending 011/012/013/030/032); Cindro gets its own GitHub App installed on the user's personal account and their dad's org, plus personal Google (school Google and Canvas later); each bot's laptop folder is chosen when the bot is created or set up and syncs both ways, and bots can ask for more; the desktop app embeds a web engine so bot apps open inside Cindro.
 
 - 2026-11-29: Fourth decision round (see `DECISIONS.md`): everything runs on the server. Each bot picks its brain (ChatGPT subscription, Claude subscription, Gemini/OpenAI/Claude API). Claude-subscription bots run on cindro-core through pinned Claude Code 2.1.112 with older models (amends 014 and global rule 2); the newest Claude models stay available through the laptop. ChatGPT subscription is used through OpenAI's official Codex app-server / Sign in with ChatGPT. GPU only in the laptop.
+
+- 2026-11-29: Surfaces narrowed (see `DECISIONS.md`): only the Linux and Windows desktop app, Android and the server get the redesign. Web, TUI and CLI are frozen (kept, no new features or docs); E20 is now just the Chrome extension as a lent laptop tool.
 
 ## Planning process
 

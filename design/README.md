@@ -10,7 +10,7 @@ One source for the black-first visual identity and the living bot faces (CINDRO_
 | `gen_tokens.py` | Writes every surface's generated files; `--check` fails CI when they are stale |
 | `test_design.py` | Spec checks, including “users never pick animations” |
 
-Generated files (do not edit by hand): `desktop/qml/Tokens.qml`, `desktop/qml/FaceSpec.js`, `web/src/design/*`, `tui/src/theme/design-tokens.ts`, `extension/design-tokens.css`, `android/app/src/main/java/com/cindro/app/ui/design/DesignTokens.kt`, `android/app/src/main/assets/face-spec.json`.
+Generated files (do not edit by hand): `desktop/qml/Tokens.qml`, `desktop/qml/FaceSpec.js` (Linux and Windows desktop), `android/app/src/main/java/com/cindro/app/ui/design/DesignTokens.kt`, `android/app/src/main/assets/face-spec.json`.
 
 ```bash
 python3 design/gen_tokens.py        # regenerate after editing tokens.json or face-spec.json
@@ -18,3 +18,5 @@ python3 -m pytest design -q         # checks
 ```
 
 Faces never show a state the agent is not actually in: renderers take a state computed from real daemon signals (see `truthfulStates`). The UI reference for motion is the prototype in `docs/redesign/prototype/` (Face in `ui-core.js`, keyframes in `styles.css`).
+
+Only the redesign surfaces get generated files: the Linux and Windows desktop app and Android (the server sends real states). `web/`, `tui/` and `cli/` are frozen: they stay as they are and get no new tokens, faces or docs.

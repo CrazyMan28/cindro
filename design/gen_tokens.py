@@ -5,13 +5,10 @@ Usage:
   python3 design/gen_tokens.py          # write generated files
   python3 design/gen_tokens.py --check  # exit 1 if any generated file is stale (CI)
 
-Outputs (all marked GENERATED, do not edit by hand):
+Outputs (all marked GENERATED, do not edit by hand). Only the redesign surfaces get files:
+the Linux + Windows desktop app (QML) and Android (Compose). web/, tui/ and cli/ are frozen.
   desktop/qml/Tokens.qml                                  QML singleton with colours, fonts, radii, motion
   desktop/qml/FaceSpec.js                                 face spec for QML (.pragma library)
-  web/src/design/tokens.css, web/src/design/tokens.ts     CSS custom properties + TS constants
-  web/src/design/face-spec.json                           face spec for SolidJS
-  tui/src/theme/design-tokens.ts                          TUI colours (+ face body glyphs)
-  extension/design-tokens.css                             extension :root variables
   android/app/src/main/java/com/cindro/app/ui/design/DesignTokens.kt   Compose colours + motion
   android/app/src/main/assets/face-spec.json              face spec for Compose
 """
@@ -40,16 +37,6 @@ def argb_hex(c: str) -> str:
     return "0x" + c.upper()
 
 
-def css_color(c: str) -> str:
-    """#AARRGGBB (QML/Compose order) -> CSS #RRGGBBAA; #RRGGBB unchanged."""
-    c = c.lstrip("#")
-    if len(c) == 8:
-        return "#" + c[2:] + c[:2]
-    return "#" + c
-
-
-def camel_to_kebab(s: str) -> str:
-    return "".join("-" + ch.lower() if ch.isupper() else ch for ch in s)
 
 
 def gen_qml(t) -> str:
@@ -78,39 +65,7 @@ def gen_qml_face(face) -> str:
     return f"// {HEADER.replace('tokens.json', 'face-spec.json')}\n.pragma library\n\nvar spec = {json.dumps(face, indent=1)};\n"
 
 
-def gen_css(t, selector=":root") -> str:
-    c = t["color"]
-    lines = [f"/* {HEADER} */", f"{selector} {{"]
-    for k, v in c.items():
-        lines.append(f"  --{camel_to_kebab(k)}: {css_color(v)};")
-    lines.append(f'  --font: {", ".join(repr(x) if " " in x else x for x in t["font"]["sans"])};'.replace("'", '"'))
-    lines.append(f'  --mono: {", ".join(repr(x) if " " in x else x for x in t["font"]["mono"])};'.replace("'", '"'))
-    for k, v in t["radius"].items():
-        lines.append(f"  --{k}: {v}px;")
-    for k, v in t["space"].items():
-        lines.append(f"  --space-{k}: {v}px;")
-    m = t["motion"]
-    for k in ("ease", "spring", "soft"):
-        a, b, cc, d = m[k]
-        lines.append(f"  --{k}: cubic-bezier({a},{b},{cc},{d});")
-    for k in ("fast", "base", "slow", "page"):
-        lines.append(f"  --dur-{k}: {m[k]}ms;")
-    lines.append("  color-scheme: dark;")
-    lines.append("}")
-    return "\n".join(lines) + "\n"
 
-
-def gen_ts(t) -> str:
-    return f"// {HEADER}\nexport const tokens = {json.dumps(t, indent=1)} as const;\nexport type Tokens = typeof tokens;\n"
-
-
-def gen_tui(t, face) -> str:
-    glyphs = {"blob": "●", "circle": "●", "cloud": "☁", "clover": "✤", "flower": "✿", "drop": "◆", "star": "✦"}
-    return (f"// {HEADER}\nexport const designColors = {json.dumps(t['color'], indent=1)} as const;\n"
-            f"export const botPalette = {json.dumps(t['botPalette'])} as const;\n"
-            f"export const bodyGlyphs: Record<string, string> = {json.dumps(glyphs, ensure_ascii=False)};\n"
-            f"export const bodyAliases: Record<string, string> = {json.dumps(face['bodyAliases'])};\n"
-            f"export const stateLabels: Record<string, string> = {json.dumps(face['stateLabels'])};\n")
 
 
 def gen_kotlin(t) -> str:
@@ -139,11 +94,6 @@ def outputs():
     return {
         ROOT / "desktop/qml/Tokens.qml": gen_qml(t),
         ROOT / "desktop/qml/FaceSpec.js": gen_qml_face(face),
-        ROOT / "web/src/design/tokens.css": gen_css(t),
-        ROOT / "web/src/design/tokens.ts": gen_ts(t),
-        ROOT / "web/src/design/face-spec.json": face_json,
-        ROOT / "tui/src/theme/design-tokens.ts": gen_tui(t, face),
-        ROOT / "extension/design-tokens.css": gen_css(t),
         ROOT / "android/app/src/main/java/com/cindro/app/ui/design/DesignTokens.kt": gen_kotlin(t),
         ROOT / "android/app/src/main/assets/face-spec.json": face_json,
     }
