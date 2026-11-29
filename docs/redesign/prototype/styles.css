@@ -493,3 +493,55 @@ button.li:active{transform:scale(.99)}
 @media (max-width:760px){ .devswitch{display:flex} }
 @media (prefers-reduced-motion:reduce){ *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important} }
 .reduced *,.reduced *::before,.reduced *::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
+
+/* ═════════ Bot look v2 ═════════ */
+.bf{overflow:visible}
+.bf .head{stroke:var(--c);stroke-opacity:.42;stroke-width:2.2;filter:drop-shadow(0 4px 10px rgba(0,0,0,.6))}
+.bf .spec{fill:none;stroke:#fff;stroke-opacity:.14;stroke-width:3;stroke-linecap:round}
+.bf .eyes{filter:drop-shadow(0 0 3px var(--c)) drop-shadow(0 0 9px color-mix(in srgb,var(--c) 45%,transparent))}
+.bf .glint{fill:#fff;opacity:.85;transform-box:fill-box;transform-origin:center;animation:blink 5.2s infinite}
+.bf .pupil{fill:var(--c);animation:pupil 4s ease-in-out infinite}
+@keyframes pupil{0%,100%{transform:translate(0,0)}40%{transform:translate(1.5px,-1px)}70%{transform:translate(-1.5px,.5px)}}
+.bf .visor-glow{fill:#fff;opacity:.5;animation:visor 3.2s ease-in-out infinite}
+@keyframes visor{0%,100%{transform:translateX(0)}50%{transform:translateX(32px)}}
+.bf .cheek{fill:var(--c);opacity:.28;filter:blur(1.5px)}
+.bf .mouth-o{fill:none;stroke:var(--c);stroke-width:2.6}
+.bf .acc path,.bf .acc rect{stroke:var(--c);stroke-opacity:.55;stroke-width:2.2;fill:#101014}
+.bf .acc.antenna .tip{fill:var(--c);filter:drop-shadow(0 0 4px var(--c));animation:tip 2.4s ease-in-out infinite}
+@keyframes tip{0%,100%{opacity:.45;transform:scale(.85)}50%{opacity:1;transform:scale(1.1)}}
+.bf .acc.antenna{transform-origin:50px 9px;animation:sway 4.5s ease-in-out infinite}
+@keyframes sway{0%,100%{transform:rotate(-5deg)}50%{transform:rotate(5deg)}}
+.bf .acc.antenna .tip{transform-box:fill-box;transform-origin:center}
+.bf .acc.ears rect{fill:color-mix(in srgb,var(--c) 30%,#101014);animation:ears 3s ease-in-out infinite}
+@keyframes ears{0%,100%{opacity:.55}50%{opacity:1}}
+.bf .acc.halo{fill:none;stroke:var(--c);stroke-width:2;stroke-opacity:.8;filter:drop-shadow(0 0 4px var(--c));animation:halo 3.6s ease-in-out infinite}
+@keyframes halo{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+/* idle saccades: natural glances */
+.bf.st-idle .glance{animation:glance 7.5s var(--ease) infinite;animation-delay:var(--gd,0s)}
+@keyframes glance{0%,28%,100%{transform:translate(0,0)}31%,44%{transform:translate(-4px,0)}47%,60%{transform:translate(0,0)}63%,72%{transform:translate(3.5px,-1.5px)}75%{transform:translate(0,0)}}
+/* new signature animations */
+.bf.an-float .body{animation:float 3.8s ease-in-out infinite}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-3.5px)}}
+.bf .pulse-ring.hb{animation:hb 1.6s ease-out infinite}
+@keyframes hb{0%,40%,100%{transform:scale(.92);opacity:0}10%{transform:scale(1);opacity:.7}25%{transform:scale(1.18);opacity:0}}
+.bf .pixels rect{fill:var(--c);animation:pix 1.8s steps(2) infinite}
+.bf .pixels rect:nth-child(2){animation-delay:.3s}.bf .pixels rect:nth-child(3){animation-delay:.6s}.bf .pixels rect:nth-child(4){animation-delay:.9s}
+@keyframes pix{0%{opacity:0}50%{opacity:.8}}
+.bf.an-wave .headg{transform-origin:50px 90px;animation:wave 3.2s ease-in-out infinite}
+@keyframes wave{0%,60%,100%{transform:rotate(0)}70%{transform:rotate(-6deg)}80%{transform:rotate(5deg)}90%{transform:rotate(-3deg)}}
+/* state transitions feel alive */
+.bf.st-surprised .body{animation:jolt .5s var(--spring)}
+@keyframes jolt{30%{transform:translateY(-4px) scale(1.04)}}
+.bf.st-happy .body{animation:joy 1.2s var(--spring) infinite}
+@keyframes joy{0%,100%{transform:translateY(0) rotate(0)}25%{transform:translateY(-2px) rotate(-3deg)}75%{transform:translateY(-2px) rotate(3deg)}}
+.bf.st-blocked .body{animation:nudge 2.4s ease-in-out infinite}
+@keyframes nudge{0%,85%,100%{transform:translateX(0)}88%{transform:translateX(-2px)}92%{transform:translateX(2px)}96%{transform:translateX(-1px)}}
+.bf .eyes,.bf .body,.bf .glance{transform-box:view-box}
+.bf .body,.bf .eyes{will-change:transform}
+
+.ph-hero{padding:6px 2px 4px;position:relative}
+.ph-hero::before{content:"";position:absolute;left:-20px;top:-30px;width:180px;height:140px;background:radial-gradient(circle,rgba(255,255,255,.07),transparent 70%);pointer-events:none}
+.ph .tile{border-radius:20px}
+.ph .card{border-radius:20px}
+.ph .need{border-radius:20px}
+.ph-head{backdrop-filter:blur(10px)}

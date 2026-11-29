@@ -44,40 +44,47 @@ function I(name, size=18, sw=1.7){ return html`<svg width=${size} height=${size}
 function Face({b, state, size=40, track=false, cls=''}){
   if(typeof b==='string') b = bot(b);
   const st = state || b.state || 'idle';
-  const c = b.color; const d = ((b.id||'x').charCodeAt(0)%7)*0.37;
-  const head = b.shape==='circle' ? html`<circle class="head" cx="50" cy="50" r="42"/>`
-    : b.shape==='hex' ? html`<polygon class="head" points="50,7 88,28.5 88,71.5 50,93 12,71.5 12,28.5"/>`
-    : b.shape==='shield' ? html`<path class="head" d="M50 7 L87 19 V49 C87 71 71 86 50 93 C29 86 13 71 13 49 V19 Z"/>`
-    : html`<rect class="head" x="9" y="9" width="82" height="82" rx="28"/>`;
-  const ey = 47;
+  const c = b.color; const d = ((b.id||'x').charCodeAt(0)%7)*0.37; const gid='g'+(b.id||'x').replace(/\W/g,'')+(c||'').replace('#','');
+  const shapePath = b.shape==='circle' ? null : b.shape==='hex' ? 'M50,7 L88,28.5 L88,71.5 L50,93 L12,71.5 L12,28.5 Z' : b.shape==='shield' ? 'M50 7 L87 19 V49 C87 71 71 86 50 93 C29 86 13 71 13 49 V19 Z' : null;
+  const head = b.shape==='circle' ? html`<circle class="head" cx="50" cy="50" r="42" fill=${`url(#${gid})`}/>` : shapePath ? html`<path class="head" d=${shapePath} fill=${`url(#${gid})`}/>` : html`<rect class="head" x="9" y="9" width="82" height="82" rx="28" fill=${`url(#${gid})`}/>`;
+  const ey = 47; const wide = st==='surprised'||st==='alert';
+  const glint = (cx,cy) => html`<circle class="glint" cx=${cx} cy=${cy} r="1.8"/>`;
   let eyes;
   if(st==='happy') eyes = html`<path class="arc" d="M29 51 Q36 40 43 51"/><path class="arc" d="M57 51 Q64 40 71 51"/>`;
   else if(st==='sleeping') eyes = html`<path class="arc" d="M29 48 Q36 53 43 48" style="stroke-width:3.4"/><path class="arc" d="M57 48 Q64 53 71 48" style="stroke-width:3.4"/>`;
-  else if(b.eyes==='visor') eyes = html`<rect class="eye" x="24" y=${ey-7} width="52" height="14" rx="7" style=${`--d:${d}s`}/>`;
-  else if(b.eyes==='dot') eyes = html`<circle class="eye" cx="36" cy=${ey} r="6.5" style=${`--d:${d}s`}/><circle class="eye" cx="64" cy=${ey} r="6.5" style=${`--d:${d}s`}/>`;
-  else if(b.eyes==='ring') eyes = html`<circle class="eye ring" cx="36" cy=${ey} r="7.5" style=${`--d:${d}s`}/><circle class="eye ring" cx="64" cy=${ey} r="7.5" style=${`--d:${d}s`}/>`;
-  else eyes = html`<rect class="eye" x="31" y=${ey-10} width="10" height="20" rx="5" style=${`--d:${d}s`}/><rect class="eye" x="59" y=${ey-10} width="10" height="20" rx="5" style=${`--d:${d}s`}/>`;
+  else if(b.eyes==='visor') eyes = html`<rect class="eye" x="24" y=${ey-(wide?9:7)} width="52" height=${wide?18:14} rx="7" style=${`--d:${d}s`}/><rect class="visor-glow" x="28" y=${ey-3} width="12" height="5" rx="2.5"/>`;
+  else if(b.eyes==='dot') eyes = html`<circle class="eye" cx="36" cy=${ey} r=${wide?8.5:6.5} style=${`--d:${d}s`}/><circle class="eye" cx="64" cy=${ey} r=${wide?8.5:6.5} style=${`--d:${d}s`}/>${glint(38,ey-2.5)}${glint(66,ey-2.5)}`;
+  else if(b.eyes==='ring') eyes = html`<circle class="eye ring" cx="36" cy=${ey} r=${wide?9.5:7.5} style=${`--d:${d}s`}/><circle class="eye ring" cx="64" cy=${ey} r=${wide?9.5:7.5} style=${`--d:${d}s`}/><circle class="pupil" cx="36" cy=${ey} r="2.6"/><circle class="pupil" cx="64" cy=${ey} r="2.6"/>`;
+  else eyes = html`<rect class="eye" x=${wide?30:31} y=${ey-(wide?12:10)} width=${wide?12:10} height=${wide?24:20} rx="6" style=${`--d:${d}s`}/><rect class="eye" x=${wide?58:59} y=${ey-(wide?12:10)} width=${wide?12:10} height=${wide?24:20} rx="6" style=${`--d:${d}s`}/>${glint(37.5,ey-5)}${glint(65.5,ey-5)}`;
   const deco = [];
   if(b.anim==='orbit') deco.push(html`<g class="orbit"><circle cx="50" cy="3" r="3.2"/></g>`);
   if(b.anim==='sparks') deco.push(html`<g><circle class="spark" cx="78" cy="22" r="2" style="--sx:6px"/><circle class="spark" cx="22" cy="24" r="1.8" style="--sx:-5px"/><circle class="spark" cx="70" cy="14" r="1.5" style="--sx:3px"/></g>`);
   if(b.anim==='pulse') deco.push(html`<circle class="pulse-ring" cx="50" cy="50" r="44"/>`);
+  if(b.anim==='heartbeat') deco.push(html`<circle class="pulse-ring hb" cx="50" cy="50" r="44"/>`);
   if(b.anim==='scan') deco.push(html`<rect class="scanline" x="18" y="49" width="64" height="2.2" rx="1"/>`);
+  if(b.anim==='pixel') deco.push(html`<g class="pixels"><rect x="20" y="70" width="4" height="4"/><rect x="26" y="74" width="4" height="4"/><rect x="70" y="72" width="4" height="4"/><rect x="76" y="68" width="4" height="4"/></g>`);
   if(b.anim==='glitch' && b.eyes!=='visor') deco.push(html`<g class="ghost-eye" transform="translate(3 -1)"><circle cx="36" cy=${ey} r="6" fill="#ff5a8a"/><circle cx="64" cy=${ey} r="6" fill="#5ad1ff"/></g>`);
-  return html`<svg class=${`bf st-${st} an-${b.anim} ${track?'track':''} ${cls}`} width=${size} height=${size} viewBox="0 0 100 100" style=${`--c:${c}`} role="img" aria-label=${`${b.name}, ${st}`}>
+  const acc = b.acc==='antenna' ? html`<g class="acc antenna"><path d="M50 9 V-4" /><circle class="tip" cx="50" cy="-6" r="3.6"/></g>`
+    : b.acc==='ears' ? html`<g class="acc ears"><rect x="2" y="40" width="6" height="18" rx="3"/><rect x="92" y="40" width="6" height="18" rx="3"/></g>`
+    : b.acc==='halo' ? html`<ellipse class="acc halo" cx="50" cy="-2" rx="22" ry="5"/>` : null;
+  return html`<svg class=${`bf st-${st} an-${b.anim} ${track?'track':''} ${cls}`} width=${size} height=${size} viewBox="0 0 100 100" style=${`--c:${c};--gd:${d*1.7}s`} role="img" aria-label=${`${b.name}, ${st}`}>
+    <defs><radialGradient id=${gid} cx="38%" cy="28%" r="80%"><stop offset="0%" stop-color=${c} stop-opacity=".16"/><stop offset="45%" stop-color="#121216"/><stop offset="100%" stop-color="#070709"/></radialGradient></defs>
     ${st==='working' ? html`<circle class="work-ring" cx="50" cy="50" r="48"/>` : null}
     ${st==='listening' ? html`<circle class="listen-ring" cx="50" cy="50" r="44"/><circle class="listen-ring b" cx="50" cy="50" r="44"/>` : null}
     ${st==='alert' ? html`<circle class="alert-ring" cx="50" cy="50" r="46"/>` : null}
-    <g class="headg">${head}${deco}
-      <g class="trk"><g class="eyes">${eyes}</g></g>
+    <g class="body"><g class="headg">${acc}${head}<path class="spec" d="M24 20 Q38 12 54 14" />${deco}
+      <g class="trk"><g class="glance"><g class="eyes">${eyes}</g></g></g>
+      ${st==='happy' ? html`<circle class="cheek" cx="27" cy="62" r="5"/><circle class="cheek" cx="73" cy="62" r="5"/>` : null}
       ${st==='talking' ? html`<g class="mouth"><rect x="40" y="68" width="4" height="6" rx="2"/><rect x="48" y="66" width="4" height="9" rx="2"/><rect x="56" y="68" width="4" height="6" rx="2"/></g>` : null}
       ${st==='happy' ? html`<path class="arc" d="M42 67 Q50 73 58 67" style="stroke-width:3"/>` : null}
+      ${st==='surprised' ? html`<ellipse class="mouth-o" cx="50" cy="70" rx="4" ry="5"/>` : null}
       ${st==='thinking' ? html`<g class="think-dots"><circle cx="72" cy="20" r="2.4"/><circle cx="80" cy="14" r="2.8"/><circle cx="89" cy="7" r="3.2"/></g>` : null}
       ${st==='blocked' ? html`<circle class="badge" cx="83" cy="17" r="7"/>` : null}
       ${st==='sleeping' ? html`<g class="zz"><text x="72" y="26">z</text><text x="78" y="20">z</text></g>` : null}
-    </g>
+    </g></g>
   </svg>`;
 }
-const STATE_WORD = {idle:'Idle', listening:'Listening', thinking:'Thinking', talking:'Talking', working:'Working', happy:'Done', blocked:'Needs you', alert:'Urgent', sleeping:'Paused', offline:'Offline'};
+const STATE_WORD = {surprised:'Surprised', idle:'Idle', listening:'Listening', thinking:'Thinking', talking:'Talking', working:'Working', happy:'Done', blocked:'Needs you', alert:'Urgent', sleeping:'Paused', offline:'Offline'};
 
 /* ── Scaled native-size frame ── */
 function Scaled({w, h, maxH, maxW, children}){
@@ -181,7 +188,7 @@ function Activity({a, detail}){
 }
 function ApprovalCard({ap, dev, compact}){
   const b = bot(ap.bot); const [open,setOpen]=useState(false);
-  const go = ok => { if(ok && ap.biometric && dev==='phone' && !S.w.devices.phone.locked){ up((w,u)=>{ u.ph.sheet={kind:'bio', apId:ap.id}; }); return; } up(w=>{ const r=resolveApproval(w, ap.id, ok, dev); if(r.stale) toast('Already handled on the other device'); else if(r.held) toast('Server unreachable · saved on this device','bad'); else if(r.ok===false) toast('Not done: '+r.reason,'bad'); else if(r.result&&r.result.ok===false) toast(r.result.reason,'bad'); else toast(ok?'Approved · done':'Denied'); }); };
+  const go = (ok, scope='once') => { if(ok && dev==='phone' && needsFinger(S.w, ap)){ up((w,u)=>{ u.ph.sheet={kind:'bio', apId:ap.id, scope}; }); return; } up(w=>{ const r=resolveApproval(w, ap.id, ok, dev, scope); if(r.needsFinger){ toast('Sent to your phone · confirm with your fingerprint'); return; } if(r.stale) toast('Already handled on the other device'); else if(r.held) toast('Server unreachable · saved on this device','bad'); else if(r.ok===false) toast('Not done: '+r.reason,'bad'); else if(r.result&&r.result.ok===false) toast(r.result.reason,'bad'); else toast(ok?'Approved · done':'Denied'); }); };
   if(ap.status!=='pending') return html`<div class="li noline" style="padding:10px 4px"><${Face} b=${b} size=26 state=${ap.status==='approved'?'happy':'idle'}/><div class="grow"><div class="ell">${ap.title}</div><div class="mut" style="font-size:12px">${STATE_CHIP[ap.status]?.[1]||ap.status} on ${ap.by||'—'} · ${ap.at||ap.t}${ap.result?' · '+ap.result:''}</div></div></div>`;
   return html`<div class="need col" style="gap:10px">
     <div class="row" style="align-items:flex-start;gap:12px"><${Face} b=${b} size=34 state="blocked"/>
@@ -189,7 +196,7 @@ function ApprovalCard({ap, dev, compact}){
       <div class="mut" style="font-size:13px;margin-top:2px">${b.name} · ${ap.t}</div>
       ${!compact||open ? html`<div style="font-size:13px;margin-top:6px;color:#cfcfd4">${ap.why}</div>`:null}</div></div>
     ${(open||S.ui.detail==='detailed') ? html`<div class="tool"><div class="tool-h">${I('shield',13)} Exact action · rule ${ap.rule} · hash ${ap.hash||'—'}</div><pre>${'tool    '+ap.action.tool+'\ntarget  '+(ap.action.target||'—')+'\nargs    '}${JSON.stringify(ap.action.args||{})}${ap.safer?'\nsafer option: '+ap.safer:''}</pre></div>`:null}
-    <div class="row wrap"><button class="btn amber sm" onClick=${()=>go(true)}>${ap.biometric&&dev==='phone'?I('fingerprint',14):I('check',14)} Approve once</button>${!ap.biometric?html`<button class="btn sm" title="Allow this exact action for the current task (4h)" onClick=${()=>up(w=>{ const r=resolveApproval(w,ap.id,true,dev,'task'); toast(r.ok?'Allowed for this task':r.reason||'Already handled'); })}>For this task</button><button class="btn sm" title="Create a narrow standing rule for this exact tool and target" onClick=${()=>up(w=>{ const r=resolveApproval(w,ap.id,true,dev,'always'); toast(r.ok?'Standing rule created · see Permissions':r.reason||'Already handled'); })}>Always</button>`:null}<button class="btn sm" onClick=${()=>go(false)}>Deny</button>${ap.safer?html`<button class="btn ghost sm" onClick=${()=>{ up(w=>{ ap.status='denied'; ap.by=dev; ap.at=now(); log(w,'you','approval','Chose safer option: '+ap.safer); }); toast('Safer option queued: '+ap.safer); }}>${ap.safer}</button>`:null}<button class="btn ghost sm" onClick=${()=>setOpen(!open)}>${open?'Less':'Why & exact action'}</button></div>
+    <div class="row wrap"><button class="btn amber sm" onClick=${()=>go(true)}>${I('fingerprint',14)} ${dev==='phone'?'Approve':'Approve on phone'}</button>${ap.risk!=='high'?html`<button class="btn sm" title="Allow this exact action for the current task (4h)" onClick=${()=>go(true,'task')}>For this task</button><button class="btn sm" title="Create a narrow standing rule for this exact tool and target" onClick=${()=>go(true,'always')}>Always</button>`:null}<button class="btn sm" onClick=${()=>go(false)}>Deny</button>${ap.safer?html`<button class="btn ghost sm" onClick=${()=>{ up(w=>{ ap.status='denied'; ap.by=dev; ap.at=now(); log(w,'you','approval','Chose safer option: '+ap.safer); }); toast('Safer option queued: '+ap.safer); }}>${ap.safer}</button>`:null}<button class="btn ghost sm" onClick=${()=>setOpen(!open)}>${open?'Less':'Why & exact action'}</button></div>
   </div>`;
 }
 function Pending(){ return S.w.approvals.filter(a=>a.status==='pending'); }

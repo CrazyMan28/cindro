@@ -2,24 +2,25 @@
 const BOT_COLORS = ['#f2f2f2','#ff8a3d','#7cc4ff','#c79bff','#3ddc97','#ffd166','#ff6b9a','#9ae6ff','#ff9de2','#b4f06a'];
 const SHAPES = ['squircle','circle','hex','shield'];
 const EYES = ['pill','dot','visor','ring'];
-const ANIMS = ['breathe','orbit','sparks','scan','glitch','bounce','pulse'];
-const STATES = ['idle','listening','thinking','talking','working','happy','blocked','alert','sleeping','offline'];
+const ANIMS = ['breathe','float','orbit','sparks','scan','glitch','bounce','pulse','heartbeat','pixel','wave'];
+const ACCS = ['none','antenna','ears','halo'];
+const STATES = ['idle','listening','thinking','talking','working','happy','surprised','blocked','alert','sleeping','offline'];
 
 function seedWorld(){
   const bots = [
-    {id:'cindro', name:'Cindro', role:'Executive', domain:'executive', color:'#f2f2f2', shape:'squircle', eyes:'pill', anim:'breathe', personality:'Calm, direct, a little dry', stage:'autonomy', desk:'calendar', exec:true,
+    {id:'cindro', acc:'halo', name:'Cindro', role:'Executive', domain:'executive', color:'#f2f2f2', shape:'squircle', eyes:'pill', anim:'breathe', personality:'Calm, direct, a little dry', stage:'autonomy', desk:'calendar', exec:true,
       state:'idle', line:'Watching today. Two things need you.', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'medium'}},
-    {id:'forge', name:'Forge', role:'Development', domain:'dev', color:'#ff8a3d', shape:'hex', eyes:'visor', anim:'sparks', personality:'Terse, precise, loves a green CI', stage:'autonomy', desk:'code',
+    {id:'forge', acc:'ears', name:'Forge', role:'Development', domain:'dev', color:'#ff8a3d', shape:'hex', eyes:'visor', anim:'sparks', personality:'Terse, precise, loves a green CI', stage:'autonomy', desk:'code',
       state:'working', line:'Fixing the failing check on #212', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'high', coder:'Claude Code on Victus laptop'}},
-    {id:'sage', name:'Sage', role:'School', domain:'school', color:'#7cc4ff', shape:'circle', eyes:'dot', anim:'orbit', personality:'Encouraging, keeps you honest', stage:'supervised', desk:'lms',
+    {id:'sage', acc:'antenna', name:'Sage', role:'School', domain:'school', color:'#7cc4ff', shape:'circle', eyes:'dot', anim:'float', personality:'Encouraging, keeps you honest', stage:'supervised', desk:'lms',
       state:'idle', line:'Essay draft due tonight · outline ready', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'medium'}},
-    {id:'brief', name:'Brief', role:'Mock trial & competitions', domain:'competition', color:'#c79bff', shape:'shield', eyes:'pill', anim:'pulse', personality:'Sharp, theatrical, prepared', stage:'supervised', desk:'doc',
+    {id:'brief', acc:'none', name:'Brief', role:'Mock trial & competitions', domain:'competition', color:'#c79bff', shape:'shield', eyes:'pill', anim:'pulse', personality:'Sharp, theatrical, prepared', stage:'supervised', desk:'doc',
       state:'thinking', line:'Drafting cross-exam questions for witness 2', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'high'}},
-    {id:'cipher', name:'Cipher', role:'Cyber competition', domain:'competition', color:'#3ddc97', shape:'squircle', eyes:'ring', anim:'glitch', personality:'Curious, quiet, paranoid in a good way', stage:'observe', desk:'term',
+    {id:'cipher', acc:'antenna', name:'Cipher', role:'Cyber competition', domain:'competition', color:'#3ddc97', shape:'squircle', eyes:'ring', anim:'glitch', personality:'Curious, quiet, paranoid in a good way', stage:'observe', desk:'term',
       state:'idle', line:'Shadowing · 3 suggestions waiting', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'medium'}},
-    {id:'ledger', name:'Ledger', role:'Family business', domain:'business', color:'#ffd166', shape:'circle', eyes:'pill', anim:'bounce', personality:'Friendly, careful with money', stage:'supervised', desk:'sheet',
+    {id:'ledger', acc:'ears', name:'Ledger', role:'Family business', domain:'business', color:'#ffd166', shape:'circle', eyes:'pill', anim:'wave', personality:'Friendly, careful with money', stage:'supervised', desk:'sheet',
       state:'blocked', line:'6 invoices drafted · waiting on you', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'low'}},
-    {id:'rack', name:'Rack', role:'Infrastructure', domain:'lab', color:'#ff6b9a', shape:'hex', eyes:'dot', anim:'scan', personality:'Dry, numbers-first', stage:'autonomy', desk:'graphs',
+    {id:'rack', acc:'antenna', name:'Rack', role:'Infrastructure', domain:'lab', color:'#ff6b9a', shape:'hex', eyes:'dot', anim:'scan', personality:'Dry, numbers-first', stage:'autonomy', desk:'graphs',
       state:'working', line:'Voidcraft lag: GC pauses up to 6s', model:{provider:'Codex CLI', host:'server', model:'account default', effort:'medium'}},
   ];
   const T = (h,m)=>h*60+m;
@@ -33,7 +34,8 @@ function seedWorld(){
     lend:{files:true, desktop:true, claude:true, real:'ask'}, lastRoute:null,
     laptopFiles:{'~/Downloads':['PSYC-ch9-slides.pdf','invoice-template.ods','mocktrial-exhibits.zip','IMG_2041.jpg'], '~/Documents/Cindro/School':['essay/outline.md','essay/draft.md','calc/ps7-notes.md'], '~/code/cindro':['core/','desktop/','android/','docs/redesign/']},
     streams:{laptop:{ms:18, fps:30}, phone:{ms:41, fps:24}},
-    outbox:[], deferredJobs:[], workerCap:3, desktopPolicy:{workers:'Borrow', idle:'15 min'}, profileShares:[], modeUntil:null, modePrev:null,
+    discovered:[{id:'131', name:'pihole', role:'DNS ad-blocker'}], outbox:[], bioRequired:'all', bioKey:'galaxy-keystore-7f3a', bioPrompts:0, installer:null, release:'4.0.0', releasePrev:'3.9.2', accessibility:{on:false, scope:null, actions:0}, phoneFg:true, ctxTurns:[], dreams:0,
+    deferredJobs:[], workerCap:3, desktopPolicy:{workers:'Borrow', idle:'15 min'}, profileShares:[], modeUntil:null, modePrev:null,
     mode:'School', modes:['School','Development','Competition','Family','Sleep','Vacation'],
     permMode:'Auto', detail:'simple',
     bots,
@@ -216,6 +218,9 @@ function seedWorld(){
       {id:'R-ask-claude', kind:'ask', text:'Claude Code permission prompts come to me on whichever device I’m using.'},
       {id:'R-ask-provider', kind:'ask', text:'Moving a Claude-only task to another provider needs my approval.'},
       {id:'R-ask-vault', kind:'ask', text:'The vault never fills a login on a new site without my OK.'},
+      {id:'R-ask-host', kind:'ask', text:'Changes to the Proxmox host itself need my approval.'},
+      {id:'R-ask-bulk', kind:'ask', text:'Deleting 5 or more files at once needs my approval.'},
+      {id:'R-finger', kind:'ask', text:'Every approval is confirmed with my fingerprint on my phone; the server sends the request.'},
       {id:'P-1', kind:'pref', text:'Quiet hours 11pm–7am: only alerts marked urgent.'},
       {id:'P-2', kind:'pref', text:'Family dinner 6–7pm weekdays: no notifications.'},
     ],

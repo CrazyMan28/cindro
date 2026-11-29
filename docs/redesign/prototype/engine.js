@@ -82,6 +82,8 @@ const ASK_RULES = [
   [/workspace\.request_root/, 'R-ask-root'],
   [/desktop\.real/, 'R-ask-realdesk'],
   [/skill\.install|tool\.install|agent\.promote|agent\.create/, 'R-ask-install'],
+  [/proxmox\.vm\.create|proxmox\.host/, 'R-ask-host'],
+  [/file\.delete\.bulk/, 'R-ask-bulk'],
   [/claude\.permission/, 'R-ask-claude'],
   [/task\.switch_provider/, 'R-ask-provider'],
   [/vault\.new_domain/, 'R-ask-vault'],
@@ -138,6 +140,8 @@ const EFFECTS = {
   'task.switch_provider': (w,a) => { const t=w.tasks.find(x=>x.id===a.args.task); t.provider=a.args.to; t.device='server'; t.state='in_progress'; t.note='Switched to Codex on cindro-core with your approval'; },
   'claude.permission': (w,a) => { const s=w.sessions.find(x=>x.id===a.args.session); if(s){ s.pending=null; s.msgs.push('(you allowed: '+a.args.what+')'); } },
   'vault.new_domain': (w,a) => { w.vaultDomains.push(a.args.site); },
+  'proxmox.vm.create': (w,a) => { if(w.installer) w.installer.hostApproved=true; },
+  'file.delete.bulk': (w,a) => { w.bulkApproved=(w.bulkApproved||0)+1; },
 };
 function perform(w, a){
   a.key = a.key || hashOf({tool:a.tool, target:a.target, args:a.args});
@@ -161,12 +165,21 @@ function perform(w, a){
   }
   return d;
 }
-function resolveApproval(w, id, ok, dev, scope='once'){
-  if(!w.devices.server.online){ if(!w.outbox.some(o=>o.kind==='approval'&&o.id===id)) w.outbox.push({kind:'approval', id, ok, dev, scope}); return {ok:false, reason:'cindro-core is unreachable. Saved on this device; it sends when the server is back', held:true}; }
+function needsFinger(w, ap){ return w.bioRequired==='all' || (w.bioRequired==='high' && ap.risk==='high'); }
+function fingerProof(w, id){ const ap=w.approvals.find(a=>a.id===id); const p=w.devices.phone; if(!ap || !p.online || p.revoked) return null; return {dev:'galaxy', sig:hashOf(ap.hash+':galaxy:'+w.bioKey), t:w.clock}; }
+function fingerApprove(w, id, from='phone', scope='once'){ const proof=fingerProof(w,id); if(!proof && w.devices.server.online) return {ok:false, reason:'phone unreachable: fingerprint needed'}; return resolveApproval(w,id,true,from,scope,proof); }
+function resolveApproval(w, id, ok, dev, scope='once', proof=null){
+  if(!w.devices.server.online){ if(!w.outbox.some(o=>o.kind==='approval'&&o.id===id)) w.outbox.push({kind:'approval', id, ok, dev, scope, proof}); return {ok:false, reason:'cindro-core is unreachable. Saved on this device; it sends when the server is back', held:true}; }
   const ap = w.approvals.find(a=>a.id===id);
   if(!ap || ap.status!=='pending'){ log(w,'you','approval',`Ignored stale ${ok?'approval':'denial'} from ${dev} (already ${ap?ap.status:'gone'})`); return {ok:false, stale:true}; }
   if(w.clock > ap.exp){ ap.status='expired'; log(w,'system','approval',`Expired: ${ap.title}`); return {ok:false, reason:'expired'}; }
   if(!ok){ ap.status='denied'; ap.by=dev; ap.at=fmt(w.clock); log(w,'you','approval',`Denied on ${dev}: ${ap.title}`); const b=bot(ap.bot); if(b.state==='blocked') b.state='idle'; return {ok:true}; }
+  if(needsFinger(w, ap) && !(proof && proof.sig===hashOf(ap.hash+':galaxy:'+w.bioKey) && proof.t>=w.clock-5)){
+    ap.prompted=(ap.prompted||0)+1; w.bioPrompts++;
+    if(!ap.fingerSent){ ap.fingerSent=true; notify(w,{bot:ap.bot, title:'Confirm with your fingerprint: '+ap.title, body:'Sent by cindro-core · tap to approve', approval:ap.id, finger:true}); }
+    if(S.ui && dev==='phone' && !w.devices.phone.locked) S.ui.ph.sheet={kind:'bio', apId:ap.id, scope};
+    log(w,'cindro-core','approval',`${ap.title}: waiting for your fingerprint on the phone (asked from ${dev})`);
+    return {ok:false, needsFinger:true, reason:'Confirm with your fingerprint on your phone'}; }
   if(hashOf(ap.action)!==ap.hash){ ap.status='blocked'; ap.by=dev; log(w,'system','approval',`Blocked: the action changed after you were asked (${ap.title})`,{decision:'deny',rule:'TOCTOU'}); return {ok:false, reason:'action changed after approval'}; }
   const re = decide(w, {...ap.action, _approved:true});                 // re-check right before executing
   if(re.decision==='deny'){ ap.status='blocked'; ap.by=dev; log(w,'system','approval',`Blocked at execution: ${re.reason}`,{decision:'deny',rule:re.rule}); return {ok:false, reason:re.reason}; }
@@ -317,7 +330,7 @@ function watchdogRestart(w){
   w.devices.server.online=true; w.devices.server.restarts++;
   w.tasks.forEach(t=>{ if(t.lease==='expired'){ t.lease='renewed'; log(w,'watchdog','recovery',`${t.id} resumed from checkpoint (same id, no re-run)`); } });
   log(w,'watchdog','recovery',`jarvisd restarted (attempt ${wd.attempts}) · scheduler catching up`); tick(w);
-  const out=w.outbox.splice(0); out.forEach(o=>{ if(o.kind==='approval'){ const ap=w.approvals.find(a=>a.id===o.id); if(ap) ap.exp=Math.max(ap.exp, w.clock+30); resolveApproval(w,o.id,o.ok,o.dev,o.scope); } else if(o.kind==='msg'){ const m=(w.threads[o.bot]||[]).find(x=>x.id===o.mid); if(m){ m.pending=false; m.deliveredAfter=true; } pushMsg(w,o.bot,{id:nid('m'),from:o.bot,t:fmt(w.clock),text:'Back online. I got your message from while the server was down and I’m on it.'}); } });
+  const out=w.outbox.splice(0); out.forEach(o=>{ if(o.kind==='approval'){ const ap=w.approvals.find(a=>a.id===o.id); if(ap) ap.exp=Math.max(ap.exp, w.clock+30); resolveApproval(w,o.id,o.ok,o.dev,o.scope, o.proof?{...o.proof, t:w.clock}:null); } else if(o.kind==='msg'){ const m=(w.threads[o.bot]||[]).find(x=>x.id===o.mid); if(m){ m.pending=false; m.deliveredAfter=true; } pushMsg(w,o.bot,{id:nid('m'),from:o.bot,t:fmt(w.clock),text:'Back online. I got your message from while the server was down and I’m on it.'}); } });
   if(out.length) log(w,'watchdog','recovery',`Delivered ${out.length} item(s) clients held during the outage, once each`);
   return true;
 }
@@ -564,4 +577,70 @@ function buildApp(w, id, request){
 function rollbackApp(w, id, v){ const ver=(w.appVersions[id]||[]).find(x=>x.v===v); if(!ver||ver.failed) return false; w.appCur[id]=v; const idx=w.appVersions[id].indexOf(ver); w.appExtra[id]=(w.appExtra[id]||[]).slice(0, Math.max(0, idx-1)); if(v==='v7'&&id==='forge') w.appExtra[id]=[]; log(w,'you','app',`${bot(id).name}’s app rolled back to ${v}`); return true; }
 function restoreBackup(w){ const snap = clone({bots:w.bots, rules:w.rules, tasks:w.tasks, skills:w.skills, memory:w.memory}); const restored = {...snap, connectorsLive:false, schedulesLive:false, outboundLive:false, vaultSecrets:0}; w.restoreTest={identities:restored.bots.map(b=>b.id).join(), policies:restored.rules.length, tasks:restored.tasks.length, connectorsLive:false, schedulesLive:false, vaultSecrets:0}; log(w,'watchdog','backup','Restored last backup into an isolated VM · connectors, schedules and outbound actions off until you validate'); return restored; }
 function recordFinding(w, f){ if(w.findings.some(x=>x.id===f.id)) return false; if(/token|password|secret=/i.test(JSON.stringify(f))) { f.redacted=true; f.evidence='[redacted]'; } w.findings.unshift(f); log(w,'forge','memory',`Recorded ${f.id}: ${f.title}`); return true; }
+
+/* ───────────────── One-prompt installer (037) ───────────────── */
+const INSTALL_STEPS=[['vm','Create VM “cindro-core” on R710 (12 vCPU, 48 GB)',true],['os','Install Fedora KDE + nested Sway for bot desktops'],['svc','Install jarvisd, App Engine, MCP gateway as systemd services'],['user','Create unprivileged “cindro” user'],['ts','Join tailnet as cindro-core'],['state','Restore or create bots, rules and schedules'],['pair','Print pairing codes for laptop and phone']];
+function runInstaller(w, {failAt=null}={}){
+  const I = w.installer || (w.installer={done:{}, log:[], runs:0, codes:null});
+  I.runs++; const out=[];
+  for(const [id,label,host] of INSTALL_STEPS){
+    if(I.done[id]){ out.push(`${label}: already done`); continue; }
+    if(host && !I.hostApproved){ const r=perform(w,{actor:'cindro',tool:'proxmox.vm.create',target:'host:r710',args:{name:'cindro-core',vcpu:12,ram:48},title:'Create the cindro-core VM on your R710?',why:'The installer changes the Proxmox host only with your OK'}); I.waiting=r.approval&&r.approval.id; out.push(`${label}: waiting for your approval`); I.log.push(...out); return {status:'waiting', out}; }
+    if(failAt===id){ out.push(`${label}: FAILED (network timeout) · progress saved`); I.failed=id; I.log.push(...out); log(w,'installer','setup',`Step “${label}” failed; re-run resumes here`); return {status:'failed', out}; }
+    I.done[id]=true; out.push(`${label}: done`); if(id==='pair') I.codes={laptop:'4821-77', phone:'9063-12'};
+  }
+  I.failed=null; I.log.push(...out); log(w,'installer','setup',`Setup run ${I.runs}: ${out.filter(x=>/done$/.test(x)).length} steps done, ${out.filter(x=>/already/.test(x)).length} already done`); return {status:'ok', out};
+}
+
+/* ───────────────── Claude session outcomes (014) ───────────────── */
+function sessionOutcomeWhileOffline(w, sid, outcome){ const s=w.sessions.find(x=>x.id===sid); if(outcome==='completed') s.finishedOffline=true; else if(outcome==='failed') s.failedOffline=true; else if(outcome==='interrupted') s.interruptedOffline=true; }
+function reconcileOutcomes(w){ w.sessions.forEach(s=>{ const t=w.tasks.find(x=>x.id===s.task); if(s.failedOffline){ s.state='failed'; if(t) t.state='blocked'; s.failedOffline=false; log(w,'victus','session',`${s.id} failed while offline · task blocked, evidence kept`); } else if(s.interruptedOffline){ s.state='interrupted'; if(t) t.state='queued'; s.interruptedOffline=false; log(w,'victus','session',`${s.id} was interrupted (laptop slept) · resumable by exact id`); } }); }
+
+/* ───────────────── Large / partial files, bulk deletes (010) ───────────────── */
+function uploadFile(w, rootId, path, sizeMb, chunks, done){ const r=w.roots.find(x=>x.id===rootId); r.partial=r.partial||{}; if(done<chunks){ r.partial[path]={sizeMb, done, chunks}; log(w,'sync','file',`${path}: ${done}/${chunks} chunks (${sizeMb} MB) · not published until complete`); return 'partial'; } delete r.partial[path]; r.files[path]={sc:`<${sizeMb} MB>`, lc:`<${sizeMb} MB>`, sd:false, ld:false, v:1, sizeMb}; log(w,'sync','file',`${path} published atomically (${sizeMb} MB, block hashes verified)`); return 'published'; }
+function bulkDelete(w, side, rootId, paths, actor='you'){ const key=hashOf({tool:'file.delete.bulk', target:'root:'+rootId, args:{count:paths.length}}); const granted=w.approvals.find(a=>a.key===key && a.status==='approved' && !a.used); if(granted) granted.used=true; if(paths.length>=5 && !granted){ const r=perform(w,{actor, tool:'file.delete.bulk', target:'root:'+rootId, args:{count:paths.length}, title:`Delete ${paths.length} files in ${rootId}?`, why:`A ${side} change would delete ${paths.length} files on every device`}); if(r.decision!=='allow') return {held:true, approval:r.approval}; } paths.forEach(p=>fileDelete(w,side,rootId,p)); return {deleted:paths.length}; }
+
+/* ───────────────── Safe upgrade (033) ───────────────── */
+function upgrade(w, ver, {smokeFails=false}={}){
+  const steps=['verify release signature','backup + checkpoint','stage migrations in a copy','smoke tests on staged copy','activate atomically'];
+  const out=[]; const prev=w.release;
+  for(const s of steps){ if(s==='smoke tests on staged copy' && smokeFails){ out.push(s+': FAILED · staying on '+prev); w.release=prev; log(w,'watchdog','upgrade',`Upgrade to ${ver} failed smoke tests · ${prev} still live · staged copy discarded`); return {ok:false, out, live:w.release}; } out.push(s+': ok'); }
+  w.releasePrev=prev; w.release=ver; log(w,'watchdog','upgrade',`Upgraded ${prev} → ${ver} · previous version kept for rollback`); return {ok:true, out, live:ver};
+}
+function rollbackRelease(w){ const cur=w.release; w.release=w.releasePrev; w.releasePrev=cur; log(w,'watchdog','upgrade',`Rolled back to ${w.release} (data migrations were reversible)`); return w.release; }
+
+/* ───────────────── Memory compaction & dreaming (011) ───────────────── */
+function compactContext(w, budget){
+  const turns=w.ctxTurns; let used=turns.reduce((a,t)=>a+t.tok,0); if(used<=budget) return {compacted:0, used};
+  const keep=turns.filter(t=>t.decision||t.rule||t.blocker); const old=turns.filter(t=>!keep.includes(t)).slice(0,-3);
+  const summary={id:nid('sum'), text:`Summary of ${old.length} earlier turns`, tok:Math.max(40, Math.round(old.reduce((a,t)=>a+t.tok,0)*0.08)), summary:true, sources:old.map(t=>t.id)};
+  w.ctxTurns = [...keep, summary, ...turns.filter(t=>!keep.includes(t)&&!old.includes(t))]; w.ctxArchive=(w.ctxArchive||[]).concat(old);
+  used=w.ctxTurns.reduce((a,t)=>a+t.tok,0); log(w,'memory','memory',`Compacted ${old.length} turns into a summary · kept decisions, rules and blockers verbatim · ${used} tokens`); return {compacted:old.length, used};
+}
+function dream(w, budgetCalls=3){
+  let calls=0; const merged=[], flagged=[];
+  const seen={}; w.memory.forEach(m=>{ const k=m.text.toLowerCase().replace(/\W+/g,' ').trim(); if(seen[k] && m.conf!=='stated'){ merged.push(m.id); m.merged=seen[k]; } else seen[k]=m.id; });
+  w.memory=w.memory.filter(m=>!m.merged); calls++;
+  w.memory.forEach(m=>{ if(m.contradicts){ m.flagged=true; flagged.push(m.id); } }); calls++;
+  w.dreams++; log(w,'memory','memory',`Overnight consolidation: merged ${merged.length}, flagged ${flagged.length} contradictions · ${calls}/${budgetCalls} model calls · stated preferences untouched`);
+  return {merged, flagged, calls};
+}
+
+/* ───────────────── Phone background & accessibility (025/026) ───────────────── */
+function phoneBackground(w, bg){ w.phoneFg=!bg; log(w,'phone','device', bg?'Cindro app backgrounded: camera/mic/screen tools unavailable (Android limits)':'Cindro app in foreground'); }
+function phoneCap(w, cap){ if(!w.phoneFg && /camera|mic|screen/.test(cap)) return {ok:false, status:'unavailable', reason:'Android doesn’t allow that while Cindro is in the background'}; if(w.devices.phone.perms[cap]==='off') return {ok:false, status:'denied', reason:`${cap} permission revoked in Android settings`}; return {ok:true}; }
+function accessibilityStart(w, app, play=false){ if(play) return {ok:false, reason:'Play build excludes autonomous accessibility control'}; if(w.devices.phone.perms.accessibility!=='granted') return {ok:false, reason:'Accessibility service isn’t enabled by you'}; w.accessibility={on:true, scope:app, actions:0}; log(w,'phone','device',`Accessibility control on, scoped to ${app} · visible banner · one-tap stop`); return {ok:true}; }
+function accessibilityAct(w, app){ const A=w.accessibility; if(!A.on) return {ok:false, reason:'stopped'}; if(app!==A.scope) return {ok:false, reason:`outside scope (${A.scope} only)`}; A.actions++; return {ok:true}; }
+function accessibilityStop(w){ w.accessibility={on:false, scope:null, actions:w.accessibility.actions}; log(w,'you','device','Accessibility control stopped instantly'); }
+
+/* ───────────────── MCP Studio & fleet enrollment (017 / 018) ───────────────── */
+function registerMcp(w, srv){
+  if(srv.hash!==srv.expectHash){ log(w,'mcp','mcp',`Refused ${srv.id}: package hash doesn’t match its published provenance`,{decision:'deny'}); return {ok:false, reason:'provenance mismatch'}; }
+  const entry={id:srv.id, label:srv.label, kind:'stdio', tools:srv.tools.length, health:'ok', ver:'pinned '+srv.ver, lat:'—', sandbox:'no network except '+(srv.egress||'none'), schema:hashOf(srv.tools)};
+  if(srv.privileged){ const r=perform(w,{actor:'mcp',tool:'tool.install',target:'mcp:'+srv.id,args:{name:srv.id},title:`Install MCP server ${srv.label}`,why:'It asks for write access'}); entry.health='awaiting approval'; w.mcp.push(entry); return {ok:false, approval:r.approval}; }
+  w.mcp.push(entry); log(w,'mcp','mcp',`Registered ${srv.label} · ${entry.tools} tools · ${entry.ver} · sandboxed`); return {ok:true, entry};
+}
+function mcpSchemaChanged(w, id, tools){ const e=w.mcp.find(x=>x.id===id); if(hashOf(tools)!==e.schema){ e.health='quarantined'; log(w,'mcp','mcp',`${e.label} changed its tool schema · quarantined until you review`); return true; } return false; }
+function enrollVm(w, name, id){ const inv=w.discovered.find(v=>v.name===name); if(!inv) return {ok:false}; const r=perform(w,{actor:'rack',tool:'tool.install',target:'vm:'+name,args:{name:'outpost-agent on '+name},title:`Enroll ${name} (Outpost agent, read-only tools)`,why:'Discovered in Proxmox; inventory isn’t permission'}); return r; }
+function finishEnroll(w, name){ const inv=w.discovered.find(v=>v.name===name); if(!w.installed.includes('outpost-agent on '+name)) return false; w.vms.push({id:inv.id, name, role:inv.role, cpu:3, ram:22, state:'running', group:'lab', svc:['pihole-FTL'], hist:[2,3,3,2,4,3,3,2,3,3], tools:['logs.read','metrics.read','service.status']}); w.discovered=w.discovered.filter(v=>v.name!==name); log(w,'rack','fleet',`${name} enrolled · read-only tools · no exec`); return true; }
 S.w = freshWorld();
