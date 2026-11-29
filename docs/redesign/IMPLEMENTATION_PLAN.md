@@ -2,7 +2,7 @@
 
 > Generated from `prototype/build-plan.js` by `gen-implementation-plan.js`. Edit the JS, then regenerate. The same data renders in the prototype’s **Build plan** tab.
 
-How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 46 epics, 413 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
+How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 46 epics, 455 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
 
 Issue sizes: **S** ≤ 2 days, **M** ≤ 1 week, **L** ≤ 3 weeks (split further when picked up). Areas map to repo folders:
 
@@ -204,6 +204,7 @@ Exit criteria:
 | E00.17 | Backups: destination, encryption key recovery, RPO/RTO targets | `pkg` | S | ADR with targets that M10 will measure |
 | E00.18 | Windows PC role: client that connects and lends tools; isolation rule (windows/ never touches core/daemon/desktop/computer-use) | `windows` | S | ADR; matches AGENTS.md Windows rules |
 | E00.19 | Local models on enrolled inference devices: latency, accuracy and resource impact before choosing defaults | `core` | S | ADR with benchmark |
+| E00.20 | Research Claude Code memory, auto memory, context compaction and context engineering; write the findings that shape the context compiler (MEMORY_VISION §3) | `docs` | M | Research note merged and linked from the memory ADR |
 
 ### E01 — Design system and living bot faces
 
@@ -317,6 +318,7 @@ Exit criteria:
 | E03.10 | Default sizing from the footprint spike | `pkg` | S | Installer applies documented vCPU/RAM/disk |
 | E03.11 | Server role retires ClaudeBrain: no ~/.claude mirrors, no Claude config generation; guard runs after skills and MCP tests | `core` | S | server_no_claude_guard.sh passes after the full test run |
 | E03.12 | Migrate today’s laptop state (sessions, memories, skills, agents, schedules, secrets re-wrapped) to cindro-core, then disable the laptop jarvisd | `pkg` | M | One authority; store diff shows no data loss |
+| E03.13 | Installer targets Fedora KDE for the cindro-core VM (decision E00.02) | `pkg` | S | Installer runs on a fresh Fedora KDE VM |
 
 **Risks and dependencies**
 
@@ -368,6 +370,7 @@ Exit criteria:
 | E04.06 | Pairing over TLS / tailscale serve; validate or remove the unused pairing_code | `outpost` | S | No plain-HTTP curl\|bash off the tailnet |
 | E04.07 | Devices card on Home on every surface (server/laptop/phone, tools on/asks/off/paused, work waiting) | `desktop` | M | Matches the prototype; updates live |
 | E04.08 | Windows PC as a lending client (lend UI; hub no longer local) | `windows` | M | Windows PC lends tools to cindro-core |
+| E04.09 | Dual-boot Victus: one physical laptop with two OS identities (Fedora, Windows), never online together; per-OS lend settings and Claude Code; queued work runs on the first OS that can do it | `core` | M | Booting into Windows lends Windows tools; Linux-only work waits for Fedora |
 
 **Risks and dependencies**
 
@@ -670,6 +673,7 @@ Exit criteria:
 | E09.06 | Judge eval harness + Voidcraft acceptance (logs/metrics allowed, unrelated VM shutdown denied, restart asks, credential export denied) | `scripts` | M | Report generated per candidate |
 | E09.07 | A judge profile that uses the Claude CLI routes to the laptop and fails closed when the laptop is offline | `core` | S | Laptop off → ask, never allow |
 | E09.08 | Judge runs shadow-only (logs verdicts, decides nothing) until a minimal shadow replay is promoted with a fingerprint proof and eval report | `core` | M | No autonomous verdicts before promotion |
+| E09.09 | Pluggable judge providers: Anthropic, OpenAI, Gemini, any OpenAI-compatible API, Codex CLI on the server, Claude Code CLI on the laptop (fails closed when offline); warn when judge = acting model | `core` | M | Any configured provider works; laptop-off Claude judge never allows |
 
 ### E10 — Fingerprint approvals sent by the server
 
@@ -726,6 +730,7 @@ Exit criteria:
 | E10.13 | ADR: background delivery without Firebase on the user’s phone (FGS type, battery exemption, Doze latency); no degraded approval path below API 30 | `android` | S | Measured latency recorded |
 | E10.14 | Recovery PIN set up during onboarding; entry on an admin client; lost-phone flow (revoke, enrol the new phone’s keys with the recovery PIN or the old phone) | `core` | M | Lost phone revoked, new keys enrolled, incident logged |
 | E10.15 | Device-PIN key usable only after a BiometricPrompt error/lockout; method recorded in audit | `android` | S | PIN without a fingerprint failure is impossible |
+| E10.16 | Validate fingerprint keys, notifications and lock-screen approvals on the Galaxy S25+ (One UI) | `android` | S | All approval flows pass on the S25+ |
 
 **Risks and dependencies**
 
@@ -792,6 +797,7 @@ Exit criteria:
 | E12.05 | BrowserProfileStore: bot + trust domain, grants, profile lock; migrate and clean up agent/<sid>/chrome | `core` | M | Unshared profile refused, shared works; no leaked profiles |
 | E12.06 | New-domain approval; prefer OAuth/passkeys | `core` | S | First use of a domain asks |
 | E12.07 | Vault panel: add/list/delete credentials typed outside any transcript, bound to bot profile and trust domain | `desktop` | M | A password never appears in events or logs |
+| E12.08 | Vaultwarden integration: dedicated “Cindro” collection via a service login limited to it; per-site “log in by itself” vs “ask me each time” (fingerprint); un-sharing removes access | `core` | M | Cindro sees only the shared collection; whole vault never readable |
 
 ### E24 — MCP gateway and MCP Studio
 
@@ -1011,6 +1017,20 @@ Exit criteria:
 | E16.10 | Memory UI v2: sources, revisions, why-used, pin/never-store, export, retention (desktop, web, tui/) | `desktop` | M | Deleting removes index entries too |
 | E16.11 | Cross-model handoff package on brain switch | `core` | S | Codex → Claude keeps task context |
 | E16.12 | Optional local embeddings behind Embedder after the ADR benchmark | `core` | L | Hybrid recall ≥ FTS-only baseline |
+| E16.13 | MemoryProvider abstraction over the four layers (working, episodic, semantic, procedural); replace the hand-wired Hermes hooks | `core` | L | Each layer has its own store, API and budget; no single text bucket |
+| E16.14 | Per-bot private memory + permission-based shared memory; executive “life model” (responsibilities, preferences, projects, deadlines, goals) kept current | `core` | M | Each bot sees its own memory and only the shared memory it is allowed |
+| E16.15 | Compaction contract: decisions, constraints, unfinished work and evidence references kept verbatim; compaction history recorded per session | `core` | M | Long-chat test keeps every decision and open item |
+| E16.16 | history.expand / memory.expand tool: the model pulls the exact original turns or tool output when a summary is not enough | `core` | M | Model recovers an exact earlier detail after compaction |
+| E16.17 | Per-provider context windows and capabilities (Claude, Codex, local, API models) drive the compiler’s budgets | `core` | S | Switching to a smaller model shrinks the injected context correctly |
+| E16.18 | Session-start context for laptop Claude Code and Codex through the gateway; generated project instructions (CLAUDE.md / AGENTS.md sections) from scoped project memory only — never private memories | `core` | M | A new Claude session gets its project context; no private facts in project files |
+| E16.19 | Capture memories from Claude Code and Codex: session events, hooks and task-completion reports become memory candidates | `core` | M | Something Claude Code learned on the laptop is recallable in Cindro |
+| E16.20 | Credential guard: passwords, OAuth tokens and raw secrets can never be stored as memories (redactor on every write) | `core` | S | Secret-pattern test rejects the write |
+| E16.21 | Deletion cascade: deleting a memory removes its search index rows, embeddings, graph edges, summaries and derived memories | `core` | M | No trace remains in any index |
+| E16.22 | Migrate existing memories into the layered schema with provenance “imported” | `core` | S | All current memories preserved and typed |
+| E16.23 | Memory UI: what each bot remembers, private vs shared, search/filter, edit/correct/pin/delete, sources and evidence (desktop, web, Android) | `desktop` | L | Matches MEMORY_VISION §10; default view stays clean |
+| E16.24 | Memory UI: memories retrieved per conversation, context usage and compaction history, sharing controls between agents | `desktop` | M | “Why did it know that?” answerable from the chat |
+| E16.25 | Memory acceptance suite: persistence across devices, conversations, server restarts and model changes; permission isolation; retrieval accuracy; outdated info; compaction; deletion | `scripts` | L | All pass on a live cindro-core |
+| E16.26 | Token-efficiency benchmark: compiled context vs naive history injection on real sessions | `scripts` | M | Fewer tokens per turn with equal or better recall |
 
 **Risks and dependencies**
 
@@ -1070,6 +1090,9 @@ Exit criteria:
 | E45.07 | OAuth for a headless cindro-core: consent started on a paired client, refresh tokens kept server-side only, short-lived scoped tokens | `core` | M | Google and GitHub connect from the laptop; no token in any worker context or tool output |
 | E45.08 | Calendar writes are a policy ask, separate from suggestions; approved edit writes exactly once | `core` | M | A suggestion never writes |
 | E45.09 | Gmail/Drive feed the event bus (mail events) and capture email references | `core` | S | A new mail produces one normalized event |
+| E45.10 | Cindro GitHub App (its own identity): manifest setup, install on the user’s personal account and their dad’s org, per-repo permissions, installation tokens kept on the server | `core` | M | Installed on both; Cindro acts as the app, not as the user |
+| E45.11 | GitHub App webhooks reach the private server (relay or funnel per ADR) with signature checks; polling fallback | `core` | M | Events arrive; webhook down → polling keeps working |
+| E45.12 | First wave = GitHub App + personal Google; school Google and Canvas move to a later wave | `docs` | S | Plan and setup chat reflect the order |
 
 ### E18 — Desktop app redesign (QML)
 
@@ -1238,6 +1261,7 @@ Exit criteria:
 | E21.06 | Linux laptop and Windows PC installers with “what may bots use here?” | `pkg` | L | Matches the prototype Setup tab |
 | E21.07 | Settings rows: run first-run chat again; run server setup again | `desktop` | S | Both idempotent |
 | E21.08 | Initial ingestion with a fact-review card, optional voice choice, and the briefing question last (creates the schedule) | `core` | M | First run ends with reviewed facts and a scheduled briefing |
+| E21.09 | Setup chat and “new bot” flow: pick the bot’s laptop folder (per OS on the dual-boot Victus); it syncs both ways with the bot’s server workspace | `desktop` | M | A new bot’s folder appears on both sides |
 
 ### E22 — Windows PC client
 
@@ -1332,6 +1356,7 @@ Exit criteria:
 | E23.10 | Borrow lock + ephemeral worker desks (agent.spawn policy Borrow/Throwaway) | `daemon` | M | Second worker waits; ephemeral destroyed with the worker |
 | E23.11 | Laptop lend agent: isolated desktop + real screen (approval) via Outpost; execution location labelled | `outpost` | L | Router targets the laptop; label shown |
 | E23.12 | Fix input.py drag steps=1 overshoot | `cu` | S | Unit test |
+| E23.13 | CPU-budget defaults for a 4 vCPU VM (6 max): 2–3 awake desktops, low-fps thumbnails, capped live streams, per-desktop CPU quotas, background deferral under load | `core` | M | Seven bots run within 4 vCPU without starving chat |
 
 **Risks and dependencies**
 
@@ -1407,6 +1432,7 @@ Exit criteria:
 | E26.08 | Large/partial files and Linux↔Windows case/symlink/permission tests | `pkg` | M | Test matrix green |
 | E26.09 | Sync mappings/status UI on desktop, web and Android; laptop installer sets up the sync peer; project mirror-mode ADR | `pkg` | M | Mappings manageable from any device |
 | E26.10 | workspace.history/restore with a restore panel; lend agent installs and maps the sync peer on Linux laptop and Windows PC (windows/ separately), mapping approved by fingerprint | `outpost` | M | A deleted file is restored; mapping syncs both ways |
+| E26.11 | Bots request more folders through an approval (fingerprint); approved folders join the two-way sync automatically | `core` | S | Request → approve → syncing |
 
 ### E27 — Claude Code on the laptop, managed by a bot (claude-sessions)
 
@@ -1448,6 +1474,9 @@ Exit criteria:
 | E27.13 | Blocking permission hook in the supervisor → approval.request → fingerprint proof → allow/deny (timeout denies) | `outpost` | L | A native Bash call blocks until a valid proof |
 | E27.14 | Supervisor writes --mcp-config pointing laptop Claude at the cindro-core gateway with a session-scoped token | `outpost` | M | Laptop Claude sees exactly the granted tools |
 | E27.15 | claude_session_approvals/respond_approval operations; diff and test tabs in the CLI big view (desktop, web, Android) | `outpost` | M | Phone and laptop see the same diffs and test results |
+| E27.16 | PTY mode: claude-sessions runs the real interactive Claude Code in a hidden pseudo-terminal on the laptop and streams it to Cindro; keystrokes go back (subscription sign-in) | `outpost` | L | Full Claude Code TUI usable inside Cindro; nothing opens on the laptop screen |
+| E27.17 | Terminal view on every surface for the full-screen CLI (desktop QML, web xterm, Android) with keyboard input, resize and copy | `desktop` | L | You can type, answer prompts and press keys in Cindro |
+| E27.18 | Check current Claude Code terms and limits for subscription use driven this way; record in the ADR | `docs` | S | ADR states what is allowed |
 
 **Risks and dependencies**
 
@@ -1491,6 +1520,10 @@ Exit criteria:
 | E28.06 | Regression checklist and test recommendations on PR review; never mark verified from memory | `core` | S | Checklist shown on review |
 | E28.07 | Lessons UI: per-session “relevant lessons” and repo view (Forge’s app + panel Library) | `web` | M | Shows what was injected per session |
 | E28.08 | Finding → skill proposal; CI/PR outcome capture; cross-repo leak test | `core` | M | Unrelated repo receives nothing |
+| E28.09 | Schema covers race conditions, architectural limitations, where-to-look pointers (files, classes, functions, systems), unresolved problems and user corrections | `core` | S | Each kind recordable and searchable |
+| E28.10 | Automatic capture from Claude Code (claude-sessions events and hooks) and Codex sessions, with verified vs hypothesis status | `core` | M | A Claude Code discovery becomes a finding without being asked |
+| E28.11 | Revalidation when code changes: findings whose files or symbols changed are marked stale and rechecked before reuse | `core` | M | Changed code flags its findings |
+| E28.12 | Acceptance: a collision edge case found in Voidcraft Prime is injected into the next collision task, which adds or runs its regression test | `scripts` | M | Next agent checks the edge case without being told |
 
 ### E29 — Shared skills and Skill Studio
 
@@ -1708,6 +1741,7 @@ Exit criteria:
 | E34.08 | WakeService off by default; HotwordDetector only where supported | `android` | S | Opt-in only |
 | E34.09 | Desktop voice: Meta+Space push-to-talk overlay using the engine without hijacking input | `desktop` | M | Overlay works on Linux and Windows |
 | E34.10 | Assist-structure / screenshot context from VoiceInteractionSession with per-use consent and secure-window exclusion | `android` | M | Deny means nothing is captured |
+| E34.11 | S25+ side key: verify One UI long-press → Digital assistant opens Cindro; document the setting in setup | `android` | S | Side key opens the sheet on the S25+ |
 
 ### E35 — Universal capture
 
@@ -1795,6 +1829,7 @@ Exit criteria:
 | E37.02 | Ingestors (tasks, devices, agents, engineering memory, capture) with careful dedupe; corrections and deletions propagate | `core` | M | Removing a source removes derived links |
 | E37.03 | graph.impact traversal with ACLs (R710 → CI VM → pipeline → deadline) | `core` | M | Restricted edges never returned |
 | E37.04 | Graph explorer merge/correct/delete controls (desktop, web) | `web` | M | Merging keeps edges |
+| E37.05 | Graph-aware retrieval in the context compiler (relevant neighbours of the task’s entities, permission-filtered) | `core` | M | Deadline impact reaches the right bot without leaking other domains |
 
 ### E38 — Apprenticeship and shadow mode
 
@@ -1865,6 +1900,11 @@ Exit criteria:
 | E40.01 | Memory candidate queue replacing direct writes (FTS dedupe, optional local reviewer) | `daemon` | M | Candidates need approval or a threshold; no duplicates |
 | E40.02 | Dreaming job on the hourly timer: merge duplicates, flag contradictions, compact old episodes, token budget, never touch origin=user_stated | `core` | M | Budgeted; defers under pressure; preferences untouched |
 | E40.03 | Memory quality metrics: retrieval hits, corrections, stale counts | `core` | S | Shown in Memory settings |
+| E40.04 | Dreaming extracts lessons from successful and failed work and organizes related discoveries | `core` | M | Lessons appear with evidence links |
+| E40.05 | Repeated-workflow detection proposes new skills (user approves) | `core` | M | A repeated procedure becomes a skill proposal |
+| E40.06 | Connect knowledge across authorized agents and projects only | `core` | S | No cross-domain link without permission |
+| E40.07 | Dreaming settings: schedule, event triggers, model and token budget per bot (desktop, web, Android) | `desktop` | M | Budget respected; can be paused |
+| E40.08 | Guard: dreaming never overwrites user-stated preferences, verified facts or permanent security rules | `core` | S | Test with conflicting model suggestion keeps the user fact |
 
 ### E41 — Disaster recovery and safe upgrades
 
@@ -1895,6 +1935,8 @@ Exit criteria:
 | E41.07 | Agents can never rewrite their own enforcement layer or deploy unreviewed privilege changes | `core` | S | Guard test |
 | E41.08 | Guided export/import and recovery documentation | `docs` | S | Published |
 | E41.09 | Backup manifest covers every 033 state class (identities/config, sessions/checkpoints, memory/graph, skills, app source/releases, policies/audit, schedules, connector config, sync mappings, file-based stores); separate vault recovery procedure | `pkg` | M | Clean-host restore brings back apps, skills, agents and policies |
+| E41.10 | Termux package cindro-backup: nightly at a set time (termux-job-scheduler/Termux:Boot) plus catch-up when Termux opens; pulls the encrypted backup over Tailscale; verifies manifest + hashes; retention; storage check | `pkg` | L | A missed night is caught up on next Termux open; every copy verifies |
+| E41.11 | Restore from the phone to a new cindro-core using the recovery passphrase (key never stored with the backup) | `pkg` | M | Clean-host restore from the phone copy brings everything back |
 
 ### E42 — End-to-end acceptance, hardening and release
 

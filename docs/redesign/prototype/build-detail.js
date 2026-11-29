@@ -885,5 +885,69 @@ bdMerge(BUILD_DETAIL, {
 
 BUILD_DETAIL.E02.extraIssues.unshift(['CI runs outpost-mcp and proxmox-mcp pytest and go test ./outpost-agent/... (none run in CI today)','ci','S','Jobs green on every PR']);
 
+
+/* Decisions from the user (DECISIONS.md) turned into work */
+(function(){ const D=BUILD_DETAIL; const add=(id,iss)=>{ (D[id]=D[id]||{}).extraIssues=((D[id]||{}).extraIssues||[]).concat(iss); };
+ add('E27',[
+  ['PTY mode: claude-sessions runs the real interactive Claude Code in a hidden pseudo-terminal on the laptop and streams it to Cindro; keystrokes go back (subscription sign-in)','outpost','L','Full Claude Code TUI usable inside Cindro; nothing opens on the laptop screen'],
+  ['Terminal view on every surface for the full-screen CLI (desktop QML, web xterm, Android) with keyboard input, resize and copy','desktop','L','You can type, answer prompts and press keys in Cindro'],
+  ['Check current Claude Code terms and limits for subscription use driven this way; record in the ADR','docs','S','ADR states what is allowed'],
+ ]);
+ add('E04',[['Dual-boot Victus: one physical laptop with two OS identities (Fedora, Windows), never online together; per-OS lend settings and Claude Code; queued work runs on the first OS that can do it','core','M','Booting into Windows lends Windows tools; Linux-only work waits for Fedora']]);
+ add('E10',[['Validate fingerprint keys, notifications and lock-screen approvals on the Galaxy S25+ (One UI)','android','S','All approval flows pass on the S25+']]);
+ add('E34',[['S25+ side key: verify One UI long-press → Digital assistant opens Cindro; document the setting in setup','android','S','Side key opens the sheet on the S25+']]);
+ add('E23',[['CPU-budget defaults for a 4 vCPU VM (6 max): 2–3 awake desktops, low-fps thumbnails, capped live streams, per-desktop CPU quotas, background deferral under load','core','M','Seven bots run within 4 vCPU without starving chat']]);
+ add('E12',[['Vaultwarden integration: dedicated “Cindro” collection via a service login limited to it; per-site “log in by itself” vs “ask me each time” (fingerprint); un-sharing removes access','core','M','Cindro sees only the shared collection; whole vault never readable']]);
+ add('E09',[['Pluggable judge providers: Anthropic, OpenAI, Gemini, any OpenAI-compatible API, Codex CLI on the server, Claude Code CLI on the laptop (fails closed when offline); warn when judge = acting model','core','M','Any configured provider works; laptop-off Claude judge never allows']]);
+ add('E41',[
+  ['Termux package cindro-backup: nightly at a set time (termux-job-scheduler/Termux:Boot) plus catch-up when Termux opens; pulls the encrypted backup over Tailscale; verifies manifest + hashes; retention; storage check','pkg','L','A missed night is caught up on next Termux open; every copy verifies'],
+  ['Restore from the phone to a new cindro-core using the recovery passphrase (key never stored with the backup)','pkg','M','Clean-host restore from the phone copy brings everything back'],
+ ]);
+ add('E03',[['Installer targets Fedora KDE for the cindro-core VM (decision E00.02)','pkg','S','Installer runs on a fresh Fedora KDE VM']]);
+})();
+
+
+/* Round 3 decisions: memory vision (MEMORY_VISION.md), GitHub App, per-bot folders */
+(function(){ const D=BUILD_DETAIL; const add=(id,iss)=>{ (D[id]=D[id]||{}).extraIssues=((D[id]||{}).extraIssues||[]).concat(iss); };
+ add('E00',[['Research Claude Code memory, auto memory, context compaction and context engineering; write the findings that shape the context compiler (MEMORY_VISION §3)','docs','M','Research note merged and linked from the memory ADR']]);
+ add('E16',[
+  ['MemoryProvider abstraction over the four layers (working, episodic, semantic, procedural); replace the hand-wired Hermes hooks','core','L','Each layer has its own store, API and budget; no single text bucket'],
+  ['Per-bot private memory + permission-based shared memory; executive “life model” (responsibilities, preferences, projects, deadlines, goals) kept current','core','M','Each bot sees its own memory and only the shared memory it is allowed'],
+  ['Compaction contract: decisions, constraints, unfinished work and evidence references kept verbatim; compaction history recorded per session','core','M','Long-chat test keeps every decision and open item'],
+  ['history.expand / memory.expand tool: the model pulls the exact original turns or tool output when a summary is not enough','core','M','Model recovers an exact earlier detail after compaction'],
+  ['Per-provider context windows and capabilities (Claude, Codex, local, API models) drive the compiler’s budgets','core','S','Switching to a smaller model shrinks the injected context correctly'],
+  ['Session-start context for laptop Claude Code and Codex through the gateway; generated project instructions (CLAUDE.md / AGENTS.md sections) from scoped project memory only — never private memories','core','M','A new Claude session gets its project context; no private facts in project files'],
+  ['Capture memories from Claude Code and Codex: session events, hooks and task-completion reports become memory candidates','core','M','Something Claude Code learned on the laptop is recallable in Cindro'],
+  ['Credential guard: passwords, OAuth tokens and raw secrets can never be stored as memories (redactor on every write)','core','S','Secret-pattern test rejects the write'],
+  ['Deletion cascade: deleting a memory removes its search index rows, embeddings, graph edges, summaries and derived memories','core','M','No trace remains in any index'],
+  ['Migrate existing memories into the layered schema with provenance “imported”','core','S','All current memories preserved and typed'],
+  ['Memory UI: what each bot remembers, private vs shared, search/filter, edit/correct/pin/delete, sources and evidence (desktop, web, Android)','desktop','L','Matches MEMORY_VISION §10; default view stays clean'],
+  ['Memory UI: memories retrieved per conversation, context usage and compaction history, sharing controls between agents','desktop','M','“Why did it know that?” answerable from the chat'],
+  ['Memory acceptance suite: persistence across devices, conversations, server restarts and model changes; permission isolation; retrieval accuracy; outdated info; compaction; deletion','scripts','L','All pass on a live cindro-core'],
+  ['Token-efficiency benchmark: compiled context vs naive history injection on real sessions','scripts','M','Fewer tokens per turn with equal or better recall'],
+ ]);
+ add('E28',[
+  ['Schema covers race conditions, architectural limitations, where-to-look pointers (files, classes, functions, systems), unresolved problems and user corrections','core','S','Each kind recordable and searchable'],
+  ['Automatic capture from Claude Code (claude-sessions events and hooks) and Codex sessions, with verified vs hypothesis status','core','M','A Claude Code discovery becomes a finding without being asked'],
+  ['Revalidation when code changes: findings whose files or symbols changed are marked stale and rechecked before reuse','core','M','Changed code flags its findings'],
+  ['Acceptance: a collision edge case found in Voidcraft Prime is injected into the next collision task, which adds or runs its regression test','scripts','M','Next agent checks the edge case without being told'],
+ ]);
+ add('E40',[
+  ['Dreaming extracts lessons from successful and failed work and organizes related discoveries','core','M','Lessons appear with evidence links'],
+  ['Repeated-workflow detection proposes new skills (user approves)','core','M','A repeated procedure becomes a skill proposal'],
+  ['Connect knowledge across authorized agents and projects only','core','S','No cross-domain link without permission'],
+  ['Dreaming settings: schedule, event triggers, model and token budget per bot (desktop, web, Android)','desktop','M','Budget respected; can be paused'],
+  ['Guard: dreaming never overwrites user-stated preferences, verified facts or permanent security rules','core','S','Test with conflicting model suggestion keeps the user fact'],
+ ]);
+ add('E37',[['Graph-aware retrieval in the context compiler (relevant neighbours of the task’s entities, permission-filtered)','core','M','Deadline impact reaches the right bot without leaking other domains']]);
+ add('E45',[
+  ['Cindro GitHub App (its own identity): manifest setup, install on the user’s personal account and their dad’s org, per-repo permissions, installation tokens kept on the server','core','M','Installed on both; Cindro acts as the app, not as the user'],
+  ['GitHub App webhooks reach the private server (relay or funnel per ADR) with signature checks; polling fallback','core','M','Events arrive; webhook down → polling keeps working'],
+  ['First wave = GitHub App + personal Google; school Google and Canvas move to a later wave','docs','S','Plan and setup chat reflect the order'],
+ ]);
+ add('E21',[['Setup chat and “new bot” flow: pick the bot’s laptop folder (per OS on the dual-boot Victus); it syncs both ways with the bot’s server workspace','desktop','M','A new bot’s folder appears on both sides'],]);
+ add('E26',[['Bots request more folders through an approval (fingerprint); approved folders join the two-way sync automatically','core','S','Request → approve → syncing']]);
+})();
+
 if(typeof module!=='undefined'){ module.exports={BUILD_DETAIL, bdApply}; }
 else bdApply(BUILD, BUILD_DETAIL);

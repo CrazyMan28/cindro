@@ -139,6 +139,9 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 
 ### 010 — Agent-scoped workspaces and automatic file synchronization
 
+**Decided (2026-11-29):** when the user creates or sets up a bot, they choose that bot's folder on the laptop; it syncs both ways with the bot's workspace on the server (server changes reach the laptop and laptop changes reach the server automatically). A bot can ask for more folders; the user approves each request. The Victus dual-boots, so each OS can map its own path for the same folder.
+
+
 **Confirmed user direction:** Each permanent agent has configurable working directories on server and laptop; it may request additional directories. Authorized files written on the server automatically synchronize to corresponding laptop roots, and laptop changes synchronize back, with near-real-time updates while connected and catch-up after offline periods. All file tools and generated applications respect scoped access. User can see and manage mappings and synchronization state from Cindro.
 
 **Proposed design:**
@@ -151,6 +154,9 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 - Suggested interfaces: `workspace.list`, `workspace.request_root`, `workspace.map_device`, `workspace.read/write/list`, `workspace.sync_status`, `workspace.resolve_conflict`, `workspace.history/restore` (illustrative names). Native approval flow for mapping roots and widening access. Test server-to-laptop/laptop-to-server changes, large files, partial writes, simultaneous edits, offline reconnect, deletion recovery, permission denial, and multiple agents editing Git projects.
 
 ### 011 — Layered, token-aware living memory
+
+**Binding vision (user decision E00.06, 2026-11-29):** [`MEMORY_VISION.md`](MEMORY_VISION.md) is the complete, binding vision for Cindro's memory system and extends 011, 012, 013, 030 and 032: model-independent memory owned by Cindro; four layers (working, episodic, semantic, procedural); a token-aware context compiler inspired by Claude Code's memory/compaction/context engineering; engineering and debugging memory scoped by repo/subsystem/revision with automatic context packs (e.g. the Voidcraft Prime collision edge case); dreaming with configurable model and token budgets that never overrides user preferences, security rules or verified facts; shared memory with laptop Claude Code and Codex through the MCP gateway; synced skills; a living knowledge graph; hybrid retrieval and global search; a full memory management UI; and strict security (no credentials as memories, permanent rules as policies). Where this section and the vision differ, the vision wins.
+
 
 **Confirmed user direction:** Implement short-term and long-term memory so agents remain aware across conversations and devices. Investigate the Claude-style token-aware memory approach and incorporate useful concepts rather than rely solely on provider chat history. Memory is server-authoritative and persists regardless of model/provider or client.
 
@@ -391,6 +397,7 @@ Evolve Cindro into a proactive personal AI manager that can coordinate school, c
 
 **Confirmed user direction:** The whole server side lives in one VM on the R710 Proxmox host, set up once with a single prompt-driven installer. The laptop and phone connect to it over Tailscale.
 
+- **Decided 2026-11-29:** the VM runs **Fedora with KDE** (see `DECISIONS.md`).
 - **One VM (`cindro-core`)** on the R710 hosts jarvisd, all permanent bot identities, inboxes, scheduler and queues, memory and graph, the App Engine, the MCP gateway, the connector/credential brokers, every bot's desktop (036), backups and the watchdog. Ubuntu or Fedora with KDE components where needed; distribution still open (009).
 - **Setup from one prompt:** an installer the user starts with one command/prompt provisions the VM (via the least-privilege Proxmox API path from 018 when the user authorizes it, or on an existing VM), installs Cindro as systemd services under a dedicated unprivileged user, joins the tailnet, and prints pairing codes for the laptop and phone. It is idempotent and resumable, shows each step, and asks before anything that changes the Proxmox host itself.
 - **Laptop** pairs over Tailscale and advertises its tools when online: Claude Code CLI (laptop-only, 014), its isolated desktop, the real desktop (approval), local files under sync roots (010). Offline laptop means those tools are unavailable and laptop-only work queues.
@@ -563,6 +570,12 @@ These scenarios supplement the per-feature acceptance criteria; they test the en
 - 2026-11-29: User asked for a bot that manages Claude Code sessions for their work on their dad's business: it watches assigned issues and starts Claude Code CLI on the laptop through an MCP server, with no separate window; the sessions are visible in the bot's side panel inside Cindro, can be opened full screen, and several can run at once (041).
 
 - 2026-11-29: User confirmed they only use Android. The iPhone app (`iphone_app/`) gets no new work; every phone requirement in this plan (025, 026, 027, 039, 040, 041) targets Android only. User asked for a complete implementation plan grounded in today's code (milestones, epics, issues for everything in this plan); it lives in `IMPLEMENTATION_PLAN.md` and the prototype's Build plan tab.
+
+- 2026-11-29: First decision round (see `DECISIONS.md`): Fedora KDE for cindro-core; the user's computers are an Android phone and one Victus laptop that dual-boots Fedora and Windows (the "Windows PC" is that laptop in Windows); the security judge is user-selectable across API providers (Anthropic, OpenAI, Gemini, OpenAI-compatible) and CLI models (Codex on the server, Claude Code on the laptop, failing closed when the laptop is off); passwords come from the user's self-hosted Vaultwarden through a dedicated "Cindro" collection only, with a per-site "log in by itself" or "ask me each time" choice.
+
+- 2026-11-29: Second decision round (see `DECISIONS.md`): Claude Code runs on the user's subscription, and Cindro shows the full interactive Claude Code CLI (a hidden PTY on the laptop streamed into Cindro, keystrokes sent back); phone is a Samsung Galaxy S25+ with a private install; cindro-core gets 4 vCPU (6 max) and RAM as needed; nightly encrypted backups go to the phone through a custom Termux package that also catches up when Termux opens.
+
+- 2026-11-29: Third decision round (see `DECISIONS.md`): the user's full memory vision becomes binding (`MEMORY_VISION.md`, extending 011/012/013/030/032); Cindro gets its own GitHub App installed on the user's personal account and their dad's org, plus personal Google (school Google and Canvas later); each bot's laptop folder is chosen when the bot is created or set up and syncs both ways, and bots can ask for more; the desktop app embeds a web engine so bot apps open inside Cindro.
 
 ## Planning process
 
