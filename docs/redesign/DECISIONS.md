@@ -29,12 +29,12 @@ Answers to the open design questions in [CINDRO_PLAN.md](CINDRO_PLAN.md), taken 
 | **E00.05** Folders | **Chosen per bot:** when a bot is created or set up, the user picks its laptop folder; it syncs both ways with the bot’s server workspace automatically; bots can ask for more folders (user approves). Per-OS paths on the dual-boot Victus. | E26/E21: folder picker in bot creation and in the setup chat, per-OS path mapping, request-more-folders approval. |
 | **E00.08** App size | **Embed the web engine** in the desktop app; bot apps open inside Cindro. | E32 AppHost with QtWebEngine on Linux and Windows. |
 
-## Round 4 — 2026-11-29 (in progress)
+## Round 4 — 2026-11-29
 
 | Item | Decision | What it changes |
 |---|---|---|
 | **E00.19** GPU | **GPU only in the Victus laptop; none in the server.** | Server embeddings and small models run on CPU; the laptop GPU may be lent for local models only while it is on, never required. |
-| **E00.04** Brains | **Each bot picks its own brain:** ChatGPT subscription (Codex), Claude subscription (Claude Code), Gemini API, OpenAI/Codex API or Claude API. **Under research:** whether the server can run Claude Code as a brain on the user’s Claude subscription despite the R710 CPUs lacking AVX (see the research note below). | E14 profiles list all five; final placement of Claude-subscription bots waits for the research decision. |
+| **E00.04** Brains | **Everything runs on the server.** Each bot picks its brain: ChatGPT subscription, Claude subscription, Gemini API, OpenAI API or Claude API. **Claude-subscription bots run on cindro-core through the pinned Claude Code 2.1.112** (last Node release; the R710 has no AVX), signed in with `claude setup-token`, with auto-update off and sandboxed. The user accepts that this limits server Claude bots to the models 2.1.112 supports; the newest Claude models are available through the laptop’s current Claude Code (claude-sessions). **ChatGPT subscription** is used through OpenAI’s official Codex app-server / Sign in with ChatGPT, so Cindro does not run a full Codex CLI turn per message. | Plan rule 014 / global rule 2 are amended: the laptop still runs the newest Claude Code for coding sessions, and the server may run only the pinned older release. E14 adds ServerClaudeBrain and the ChatGPT app-server route; the VM CPU type must be `host`. Watch for an official non-AVX build and move off 2.1.112 when one exists. Using the Claude subscription token inside Cindro’s own code (without Claude Code) is not done: Anthropic’s terms reserve subscription logins for Claude Code and claude.ai. |
 
 ### Research note: Claude Code on the R710 (no AVX)
 
@@ -46,4 +46,4 @@ Answers to the open design questions in [CINDRO_PLAN.md](CINDRO_PLAN.md), taken 
 
 ## Still open
 
-E00.04 (brains — research in progress). Technical spikes (E00.01, .07, .14, .15, .16) need no user input.
+None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no user input.

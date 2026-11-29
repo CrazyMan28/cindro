@@ -57,7 +57,7 @@ Object.assign(BUILD_DETAIL, {
    ['Graphical stack for per-bot desktops (headless nested Sway + KDE pieces per ADR) in the VM image','pkg','M','A bot desktop starts headless'],
    ['tailscale up --advertise-tags=tag:cindro-core + ACL template','pkg','S','Only tagged/paired devices reach cindro-core ports'],
    ['Codex device-code sign-in step (codex login --device-auth)','pkg','S','Install log shows Codex signed in'],
-   ['Config.role=server guard: ClaudeBrain refused + audited; CI guard script','core','S','server_no_claude_guard.sh passes in CI'],
+   ['Server Claude guard: only the pinned Claude Code 2.1.112 (sandboxed, auto-update off) may run on the server; any other version refused + audited','core','S','Guard script passes in CI'],
    ['Print laptop Outpost one-liner and phone QR (devices.pair_start) at the end; main bot wakes','pkg','S','Both pair successfully'],
    ['AppImage glibc baseline fix (older build image)','ci','M','AppImage runs unpatched on Debian trixie and Fedora'],
    ['Default sizing from the footprint spike','pkg','S','Installer applies documented vCPU/RAM/disk'],
@@ -166,7 +166,7 @@ Object.assign(BUILD_DETAIL, {
    ['Hub streaming frames + claude_session_* MCP tools (only operations the spike verified)','outpost','L','Contract tests pass against the real CLI'],
    ['Capability negotiation: claude --version, auth status, quota; advertised only when lend Claude Code is on','outpost','M','Lend off → start refused'],
    ['Daemon claude.* RPCs, durable follow-up queue, session map, reconcile on reconnect','daemon','L','Reconnect delivers queued follow-ups once; no duplicate session'],
-   ['Server guard: no Claude Code on the server; moving a Claude-only task to Codex needs approval','core','S','Guard test in CI'],
+   ['Server guard: only the pinned older Claude Code runs on the server; tasks needing newer Claude models go to the laptop; moving a Claude-only task to Codex needs approval','core','S','Guard test in CI'],
    ['Concurrency cap and queue; the next waiting issue starts when a slot frees','core','S','Cap test'],
    ['Assigned-issue watcher for chosen repos (e.g. the family business repo) with context pack','core','M','New assigned issue appears in the bot panel'],
    ['Panel “Claude Code on your laptop”: session cards with live CLI tail, assigned issues with Start; full-screen CLI with tabs, send and Stop (desktop, Android, web)','desktop','L','Same stream on every device'],
@@ -803,7 +803,7 @@ bdMerge(BUILD_DETAIL, {
    ['Test: rules survive memory compaction, model swaps and restarts (global rule 3)','scripts','S','Passes on a live jarvisd'],
  ]},
  E27: {extraIssues:[
-   ['LaptopClaudeBrain: Brain adapter that proxies a Claude-profile bot’s turns to claude-sessions; queues when the laptop is off; never falls back to the server','core','L','Claude-profile bot runs only on the laptop; offline → queued'],
+   ['LaptopClaudeBrain: Brain adapter that proxies a Claude-profile bot’s turns to claude-sessions on the laptop (newest Claude Code and models)','core','L','Claude bot can use the newest models when the laptop is on'],
    ['Laptop supervisor implements the blocking permission hook (policy.decide before execution), effort and skill materialization; server mode disables all Claude mirrors','outpost','M','Native tool denied before execution on the laptop; no ~/.claude on the server'],
    ['Remaining operations as supported: logs, artifacts, skills_sync; OS sandbox and output redaction in the supervisor; real-auth offline-recovery prototype','outpost','M','Contract tests cover every advertised operation'],
  ]},
@@ -859,7 +859,7 @@ bdMerge(BUILD_DETAIL, {
    ['claude_session_approvals/respond_approval operations; diff and test tabs in the CLI big view (desktop, web, Android)','outpost','M','Phone and laptop see the same diffs and test results'],
  ]},
  E03: {extraIssues:[
-   ['Server role retires ClaudeBrain: no ~/.claude mirrors, no Claude config generation; guard runs after skills and MCP tests','core','S','server_no_claude_guard.sh passes after the full test run'],
+   ['Server role keeps ClaudeBrain only for the pinned Claude Code 2.1.112 (separate server login via setup-token; no ~/.claude mirrors from the laptop); guard runs after skills and MCP tests','core','S','Only the pinned version is ever launched on the server'],
    ['Migrate today’s laptop state (sessions, memories, skills, agents, schedules, secrets re-wrapped) to cindro-core, then disable the laptop jarvisd','pkg','M','One authority; store diff shows no data loss'],
  ]},
  E09: {extraIssues:[
@@ -972,6 +972,21 @@ BUILD_DETAIL.E02.extraIssues.unshift(['CI runs outpost-mcp and proxmox-mcp pytes
  dec('E41',['Nightly encrypted backups to the phone through a custom Termux package; recovery passphrase kept by the user']);
  dec('E45',['Cindro’s own GitHub App on the personal account and the dad’s org','Personal Google first; school Google and Canvas later']);
  ['E16','E28','E29','E36','E37','E40'].forEach(id=>dec(id,['Memory vision is binding: MEMORY_VISION.md']));
+})();
+
+
+/* E00.04 decided: everything runs on the server */
+(function(){ const D=BUILD_DETAIL; const add=(id,iss)=>{ (D[id]=D[id]||{}).extraIssues=((D[id]||{}).extraIssues||[]).concat(iss); };
+ add('E14',[
+  ['ServerClaudeBrain: Claude-subscription bots run on cindro-core through pinned Claude Code 2.1.112 (last Node release; R710 has no AVX), signed in with `claude setup-token`, auto-update off, sandboxed','core','L','A Claude bot keeps working with the laptop off'],
+  ['Model picker per Claude bot shows only the models the pinned 2.1.112 supports on the server; newer Claude models are offered only when the laptop runs the newest Claude Code','core','S','No silent model failures'],
+  ['VM CPU type “host” so SSE4.2/POPCNT reach the guest (needed by Node and Claude Code 2.1.112)','pkg','S','claude --version runs in the VM'],
+  ['ChatGPT-subscription bots via the official Codex app-server / Sign in with ChatGPT inside Cindro (no full Codex CLI turn per message); verify current OpenAI terms for personal use','core','M','A Codex-subscription bot answers through app-server'],
+  ['Watch for an official non-AVX Claude Code build and move off 2.1.112 when one exists','docs','S','Tracked in DECISIONS.md'],
+ ]);
+ (D.E03=D.E03||{}).decisions=['Server OS: Fedora with KDE','VM budget: 4 vCPU (6 max), RAM as needed','Everything runs on the server, including Claude-subscription bots on pinned Claude Code 2.1.112 (older models)'];
+ (D.E14=D.E14||{}).decisions=['Each bot picks its brain: ChatGPT subscription (Codex), Claude subscription (Claude Code), Gemini API, OpenAI API or Claude API','Claude-subscription bots run on the server with pinned Claude Code 2.1.112 (older models); newest Claude models only via the laptop','ChatGPT subscription through the official Codex app-server / Sign in with ChatGPT','GPU only in the Victus; server runs embeddings on CPU'];
+ (D.E27=D.E27||{}).decisions=['Claude Code runs on the user’s Claude subscription','Full interactive Claude Code CLI inside Cindro (hidden PTY on the laptop)','Server bots use the pinned older Claude Code; the laptop runs the newest for coding sessions'];
 })();
 
 if(typeof module!=='undefined'){ module.exports={BUILD_DETAIL, bdApply}; }

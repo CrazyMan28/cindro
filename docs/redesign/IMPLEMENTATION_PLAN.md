@@ -2,7 +2,7 @@
 
 > Generated from `prototype/build-plan.js` by `gen-implementation-plan.js`. Edit the JS, then regenerate. The same data renders in the prototype’s **Build plan** tab.
 
-How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 45 epics, 440 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
+How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 45 epics, 445 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
 
 Issue sizes: **S** ≤ 2 days, **M** ≤ 1 week, **L** ≤ 3 weeks (split further when picked up). Areas map to repo folders:
 
@@ -249,7 +249,7 @@ Exit criteria:
 
 - Server OS: Fedora with KDE
 - VM budget: 4 vCPU (6 max), RAM as needed
-- Codex sign-in on the server: under discussion (E00.04)
+- Everything runs on the server, including Claude-subscription bots on pinned Claude Code 2.1.112 (older models)
 
 **In the code today**
 
@@ -289,11 +289,11 @@ Exit criteria:
 | E03.04 | Graphical stack for per-bot desktops (headless nested Sway + KDE pieces per ADR) in the VM image | `pkg` | M | A bot desktop starts headless |
 | E03.05 | tailscale up --advertise-tags=tag:cindro-core + ACL template | `pkg` | S | Only tagged/paired devices reach cindro-core ports |
 | E03.06 | Codex device-code sign-in step (codex login --device-auth) | `pkg` | S | Install log shows Codex signed in |
-| E03.07 | Config.role=server guard: ClaudeBrain refused + audited; CI guard script | `core` | S | server_no_claude_guard.sh passes in CI |
+| E03.07 | Server Claude guard: only the pinned Claude Code 2.1.112 (sandboxed, auto-update off) may run on the server; any other version refused + audited | `core` | S | Guard script passes in CI |
 | E03.08 | Print laptop Outpost one-liner and phone QR (devices.pair_start) at the end; main bot wakes | `pkg` | S | Both pair successfully |
 | E03.09 | AppImage glibc baseline fix (older build image) | `ci` | M | AppImage runs unpatched on Debian trixie and Fedora |
 | E03.10 | Default sizing from the footprint spike | `pkg` | S | Installer applies documented vCPU/RAM/disk |
-| E03.11 | Server role retires ClaudeBrain: no ~/.claude mirrors, no Claude config generation; guard runs after skills and MCP tests | `core` | S | server_no_claude_guard.sh passes after the full test run |
+| E03.11 | Server role keeps ClaudeBrain only for the pinned Claude Code 2.1.112 (separate server login via setup-token; no ~/.claude mirrors from the laptop); guard runs after skills and MCP tests | `core` | S | Only the pinned version is ever launched on the server |
 | E03.12 | Migrate today’s laptop state (sessions, memories, skills, agents, schedules, secrets re-wrapped) to cindro-core, then disable the laptop jarvisd | `pkg` | M | One authority; store diff shows no data loss |
 | E03.13 | Installer targets Fedora KDE for the cindro-core VM (DECISIONS.md: Fedora KDE) | `pkg` | S | Installer runs on a fresh Fedora KDE VM |
 
@@ -878,6 +878,8 @@ Exit criteria:
 **Your decisions this builds on** ([DECISIONS.md](DECISIONS.md))
 
 - Each bot picks its brain: ChatGPT subscription (Codex), Claude subscription (Claude Code), Gemini API, OpenAI API or Claude API
+- Claude-subscription bots run on the server with pinned Claude Code 2.1.112 (older models); newest Claude models only via the laptop
+- ChatGPT subscription through the official Codex app-server / Sign in with ChatGPT
 - GPU only in the Victus; server runs embeddings on CPU
 
 **In the code today**
@@ -919,6 +921,11 @@ Exit criteria:
 | E14.08 | Brains & voice settings: profile cards per bot, judge/escalation selectors (admin + fingerprint), health/test button; per-bot “voice and brain” in the panel | `desktop` | M | Unsupported combinations flagged; agents cannot write |
 | E14.09 | Provider auth health and expiry alerts (server Codex, laptop Claude) | `core` | S | Expired auth shows on Home and blocks only affected tasks |
 | E14.10 | Find what each provider reports (usage, limits, resets) vs what must be estimated | `core` | S | Table per provider in the usage code docs |
+| E14.11 | ServerClaudeBrain: Claude-subscription bots run on cindro-core through pinned Claude Code 2.1.112 (last Node release; R710 has no AVX), signed in with `claude setup-token`, auto-update off, sandboxed | `core` | L | A Claude bot keeps working with the laptop off |
+| E14.12 | Model picker per Claude bot shows only the models the pinned 2.1.112 supports on the server; newer Claude models are offered only when the laptop runs the newest Claude Code | `core` | S | No silent model failures |
+| E14.13 | VM CPU type “host” so SSE4.2/POPCNT reach the guest (needed by Node and Claude Code 2.1.112) | `pkg` | S | claude --version runs in the VM |
+| E14.14 | ChatGPT-subscription bots via the official Codex app-server / Sign in with ChatGPT inside Cindro (no full Codex CLI turn per message); verify current OpenAI terms for personal use | `core` | M | A Codex-subscription bot answers through app-server |
+| E14.15 | Watch for an official non-AVX Claude Code build and move off 2.1.112 when one exists | `docs` | S | Tracked in DECISIONS.md |
 
 ### E15 — Proactive executive: briefings, check-ins, interruptions
 
@@ -1474,7 +1481,7 @@ Exit criteria:
 
 - Claude Code runs on the user’s Claude subscription
 - Full interactive Claude Code CLI inside Cindro (hidden PTY on the laptop)
-- Whether Claude bots can also run on the server: under discussion (E00.04)
+- Server bots use the pinned older Claude Code; the laptop runs the newest for coding sessions
 
 **In the code today**
 
@@ -1501,12 +1508,12 @@ Exit criteria:
 | E27.02 | Hub streaming frames + claude_session_* MCP tools (only operations the spike verified) | `outpost` | L | Contract tests pass against the real CLI |
 | E27.03 | Capability negotiation: claude --version, auth status, quota; advertised only when lend Claude Code is on | `outpost` | M | Lend off → start refused |
 | E27.04 | Daemon claude.* RPCs, durable follow-up queue, session map, reconcile on reconnect | `daemon` | L | Reconnect delivers queued follow-ups once; no duplicate session |
-| E27.05 | Server guard: no Claude Code on the server; moving a Claude-only task to Codex needs approval | `core` | S | Guard test in CI |
+| E27.05 | Server guard: only the pinned older Claude Code runs on the server; tasks needing newer Claude models go to the laptop; moving a Claude-only task to Codex needs approval | `core` | S | Guard test in CI |
 | E27.06 | Concurrency cap and queue; the next waiting issue starts when a slot frees | `core` | S | Cap test |
 | E27.07 | Assigned-issue watcher for chosen repos (e.g. the family business repo) with context pack | `core` | M | New assigned issue appears in the bot panel |
 | E27.08 | Panel “Claude Code on your laptop”: session cards with live CLI tail, assigned issues with Start; full-screen CLI with tabs, send and Stop (desktop, Android, web) | `desktop` | L | Same stream on every device |
 | E27.09 | CLI permission prompts become fingerprint approvals; results go through verification; nothing merges without the user | `core` | M | Merge requires approval |
-| E27.10 | LaptopClaudeBrain: Brain adapter that proxies a Claude-profile bot’s turns to claude-sessions; queues when the laptop is off; never falls back to the server | `core` | L | Claude-profile bot runs only on the laptop; offline → queued |
+| E27.10 | LaptopClaudeBrain: Brain adapter that proxies a Claude-profile bot’s turns to claude-sessions on the laptop (newest Claude Code and models) | `core` | L | Claude bot can use the newest models when the laptop is on |
 | E27.11 | Laptop supervisor implements the blocking permission hook (policy.decide before execution), effort and skill materialization; server mode disables all Claude mirrors | `outpost` | M | Native tool denied before execution on the laptop; no ~/.claude on the server |
 | E27.12 | Remaining operations as supported: logs, artifacts, skills_sync; OS sandbox and output redaction in the supervisor; real-auth offline-recovery prototype | `outpost` | M | Contract tests cover every advertised operation |
 | E27.13 | Blocking permission hook in the supervisor → approval.request → fingerprint proof → allow/deny (timeout denies) | `outpost` | L | A native Bash call blocks until a valid proof |
