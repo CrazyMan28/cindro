@@ -226,7 +226,7 @@ Object.assign(BUILD_DETAIL, {
    ['core/src/TrustPolicyStore.cpp','Migrate v1 file to the v2 schema; keep a v1 reader and the shared vectors'],
    ['computer-use policy.py gate()','Call daemon policy.decide{session_id, tool, args, server}; fail closed for non-read tools when the daemon is unreachable; keep the plan-mode fast path'],
    ['daemon ControlServer::operatorGate','Re-implement on the shared engine (the proxmox rule format becomes a resource matcher); async wait instead of nested loop'],
-   ['core/src/ClaudeBrain.cpp, ControlServer makeBrain','Replace bypassPermissions with a blocking --permission-prompt-tool served by the gateway or PreToolUse hooks that call policy.decide'],
+   ['outpost-agent claude.go (laptop) + ControlServer makeBrain','Claude runs only on the laptop (claude-sessions): its blocking permission-prompt-tool / PreToolUse hook calls policy.decide before execution; server ClaudeBrain is refused (E03)'],
    ['core/src/CodexBrain.cpp','No danger-full-access on the host; native exec only inside the bot’s nested desktop or a sandbox (may need the E24 gateway first)']],
   add:[
    ['core/src/PolicyEngine.cpp','Pure decide(CanonicalAction, Context) → {decision, layer, rule_ids, policy_rev, action_hash, reason}; precedence platform/hard deny > mandatory ask > narrow allow (never broad shell) > classifier > fail-closed'],
@@ -238,7 +238,7 @@ Object.assign(BUILD_DETAIL, {
    ['PolicyEngine + rule v2 + precedence table test (migrate TrustPolicyStore v1 and operator rules)','core','L','decide() table test passes; v1 vectors still pass'],
    ['ActionCanon (JCS + SHA-256) with a shared C++/Python fixture','core','M','Identical hashes in both languages'],
    ['policy.py calls policy.decide; fail closed for non-read tools','cu','M','Daemon-down test denies writes'],
-   ['Gate native CLI tools: Claude blocking permission-prompt-tool/PreToolUse hook; Codex without danger-full-access on the host','core','L','Native Bash/exec denied before execution'],
+   ['Gate native CLI tools: Codex without danger-full-access on the server; Claude’s blocking hook lives in the laptop supervisor (E27)','core','L','Native Bash/exec denied before execution on both hosts'],
    ['Modes Read-only/Plan, Ask, Auto, custom scoped profile on top of the engine; no global bypass','core','M','Auto still asks on high impact'],
    ['Subagent grant = intersection; temporary grants expire; broad shell never a safe allow; cumulative/batch limits','core','M','Delegation and batch tests pass'],
    ['Approval binding (action hash, args, actor, nonce, expiry, policy rev); re-decide at execution; policy change rechecks pending (uses E05 ApprovalStore)','core','M','TOCTOU/substitution tests pass'],
@@ -287,7 +287,7 @@ Object.assign(BUILD_DETAIL, {
    ['core/src/RecoveryPin.cpp','Usable only when every approval key is revoked; 3 tries → 30-min lockout, persisted; every attempt an incident'],
    ['Protocol','device.approval_key.register{pub_bio, pub_cred, attestation}, event approval.request{approval_id, summary, risk, action, action_hash, nonce, expires_at, policy_rev, scopes, actor}, approval.pending, approval.respond{…, proof}, event approval.resolved{by_device}, estop.trigger'],
    ['scripts/approval_proof_check.py','Live smoke (extends auth_gate_check.py)']],
-  risks:['Keystore user-auth parameters need API 30; minSdk is 26 → raise minSdk for approvals or degrade on 26–29.','Samsung often won’t show STRONG and DEVICE_CREDENTIAL in one prompt — hence two keys and two prompts.','Android 14/15 limit dataSync foreground services (~6 h/24 h on API 35) and background starts; the no-Firebase WebSocket path needs a battery-exemption step and a connectedDevice/remoteMessaging justification, or FCM as wake-up only.'],
+  risks:['Keystore user-auth parameters need API 30; minSdk is 26 → raise minSdk to 30 (no degraded approval path: the plan allows no relaxing).','Samsung often won’t show STRONG and DEVICE_CREDENTIAL in one prompt — hence two keys and two prompts.','Android 14/15 limit dataSync foreground services (~6 h/24 h on API 35) and background starts; the no-Firebase WebSocket path needs a battery-exemption step and a connectedDevice/remoteMessaging justification (ADR measures delivery latency in Doze; Firebase is not a dependency).'],
   issues:[
    ['Keystore approval keys (fingerprint key + device-PIN key) with attestation enrolment at pairing','android','L','Keys non-exportable; server knows the method from the key id'],
    ['Signer in Biometric.kt (CryptoObject, STRONG only, no fail-open)','android','M','Approval impossible without class 3 biometrics or the device PIN key'],
@@ -404,7 +404,7 @@ Object.assign(BUILD_DETAIL, {
    'Effort is hardcoded: Claude --effort xhigh (ClaudeBrain.cpp ~176), Codex model_reasoning_effort="high" (CodexBrain.cpp ~185). Settings: default_brain/default_model, claude_account pro|max.',
    'ApiBrain: provider list, credential pool rotation on 429, maxBackoffRetries; tools disabled for anthropic (ApiBrain.cpp ~129).',
    'Usage events are emitted by all three parsers and stored as session events but nothing aggregates them; ClaudeParser ignores rate_limit_event (~163).'],
-  change:[['ClaudeBrain/CodexBrain Options','effort option (defaults = current values)'],['core/src/ClaudeParser.cpp','Map rate_limit_event → RateLimit{resetsAt, source=reported}'],['daemon onBrainEvent','Write usage rows'],['core/src/ModelCatalog.cpp','Structured entries {id, provider, efforts, vision, tools, source, fetched_at}']],
+  change:[['CodexBrain/ApiBrain Options; claude-sessions start args','effort option (defaults = current values); Claude effort passed through claude-sessions on the laptop'],['core/src/ClaudeParser.cpp','Map rate_limit_event → RateLimit{resetsAt, source=reported}'],['daemon onBrainEvent','Write usage rows'],['core/src/ModelCatalog.cpp','Structured entries {id, provider, efforts, vision, tools, source, fetched_at}']],
   add:[['core/src/ProfileStore.cpp','profiles(role_key, provider, model, effort, ctx_budget, concurrency, timeout_s, device_affinity, auth_ref, fallback); role keys executive, agent:<id>, worker.default, coding, review, classifier, escalation, memory, stt, tts; makeBrain resolves session → agent profile → role default'],['core/src/UsageLedger.cpp','usage(ts, provider, account, model, host, session, agent, task, in/out tokens, cost_est, source reported|estimated|unavailable, rate_limit_reset)'],['core/src/AdmissionController.cpp','Pure admit(request{priority, class interactive|urgent|security|background}, state) with a reserved interactive slot; used by queue, scheduler and rules'],['RPCs','profile.get/set/test, usage.summary/by_agent/by_task, capacity.reservations.*, admission.queue']],
   issues:[
    ['ProfileStore + makeBrain resolution; effort option replaces hardcoded values','core','M','Switching a provider keeps agent_id, memory, apps and history'],
@@ -551,7 +551,7 @@ Object.assign(BUILD_DETAIL, {
    'core SkillStore is filesystem only: ~/.local/share/jarvis/skills/<group>/<name>/SKILL.md + scripts/; flat frontmatter (name, description, tags, group, self_authored, extra); _stats.json sidecar; create() overwrites in place (no versions, history or hash); edit_skill just calls create again.',
    'mirrorToCli (~435) copies to ~/.codex/skills/<group>/<name> and ~/.claude/skills/<group>/<name> when the dirs exist; Claude Code documents ~/.claude/skills/<name>/SKILL.md, so group-nested discovery must be verified. listAll also scans CLI dirs (Jarvis copy wins).',
    'Archive/unarchive/sweepStale hourly; built-in skills seeded (docs, phone, planning) with group builtin; RPCs skills.list/get/create/invoke/remove/today/pin/list_archived/unarchive; jarvis-mcp exposes skill tools with one global bearer. No skill sync or file watcher in outpost-mcp/outpost-agent.'],
-  change:[['core/src/SkillStore.cpp','Versioned snapshots + content hash; create() refuses silent overwrite without expected_version; flat <name> mirror for Claude if needed; atomic temp+rename mirrors; origin in frontmatter metadata; lossless nested YAML round trip'],['daemon handleSkillsCreate (~7009)','Audit + version + approval path for scripts']],
+  change:[['core/src/SkillStore.cpp','In server mode no ~/.claude mirror (the laptop bridge materializes skills there); versioned snapshots + content hash; create() refuses silent overwrite without expected_version; flat <name> mirror for Claude if needed; atomic temp+rename mirrors; origin in frontmatter metadata; lossless nested YAML round trip'],['daemon handleSkillsCreate (~7009)','Audit + version + approval path for scripts']],
   add:[['core/src/SkillRegistry.cpp','skills(id, name, scope, owner_agent, project_ref, status draft|active|disabled|archived, current_version, origin, compat, permissions), skill_versions, skill_sync_state, skill_tombstones'],['Laptop skill bridge (outpost-agent skillsync.go or jarvis-mcp skill_bridge.py)','fsnotify on ~/.claude/skills and project .claude/skills; hash dedupe; Git-tracked project skills read-only'],['RPCs','skills.update/history/diff/rollback/set_status/assign/search/sync_status/test'],['seedDashboardDevSkill()','Built-in dashboard-development skill']],
   issues:[
    ['SkillRegistry tables + versioned snapshots + hash; skills.update/history/diff/rollback/set_status','core','M','Rollback restores the previous body'],
@@ -690,7 +690,6 @@ Object.assign(BUILD_DETAIL, {
    ['onboarding.state (six resumable stages) + structured card events from the main bot','core','M','Resumes after restart'],
    ['Life interview → proposed team; connector cards wired to connectors.oauth_start/status with scope review','core','L','Connected with the user’s own accounts'],
    ['Phone pairing QR inside the chat (devices.pair_start)','desktop','S','Pairs over Tailscale'],
-   ['Live app-build cards in the chat (E32)','desktop','M','Every hired bot and the executive publish v1'],
    ['Android PhoneSetupFlow (pair, notifications, battery, approval key, assistant role, lends)','android','M','First run ends in the server chat'],
    ['Linux laptop and Windows PC installers with “what may bots use here?”','pkg','L','Matches the prototype Setup tab'],
    ['Settings rows: run first-run chat again; run server setup again','desktop','S','Both idempotent'],
@@ -728,7 +727,7 @@ Object.assign(BUILD_DETAIL, {
    ['computer-use apps.py / browser_bridge.py','Profile dir from JARVIS_DESKTOP_PROFILE_DIR (per bot + trust domain); per-desk CDP Chromium with the extension bound to the per-desk engine'],
    ['desktop Bridge pollFrame/videoFrameUrl, web computer.tsx/browser.tsx','Consume the daemon relay instead of direct engine URLs'],
    ['computer-use input.py ~237','Fix drag overshoot when steps=1']],
-  add:[['core/src/DesktopPool.cpp + core/tests/desktop_pool_test.cpp','botId → desk registry, cap, LRU suspend, locks (holder, lease, queue), budgets; first AgentDesktop test coverage'],['Protocol (Contract A and C identical)','desktop.list{bot_id, state asleep|awake|working|user_control, location, cpu, rss}, desktop.watch{desk_id, mode thumb|live, fps, width} → binary desktop.frame, desktop.unwatch, desktop.pause/resume, desktop.takeover.begin/end (user control; distinct from today’s take_over.*), desktop.input, desktop.lock.acquire/release, desktop.budget.get/set'],['web/src/pages/admin-desktops.tsx','Read-only all-desktops view']],
+  add:[['core/src/DesktopPool.cpp + core/tests/desktop_pool_test.cpp','botId → desk registry, cap, LRU suspend, locks (holder, lease, queue), budgets; first AgentDesktop test coverage'],['Protocol (Contract A and C identical)','desktop.list{bot_id, state asleep|awake|working|user_control, location, cpu, rss}, desktop.watch{desk_id, mode thumb|live, fps, width} → binary desktop.frame, desktop.unwatch, desktop.pause/resume, desktop.takeover.begin/end (user control; distinct from today’s take_over.*), desktop.input, desktop.lock.acquire/release, desktop.budget.get/set'],['cindro desktops (CLI debug command)','Read-only list for operators; the app has no Desktops page (040) — only the simulation shows all desktops']],
   risks:['Remote viewing depends on E43 remote clients plus the daemon relay.','A 6 fps 1280 px grim poll per watched desk is CPU-heavy on the R710 — thumbnails need a separate low-fps path.','Fingerprint on every thumbnail would make the panel unusable — needs a policy decision (E09/E11).'],
   issues:[
    ['Key desktops by bot ID; persistent state dir survives teardown; clean up leaked agent/<sid>/chrome','core','M','Restarted bot keeps profile, downloads and cookies'],
@@ -742,7 +741,6 @@ Object.assign(BUILD_DETAIL, {
    ['User takeover/pause/hand-back with input relay; agent tools refuse while the user holds (rename to desktop.takeover.*)','daemon','M','Agent click during takeover returns user_control'],
    ['Borrow lock + ephemeral worker desks (agent.spawn policy Borrow/Throwaway)','daemon','M','Second worker waits; ephemeral destroyed with the worker'],
    ['Laptop lend agent: isolated desktop + real screen (approval) via Outpost; execution location labelled','outpost','L','Router targets the laptop; label shown'],
-   ['Admin all-desktops view (web)','web','S','Read-only list + thumbnails'],
    ['Fix input.py drag steps=1 overshoot','cu','S','Unit test'],
   ]},
  E33: {
@@ -786,7 +784,71 @@ Object.assign(BUILD_DETAIL, {
   ]},
 });
 
-BUILD_DETAIL.E02 = {extraIssues:[['CI runs outpost-mcp and proxmox-mcp pytest and go test ./outpost-agent/... (none run in CI today)','ci','S','Jobs green on every PR']]};
+
+/* ───────── Fixes from the independent plan reviews ───────── */
+function bdMerge(D, M){ for(const [id, d] of Object.entries(M)){ const cur=D[id]||(D[id]={}); for(const [k,v] of Object.entries(d)){ if(k==='extraIssues') cur.extraIssues=(cur.extraIssues||[]).concat(v); else cur[k]=v; } } }
+bdMerge(BUILD_DETAIL, {
+ E45: {m:'M3', t:'Connector broker (Google, GitHub, Canvas)', dirs:['003','008','002','017','019','022'], builds:'core Connectors (OAuth start/status), secrets.json refresh tokens',
+  now:['connectors.oauth_start/status exist and refresh tokens already sit in secrets.json, but Google connectors are stdio MCPs only the brain can call; there is no daemon-side reader for Calendar/Gmail/Drive/Canvas and no GitHub API client (only `gh pr create` in GitOps.cpp ~98).'],
+  add:[['core/src/ConnectorBroker.cpp','Typed read/action APIs: Google Calendar/Gmail/Drive, GitHub (PRs, diffs with line numbers, checks and step logs, comments, rerun, request review, reply, merge), Canvas (courses, assignments, due dates); tokens stay server-side; per-agent scopes; revoke'],['RPCs','connector.list/scopes/revoke, connector.<source>.query/action — all actions through policy.decide']],
+  issues:[
+   ['ConnectorBroker core: server-held tokens, per-agent scopes, revoke, audit','core','L','Revoke removes access immediately; tokens never reach models or apps'],
+   ['GitHub read + actions (PR list/detail/diff/checks/step logs/comments, rerun, request review, reply, merge) through policy','core','L','Forge’s app drills down on real data; merge asks'],
+   ['Google Calendar/Gmail/Drive readers (scopes the user picked) + calendar proposals (no silent edits)','core','M','Briefing reads the real calendar'],
+   ['Canvas reader (courses, assignments, due dates)','core','M','Sage’s app shows real assignments'],
+   ['Scope review and connection management UI (desktop, web, Android)','desktop','M','Each scope visible and revocable'],
+   ['Connector data only through the broker for App SDK, BriefingBuilder and search indexers','core','S','No component holds its own token'],
+  ]},
+ E02: {extraIssues:[
+   ['Acceptance traceability matrix: every per-direction Acceptance bullet and global rule → test/script ID; generator fails on gaps','scripts','M','Pending count published; no untested bullet'],
+   ['Stage each end-to-end scenario into gates with one final milestone; CI checks every step maps to an epic at or before its gate','scripts','S','Gate map checked in CI'],
+   ['Test: rules survive memory compaction, model swaps and restarts (global rule 3)','scripts','S','Passes on a live jarvisd'],
+ ]},
+ E27: {extraIssues:[
+   ['LaptopClaudeBrain: Brain adapter that proxies a Claude-profile bot’s turns to claude-sessions; queues when the laptop is off; never falls back to the server','core','L','Claude-profile bot runs only on the laptop; offline → queued'],
+   ['Laptop supervisor implements the blocking permission hook (policy.decide before execution), effort and skill materialization; server mode disables all Claude mirrors','outpost','M','Native tool denied before execution on the laptop; no ~/.claude on the server'],
+   ['Remaining operations as supported: logs, artifacts, skills_sync; OS sandbox and output redaction in the supervisor; real-auth offline-recovery prototype','outpost','M','Contract tests cover every advertised operation'],
+ ]},
+ E19: {extraIssues:[
+   ['Android handles notify.event: urgency channels, digest, reconnect replay, bot face icon','android','M','Briefing arrives with the laptop off; no duplicate after reconnect'],
+   ['Android nav per 040: Home / Bots / Inbox tabs with Search and Settings always reachable (More only for phone tools, files, modes)','android','S','Parity checklist'],
+   ['Android boot sequence from real status: tap to skip, setting, reduced-motion fade','android','S','Parity with desktop'],
+ ]},
+ E11: {extraIssues:[['Global stop control on desktop, web, Android, assistant sheet and TUI + per-agent/device/tool/domain switches in Security; no fingerprint needed','desktop','M','Stop reachable in ≤2 taps everywhere with all models down; reconciliation report shown']]},
+ E15: {extraIssues:[['Proactive settings panel + chat tools: briefing time, check-ins (daily/weekly/one-off), rules, background budget, optional wake signal — on desktop, web and Android','desktop','M','Any rule can be paused from the phone']]},
+ E10: {extraIssues:[
+   ['Desktop LockGate / handleAuthRequest fail closed when the phone is unreachable (recovery PIN path instead)','daemon','S','Test: no phone → no silent approval'],
+   ['ADR: background delivery without Firebase on the user’s phone (FGS type, battery exemption, Doze latency); no degraded approval path below API 30','android','S','Measured latency recorded'],
+ ]},
+ E13: {extraIssues:[
+   ['Per-turn/tool detail record on the event stream: policy layer + rule IDs, route + reason, duration, model/provider, tokens, evidence refs','daemon','M','Detailed chat shows all six on desktop, web and Android'],
+   ['bots.panel RPC: suggestions (hideable), current activity, computer state, app, tasks, library (files, memory, skills), voice & brain','core','M','Panel shows no client-invented data'],
+ ]},
+ E14: {extraIssues:[
+   ['Brains & voice settings: profile cards per bot, judge/escalation selectors (admin + fingerprint), health/test button; per-bot “voice and brain” in the panel','desktop','M','Unsupported combinations flagged; agents cannot write'],
+   ['Provider auth health and expiry alerts (server Codex, laptop Claude)','core','S','Expired auth shows on Home and blocks only affected tasks'],
+ ]},
+ E06: {extraIssues:[['Placement hints only from the task spec or explicit user words (“use my real screen”); remove per-message target pickers (e.g. coworker target=agent) on every surface; location label on every task','core','M','Prototype routeWork cases pass; UI test finds no picker']]},
+ E21: {extraIssues:[['Initial ingestion with a fact-review card, optional voice choice, and the briefing question last (creates the schedule)','core','M','First run ends with reviewed facts and a scheduled briefing']]},
+ E32: {extraIssues:[
+   ['Live app-build cards in the setup chat (code stream, stage chips, preview) — shared with E21','desktop','M','Every hired bot and the executive publish v1'],
+   ['App runtime: SDK streaming + pagination, cache and offline snapshot, timestamps and loading/empty/error/offline/stale states, lazy load + idle suspend, health monitor, source viewer, pin summaries to the executive, temporary project workspaces','web','L','Refresh uses no model call; stale state visible offline'],
+ ]},
+ E41: {extraIssues:[['Backup manifest covers every 033 state class (identities/config, sessions/checkpoints, memory/graph, skills, app source/releases, policies/audit, schedules, connector config, sync mappings, file-based stores); separate vault recovery procedure','pkg','M','Clean-host restore brings back apps, skills, agents and policies']]},
+ E39: {extraIssues:[['Event sources for mail (via the broker), VM health, file/sync changes and task/agent events','core','M','Each becomes a normalized, deduplicated event']]},
+ E33: {extraIssues:[['Remaining device tools: vibration, media controls, alarms, contacts and calendar with granular consent, camera/mic only in a visible authorized session, phone.interaction.request/stop; per-category/agent/task grants','android','M','Each returns a structured status on the real phone']]},
+ E34: {extraIssues:[['Assist-structure / screenshot context from VoiceInteractionSession with per-use consent and secure-window exclusion','android','M','Deny means nothing is captured']]},
+ E36: {extraIssues:[['Indexers for workspace files, claude-sessions, objectives, captures, app metadata and CI runs; encrypted local index, per-domain quotas and backpressure','core','M','030 acceptance query finds a PR, a code session and a skill']]},
+ E35: {extraIssues:[['Desktop clipboard/explicit screenshot capture, voice notes and text entry on every surface, direct capture to a chosen bot; trust-domain egress check before vision/transcription','desktop','M','A business capture is never sent to a disallowed provider']]},
+ E12: {extraIssues:[['Vault panel: add/list/delete credentials typed outside any transcript, bound to bot profile and trust domain','desktop','M','A password never appears in events or logs']]},
+ E43: {extraIssues:[['wss for device and client WebSockets, or an ADR accepting tailnet encryption only; device transport/capability-routing/offline-reconciliation ADR','daemon','S','Decision recorded and tested']]},
+ E01: {extraIssues:[['Schema test: no surface or spec exposes animation, eye or head pickers','docs','S','Face-spec schema test passes']]},
+ E28: {extraIssues:[['Finding → skill proposal; CI/PR outcome capture; cross-repo leak test','core','M','Unrelated repo receives nothing']]},
+ E26: {extraIssues:[['Sync mappings/status UI on desktop, web and Android; laptop installer sets up the sync peer; project mirror-mode ADR','pkg','M','Mappings manageable from any device']]},
+ E00: {extraIssues:[['Local models on enrolled inference devices: latency, accuracy and resource impact before choosing defaults','core','S','ADR with benchmark']]},
+});
+
+BUILD_DETAIL.E02.extraIssues.unshift(['CI runs outpost-mcp and proxmox-mcp pytest and go test ./outpost-agent/... (none run in CI today)','ci','S','Jobs green on every PR']);
 
 if(typeof module!=='undefined'){ module.exports={BUILD_DETAIL, bdApply}; }
 else bdApply(BUILD, BUILD_DETAIL);

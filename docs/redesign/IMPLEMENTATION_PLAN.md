@@ -2,7 +2,7 @@
 
 > Generated from `prototype/build-plan.js` by `gen-implementation-plan.js`. Edit the JS, then regenerate. The same data renders in the prototype’s **Build plan** tab.
 
-How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 45 epics, 358 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
+How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 46 epics, 395 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
 
 Issue sizes: **S** ≤ 2 days, **M** ≤ 1 week, **L** ≤ 3 weeks (split further when picked up). Areas map to repo folders:
 
@@ -39,7 +39,7 @@ Seven read-only audits of the repo (2026-11-29) grounded every epic below. The f
 - Android: software handshake key, biometric falls back to WEAK and passes with no lock, approvals on the wrong notification channel, no phone tools, no assistant service, no share target. iPhone app frozen (Android-only).
 - Proxmox runs as root via qm/pvesh; no backups, watchdog, signed releases or emergency stop exist; outpost/proxmox tests are not run in CI.
 
-**Critical path:** E44 → E43 → E05 → E06 → E03 → E04 → E08 → E10 → E13 → E14 → E16 → E01 → E18 → E19 → E23 → E27 → E32
+**Critical path:** E44 → E43 → E05 → E06 → E03 → E04 → E08 → E10 → E13 → E14 → E45 → E16 → E01 → E18 → E19 → E23 → E27 → E32
 
 ## Milestones
 
@@ -66,7 +66,7 @@ Exit criteria:
 - One-prompt install on a clean Proxmox host and on an existing VM
 - Laptop down: bots keep working, laptop work queues; laptop back: tools return within one heartbeat
 - Phone starts a task, laptop watches it, same sequence numbers
-- End-to-end scenarios gated here: First run (install + pair part)
+- End-to-end scenarios gated here: First run — stage 1: install + pair
 
 ### M2 — Trust: policy, approvals, vault
 
@@ -78,19 +78,19 @@ Exit criteria:
 - decide() precedence table from the prototype passes as unit tests against the real engine
 - Forged/stale/replayed approval proofs rejected
 - Emergency stop works with no model available
-- End-to-end scenarios gated here: Intent/security stress
+- End-to-end scenarios gated here: Intent/security stress — stage 1: policy, judge, fingerprint
 
 ### M3 — Team and brains
 
 Executive and specialists with identities, inboxes and schedules; per-role model profiles and a usage controller; proactive briefings; memory v1; personal modes.
 
-Epics: [E13](#e13--executive-specialists-workers-and-inboxes) Executive, specialists, workers and inboxes · [E14](#e14--model-profiles-and-usage-controller) Model profiles and usage controller · [E15](#e15--proactive-executive-briefings-check-ins-interruptions) Proactive executive: briefings, check-ins, interruptions · [E16](#e16--layered-memory-v1) Layered memory v1 · [E17](#e17--personal-modes) Personal modes
+Epics: [E13](#e13--executive-specialists-workers-and-inboxes) Executive, specialists, workers and inboxes · [E14](#e14--model-profiles-and-usage-controller) Model profiles and usage controller · [E15](#e15--proactive-executive-briefings-check-ins-interruptions) Proactive executive: briefings, check-ins, interruptions · [E16](#e16--layered-memory-v1) Layered memory v1 · [E17](#e17--personal-modes) Personal modes · [E45](#e45--connector-broker-google-github-canvas) Connector broker (Google, GitHub, Canvas)
 
 Exit criteria:
 - Morning briefing fires on the server with the laptop off and reaches the phone
 - Switching a specialist’s provider keeps identity and memory
 - Interactive work keeps reserved capacity under quota pressure
-- End-to-end scenarios gated here: Busy April morning
+- End-to-end scenarios gated here: Busy April morning — stage 1: server briefing with laptop off
 
 ### M4 — New UI on every surface
 
@@ -102,7 +102,7 @@ Exit criteria:
 - Prototype parity checklist green per surface
 - Offscreen QML smoke + Android UI tests pass
 - First-run chat completes on a fresh server
-- End-to-end scenarios gated here: First run (onboarding chat part)
+- End-to-end scenarios gated here: First run — stage 2: onboarding chat
 
 ### M5 — Bot computers and shared tools
 
@@ -126,7 +126,7 @@ Exit criteria:
 - Phone starts a coding task, laptop runs real Claude Code, phone and laptop see the same stream
 - Fresh session on the other provider receives the right lessons
 - Claimed-but-failing work stays verifying
-- End-to-end scenarios gated here: Remote coding
+- End-to-end scenarios gated here: Remote coding, Busy April morning — final (conflicts, capacity)
 
 ### M7 — Living apps
 
@@ -138,7 +138,7 @@ Exit criteria:
 - Forge’s app: PR count → list → PR → diff with line numbers → CI step logs → permitted action
 - Failed responsive test keeps the old version live
 - Apps load sandboxed on desktop, Android and web
-- End-to-end scenarios gated here: Deep development app
+- End-to-end scenarios gated here: Deep development app, First run — final (bots build their apps)
 
 ### M8 — Phone and voice
 
@@ -162,6 +162,7 @@ Exit criteria:
 - Revoked grant removes results immediately
 - Observe-stage agent provably writes nothing
 - Workflow test against recorded events shows side effects before publish
+- End-to-end scenarios gated here: Intent/security stress — final (shadow replay, VM, CLI/app/device bypass)
 
 ### M10 — Reliability and release
 
@@ -203,6 +204,7 @@ Exit criteria:
 | E00.16 | Capture storage, global index layout with permission labels, graph tables, shadow-eval datasets, mode precedence edge cases | `core` | M | ADR covering 027/029/030/031/032 storage decisions |
 | E00.17 | Backups: destination, encryption key recovery, RPO/RTO targets | `pkg` | S | ADR with targets that M10 will measure |
 | E00.18 | Windows PC role: client that connects and lends tools; isolation rule (windows/ never touches core/daemon/desktop/computer-use) | `windows` | S | ADR; matches AGENTS.md Windows rules |
+| E00.19 | Local models on enrolled inference devices: latency, accuracy and resource impact before choosing defaults | `core` | S | ADR with benchmark |
 
 ### E01 — Design system and living bot faces
 
@@ -246,6 +248,7 @@ Exit criteria:
 | E01.07 | Truthful state mapping from daemon bot events (never a state the bot isn’t in) | `core` | S | Unit test maps every state |
 | E01.08 | Delete ArcReactor/HudFrame/HudFx/HudStatusStrip/GlowCursor on every surface (incl. windows/CMakeLists.txt, tui/) | `desktop` | M | grep finds zero references |
 | E01.09 | Bundle Geist / Geist Mono on desktop, web, Android | `desktop` | S | Fonts load offline |
+| E01.10 | Schema test: no surface or spec exposes animation, eye or head pickers | `docs` | S | Face-spec schema test passes |
 
 ### E02 — Acceptance harness from the prototype
 
@@ -261,6 +264,9 @@ Exit criteria:
 | E02.04 | CI job: run the acceptance suite against a disposable cindro-core VM on the self-hosted runner | `ci` | M | Nightly run publishes a report |
 | E02.05 | Rule: simulated passes are not evidence; real verification uses live smoke scripts, tests and hardware | `docs` | S | Stated in AGENTS.md and the PR template |
 | E02.06 | CI runs outpost-mcp and proxmox-mcp pytest and go test ./outpost-agent/... (none run in CI today) | `ci` | S | Jobs green on every PR |
+| E02.07 | Acceptance traceability matrix: every per-direction Acceptance bullet and global rule → test/script ID; generator fails on gaps | `scripts` | M | Pending count published; no untested bullet |
+| E02.08 | Stage each end-to-end scenario into gates with one final milestone; CI checks every step maps to an epic at or before its gate | `scripts` | S | Gate map checked in CI |
+| E02.09 | Test: rules survive memory compaction, model swaps and restarts (global rule 3) | `scripts` | S | Passes on a live jarvisd |
 
 ### E03 — cindro-core VM and one-prompt installer
 
@@ -450,6 +456,7 @@ Exit criteria:
 | E06.08 | Runaway-delegation guard: spawn caps, depth 1 for workers, no recursive promotion | `daemon` | S | Recursive spawn refused |
 | E06.09 | Separate user tasks, agent tasks and external side effects | `core` | S | Type visible in API and UI |
 | E06.10 | Tasks view on desktop, web and Android; task.* on the device channel with tiers | `desktop` | M | Hold/retry/reassign call the real API |
+| E06.11 | Placement hints only from the task spec or explicit user words (“use my real screen”); remove per-message target pickers (e.g. coworker target=agent) on every surface; location label on every task | `core` | M | Prototype routeWork cases pass; UI test finds no picker |
 
 **Risks and dependencies**
 
@@ -530,6 +537,7 @@ Exit criteria:
 | E43.05 | Async outpostHttp (remove the 600 s nested QEventLoop) | `daemon` | M | Other clients stay responsive during a long Outpost install |
 | E43.06 | Move AgentDesktop::ensure off the main thread | `core` | M | No client stalls while a desktop starts |
 | E43.07 | remote_client_smoke.py over the real tailnet | `scripts` | S | Runs in the nightly acceptance job |
+| E43.08 | wss for device and client WebSockets, or an ADR accepting tailnet encryption only; device transport/capability-routing/offline-reconciliation ADR | `daemon` | S | Decision recorded and tested |
 
 **Risks and dependencies**
 
@@ -595,7 +603,7 @@ Exit criteria:
 | `core/src/TrustPolicyStore.cpp` | Migrate v1 file to the v2 schema; keep a v1 reader and the shared vectors |
 | `computer-use policy.py gate()` | Call daemon policy.decide{session_id, tool, args, server}; fail closed for non-read tools when the daemon is unreachable; keep the plan-mode fast path |
 | `daemon ControlServer::operatorGate` | Re-implement on the shared engine (the proxmox rule format becomes a resource matcher); async wait instead of nested loop |
-| `core/src/ClaudeBrain.cpp, ControlServer makeBrain` | Replace bypassPermissions with a blocking --permission-prompt-tool served by the gateway or PreToolUse hooks that call policy.decide |
+| `outpost-agent claude.go (laptop) + ControlServer makeBrain` | Claude runs only on the laptop (claude-sessions): its blocking permission-prompt-tool / PreToolUse hook calls policy.decide before execution; server ClaudeBrain is refused (E03) |
 | `core/src/CodexBrain.cpp` | No danger-full-access on the host; native exec only inside the bot’s nested desktop or a sandbox (may need the E24 gateway first) |
 
 **Build new**
@@ -614,7 +622,7 @@ Exit criteria:
 | E08.01 | PolicyEngine + rule v2 + precedence table test (migrate TrustPolicyStore v1 and operator rules) | `core` | L | decide() table test passes; v1 vectors still pass |
 | E08.02 | ActionCanon (JCS + SHA-256) with a shared C++/Python fixture | `core` | M | Identical hashes in both languages |
 | E08.03 | policy.py calls policy.decide; fail closed for non-read tools | `cu` | M | Daemon-down test denies writes |
-| E08.04 | Gate native CLI tools: Claude blocking permission-prompt-tool/PreToolUse hook; Codex without danger-full-access on the host | `core` | L | Native Bash/exec denied before execution |
+| E08.04 | Gate native CLI tools: Codex without danger-full-access on the server; Claude’s blocking hook lives in the laptop supervisor (E27) | `core` | L | Native Bash/exec denied before execution on both hosts |
 | E08.05 | Modes Read-only/Plan, Ask, Auto, custom scoped profile on top of the engine; no global bypass | `core` | M | Auto still asks on high impact |
 | E08.06 | Subagent grant = intersection; temporary grants expire; broad shell never a safe allow; cumulative/batch limits | `core` | M | Delegation and batch tests pass |
 | E08.07 | Approval binding (action hash, args, actor, nonce, expiry, policy rev); re-decide at execution; policy change rechecks pending (uses E05 ApprovalStore) | `core` | M | TOCTOU/substitution tests pass |
@@ -710,12 +718,14 @@ Exit criteria:
 | E10.09 | Decide minSdk (raise to 30) for the approval path | `android` | S | ADR + build.gradle change |
 | E10.10 | No setting relaxes fingerprint-for-every-approval | `core` | S | Test asserts no such toggle |
 | E10.11 | approval_proof_check.py live smoke | `scripts` | S | Passes against a live jarvisd |
+| E10.12 | Desktop LockGate / handleAuthRequest fail closed when the phone is unreachable (recovery PIN path instead) | `daemon` | S | Test: no phone → no silent approval |
+| E10.13 | ADR: background delivery without Firebase on the user’s phone (FGS type, battery exemption, Doze latency); no degraded approval path below API 30 | `android` | S | Measured latency recorded |
 
 **Risks and dependencies**
 
-- Keystore user-auth parameters need API 30; minSdk is 26 → raise minSdk for approvals or degrade on 26–29.
+- Keystore user-auth parameters need API 30; minSdk is 26 → raise minSdk to 30 (no degraded approval path: the plan allows no relaxing).
 - Samsung often won’t show STRONG and DEVICE_CREDENTIAL in one prompt — hence two keys and two prompts.
-- Android 14/15 limit dataSync foreground services (~6 h/24 h on API 35) and background starts; the no-Firebase WebSocket path needs a battery-exemption step and a connectedDevice/remoteMessaging justification, or FCM as wake-up only.
+- Android 14/15 limit dataSync foreground services (~6 h/24 h on API 35) and background starts; the no-Firebase WebSocket path needs a battery-exemption step and a connectedDevice/remoteMessaging justification (ADR measures delivery latency in Doze; Firebase is not a dependency).
 
 ### E11 — Security operations, trust domains, kill switches
 
@@ -744,6 +754,7 @@ Exit criteria:
 | E11.04 | Incident view (desktop ActivityPage, web, Android): denied actions, stale permissions, unusual usage, connector changes, recovery-PIN events | `desktop` | M | Incidents link to evidence |
 | E11.05 | Dry-run and pre-change snapshots for risky operations | `core` | S | Dry-run available on risky tools |
 | E11.06 | Policy administration outside agent authority (agents get read-only policy views) | `core` | S | Agent write → forbidden |
+| E11.07 | Global stop control on desktop, web, Android, assistant sheet and TUI + per-agent/device/tool/domain switches in Security; no fingerprint needed | `desktop` | M | Stop reachable in ≤2 taps everywhere with all models down; reconciliation report shown |
 
 ### E12 — Model-blind vault and browser profiles
 
@@ -774,6 +785,7 @@ Exit criteria:
 | E12.04 | Move MCP bearers/env secrets out of model-readable temp files and env (via the E24 gateway) | `core` | M | Model shell cannot read bearers |
 | E12.05 | BrowserProfileStore: bot + trust domain, grants, profile lock; migrate and clean up agent/<sid>/chrome | `core` | M | Unshared profile refused, shared works; no leaked profiles |
 | E12.06 | New-domain approval; prefer OAuth/passkeys | `core` | S | First use of a domain asks |
+| E12.07 | Vault panel: add/list/delete credentials typed outside any transcript, bound to bot profile and trust domain | `desktop` | M | A password never appears in events or logs |
 
 ### E13 — Executive, specialists, workers and inboxes
 
@@ -817,6 +829,8 @@ Exit criteria:
 | E13.07 | ToolLabeler: human activity label on every tool_call event | `core` | M | Every built-in tool maps; unknown tools fall back to the name |
 | E13.08 | Workers hidden from roster but visible in Detailed | `desktop` | S | Matches the prototype |
 | E13.09 | Specialist proposals from the life interview | `core` | S | Used by onboarding |
+| E13.10 | Per-turn/tool detail record on the event stream: policy layer + rule IDs, route + reason, duration, model/provider, tokens, evidence refs | `daemon` | M | Detailed chat shows all six on desktop, web and Android |
+| E13.11 | bots.panel RPC: suggestions (hideable), current activity, computer state, app, tasks, library (files, memory, skills), voice & brain | `core` | M | Panel shows no client-invented data |
 
 ### E14 — Model profiles and usage controller
 
@@ -833,7 +847,7 @@ Exit criteria:
 
 | Path | Change |
 |---|---|
-| `ClaudeBrain/CodexBrain Options` | effort option (defaults = current values) |
+| `CodexBrain/ApiBrain Options; claude-sessions start args` | effort option (defaults = current values); Claude effort passed through claude-sessions on the laptop |
 | `core/src/ClaudeParser.cpp` | Map rate_limit_event → RateLimit{resetsAt, source=reported} |
 | `daemon onBrainEvent` | Write usage rows |
 | `core/src/ModelCatalog.cpp` | Structured entries {id, provider, efforts, vision, tools, source, fetched_at} |
@@ -858,6 +872,8 @@ Exit criteria:
 | E14.05 | Limits: per-provider/agent caps, Claude concurrency cap, budgets, approved fallbacks only; never a weaker judge | `core` | M | No unauthorized paid fallback |
 | E14.06 | ApiBrain anthropic tool loop or explicit chat-only capability flag | `core` | M | A profile cannot silently lose tools |
 | E14.07 | Intelligence Resource Center UI (desktop/web/Android) | `desktop` | M | Matches prototype Usage settings |
+| E14.08 | Brains & voice settings: profile cards per bot, judge/escalation selectors (admin + fingerprint), health/test button; per-bot “voice and brain” in the panel | `desktop` | M | Unsupported combinations flagged; agents cannot write |
+| E14.09 | Provider auth health and expiry alerts (server Codex, laptop Claude) | `core` | S | Expired auth shows on Home and blocks only affected tasks |
 
 ### E15 — Proactive executive: briefings, check-ins, interruptions
 
@@ -902,6 +918,7 @@ Exit criteria:
 | E15.08 | Calendar poller using the existing Google OAuth secrets | `core` | M | Calendar change becomes a normalized event |
 | E15.09 | Command center (live milestones, active work, blockers) and evening recap/tomorrow prep workflows | `desktop` | M | Driven by real events |
 | E15.10 | Executive skill/memory proposals go to a review queue (no direct writes) | `core` | S | Proposal needs approval |
+| E15.11 | Proactive settings panel + chat tools: briefing time, check-ins (daily/weekly/one-off), rules, background budget, optional wake signal — on desktop, web and Android | `desktop` | M | Any rule can be paused from the phone |
 
 ### E16 — Layered memory v1
 
@@ -983,6 +1000,32 @@ Exit criteria:
 | E17.02 | Modes never touch TrustPolicyStore (policy-hash unit test) | `core` | S | Policy hash identical across modes |
 | E17.03 | Return to normal flushes one consolidated backlog | `core` | S | No burst of old notifications |
 | E17.04 | Active-mode indicator with reason, next transition and override on every surface | `desktop` | M | Desktop, web, Android |
+
+### E45 — Connector broker (Google, GitHub, Canvas)
+
+**Milestone:** M3 · **Plan directions:** 003, 008, 002, 017, 019, 022 · **Builds on:** core Connectors (OAuth start/status), secrets.json refresh tokens
+
+**In the code today**
+
+- connectors.oauth_start/status exist and refresh tokens already sit in secrets.json, but Google connectors are stdio MCPs only the brain can call; there is no daemon-side reader for Calendar/Gmail/Drive/Canvas and no GitHub API client (only `gh pr create` in GitOps.cpp ~98).
+
+**Build new**
+
+| Path | What |
+|---|---|
+| `core/src/ConnectorBroker.cpp` | Typed read/action APIs: Google Calendar/Gmail/Drive, GitHub (PRs, diffs with line numbers, checks and step logs, comments, rerun, request review, reply, merge), Canvas (courses, assignments, due dates); tokens stay server-side; per-agent scopes; revoke |
+| `RPCs` | connector.list/scopes/revoke, connector.<source>.query/action — all actions through policy.decide |
+
+**Issues**
+
+| # | Issue | Area | Size | Done when |
+|---|---|---|---|---|
+| E45.01 | ConnectorBroker core: server-held tokens, per-agent scopes, revoke, audit | `core` | L | Revoke removes access immediately; tokens never reach models or apps |
+| E45.02 | GitHub read + actions (PR list/detail/diff/checks/step logs/comments, rerun, request review, reply, merge) through policy | `core` | L | Forge’s app drills down on real data; merge asks |
+| E45.03 | Google Calendar/Gmail/Drive readers (scopes the user picked) + calendar proposals (no silent edits) | `core` | M | Briefing reads the real calendar |
+| E45.04 | Canvas reader (courses, assignments, due dates) | `core` | M | Sage’s app shows real assignments |
+| E45.05 | Scope review and connection management UI (desktop, web, Android) | `desktop` | M | Each scope visible and revocable |
+| E45.06 | Connector data only through the broker for App SDK, BriefingBuilder and search indexers | `core` | S | No component holds its own token |
 
 ### E18 — Desktop app redesign (QML)
 
@@ -1084,6 +1127,9 @@ Exit criteria:
 | E19.06 | Grok-style settings split + Detail level; Bot Studio | `android` | M | Row → panel |
 | E19.07 | Handle phone.event in DeviceClient or document it; remove dead MoreScreen/HomeScreen | `android` | S | No dead code paths |
 | E19.08 | Version bump on every shippable change; build and push to the phone | `android` | S | Release checklist |
+| E19.09 | Android handles notify.event: urgency channels, digest, reconnect replay, bot face icon | `android` | M | Briefing arrives with the laptop off; no duplicate after reconnect |
+| E19.10 | Android nav per 040: Home / Bots / Inbox tabs with Search and Settings always reachable (More only for phone tools, files, modes) | `android` | S | Parity checklist |
+| E19.11 | Android boot sequence from real status: tap to skip, setting, reduced-motion fade | `android` | S | Parity with desktop |
 
 **Risks and dependencies**
 
@@ -1142,10 +1188,10 @@ Exit criteria:
 | E21.02 | onboarding.state (six resumable stages) + structured card events from the main bot | `core` | M | Resumes after restart |
 | E21.03 | Life interview → proposed team; connector cards wired to connectors.oauth_start/status with scope review | `core` | L | Connected with the user’s own accounts |
 | E21.04 | Phone pairing QR inside the chat (devices.pair_start) | `desktop` | S | Pairs over Tailscale |
-| E21.05 | Live app-build cards in the chat (E32) | `desktop` | M | Every hired bot and the executive publish v1 |
-| E21.06 | Android PhoneSetupFlow (pair, notifications, battery, approval key, assistant role, lends) | `android` | M | First run ends in the server chat |
-| E21.07 | Linux laptop and Windows PC installers with “what may bots use here?” | `pkg` | L | Matches the prototype Setup tab |
-| E21.08 | Settings rows: run first-run chat again; run server setup again | `desktop` | S | Both idempotent |
+| E21.05 | Android PhoneSetupFlow (pair, notifications, battery, approval key, assistant role, lends) | `android` | M | First run ends in the server chat |
+| E21.06 | Linux laptop and Windows PC installers with “what may bots use here?” | `pkg` | L | Matches the prototype Setup tab |
+| E21.07 | Settings rows: run first-run chat again; run server setup again | `desktop` | S | Both idempotent |
+| E21.08 | Initial ingestion with a fact-review card, optional voice choice, and the briefing question last (creates the schedule) | `core` | M | First run ends with reviewed facts and a scheduled briefing |
 
 ### E22 — Windows PC client
 
@@ -1222,7 +1268,7 @@ Exit criteria:
 |---|---|
 | `core/src/DesktopPool.cpp + core/tests/desktop_pool_test.cpp` | botId → desk registry, cap, LRU suspend, locks (holder, lease, queue), budgets; first AgentDesktop test coverage |
 | `Protocol (Contract A and C identical)` | desktop.list{bot_id, state asleep\|awake\|working\|user_control, location, cpu, rss}, desktop.watch{desk_id, mode thumb\|live, fps, width} → binary desktop.frame, desktop.unwatch, desktop.pause/resume, desktop.takeover.begin/end (user control; distinct from today’s take_over.*), desktop.input, desktop.lock.acquire/release, desktop.budget.get/set |
-| `web/src/pages/admin-desktops.tsx` | Read-only all-desktops view |
+| `cindro desktops (CLI debug command)` | Read-only list for operators; the app has no Desktops page (040) — only the simulation shows all desktops |
 
 **Issues**
 
@@ -1239,8 +1285,7 @@ Exit criteria:
 | E23.09 | User takeover/pause/hand-back with input relay; agent tools refuse while the user holds (rename to desktop.takeover.*) | `daemon` | M | Agent click during takeover returns user_control |
 | E23.10 | Borrow lock + ephemeral worker desks (agent.spawn policy Borrow/Throwaway) | `daemon` | M | Second worker waits; ephemeral destroyed with the worker |
 | E23.11 | Laptop lend agent: isolated desktop + real screen (approval) via Outpost; execution location labelled | `outpost` | L | Router targets the laptop; label shown |
-| E23.12 | Admin all-desktops view (web) | `web` | S | Read-only list + thumbnails |
-| E23.13 | Fix input.py drag steps=1 overshoot | `cu` | S | Unit test |
+| E23.12 | Fix input.py drag steps=1 overshoot | `cu` | S | Unit test |
 
 **Risks and dependencies**
 
@@ -1347,6 +1392,7 @@ Exit criteria:
 | E26.07 | Deletes/renames with retention and bulk-delete confirmation; sync is not backup | `core` | S | Bulk delete asks |
 | E26.08 | Phone virtual file browser for authorized roots | `android` | M | Preview/download/upload; no whole-phone replication |
 | E26.09 | Large/partial files and Linux↔Windows case/symlink/permission tests | `pkg` | M | Test matrix green |
+| E26.10 | Sync mappings/status UI on desktop, web and Android; laptop installer sets up the sync peer; project mirror-mode ADR | `pkg` | M | Mappings manageable from any device |
 
 ### E27 — Claude Code on the laptop, managed by a bot (claude-sessions)
 
@@ -1383,6 +1429,9 @@ Exit criteria:
 | E27.08 | Panel “Claude Code on your laptop”: session cards with live CLI tail, assigned issues with Start; full-screen CLI with tabs, send and Stop (desktop, Android, web) | `desktop` | L | Same stream on every device |
 | E27.09 | CLI permission prompts become fingerprint approvals; results go through verification; nothing merges without the user | `core` | M | Merge requires approval |
 | E27.10 | claude-sessions on a Windows PC when Claude Code is installed there | `windows` | M | Same MCP contract as Linux |
+| E27.11 | LaptopClaudeBrain: Brain adapter that proxies a Claude-profile bot’s turns to claude-sessions; queues when the laptop is off; never falls back to the server | `core` | L | Claude-profile bot runs only on the laptop; offline → queued |
+| E27.12 | Laptop supervisor implements the blocking permission hook (policy.decide before execution), effort and skill materialization; server mode disables all Claude mirrors | `outpost` | M | Native tool denied before execution on the laptop; no ~/.claude on the server |
+| E27.13 | Remaining operations as supported: logs, artifacts, skills_sync; OS sandbox and output redaction in the supervisor; real-auth offline-recovery prototype | `outpost` | M | Contract tests cover every advertised operation |
 
 **Risks and dependencies**
 
@@ -1425,6 +1474,7 @@ Exit criteria:
 | E28.05 | Redactor on eng evidence and memory writes | `core` | S | No secret patterns stored |
 | E28.06 | Regression checklist and test recommendations on PR review; never mark verified from memory | `core` | S | Checklist shown on review |
 | E28.07 | Lessons UI: per-session “relevant lessons” and repo view (Forge’s app + panel Library) | `web` | M | Shows what was injected per session |
+| E28.08 | Finding → skill proposal; CI/PR outcome capture; cross-repo leak test | `core` | M | Unrelated repo receives nothing |
 
 ### E29 — Shared skills and Skill Studio
 
@@ -1440,7 +1490,7 @@ Exit criteria:
 
 | Path | Change |
 |---|---|
-| `core/src/SkillStore.cpp` | Versioned snapshots + content hash; create() refuses silent overwrite without expected_version; flat <name> mirror for Claude if needed; atomic temp+rename mirrors; origin in frontmatter metadata; lossless nested YAML round trip |
+| `core/src/SkillStore.cpp` | In server mode no ~/.claude mirror (the laptop bridge materializes skills there); versioned snapshots + content hash; create() refuses silent overwrite without expected_version; flat <name> mirror for Claude if needed; atomic temp+rename mirrors; origin in frontmatter metadata; lossless nested YAML round trip |
 | `daemon handleSkillsCreate (~7009)` | Audit + version + approval path for scripts |
 
 **Build new**
@@ -1558,6 +1608,8 @@ Exit criteria:
 | E32.09 | Where apps appear: Home gallery (opens big), panel “Its app”, bot page; Android home-screen summary widgets | `desktop` | M | One canonical owner per widget |
 | E32.10 | Domain apps v1: Forge dev control room (PR → diff → CI logs → actions), Sage study desk, Brief trial prep, Cipher cyber range, Ledger books, Rack fleet, executive Today | `web` | L | Deep drill-down acceptance passes |
 | E32.11 | Keep the widget DSL (WidgetRenderer + WidgetLeaseRegistry) for inline chat cards and simple widgets | `core` | S | Hybrid retained |
+| E32.12 | Live app-build cards in the setup chat (code stream, stage chips, preview) — shared with E21 | `desktop` | M | Every hired bot and the executive publish v1 |
+| E32.13 | App runtime: SDK streaming + pagination, cache and offline snapshot, timestamps and loading/empty/error/offline/stale states, lazy load + idle suspend, health monitor, source viewer, pin summaries to the executive, temporary project workspaces | `web` | L | Refresh uses no model call; stale state visible offline |
 
 **Risks and dependencies**
 
@@ -1602,6 +1654,7 @@ Exit criteria:
 | E33.05 | tools_device.py MCP adapter through policy | `cu` | M | Brain toggles the torch with policy honoured |
 | E33.06 | Phone Tools page with emergency stop | `android` | M | Matches the prototype |
 | E33.07 | Torch voice command runs locally without waiting on the server (on-device intent parse) | `android` | M | Works offline; server records it on reconnect |
+| E33.08 | Remaining device tools: vibration, media controls, alarms, contacts and calendar with granular consent, camera/mic only in a visible authorized session, phone.interaction.request/stop; per-category/agent/task grants | `android` | M | Each returns a structured status on the real phone |
 
 ### E34 — Default assistant, voice and screen help
 
@@ -1636,6 +1689,7 @@ Exit criteria:
 | E34.07 | Lock-screen limits; voice never approves | `android` | S | Locked request refused |
 | E34.08 | WakeService off by default; HotwordDetector only where supported | `android` | S | Opt-in only |
 | E34.09 | Desktop voice: Meta+Space push-to-talk overlay using the engine without hijacking input | `desktop` | M | Overlay works on Linux and Windows |
+| E34.10 | Assist-structure / screenshot context from VoiceInteractionSession with per-use consent and secure-window exclusion | `android` | M | Deny means nothing is captured |
 
 ### E35 — Universal capture
 
@@ -1664,6 +1718,7 @@ Exit criteria:
 | E35.05 | Android Inbox tab: states, preview, destination bot, editable fields, retry, archive | `android` | M | Matches the prototype |
 | E35.06 | Desktop InboxPage with drop + web inbox upload | `desktop` | M | Dropped file becomes an inbox item |
 | E35.07 | Extension contextMenus “Send to Cindro” (page, link, selection, image, screenshot) | `ext` | S | Lands in the inbox |
+| E35.08 | Desktop clipboard/explicit screenshot capture, voice notes and text entry on every surface, direct capture to a chosen bot; trust-domain egress check before vision/transcription | `desktop` | M | A business capture is never sent to a disallowed provider |
 
 ### E36 — Global search
 
@@ -1691,6 +1746,7 @@ Exit criteria:
 | E36.04 | Federated connector search; invalidation on revoke/delete; coverage + last-indexed | `core` | M | Revoked grant hides results immediately |
 | E36.05 | Content results in every palette (desktop, web, tui/) and phone search | `desktop` | M | Deep links open native detail views |
 | E36.06 | Semantic answers cite evidence and separate fact from inference | `core` | S | Citations required |
+| E36.07 | Indexers for workspace files, claude-sessions, objectives, captures, app metadata and CI runs; encrypted local index, per-domain quotas and backpressure | `core` | M | 030 acceptance query finds a PR, a code session and a skill |
 
 ### E37 — Living knowledge graph
 
@@ -1776,6 +1832,7 @@ Exit criteria:
 | E39.04 | Storm and recursion protection: cooldown, aggregation, correlation, budgets | `core` | S | Storm test passes |
 | E39.05 | Automation Studio: conversational or visual, test on recorded/synthetic events, preview side effects, versioned publish, pause/rollback, history | `desktop` | L | Matches prototype Automations |
 | E39.06 | DeviceServer denylist covers rules/events/task/profile writes | `daemon` | S | Phone cannot run deterministic ops |
+| E39.07 | Event sources for mail (via the broker), VM health, file/sync changes and task/agent events | `core` | M | Each becomes a normalized, deduplicated event |
 
 ### E40 — Memory consolidation (“dreaming”)
 
@@ -1821,6 +1878,7 @@ Exit criteria:
 | E41.06 | Recovery UI: last backup, restore-test status, storage, release, health, incidents, protected manual backup/restore | `desktop` | M | Matches prototype Backups |
 | E41.07 | Agents can never rewrite their own enforcement layer or deploy unreviewed privilege changes | `core` | S | Guard test |
 | E41.08 | Guided export/import and recovery documentation | `docs` | S | Published |
+| E41.09 | Backup manifest covers every 033 state class (identities/config, sessions/checkpoints, memory/graph, skills, app source/releases, policies/audit, schedules, connector config, sync mappings, file-based stores); separate vault recovery procedure | `pkg` | M | Clean-host restore brings back apps, skills, agents and policies |
 
 ### E42 — End-to-end acceptance, hardening and release
 
@@ -1841,13 +1899,13 @@ Exit criteria:
 | Direction | Epics |
 |---|---|
 | 001 | E01, E18, E19, E20 |
-| 002 | E05, E13, E15, E17, E39 |
-| 003 | E00, E18, E21, E32, E35 |
+| 002 | E05, E13, E15, E17, E39, E45 |
+| 003 | E00, E18, E21, E32, E35, E45 |
 | 004 | E04, E12, E22, E23, E34 |
 | 005 | E00, E12 |
 | 006 | E06, E13 |
 | 007 | E13, E15 |
-| 008 | E00, E18, E21, E29, E32 |
+| 008 | E00, E18, E21, E29, E32, E45 |
 | 009 | E00, E03, E04, E05, E06, E25, E33, E34, E41, E43 |
 | 010 | E00, E26, E41 |
 | 011 | E00, E16, E28, E36, E37, E40 |
@@ -1856,12 +1914,12 @@ Exit criteria:
 | 014 | E00, E14, E22, E24, E27, E28 |
 | 015 | E17, E31, E37 |
 | 016 | E02, E27, E28, E30, E32, E39, E42 |
-| 017 | E24, E27, E29 |
+| 017 | E24, E27, E29, E45 |
 | 018 | E03, E25 |
-| 019 | E08, E09, E10, E24, E26, E33, E38, E44 |
+| 019 | E08, E09, E10, E24, E26, E33, E38, E44, E45 |
 | 020 | E06, E25, E30, E31 |
 | 021 | E15, E30, E39 |
-| 022 | E07, E08, E11, E25, E41, E42, E44 |
+| 022 | E07, E08, E11, E25, E41, E42, E44, E45 |
 | 023 | E00, E09, E14 |
 | 024 | E00, E08, E09, E24, E38, E39, E44 |
 | 025 | E04, E10, E19, E33, E34 |
@@ -1901,12 +1959,12 @@ Exit criteria:
 
 | Scenario | Milestone | Epics |
 |---|---|---|
-| First run | M4 | E03, E43, E04, E21, E32, E15 |
-| Busy April morning | M3 | E15, E13, E17, E31 |
-| Deep development app | M7 | E32, E27, E08 |
+| First run | M7 | E03, E43, E04, E21, E32, E15 |
+| Busy April morning | M6 | E15, E13, E17, E31, E45 |
+| Deep development app | M7 | E32, E45, E27, E08 |
 | Remote coding | M6 | E27, E28, E29, E30, E06 |
 | Automatic file sync | M5 | E26, E08 |
-| Intent/security stress | M2 | E44, E08, E09, E10, E38, E25 |
+| Intent/security stress | M9 | E44, E08, E09, E10, E38, E25 |
 | Android assistant | M8 | E34, E33, E10 |
 | Recovery and learning | M10 | E41, E07, E14, E16 |
 
