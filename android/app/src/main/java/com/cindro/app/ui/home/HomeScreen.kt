@@ -148,7 +148,11 @@ fun HomeContent(
                         },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    com.cindro.app.ui.util.JarvisOrb(size = 40.dp)
+                    com.cindro.app.ui.face.BotFace(
+                        state = com.cindro.app.ui.face.FaceStates.forConnection(online),
+                        size = 40.dp,
+                        name = "Cindro",
+                    )
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(greeting, style = MaterialTheme.typography.headlineMedium,

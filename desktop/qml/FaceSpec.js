@@ -1345,6 +1345,24 @@ var spec = {
    0.25,
    1.0
   ],
-  "zzStaggerMs": 1300
+  "zzStaggerMs": 1300,
+  "blinkCurve": [
+   0.0,
+   0.0,
+   0.58,
+   1.0
+  ],
+  "mouthCurve": [
+   0.42,
+   0.0,
+   0.58,
+   1.0
+  ],
+  "heartCurve": [
+   0.42,
+   0.0,
+   0.58,
+   1.0
+  ]
  }
 };

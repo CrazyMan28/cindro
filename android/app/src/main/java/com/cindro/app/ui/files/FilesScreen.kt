@@ -105,7 +105,7 @@ private fun FileRow(file: ReceivedFile, onOpen: () -> Unit, onShare: () -> Unit)
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(file.name, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace), maxLines = 1)
+                Text(file.name, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyLarge.copy(fontFamily = com.cindro.app.ui.theme.GeistMono), maxLines = 1)
                 Spacer(Modifier.height(2.dp))
                 Text(
                     "${file.mime ?: "file"} · ${file.sizeBytes / 1024} KB",

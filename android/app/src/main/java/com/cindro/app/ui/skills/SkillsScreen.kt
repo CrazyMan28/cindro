@@ -117,7 +117,7 @@ fun SkillsScreen(viewModel: SkillsViewModel, onOpenDrawer: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text("/${skill.name}", style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace), color = JarvisPalette.TextSecondary)
+                                Text("/${skill.name}", style = MaterialTheme.typography.titleSmall.copy(fontFamily = com.cindro.app.ui.theme.GeistMono), color = JarvisPalette.TextSecondary)
                                 skill.description?.let {
                                     Text(it, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                                 }
@@ -183,7 +183,7 @@ private fun SkillRow(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("/${skill.name}", style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace), color = JarvisPalette.TextPrimary)
+                Text("/${skill.name}", style = MaterialTheme.typography.titleMedium.copy(fontFamily = com.cindro.app.ui.theme.GeistMono), color = JarvisPalette.TextPrimary)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (skill.useCount > 0) {
                         Text("\u26a1${skill.useCount}", color = JarvisPalette.Success, style = MaterialTheme.typography.bodySmall)

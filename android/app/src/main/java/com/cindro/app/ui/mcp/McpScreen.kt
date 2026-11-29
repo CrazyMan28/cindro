@@ -139,7 +139,7 @@ fun McpScreen(viewModel: McpViewModel, activity: FragmentActivity, onOpenDrawer:
                             item(key = "cli-brain-$brain") {
                                 Text(
                                     brain.uppercase(),
-                                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = com.cindro.app.ui.theme.GeistMono),
                                     color = JarvisPalette.Accent,
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
@@ -193,7 +193,7 @@ private fun McpRow(
                 Switch(checked = server.enabled, onCheckedChange = onToggle)
             }
             (server.url ?: server.command)?.let {
-                Text(it, color = JarvisPalette.Accent, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
+                Text(it, color = JarvisPalette.Accent, style = MaterialTheme.typography.bodySmall.copy(fontFamily = com.cindro.app.ui.theme.GeistMono))
             }
             testResult?.let {
                 Spacer(Modifier.height(4.dp))
@@ -227,7 +227,7 @@ private fun CliMcpRow(
                 Text(
                     server.transport,
                     color = JarvisPalette.Accent,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = com.cindro.app.ui.theme.GeistMono),
                 )
             }
             Switch(checked = server.enabled, onCheckedChange = onToggle)

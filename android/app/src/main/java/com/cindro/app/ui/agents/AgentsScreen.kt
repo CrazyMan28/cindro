@@ -169,7 +169,7 @@ private fun AgentRow(agent: Agent, onDispatch: () -> Unit, onRemove: () -> Unit)
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(agent.name, style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace), color = JarvisPalette.TextPrimary)
+                Text(agent.name, style = MaterialTheme.typography.titleMedium.copy(fontFamily = com.cindro.app.ui.theme.GeistMono), color = JarvisPalette.TextPrimary)
                 IconButton(onClick = onDispatch) {
                     Icon(Icons.Filled.Send, contentDescription = "Dispatch", tint = JarvisPalette.Accent)
                 }

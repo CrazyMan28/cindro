@@ -24,8 +24,8 @@ android {
         applicationId = "com.cindro.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 56
-        versionName = "0.16.6"
+        versionCode = 57
+        versionName = "0.17.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -63,6 +63,22 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    testOptions {
+        // Assets (face-spec.json) for the opt-in Robolectric face render test.
+        unitTests.isIncludeAndroidResources = true
+        // FaceRenderPngTest (Robolectric native graphics → PNG parity sheets) downloads an
+        // android-all jar, so it only runs with -PfaceRender; the default run stays pure JVM.
+        unitTests.all {
+            if (!project.hasProperty("faceRender")) it.exclude("**/FaceRenderPngTest*")
+            (project.findProperty("faceRenderOut") as String?)?.let { out -> it.systemProperty("faceRenderOut", out) }
+            // Optional pre-fetched android-all jars (robolectric.offline) for flaky networks.
+            (project.findProperty("robolectricDeps") as String?)?.let { dir ->
+                it.systemProperty("robolectric.offline", "true")
+                it.systemProperty("robolectric.dependency.dir", dir)
+            }
+        }
     }
 
     packaging {
@@ -138,4 +154,6 @@ dependencies {
     implementation(libs.firebase.messaging)
 
     testImplementation(libs.junit)
+    // Only exercised by the opt-in FaceRenderPngTest (see testOptions above).
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

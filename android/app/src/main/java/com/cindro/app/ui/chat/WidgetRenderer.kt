@@ -69,13 +69,14 @@ import kotlinx.coroutines.launch
 // button (action routed back to chat), plus per-node anim.
 // ---------------------------------------------------------------------------
 
-private val ACCENT = Color(0xFF5FE0FF)
-private val SURFACE = Color(0xFF0E2233)
-private val HAIRLINE = Color(0xFF1F3A4D)
-private val TEXT = Color(0xFFDDEAF2)
-private val MUTED = Color(0xFF8FB6C9)
-private val SUCCESS = Color(0xFF39E6A0)
-private val DANGER = Color(0xFFFF6B6B)
+// Black-first tokens (design/tokens.json): off-white primary, hairlines, semantic hues.
+private val ACCENT = com.cindro.app.ui.design.DesignTokens.fg
+private val SURFACE = com.cindro.app.ui.design.DesignTokens.s2
+private val HAIRLINE = com.cindro.app.ui.design.DesignTokens.line2
+private val TEXT = com.cindro.app.ui.design.DesignTokens.fg
+private val MUTED = com.cindro.app.ui.design.DesignTokens.mut
+private val SUCCESS = com.cindro.app.ui.design.DesignTokens.green
+private val DANGER = com.cindro.app.ui.design.DesignTokens.red
 
 @Composable
 fun WidgetRenderer(specJson: String, onAction: (JsonObject) -> Unit = {}) {
@@ -206,7 +207,7 @@ private fun TextNode(node: JsonObject, mod: Modifier) {
 private fun Badge(node: JsonObject) {
     Box(
         Modifier.clip(RoundedCornerShape(50))
-            .background(node.color("color") ?: Color(0xFF13414F))
+            .background(node.color("color") ?: com.cindro.app.ui.design.DesignTokens.s4)
             .border(1.dp, HAIRLINE, RoundedCornerShape(50))
             .padding(horizontal = 9.dp, vertical = 4.dp),
     ) {
@@ -259,7 +260,7 @@ private fun ListNode(node: JsonObject, mod: Modifier) {
                     }
                 }
                 r.str("badge")?.takeIf { it.isNotEmpty() }?.let {
-                    Box(Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF13414F)).padding(horizontal = 7.dp, vertical = 3.dp)) {
+                    Box(Modifier.clip(RoundedCornerShape(50)).background(com.cindro.app.ui.design.DesignTokens.s4).padding(horizontal = 7.dp, vertical = 3.dp)) {
                         Text(it, color = TEXT, fontSize = 10.sp)
                     }
                 }
@@ -428,7 +429,7 @@ private fun ButtonNode(node: JsonObject, onAction: (JsonObject) -> Unit) {
     ) {
         Text(
             when (feedback) { "correct" -> "✓ $label"; "wrong" -> "✗ $label"; else -> label },
-            color = if (feedback != "") Color(0xFF06140C) else node.color("textColor") ?: Color(0xFF03121A),
+            color = if (feedback != "") Color(0xFF06140C) else node.color("textColor") ?: com.cindro.app.ui.design.DesignTokens.bg,
             fontSize = node.num("size", 12f).sp,
             fontWeight = FontWeight.SemiBold,
         )

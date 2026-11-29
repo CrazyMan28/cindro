@@ -30,13 +30,13 @@ import kotlin.math.min
  */
 object WidgetBitmapRenderer {
 
-    // Theme (mirrors the in-app WidgetRenderer constants).
-    private const val ACCENT = 0xFF5FE0FF.toInt()
-    private const val SURFACE = 0xFF0E2233.toInt()
-    private const val CARD = 0xFF12283B.toInt()
-    private const val HAIRLINE = 0xFF1F3A4D.toInt()
-    private const val TEXT = 0xFFDDEAF2.toInt()
-    private const val MUTED = 0xFF8FB6C9.toInt()
+    // Theme: black-first tokens (design/tokens.json), mirrors the in-app WidgetRenderer.
+    private const val ACCENT = 0xFFEDEDEF.toInt()  // tokens fg
+    private const val SURFACE = 0xFF09090A.toInt()  // tokens s1
+    private const val CARD = 0xFF101012.toInt()  // tokens s2
+    private const val HAIRLINE = 0xFF2A2A2F.toInt()  // tokens line2
+    private const val TEXT = 0xFFEDEDEF.toInt()  // tokens fg
+    private const val MUTED = 0xFF8D8D95.toInt()  // tokens mut
 
     private const val MAX_DEPTH = 7
 

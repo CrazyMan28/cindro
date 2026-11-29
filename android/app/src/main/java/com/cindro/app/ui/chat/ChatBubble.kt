@@ -110,17 +110,17 @@ private fun WidgetBubble(item: ChatItem.Widget, onWidgetAction: (com.google.gson
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF0B1A26))
-            .border(1.dp, Color(0xFF1F3A4D), RoundedCornerShape(12.dp))
+            .background(JarvisPalette.Surface)
+            .border(1.dp, JarvisPalette.Outline2, RoundedCornerShape(12.dp))
             .padding(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("◆ CANVAS", color = Color(0xFF5FE0FF), fontSize = 8.sp, letterSpacing = 1.2.sp)
+            Text("CANVAS", color = JarvisPalette.TextFaint, fontSize = 8.sp, letterSpacing = 1.2.sp)
             if (item.title.isNotEmpty()) {
                 Spacer(Modifier.width(6.dp))
                 Text(
                     item.title,
-                    color = Color(0xFF8FD8EE),
+                    color = JarvisPalette.TextPrimary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -132,7 +132,7 @@ private fun WidgetBubble(item: ChatItem.Widget, onWidgetAction: (com.google.gson
             // widget that updates live (stashes the spec; the launcher places it).
             Text(
                 "📌 PIN",
-                color = Color(0xFF5FE0FF),
+                color = JarvisPalette.TextSecondary,
                 fontSize = 9.sp,
                 letterSpacing = 1.0.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -302,10 +302,11 @@ private fun MessageBubble(
                 .widthIn(max = 320.dp)
                 .clip(shape)
                 .then(
-                    // User = the cyan→blue accent gradient (dark text); assistant = a
-                    // soft surface card with a hairline border (matches the concept).
-                    if (isUser) Modifier.background(com.cindro.app.ui.theme.AccentGradient)
-                    else Modifier.background(JarvisPalette.SurfaceVariant)
+                    // Black-first (prototype `.msg.me .bubble`): user = raised s3 card
+                    // with a line2 hairline; assistant = a quieter s2 card, line hairline.
+                    if (isUser) Modifier.background(JarvisPalette.SurfaceVariant)
+                        .border(1.dp, JarvisPalette.Outline2, shape)
+                    else Modifier.background(JarvisPalette.Surface)
                         .border(1.dp, JarvisPalette.Outline, shape)
                 )
                 .alpha(if (selected) 0.8f else 1f),
@@ -313,7 +314,7 @@ private fun MessageBubble(
             val streamingNow = item.streaming && revealed < item.text.length
             Text(
                 text = display,
-                color = if (isUser) JarvisPalette.OnAccent else JarvisPalette.TextPrimary,
+                color = JarvisPalette.TextPrimary,
                 modifier = Modifier
                     .padding(horizontal = 15.dp, vertical = 11.dp)
                     .alpha(if (streamingNow) 0.92f else 1f),
@@ -410,7 +411,7 @@ fun TypingIndicator(modifier: Modifier = Modifier) {
                 Text(
                     text = "$phrase…",
                     color = JarvisPalette.Accent,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = com.cindro.app.ui.theme.GeistMono),
                 )
             }
         }
@@ -697,7 +698,7 @@ private fun MonoBlock(text: String) {
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = com.cindro.app.ui.theme.GeistMono),
             color = JarvisPalette.TextSecondary,
         )
     }
@@ -723,7 +724,7 @@ private fun DiffBlock(patch: String) {
                 }
                 Text(
                     text = line.ifEmpty { " " },
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = com.cindro.app.ui.theme.GeistMono),
                     color = color,
                 )
             }

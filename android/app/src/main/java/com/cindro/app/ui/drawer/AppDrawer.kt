@@ -47,7 +47,8 @@ import com.cindro.app.ui.ConnectionPill
 import com.cindro.app.ui.theme.Avatar
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.theme.StatusDot
-import com.cindro.app.ui.util.JarvisOrb
+import com.cindro.app.ui.face.BotFace
+import com.cindro.app.ui.face.FaceStates
 
 private fun brainColor(brain: String?): Color = when (brain?.lowercase()) {
     "codex" -> JarvisPalette.Accent
@@ -117,12 +118,16 @@ fun AppDrawerContent(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    JarvisOrb(size = 28.dp)
+                    BotFace(
+                        state = FaceStates.forConnection(connection == DeviceClient.State.CONNECTED),
+                        size = 28.dp,
+                        name = "Cindro",
+                    )
                     Spacer(Modifier.width(10.dp))
                     Text(
                         "Cindro",
                         style = MaterialTheme.typography.headlineSmall,
-                        fontFamily = FontFamily.Serif,
+                        fontFamily = com.cindro.app.ui.theme.Geist,
                         fontWeight = FontWeight.Bold,
                         color = JarvisPalette.TextPrimary,
                         modifier = Modifier.weight(1f),

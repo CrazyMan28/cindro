@@ -90,7 +90,9 @@ import com.cindro.app.ui.util.HapticButton
 import com.cindro.app.ui.util.HapticIconButton
 import com.cindro.app.ui.util.HapticOutlinedButton
 import com.cindro.app.ui.util.ImageEncoding
-import com.cindro.app.ui.util.JarvisOrb
+import com.cindro.app.ui.face.BotFace
+import com.cindro.app.ui.face.FaceSignals
+import com.cindro.app.ui.face.FaceStates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -207,7 +209,10 @@ fun ChatScreen(
         Column(Modifier.fillMaxSize().padding(padding)) {
           Box(Modifier.weight(1f).fillMaxWidth()) {
             // Animated empty state for a fresh chat — no more blank "bland" screen.
-            if (state.items.isEmpty()) ChatEmptyState(Modifier.align(Alignment.Center))
+            if (state.items.isEmpty()) ChatEmptyState(
+                Modifier.align(Alignment.Center),
+                faceState = FaceStates.from(FaceSignals(modelTurn = state.busy)),
+            )
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -682,7 +687,12 @@ fun InputRow(
  * idiom used for the old Home header) instead of just popping in.
  */
 @Composable
-fun ChatEmptyState(modifier: Modifier = Modifier, subtitle: String = DEFAULT_EMPTY_SUBTITLE) {
+fun ChatEmptyState(
+    modifier: Modifier = Modifier,
+    subtitle: String = DEFAULT_EMPTY_SUBTITLE,
+    /** The executive's face state, computed by the caller from real signals ([FaceStates]). */
+    faceState: String = FaceStates.IDLE,
+) {
     val appear = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(Unit) {
         appear.animateTo(1f, androidx.compose.animation.core.tween(420))
@@ -696,14 +706,12 @@ fun ChatEmptyState(modifier: Modifier = Modifier, subtitle: String = DEFAULT_EMP
             },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        JarvisOrb(size = 132.dp)
+        BotFace(state = faceState, size = 132.dp, name = "Cindro")
         androidx.compose.foundation.layout.Spacer(Modifier.height(22.dp))
         Text(
-            "HOW CAN I HELP?",
-            color = JarvisPalette.Accent,
-            fontSize = 17.sp,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-            letterSpacing = 2.5.sp,
+            "How can I help?",
+            color = JarvisPalette.TextPrimary,
+            style = MaterialTheme.typography.headlineSmall,
         )
         androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
         Text(

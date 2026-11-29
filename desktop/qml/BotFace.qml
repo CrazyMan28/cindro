@@ -450,7 +450,7 @@ Item {
                                     transform: Scale {
                                         origin.x: 50; origin.y: eyes.en.cy
                                         yScale: face.blinking && face.expr === "normal" ? face.proto.blinkScaleY : 1
-                                        Behavior on yScale { NumberAnimation { duration: face.proto.blinkMs; easing.type: Easing.OutQuad } }
+                                        Behavior on yScale { NumberAnimation { duration: face.proto.blinkMs; easing.type: Easing.BezierSpline; easing.bezierCurve: face.springEasing(face.proto.blinkCurve) } }
                                     }
 
                                     // normal (both) / wink (left only)
@@ -496,8 +496,8 @@ Item {
                                             SequentialAnimation on beat {
                                                 running: face.animating
                                                 loops: Animation.Infinite
-                                                NumberAnimation { from: 1.0; to: face.proto.heartBeatScale; duration: face.ex.love.beatMs / 2; easing.type: Easing.InOutQuad }
-                                                NumberAnimation { from: face.proto.heartBeatScale; to: 1.0; duration: face.ex.love.beatMs / 2; easing.type: Easing.InOutQuad }
+                                                NumberAnimation { from: 1.0; to: face.proto.heartBeatScale; duration: face.ex.love.beatMs / 2; easing.type: Easing.BezierSpline; easing.bezierCurve: face.springEasing(face.proto.heartCurve) }
+                                                NumberAnimation { from: face.proto.heartBeatScale; to: 1.0; duration: face.ex.love.beatMs / 2; easing.type: Easing.BezierSpline; easing.bezierCurve: face.springEasing(face.proto.heartCurve) }
                                             }
                                         }
                                     }
@@ -547,8 +547,8 @@ Item {
                                     SequentialAnimation on flap {
                                         running: face.animating && talkMouth.visible
                                         loops: Animation.Infinite
-                                        NumberAnimation { from: face.proto.mouthFlap[0]; to: face.proto.mouthFlap[1]; duration: face.ex.mouth.talking.flapMs; easing.type: Easing.InOutQuad }
-                                        NumberAnimation { from: face.proto.mouthFlap[1]; to: face.proto.mouthFlap[0]; duration: face.ex.mouth.talking.flapMs; easing.type: Easing.InOutQuad }
+                                        NumberAnimation { from: face.proto.mouthFlap[0]; to: face.proto.mouthFlap[1]; duration: face.ex.mouth.talking.flapMs; easing.type: Easing.BezierSpline; easing.bezierCurve: face.springEasing(face.proto.mouthCurve) }
+                                        NumberAnimation { from: face.proto.mouthFlap[1]; to: face.proto.mouthFlap[0]; duration: face.ex.mouth.talking.flapMs; easing.type: Easing.BezierSpline; easing.bezierCurve: face.springEasing(face.proto.mouthCurve) }
                                     }
                                 }
                                 Arc {

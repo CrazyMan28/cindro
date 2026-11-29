@@ -176,7 +176,7 @@ fun SettingsScreen(
                         ConnectionPill(conn)
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text(state.hostPort, color = JarvisPalette.Accent, style = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace))
+                    Text(state.hostPort, color = JarvisPalette.Accent, style = MaterialTheme.typography.bodyLarge.copy(fontFamily = com.cindro.app.ui.theme.GeistMono))
                     lastError?.let {
                         Spacer(Modifier.height(6.dp))
                         Text(it, color = JarvisPalette.Error, style = MaterialTheme.typography.bodySmall)
@@ -855,11 +855,11 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                     Text("Key fingerprint", style = MaterialTheme.typography.labelLarge, color = JarvisPalette.TextSecondary)
-                    Text(state.deviceFingerprint, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
+                    Text(state.deviceFingerprint, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = com.cindro.app.ui.theme.GeistMono))
                     state.daemonFingerprint?.let {
                         Spacer(Modifier.height(8.dp))
                         Text("Daemon fingerprint", style = MaterialTheme.typography.labelLarge, color = JarvisPalette.TextSecondary)
-                        Text(it, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
+                        Text(it, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = com.cindro.app.ui.theme.GeistMono))
                     }
                 }
             }

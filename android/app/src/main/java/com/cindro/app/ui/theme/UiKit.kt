@@ -29,7 +29,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-/** The cyan→blue accent gradient used on FABs, send buttons, the nav indicator. */
+/** Kept for source compatibility: a quiet off-white → muted sheen (black-first; no cyan). */
 val AccentGradient = Brush.linearGradient(
     listOf(JarvisPalette.Accent, JarvisPalette.Accent2),
 )
