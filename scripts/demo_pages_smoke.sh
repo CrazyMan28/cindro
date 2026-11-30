@@ -33,7 +33,7 @@ run files       --page files
 run boot        --page boot
 run onboarding  --page onboarding
 run connect     --page connect
-for p in appearance bots models permissions devices desktops files memory skills mcp usage modes automations phone security backups server; do
+for p in appearance bots models permissions devices desktops files computer memory skills mcp usage modes automations phone security backups server; do
   run "settings-$p" --page settings --settings "$p"
 done
 run palette     --page home --palette plan

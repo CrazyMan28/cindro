@@ -19,6 +19,7 @@ Item {
         ["devices", "wifi", "Devices", "Server, laptop, phone over Tailscale"],
         ["desktops", "desk", "Bot desktops", "Own desktop per bot, caps, profiles"],
         ["files", "folder", "Files & sync", "Folders each bot can use"],
+        ["computer", "laptop", "This computer", "What bots may use here"],
         ["memory", "book", "Memory", "What your bots remember"],
         ["skills", "layers", "Skill Studio", "Shared with Claude Code"],
         ["mcp", "grid", "Tools & MCP", "One gateway for every bot"],
@@ -178,6 +179,7 @@ Item {
                     case "phone": return phonePage
                     case "server": return serverPage
                     case "files": return filesComp
+                    case "computer": return computerComp
                     default: return set.cur.indexOf("m:") === 0 ? manifestComp : notYetComp
                     }
                 }
@@ -514,6 +516,69 @@ Item {
     Component { id: schedulesPage; SchedulesPage {} }
     Component { id: phonePage; PhonePage {} }
     Component { id: serverPage; SettingsPage {} }
+
+    // ---- This computer (E22.02): what bots may use here, while it's on ----
+    Component {
+        id: computerComp
+        Flickable {
+            id: tc
+            contentHeight: tcCol.implicitHeight + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            property var lend: set.demo ? { files: true, desktop: true, claude: true, real: "ask" } : ({})
+            property string msg: ""
+            Component.onCompleted: if (bridge.remoteConfigured) bridge.loadThisLend()
+            Connections {
+                target: bridge
+                function onThisLendLoaded(l) { tc.lend = l }
+                function onLendSaved(ok, error) { tc.msg = ok ? "Saved." : error }
+            }
+            function flip(k) {
+                var patch = {}
+                patch[k] = k === "real" ? (tc.lend.real === "never" ? "ask" : "never") : !(tc.lend[k] === true)
+                tc.lend = Object.assign({}, tc.lend, patch)
+                if (!set.demo) bridge.setThisLend(patch)
+            }
+            ColumnLayout {
+                id: tcCol
+                x: 36
+                width: Math.min(780, parent.width - 72)
+                spacing: 10
+                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
+                       text: bridge.remoteConfigured || set.demo
+                             ? "Bots run on your server. While this computer is on, the server can borrow these, only as you allow. When it’s off, bots keep working."
+                             : "This computer is the server: bots run here. Pair it with another server (Appearance › Connect this computer to a server) to make it a client that lends tools." }
+                Rectangle {
+                    visible: bridge.remoteConfigured || set.demo
+                    Layout.fillWidth: true; implicitHeight: lc.implicitHeight + 12; radius: 16; color: Tokens.s1; border.width: 1; border.color: Tokens.line
+                    ColumnLayout {
+                        id: lc
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 6 }
+                        spacing: 0
+                        Repeater {
+                            model: [["files", "Your files", "Folders you pick, synced both ways"],
+                                    ["desktop", "Apps on this computer", "In an isolated desktop, not your screen"],
+                                    ["claude", "Claude Code", "Runs here only, never on the server"],
+                                    ["real", "Your real screen", "Only if you ask in words, then you approve"]]
+                            delegate: RowLayout {
+                                required property var modelData
+                                readonly property bool isReal: modelData[0] === "real"
+                                readonly property bool on: isReal ? tc.lend.real !== "never" : tc.lend[modelData[0]] === true
+                                Layout.fillWidth: true; Layout.margins: 8; spacing: 10
+                                ColumnLayout { Layout.fillWidth: true; spacing: 1
+                                    Text { Layout.fillWidth: true; text: modelData[1]; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14 }
+                                    Text { Layout.fillWidth: true; text: modelData[2]; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 } }
+                                Btn { small: true; variant: parent.on ? "pri" : ""
+                                      text: parent.isReal ? (parent.on ? "Ask" : "Never") : (parent.on ? "On" : "Off")
+                                      onClicked: tc.flip(modelData[0]) }
+                            }
+                        }
+                    }
+                }
+                Text { visible: tc.msg.length > 0; text: tc.msg; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+            }
+        }
+    }
 
     // ---- Files & sync (E21.09): each bot's folder on this laptop ----
     Component {

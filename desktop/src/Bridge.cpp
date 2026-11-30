@@ -4862,7 +4862,14 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                                          + error.value(QStringLiteral("message")).toString()));
         return;
     }
+    if (ctx == QStringLiteral("__lendget__")) {
+        if (ok)
+            emit thisLendLoaded(result.value(QStringLiteral("lend")).toMap());
+        return;
+    }
     if (ctx == QStringLiteral("__lend__")) {
+        if (ok)
+            emit thisLendLoaded(result.value(QStringLiteral("lend")).toMap());
         emit lendSaved(ok, ok ? QString() : error.value(QStringLiteral("message")).toString());
         return;
     }
@@ -6056,6 +6063,13 @@ void Bridge::setThisLend(const QVariantMap &patch)
     }
     request(QStringLiteral("devices.lend.set"), QVariantMap{{QStringLiteral("device_id"), id}, {QStringLiteral("patch"), patch}},
             QStringLiteral("__lend__"));
+}
+
+void Bridge::loadThisLend()
+{
+    const QString id = m_remote.deviceId();
+    if (!id.isEmpty())
+        request(QStringLiteral("devices.lend.get"), QVariantMap{{QStringLiteral("device_id"), id}}, QStringLiteral("__lendget__"));
 }
 
 // The installer's answers to "what may bots use here?" (Windows: the Inno page
