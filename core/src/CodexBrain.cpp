@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 
 #ifdef Q_OS_WIN
 #include <filesystem>
@@ -107,6 +108,16 @@ QStringList CodexBrain::nativeExecOverrides(const Options &o)
 {
     QStringList overrides{QStringLiteral("features.apps=false"),
                           QStringLiteral("features.plugins=false"),
+                          QStringLiteral("features.plugin_hooks=false"),
+                          QStringLiteral("features.hooks=false"),
+                          QStringLiteral("features.browser_use=false"),
+                          QStringLiteral("features.browser_use_external=false"),
+                          QStringLiteral("features.in_app_browser=false"),
+                          QStringLiteral("features.computer_use=false"),
+                          QStringLiteral("features.image_generation=false"),
+                          QStringLiteral("features.multi_agent=false"),
+                          QStringLiteral("features.goals=false"),
+                          QStringLiteral("features.skill_mcp_dependency_install=false"),
                           QStringLiteral("web_search=\"disabled\"")};
     if (!o.nativeExec || o.sandboxMode == QStringLiteral("read-only"))
         overrides << QStringLiteral("features.shell_tool=false")
@@ -144,6 +155,12 @@ bool CodexBrain::isBusy() const
     return m_busy;
 }
 
+void CodexBrain::setSystemPromptAppend(const QString &text)
+{
+    if (!text.isEmpty())
+        m_systemGuidance += (m_systemGuidance.isEmpty() ? QString() : QStringLiteral("\n\n")) + text;
+}
+
 QStringList CodexBrain::buildArgs(const QString &prompt, const QStringList &images) const
 {
     QStringList args;
@@ -177,9 +194,10 @@ QStringList CodexBrain::buildArgs(const QString &prompt, const QStringList &imag
         args << QStringLiteral("-c") << QStringLiteral("approval_policy=\"never\"");
     for (const QString &o : nativeExecOverrides(m_opts))
         args << QStringLiteral("-c") << o;
-    if (!m_botInstructions.isEmpty()) {
-        const QByteArray encoded = QJsonDocument(QJsonArray{m_botInstructions}).toJson(QJsonDocument::Compact);
-        args << QStringLiteral("-c") << QStringLiteral("developer_instructions=") +
+    if (!m_opts.codexHome.isEmpty() && (!m_botInstructions.isEmpty() || !m_systemGuidance.isEmpty())) {
+        const QString path = QDir(m_opts.codexHome).filePath(QStringLiteral("cindro-instructions.md"));
+        const QByteArray encoded = QJsonDocument(QJsonArray{path}).toJson(QJsonDocument::Compact);
+        args << QStringLiteral("-c") << QStringLiteral("model_instructions_file=") +
             QString::fromUtf8(encoded.mid(1, encoded.size() - 2));
     }
     if (!m_opts.model.isEmpty())
@@ -235,6 +253,18 @@ void CodexBrain::send(const QString &text, const QStringList &images)
         m_proc = nullptr;
     }
 
+    const QString isoHome = prepareIsolatedHome(m_opts.codexHome, false);
+    if (!isoHome.isEmpty() && (!m_botInstructions.isEmpty() || !m_systemGuidance.isEmpty())) {
+        QSaveFile file(QDir(isoHome).filePath(QStringLiteral("cindro-instructions.md")));
+        const QByteArray instructions = (m_botInstructions + QStringLiteral("\n\n") + m_systemGuidance).trimmed().toUtf8();
+        if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
+            file.write(instructions) != instructions.size() || !file.commit()) {
+            emitEvent(NormalizedBrainEvent::error(QStringLiteral("Could not prepare the Cindro bot instructions.")));
+            emit turnFinished(sessionId());
+            return;
+        }
+    }
+
     m_stdoutBuf.clear();
     m_sawUsage = false;
     m_busy = true;
@@ -251,7 +281,6 @@ void CodexBrain::send(const QString &text, const QStringList &images)
     // reach the user's global MCP servers / real desktop). Without the bearers,
     // codex starts the HTTP MCP server with no Authorization header and the engine
     // rejects every tool call.
-    const QString isoHome = prepareIsolatedHome(m_opts.codexHome, false);
     {
         // E44.01: a brain never inherits an admin control credential.
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();

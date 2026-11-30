@@ -382,6 +382,8 @@ void ApiBrain::send(const QString &text, const QStringList &images)
             QStringLiteral("brain is busy; cancel the current turn first")));
         return;
     }
+    m_toolsFetched = false;
+    m_toolsCatalog = {};
     m_busy = true;
     m_emittedFinal = false;
     m_anySent = false;

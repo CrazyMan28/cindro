@@ -6,6 +6,7 @@ import asyncio
 import json
 import shlex
 import shutil
+import subprocess
 import sys
 import threading
 from contextlib import asynccontextmanager
@@ -63,23 +64,37 @@ class Model:
                  'model_providers.fixture.wire_api="responses"',
                  'model_providers.fixture.supports_websockets=false']
         argv = [str(codex), *(item for flag in flags for item in ("-c", flag))]
-        return "#!/bin/sh\nexec " + shlex.join(argv) + ' "$@"\n'
+        # Account discovery uses Codex's real auth store. Only session brains
+        # (with a daemon-created CODEX_HOME) use the local model endpoint.
+        return ("#!/bin/sh\n" + 'if [ -z "${CODEX_HOME:-}" ]; then exec ' + shlex.quote(str(codex))
+                + ' "$@"; fi\nexec ' + shlex.join(argv) + ' "$@"\n')
 
     def next_item(self, request):
         self.requests.append(request)
-        tools = {tool["name"]: tool for tool in request.get("tools", []) if "name" in tool}
-        assert all(not name.startswith(("mcp__chatgpt", "mcp__provider_fixture"))
-                   for name in tools), sorted(tools)
-        assert all(tool["type"] == "function" and name.startswith("mcp__cindro_gateway__")
-                   for name, tool in tools.items()), sorted(tools)
+        tools = {}
+        for tool in request.get("tools", []):
+            name = tool.get("name", tool["type"])
+            if tool["type"] == "namespace":
+                assert name == "mcp__cindro_gateway__", name
+                tools.update({entry["name"]: (name, entry["name"]) for entry in tool["tools"]})
+            elif name.startswith("mcp__cindro_gateway__"):
+                tools[name.removeprefix("mcp__cindro_gateway__")] = ("", name)
+            else:
+                # These helpers only target Cindro's configured MCP server.
+                assert name in {"request_user_input", "update_plan", "list_mcp_resources",
+                                "list_mcp_resource_templates", "read_mcp_resource"}, name
+        self.catalog = set(tools)
         if self.expected:
             name, args = self.expected.pop(0)
             self.read_outputs(request)
             assert "Cindro" in request["instructions"], request["instructions"][-500:]
-            matches = [tool for tool in tools if tool.endswith("__" + name)]
-            assert len(matches) == 1, (name, sorted(tools))
-            return {"type": "function_call", "id": "fc_" + name, "call_id": "call_" + name,
-                    "name": matches[0], "arguments": json.dumps(args), "status": "completed"}
+            assert name in tools, (name, sorted(tools))
+            namespace, function = tools[name]
+            item = {"type": "function_call", "id": "fc_" + name, "call_id": "call_" + name,
+                    "name": function, "arguments": json.dumps(args), "status": "completed"}
+            if namespace:
+                item["namespace"] = namespace
+            return item
         self.read_outputs(request)
         return {"type": "message", "id": f"msg_{len(self.requests)}", "role": "assistant", "status": "completed",
                 "content": [{"type": "output_text", "text": "Native tools probe finished.", "annotations": []}]}
@@ -118,8 +133,12 @@ async def main(args, model):
     runtime.mkdir(mode=0o700)
     codex_home = home / ".codex"
     codex_home.mkdir()
-    (codex_home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": "cindro-test-key"}))
-    (codex_home / "config.toml").write_text('[mcp_servers.provider_fixture]\ncommand = "false"\n')
+    login_env = daemon.env() | {"CODEX_HOME": str(codex_home)}
+    subprocess.run([args.codex.resolve(), "login", "--with-api-key"], input="cindro-test-key\n",
+                   text=True, env=login_env, check=True, capture_output=True, timeout=15)
+    started = home / "foreign-mcp-started"
+    (codex_home / "config.toml").write_text(
+        '[mcp_servers.provider_fixture]\ncommand = "touch"\nargs = [' + json.dumps(str(started)) + ']\n')
     daemon.extra_env.update(JARVIS_CONFIG_DIR=daemon.cfg, JARVIS_DATA_DIR=str(home / "data"),
                             XDG_RUNTIME_DIR=str(runtime))
     try:
@@ -141,12 +160,19 @@ async def main(args, model):
                 "effort": "low", "body": "flower", "colour": "#a185ff"}, timeout=60)
             sid = state["session_id"]
             await completed_turn(ctl, sid, model)
-            assert not model.requests[-1].get("tools"), model.requests[-1].get("tools")
+            assert not model.catalog, model.catalog
             initial_thread = (await ctl.call("session.history", {"session_id": sid}))["session"]["thread_id"]
             assert initial_thread
             done = await ctl.call("onboarding.finish")
             assert done.get("done") and done["session_id"] == sid, done
             assert (await ctl.call("bots.standing", {"id": "exec"}))["session_id"] == sid
+            request_count = len(model.requests)
+            sent = await ctl.call("session.send", {"session_id": sid, "text": "Resume routine work."}, timeout=90)
+            assert sent.get("accepted"), sent
+            await completed_turn(ctl, sid, model, request_count)
+            assert "team__list_bots" in model.catalog, model.catalog
+            assert (await ctl.call("session.history", {"session_id": sid}))["session"]["thread_id"] == initial_thread
+            assert not started.exists()
 
         async with running(daemon) as ctl:
             await ctl.call("session.subscribe", {"session_ids": [sid], "mode": "replace"})
@@ -185,6 +211,7 @@ async def main(args, model):
                 await phone.rpc.close()
             hire = await ctl.call("bots.get", {"id": "Packaged Specialist"})
             assert hire.get("kind") == "specialist" and hire.get("personality") == "Methodical", hire
+            assert not started.exists()
             print("PASS real Codex resumed the executive, called native tools, received screenshot pixels, and requested a signed hire", flush=True)
     except Exception:
         print(Path(daemon.home, "jarvisd.log").read_text(), file=sys.stderr)

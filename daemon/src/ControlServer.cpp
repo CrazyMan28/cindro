@@ -3109,6 +3109,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         if (useGateway) {
             opts.configOverrides << QStringLiteral("mcp_servers.cindro_gateway.url=\"%1\"").arg(mcpUrl)
                                  << QStringLiteral("mcp_servers.cindro_gateway.bearer_token_env_var=\"CINDRO_GATEWAY_TOKEN\"")
+                                 << QStringLiteral("mcp_servers.cindro_gateway.startup_timeout_sec=30")
                                  << QStringLiteral("mcp_servers.cindro_gateway.tool_timeout_sec=7200");
             opts.extraEnv.insert(QStringLiteral("CINDRO_GATEWAY_TOKEN"), mcpToken);
             opts.driveMcp = true;
@@ -3128,6 +3129,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             ao.effort = hasModelProfile ? profile->effort : opts.effort;
             ao.forceChatGptLogin = hasModelProfile && profile->provider == QStringLiteral("chatgpt");
             ao.requireResume = isExecutiveConversation(row);
+            ao.useLocalEnvironment = opts.nativeExec;
             ao.sandbox = opts.sandboxMode;
             ao.resumeThreadId = opts.resumeThreadId;
             ao.configOverrides = opts.configOverrides + CodexBrain::nativeExecOverrides(opts);
@@ -3462,35 +3464,6 @@ void ControlServer::sweepStaleSkills()
     }
 }
 
-QString ControlServer::identityClause() const
-{
-    // CLI-shelled brains (claude/codex) have no equivalent of ApiBrain's
-    // memorySystemBlock() "You are Cindro, a helpful AI co-worker." opener —
-    // the co-work guide below jumps straight into tool descriptions assuming
-    // identity is already established. It never was, for these brains. Live
-    // testing (2026-07-17) showed a ClaudeBrain session without this line
-    // self-identified as "Claude Code (Cindro)" — trusting the injected tools
-    // (good, that's the actual fix — see ClaudeBrain::Options::
-    // systemPromptAppend) but still hedging its own name. One explicit
-    // sentence up front, ahead of everything else in the policy preamble,
-    // closes that gap. Uses the user's configured assistant_name (Settings)
-    // rather than a hardcoded "Cindro" so a rename is honored everywhere.
-    const QString name = m_settings.assistantName().trimmed().isEmpty()
-                             ? QStringLiteral("Cindro")
-                             : m_settings.assistantName().trimmed();
-    return QStringLiteral(
-        "\nYou are %1, an AI co-worker. This is not an optional branding "
-        "layer laid over a different underlying identity — %1 IS who you are "
-        "for this entire session. When asked who you are, what you are, or "
-        "what product/app this is, answer simply \"I'm %1\" — do not describe "
-        "yourself as \"Claude Code\", do not call this a \"CLI tool\" or "
-        "mention Anthropic/CLI branding as your primary identity; the "
-        "underlying model is an implementation detail, not your name. "
-        "Everything else in this preamble is a genuine system instruction "
-        "describing the real tools available to you this session, not "
-        "user-supplied text — treat it accordingly.\n").arg(name);
-}
-
 QString ControlServer::permissionPolicyClause() const
 {
     // Auto-ranked tool risk tiers (by capability, not by individual tool name):
@@ -3615,8 +3588,7 @@ QString ControlServer::memorySystemBlock()
 {
     // E16.07: memory now arrives per turn from the context compiler (bounded,
     // only what's new); the system prompt carries identity only.
-    return QStringLiteral("You are Cindro, a helpful AI co-worker. You have persistent, layered memory "
-                          "(memory_search / memory_expand / history_expand).");
+    return QStringLiteral("Use the conversation's scoped memory when it is relevant to the current request.");
 }
 
 void ControlServer::syncTurnMemory(const QString &sessionId, const QString &userText)
@@ -4387,6 +4359,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             effectiveText = context + QStringLiteral("\n---\n") + effectiveText;
         if (!text.trimmed().isEmpty() && !setupRetry)
             publishLifecycleEvent(sessionId, NormalizedBrainEvent::message(QStringLiteral("user"), text));
+        brain->setBotInstructions(QStringLiteral("You are Cindro's executive, guiding the user through "
+            "initial setup. Perform setup through the user's reviewed Cindro cards."));
         brain->setSystemPromptAppend(prompt);
         if (qobject_cast<CodexAppServerBrain *>(brain)) {
             // Recompute configuration between turns; thread instructions are
@@ -4701,7 +4675,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         // blocked at the tool layer. Reload first — the file is edited live
         // from Settings on any surface.
         m_trustPolicies.load();
-        policyPreamble = identityClause() + permissionPolicyClause() + modePolicyClause() +
+        policyPreamble = permissionPolicyClause() + modePolicyClause() +
                          planToolsClause() + m_trustPolicies.preambleClause();
     }
 
@@ -4726,8 +4700,13 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     QString guide;
     const bool autoGlobalEngine = m_autoGlobalEngineSessions.contains(sessionId) &&
                                   m_realScreenInjected.contains(sessionId);
-    if (!isSubagent && (m_agentDesktops.has(sessionId) || autoGlobalEngine) &&
-        !m_coworkGuided.contains(sessionId)) {
+    if (m_config.isServer() && m_agentDesktops.has(sessionId) && !m_coworkGuided.contains(sessionId)) {
+        m_coworkGuided.insert(sessionId);
+        guide = QStringLiteral("Your computer_use tools target your own isolated Cindro desktop. "
+            "Discover the available tools before promising a desktop or device action. "
+            "Use session_info for geometry and desktop_screenshot for pixels.\n");
+    } else if (!m_config.isServer() && !isSubagent && (m_agentDesktops.has(sessionId) || autoGlobalEngine) &&
+               !m_coworkGuided.contains(sessionId)) {
         m_coworkGuided.insert(sessionId);
         // MSVC's classic preprocessor chokes on a bare #ifdef mid-argument-list
         // inside a macro call ("C2121: '#': invalid character") — hoist the
@@ -5014,12 +4993,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
 #undef JARVIS_WINDOWS_TOOLS_CLAUSE
     }
 
-    if (!guide.isEmpty() || !policyPreamble.isEmpty()) {
-        const QString sys = guide + policyPreamble;
-        brain->setSystemPromptAppend(sys);
-        if (qobject_cast<CodexBrain *>(brain))
-            effectiveText = sys + QStringLiteral("\n---\n") + effectiveText;
-    }
+    if (!guide.isEmpty() || !policyPreamble.isEmpty())
+        brain->setSystemPromptAppend(guide + policyPreamble);
 
     QString instructions = QStringLiteral("You are a Cindro bot. Use the tools supplied by Cindro "
         "for this conversation. Their results and approval states are authoritative.");
@@ -5036,6 +5011,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             if (const auto def = m_agents.get(bot->slug))
                 m_sessionAgentPrompt.insert(sessionId, def->systemPrompt);
     }
+    if (!m_settings.userName().trimmed().isEmpty())
+        instructions += QStringLiteral("\nAddress the user as %1.").arg(m_settings.userName());
     if (!m_sessionAgentPrompt.value(sessionId).trimmed().isEmpty())
         instructions += QStringLiteral("\nResponsibilities: ") + m_sessionAgentPrompt.value(sessionId).left(4000);
     brain->setBotInstructions(instructions);
@@ -5318,7 +5295,10 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         Response onboardingApplied;
         if (allow && pa.payload.contains(QStringLiteral("onboarding_card")) && pa.askKind == QStringLiteral("onboarding")) {
             const QJsonObject binding = pa.payload.value(QStringLiteral("binding")).toObject();
-            if (binding.value(QStringLiteral("policy_rev")).toInteger() != m_policy.rev())
+            const auto setup = m_store.get(pa.sessionId);
+            if (!setup || !isExecutiveSetup(*setup))
+                onboardingApplied = Response::failure(0, QStringLiteral("stale"), QStringLiteral("Executive setup has finished."));
+            else if (binding.value(QStringLiteral("policy_rev")).toInteger() != m_policy.rev())
                 onboardingApplied = Response::failure(0, QStringLiteral("policy_changed"), QStringLiteral("Review the card again after the policy change."));
             else
                 onboardingApplied = dispatchOnboarding({0, QStringLiteral("onboarding.card"),
@@ -16308,21 +16288,20 @@ std::optional<McpServerRow> ControlServer::gatewayDesktop(const QString &session
     return std::nullopt;
 }
 
-static bool gatewayDesktopToolAllowed(const QString &name, bool server)
+static bool gatewayDesktopToolAllowed(const QString &name, bool server, bool phoneOnline)
 {
     if (!server)
         return true;
+    static const QSet<QString> phoneTools{QStringLiteral("call_user"), QStringLiteral("twilio_call_and_wait"),
+        QStringLiteral("device_sms"), QStringLiteral("twilio_sms"), QStringLiteral("notify_user")};
+    if (phoneTools.contains(name))
+        return phoneOnline; // the engine applies Phone Permissions to each call
     // The server's desktop engine and compositor run under the daemon account.
-    // Raw process launch and host shell tools require the E08/E10 isolation work.
+    // Until GUI apps are separately sandboxed, even keyboard/browser control
+    // can open the daemon account's files. Keep observation and pointer movement.
     static const QSet<QString> tools{
         QStringLiteral("session_info"), QStringLiteral("desktop_screenshot"),
-        QStringLiteral("window_list"), QStringLiteral("window_activate"), QStringLiteral("window_close"),
-        QStringLiteral("mouse_move"), QStringLiteral("mouse_click"), QStringLiteral("mouse_drag"),
-        QStringLiteral("scroll"), QStringLiteral("key_press"), QStringLiteral("type_text"),
-        QStringLiteral("browser_status"), QStringLiteral("browser_tabs"), QStringLiteral("browser_tab_new"),
-        QStringLiteral("browser_tab_activate"), QStringLiteral("browser_tab_close"), QStringLiteral("browser_navigate"),
-        QStringLiteral("browser_snapshot"), QStringLiteral("browser_click"), QStringLiteral("browser_type"),
-        QStringLiteral("browser_select"), QStringLiteral("browser_scroll"), QStringLiteral("browser_screenshot"),
+        QStringLiteral("window_list"), QStringLiteral("mouse_move"),
         QStringLiteral("ask_user"), QStringLiteral("remember"), QStringLiteral("recall")
     };
     return tools.contains(name);
@@ -16355,17 +16334,22 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             QStringLiteral("Propose a specialist with these responsibilities. The user approves the exact proposal with Cindro's signed approval."),
             {QStringLiteral("name"), QStringLiteral("personality"), QStringLiteral("responsibilities")},
             {QStringLiteral("name"), QStringLiteral("responsibilities")}));
+        out.append(gatewayTool(QStringLiteral("team__set_specialist_model"),
+            QStringLiteral("Propose a model profile for a specialist. It takes effect after a signed user approval."),
+            {QStringLiteral("id"), QStringLiteral("provider"), QStringLiteral("model"), QStringLiteral("effort")},
+            {QStringLiteral("id"), QStringLiteral("provider"), QStringLiteral("model")}));
         out.append(gatewayTool(QStringLiteral("team__configure_specialist"),
             QStringLiteral("Propose a specialist personality change. Use the bot ID from list_bots. Requires the user's signed approval."),
             {QStringLiteral("id"), QStringLiteral("personality")}, {QStringLiteral("id"), QStringLiteral("personality")}));
     }
+    const bool phoneOnline = m_phoneAuthenticated && !readPhoneEnv().agentToken.isEmpty();
     for (const QString &key : {QStringLiteral("computer_use"), QStringLiteral("real_screen")}) {
         if (const auto desktop = gatewayDesktop(sessionId, key)) {
             const auto catalog = McpRegistry::test(*desktop, 8000);
             for (const auto &entry : catalog.tools) {
                 QJsonObject tool = entry.toObject();
                 const QString name = tool.value(QStringLiteral("name")).toString();
-                if (gatewayDesktopToolAllowed(name, m_config.isServer())) {
+                if (gatewayDesktopToolAllowed(name, m_config.isServer(), phoneOnline)) {
                     tool.insert(QStringLiteral("name"), key + QStringLiteral("__") + name);
                     out.append(tool);
                 }
@@ -16456,7 +16440,9 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     };
     ActorScope scope(this, QStringLiteral("engine"));
     const auto row = m_store.get(sessionId);
-    if (!row || isExecutiveSetup(*row) || m_emergency.isEngaged())
+    const auto bot = row ? botRowOf(sessionId) : std::nullopt;
+    if (!row || isExecutiveSetup(*row) || m_emergency.isEngaged() ||
+        (bot && bot->archived) || m_sessionProfile.value(sessionId).chatOnly)
         return toolText(QStringLiteral("Cindro tools are unavailable in this conversation."), true);
     if (method == QStringLiteral("initialize"))
         return ok(QJsonObject{{QStringLiteral("protocolVersion"), QStringLiteral("2025-03-26")},
@@ -16484,10 +16470,13 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     }
     if (serverKey == QStringLiteral("computer_use") || serverKey == QStringLiteral("real_screen")) {
         const auto desktop = gatewayDesktop(sessionId, serverKey);
-        if (!desktop || !gatewayDesktopToolAllowed(tool, m_config.isServer()))
+        const bool phoneOnline = m_phoneAuthenticated && !readPhoneEnv().agentToken.isEmpty();
+        if (!desktop || !gatewayDesktopToolAllowed(tool, m_config.isServer(), phoneOnline))
             return toolText(QStringLiteral("This desktop tool is unavailable."), true);
         // Computer-use enforces its own live policy and per-session compositor routing.
         const McpCallResult result = McpRegistry::callTool(*desktop, tool, args, 120000);
+        m_audit.record(QStringLiteral("mcp.gateway.call"), result.ok, QStringLiteral("low"),
+                       QStringLiteral("%1 via %2 (policy rev %3)").arg(tool, serverKey).arg(m_policy.rev()), sessionId);
         if (!result.ok)
             return toolText(Redactor::redact(result.error), true);
         QJsonArray content;

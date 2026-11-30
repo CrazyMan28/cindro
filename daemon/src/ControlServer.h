@@ -953,7 +953,6 @@ private:
     // brains (claude/codex) have no other system-prompt-level identity
     // establishment — see the doc comment at the definition for why this was
     // added (2026-07-17 live-tested regression).
-    QString identityClause() const;
     // Soft permission policy injected into the co-work preamble. Auto-ranks
     // tools high/medium/low by capability and tells the model to call ask_user
     // before acting at/above the user's configured permission_level. Returns a

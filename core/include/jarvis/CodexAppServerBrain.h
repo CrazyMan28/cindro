@@ -46,6 +46,7 @@ public:
         QString codexHome;
         bool forceChatGptLogin = true;
         bool requireResume = false;
+        bool useLocalEnvironment = false;
         int turnTimeoutMs = 0;
     };
     explicit CodexAppServerBrain(Options opts, QObject *parent = nullptr);

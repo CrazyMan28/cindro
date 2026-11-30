@@ -443,6 +443,24 @@ Response ControlServer::dispatchBrainTeam(const QString &sid, const QString &too
         return dispatchTeam({0, QStringLiteral("bots.hire"), {{QStringLiteral("session_id"), sid},
                              {QStringLiteral("bot"), bot}, {QStringLiteral("agent_def"), definition}}});
     }
+    if (tool == QStringLiteral("set_specialist_model")) {
+        if (!validate({QStringLiteral("id"), QStringLiteral("provider"), QStringLiteral("model"), QStringLiteral("effort")}))
+            return invalid(QStringLiteral("Supply the specialist ID, provider, model and optional effort."));
+        const auto bot = m_team.bot(str(args, "id"));
+        if (!bot || bot->archived || bot->kind != QStringLiteral("specialist"))
+            return invalid(QStringLiteral("Choose an active specialist."));
+        ModelProfile profile;
+        profile.roleKey = QStringLiteral("agent:") + bot->id;
+        profile.provider = str(args, "provider");
+        profile.model = str(args, "model");
+        profile.effort = str(args, "effort");
+        const auto capability = m_caps.find(profile.provider, profile.model);
+        if (!capability)
+            return invalid(QStringLiteral("Choose a model and provider available in Cindro."));
+        profile.chatOnly = !capability->tools;
+        return dispatchIntel({0, QStringLiteral("profile.propose"), {{QStringLiteral("session_id"), sid},
+                              {QStringLiteral("profile"), profile.toJson()}}});
+    }
     if (tool == QStringLiteral("configure_specialist")) {
         if (!validate({QStringLiteral("id"), QStringLiteral("personality")}) ||
             !args.contains(QStringLiteral("personality")))

@@ -31,13 +31,7 @@ public:
         // MCP runs through the configured server. Keep the Codex sandbox in place.
         bool driveMcp = false;
         bool nativeExec = false;
-        // When non-empty, run codex under an ISOLATED CODEX_HOME at this path so it
-        // sees ONLY the daemon-injected computer-use MCP — NOT the user's global
-        // ~/.codex/config.toml servers (hand-desktop / desktop-use / vm-*), which
-        // would let the model drive the user's REAL desktop instead of the nested
-        // agent desktop. Auth (auth.json) is symlinked so the logged-in account
-        // still works; the user's non-MCP settings are preserved (only
-        // [mcp_servers.*] tables are stripped).
+        // Separate runtime state and auth link for a daemon-managed session.
         QString codexHome;
         // Extra config overrides passed as `-c key=value` (e.g. MCP injection).
         QStringList configOverrides;
@@ -65,6 +59,7 @@ public:
 
     void send(const QString &text, const QStringList &images = {}) override;
     void cancel() override;
+    void setSystemPromptAppend(const QString &text) override;
     bool isBusy() const override;
 
     // Build the `codex exec` argv for a one-shot turn.
@@ -83,6 +78,7 @@ private:
     void emitEvent(const NormalizedBrainEvent &ev);
     void drainBuffer(bool flushIncomplete);
 
+    QString m_systemGuidance;
     Options m_opts;
     QProcess *m_proc = nullptr;
     QByteArray m_stdoutBuf;

@@ -111,9 +111,26 @@ void ControlServer::refreshExecutiveConversation()
 {
     const QJsonObject state = onboardingState();
     const QString sid = str(state, "session_id");
-    if (str(state, "phase") == QStringLiteral("completed") && !sid.isEmpty() &&
-        !m_store.promoteExecutiveSession(sid))
+    if (str(state, "phase") != QStringLiteral("completed") || sid.isEmpty())
+        return;
+    if (!m_store.promoteExecutiveSession(sid)) {
         qWarning("jarvisd: could not restore the executive's standing conversation");
+        return;
+    }
+    // Before promotion existed, the executive provider lived in the setup
+    // document. Preserve that provider thread on the first restart after upgrade.
+    QJsonObject profiles = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
+    const auto executive = m_team.bot(kExec);
+    const auto profile = executive ? profileForBot(*executive) : std::nullopt;
+    const auto row = m_store.get(sid);
+    const QJsonObject selection = state.value(QStringLiteral("selection")).toObject();
+    if (!profiles.contains(sid) && profile && row && profile->brainName() == row->brain &&
+        profile->model == row->model && profile->provider == str(selection, "provider") &&
+        profile->effort == str(selection, "effort")) {
+        profiles.insert(sid, profile->toJson());
+        m_memSettings.insert(QStringLiteral("session_profiles"), profiles);
+        saveMemorySettings();
+    }
 }
 
 void ControlServer::seedOnboardingSkill()

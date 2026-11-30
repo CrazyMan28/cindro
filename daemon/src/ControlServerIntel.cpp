@@ -326,8 +326,14 @@ bool ControlServer::syncStandingModel(const QString &sid, QString *error)
             return false;
         }
     }
-    if (next && previous && next->toJson() == previous->toJson() && row->brain == brain && row->model == model)
-        return true;
+    if (next && previous && row->brain == brain && row->model == model) {
+        QJsonObject current = previous->toJson();
+        QJsonObject configured = next->toJson();
+        current.remove(QStringLiteral("updated"));
+        configured.remove(QStringLiteral("updated"));
+        if (current == configured)
+            return true;
+    }
     if (!switchSessionModel(*row, brain, model)) {
         if (error)
             *error = m_store.lastError();
