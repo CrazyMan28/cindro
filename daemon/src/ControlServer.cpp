@@ -6856,7 +6856,8 @@ Response ControlServer::handleMcpTest(const Request &req)
     if (m_config.isServer() && id == McpRegistry::builtinId() && AgentDesktop::nestedDesktopSupported()) {
         probeId = genSessionId();
         QString error;
-        const AgentDesktopInfo desk = m_agentDesktops.ensure(probeId, &error);
+        const AgentDesktopInfo desk = ensureAgentDesktop(probeId, &error);
+        m_deskLastActive.remove(probeId);
         if (!desk.up) {
             m_agentDesktops.releaseSession(probeId);
             return Response::success(req.id, {{QStringLiteral("ok"), false}, {QStringLiteral("tools_count"), 0},
