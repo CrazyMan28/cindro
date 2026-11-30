@@ -187,6 +187,8 @@ async def smoke(d):
     # ---- E15: briefing on the server, to an OFFLINE phone on reconnect -------------------
     phone, pid, _, psk = await pair_device(d, adm, "phone", {"role": "phone", "kind": "phone"})
     await phone.close()                     # the phone goes offline
+    standing = (await adm.call("bots.standing", {"id": "exec"}))["session_id"]
+    await adm.call("session.subscribe", {"session_ids": [standing]})
     br = await adm.call("briefing.run_now", {"kind": "briefing"})
     text = br.get("text", "")
     ok("Physics exam" in text and "Fix the lag spike" in text and "build" in text,
@@ -194,11 +196,17 @@ async def smoke(d):
     hist = await adm.call("session.history", {"session_id": br.get("session_id"), "since_seq": -1})
     ok(any("Physics exam" in (e["ev"].get("text") or "") for e in hist.get("events", [])),
        "it lands in the executive's one chat", br.get("session_id"))
+    ok(br.get("session_id") == standing and any(
+        "Physics exam" in (item["ev"].get("text") or "") for item in adm.session_events(standing)
+    ), "an already-open desktop receives the briefing in its executive conversation")
     phone2, _, _, _ = await pair_device(d, adm, "phone", {"role": "phone", "kind": "phone"}, sk=psk)
     await asyncio.sleep(1.0)
     got = [e for e in phone2.events if e.get("event") == "notify.event" and e.get("data", {}).get("kind") == "briefing"]
     ok(len(got) >= 1, "the offline phone receives the briefing on reconnect", [e.get("data", {}).get("title") for e in phone2.events][:5])
     if got:
+        data = got[0]["data"]
+        ok(data.get("bot_id") == "exec" and data["payload"].get("session_id") == standing,
+           "the notification carries the canonical executive deep link", data.get("bot_id"))
         await phone2.call("notify.ack", {"id": got[0]["data"]["id"]})
         await phone2.close()
         phone3, _, _, _ = await pair_device(d, adm, "phone", {"role": "phone", "kind": "phone"}, sk=psk)

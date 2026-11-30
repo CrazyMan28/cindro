@@ -152,7 +152,7 @@ Item {
                                         id: mMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                         onClicked: {
                                             if (bridge.connected && unread) bridge.teamCall("inbox.ack", { "id": modelData.id })
-                                            inbox.openBot(modelData.from_agent || "exec")
+                                            inbox.openBot(modelData.conversation_bot_id || modelData.from || modelData.from_agent || "exec")
                                         }
                                     }
                                 }

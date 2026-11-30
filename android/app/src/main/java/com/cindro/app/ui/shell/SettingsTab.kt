@@ -73,7 +73,10 @@ val SETTINGS_ROWS = listOf(
     SettingsRow("plugins", "Plugins", "Add-ons for your bots"),
     SettingsRow("proactive", "Modes & briefings", "School, Competition, Family… and check-ins"),
     SettingsRow("queue", "Queue", "Work waiting to run"),
-    SettingsRow("sessions", "All chats", "Every conversation"),
+    SettingsRow("sessions", "Conversation archive", "Past transcripts and history deletion"),
+    SettingsRow("agents", "Worker templates", "Manage and dispatch task workers"),
+    SettingsRow("canvas", "Canvas & widgets", "View and manage interactive cards"),
+    SettingsRow("phone_permissions", "Phone permissions", "Manage phone access"),
     SettingsRow("computer", "Computer", "Watch or take over a bot's desktop"),
     SettingsRow("settings", "Server & connection", "Pairing, voice, security, the cindro-core link"),
 )

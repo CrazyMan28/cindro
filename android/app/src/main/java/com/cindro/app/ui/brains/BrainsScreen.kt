@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,7 +46,7 @@ import kotlinx.coroutines.withContext
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BrainsScreen(repo: JarvisRepository, onOpenDrawer: () -> Unit) {
+fun BrainsScreen(repo: JarvisRepository, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var data by remember { mutableStateOf<BrainsData?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -67,7 +67,7 @@ fun BrainsScreen(repo: JarvisRepository, onOpenDrawer: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = { Text("Brains") },
-                navigationIcon = { IconButton(onClick = onOpenDrawer) { Icon(Icons.Filled.Menu, contentDescription = "Open menu") } },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
                 actions = { TextButton(onClick = { tick++ }) { Text("Refresh") } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = JarvisPalette.Background,
                     titleContentColor = JarvisPalette.TextPrimary),

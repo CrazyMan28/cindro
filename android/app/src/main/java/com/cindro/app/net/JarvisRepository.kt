@@ -212,9 +212,9 @@ class JarvisRepository(
     fun disconnect() = client.shutdown()
 
     /** Events scoped to one session, mapped to their BrainEvent payload. */
-    fun eventsFor(sessionId: String): Flow<BrainEvent> {
+    fun eventsFor(sessionId: String): Flow<SessionEvent> {
         viewed += sessionId
-        return events.filter { it.sessionId == sessionId }.map { it.event }
+        return events.filter { it.sessionId == sessionId }
     }
 
     // --- read tier ---------------------------------------------------------
@@ -224,25 +224,26 @@ class JarvisRepository(
         return r.getAsJsonArray("sessions")?.toObjects()?.map(Session::from) ?: emptyList()
     }
 
-    suspend fun history(sessionId: String, limit: Int = 200): List<BrainEvent> {
-        // compact = windowed, render-ready page: streamed thinking deltas arrive
-        // pre-coalesced and non-rendered kinds are dropped, so `limit` counts real
-        // chat items (an older daemon ignores the flag and returns raw rows).
-        // No max_field_chars: tool outputs stay whole so screenshots still render.
-        val r = client.request(
-            "session.history",
-            Params.of("session_id" to sessionId, "limit" to limit, "compact" to true),
-        ).orThrow()
-        // E05.05 review fix: what history painted is the resume cursor too (a quiet
-        // chat with no live events would otherwise resume from nothing).
-        r.getAsJsonArray("events")?.toObjects()?.forEach { row ->
-            row.get("seq")?.takeIf { it.isJsonPrimitive }?.asInt?.let { outbox.noteSeq(sessionId, it) }
+    suspend fun historyPage(sessionId: String, beforeSeq: Int? = null): ChatHistoryPage {
+        if (beforeSeq == null) {
+            client.request("session.subscribe", Params.of(
+                "mode" to "add",
+                "session_ids" to JsonArray().apply { add(sessionId) },
+            )).orThrow()
         }
+        val r = client.request("session.history", Params.of(
+            "session_id" to sessionId, "limit" to 80, "compact" to true, "before_seq" to beforeSeq,
+        )).orThrow()
+        val rows = r.getAsJsonArray("events")?.toObjects().orEmpty()
+        val latest = r.get("last_seq")?.asInt ?: rows.maxOfOrNull { it.get("seq")?.asInt ?: -1 } ?: -1
+        if (beforeSeq == null && latest >= 0) outbox.noteSeq(sessionId, latest)
         viewed += sessionId
-        return r.getAsJsonArray("events")?.toObjects()?.map { evObj ->
-            // history events may be wrapped as {ev:{...}} or be the raw event.
-            BrainEvent.from(evObj.getAsJsonObject("ev") ?: evObj)
-        } ?: emptyList()
+        return ChatHistoryPage(
+            rows.map { BrainEvent.from(it.getAsJsonObject("ev") ?: it) },
+            r.get("oldest_seq")?.asInt?.takeIf { it >= 0 && r.get("has_more")?.asBoolean == true },
+            latest,
+            r.getAsJsonObject("session")?.get("state")?.asString,
+        )
     }
 
     suspend fun listTasks(): List<QueuedTask> {
@@ -737,6 +738,15 @@ class JarvisRepository(
     suspend fun botStanding(id: String): String =
         client.request("bots.standing", Params.of("id" to id)).orThrow().get("session_id")?.asString.orEmpty()
 
+    suspend fun botConversation(id: String): BotConversation {
+        val result = client.request("bots.standing", Params.of("id" to id)).orThrow()
+        val sid = result.get("session_id")?.asString.orEmpty()
+        check(sid.isNotBlank()) { "The server returned no conversation." }
+        val bot = result.getAsJsonObject("bot")
+        val identity = bot ?: client.request("bots.get", Params.of("id" to id)).orThrow()
+        return BotConversation(sid, com.cindro.app.protocol.Bot.from(identity), serverEcho = bot != null)
+    }
+
     suspend fun botStage(id: String, stage: String): String? =
         client.request("bots.stage.set", Params.of("id" to id, "stage" to stage)).orThrow()
             .get("approval_id")?.takeIf { it.isJsonPrimitive }?.asString
@@ -942,5 +952,9 @@ class JarvisRepository(
         }
     }
 }
+
+data class ChatHistoryPage(val events: List<BrainEvent>, val beforeSeq: Int?, val lastSeq: Int, val state: String?)
+
+data class BotConversation(val sessionId: String, val bot: com.cindro.app.protocol.Bot, val serverEcho: Boolean)
 
 class JarvisRpcException(val code: String, message: String) : Exception(message)

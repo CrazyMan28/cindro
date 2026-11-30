@@ -754,6 +754,8 @@ void Bridge::onDisconnected()
     m_connected = false;
     setCoworkerBrowserEndpoint(0, {});
     m_remoteAuthed = false;
+    m_voiceOpening = false;
+    m_voiceSessionId.clear();
     // E21.09 review fix: replies to in-flight callback requests will never come;
     // fail them so a folder sync finishes (and isn't stuck "busy" forever).
     if (!m_callbacks.isEmpty()) {
@@ -881,8 +883,13 @@ void Bridge::sendMessageWithImages(const QString &text, const QVariantList &imag
         setStatus(QStringLiteral("starting session…"));
         return;
     }
+    queueMessageFor(m_sessionId, text, images);
+}
+
+void Bridge::queueMessageFor(const QString &sessionId, const QString &text, const QVariantList &images)
+{
     QVariantMap params;
-    params.insert(QStringLiteral("session_id"), m_sessionId);
+    params.insert(QStringLiteral("session_id"), sessionId);
     params.insert(QStringLiteral("text"), text);
     if (!images.isEmpty()) {
         // Strip the QML-only preview thumbnails — the daemon wants {mime,b64}.
@@ -2805,28 +2812,22 @@ void Bridge::setVoiceState(const QString &s)
 
 void Bridge::ensureVoiceSession()
 {
-    // A dedicated coworker session so the model can use the computer-use tools
-    // (e.g. real_screen screenshot for "what's on my screen"). If we already have
-    // a current session, adopt it as the voice session; otherwise create one.
-    if (!m_voiceSessionId.isEmpty())
+    if (!m_connected || !m_voiceSessionId.isEmpty() || m_voiceOpening)
         return;
-    if (!m_sessionId.isEmpty()) {
-        m_voiceSessionId = m_sessionId;
-        syncSubscriptions();   // keep the voice session subscribed if chat moves on
-        return;
-    }
-    // No session yet: spin one up with the voice-mode brain/model selection
-    // (empty = daemon defaults). createSession() stashes the id on the
-    // session.create reply (m_sessionId); we adopt it lazily when it arrives.
-    createSession(QStringLiteral("coworker"), m_voiceBrain, m_voiceModel);
+    m_voiceOpening = true;
+    request(QStringLiteral("bots.standing"), {{QStringLiteral("id"), QStringLiteral("exec")}},
+            QStringLiteral("__voice_conversation__"));
 }
 
 void Bridge::resetVoiceSession()
 {
-    // Drop the current voice session so the NEXT startConversation creates a fresh
-    // one with the currently-selected brain/model.
-    m_voiceSessionId.clear();
-    newSession();
+    if (m_voiceSessionId.isEmpty()) {
+        ensureVoiceSession();
+        return;
+    }
+    request(QStringLiteral("session.switch_brain"),
+            {{QStringLiteral("session_id"), m_voiceSessionId},
+             {QStringLiteral("brain"), m_voiceBrain}, {QStringLiteral("model"), m_voiceModel}});
 }
 
 QByteArray Bridge::pcmToWav(const QByteArray &pcm, int sampleRate, int channels) const
@@ -4984,6 +4985,12 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                                              : msg);
             return;
         }
+        if (ctx == QStringLiteral("__voice_conversation__")) {
+            m_voiceOpening = false;
+            setVoiceState(QStringLiteral("idle"));
+            emit errorOccurred(msg);
+            return;
+        }
         if (method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
             || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team."))) {
             emit teamResult(method, {}, code == QStringLiteral("unknown_method")
@@ -5778,7 +5785,16 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit tasksListed(result.value(QStringLiteral("tasks")).toList());
     } else if (method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
                || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team."))) {
-        emit teamResult(method, result, QString());
+        if (ctx == QStringLiteral("__voice_conversation__")) {
+            m_voiceOpening = false;
+            m_voiceSessionId = result.value(QStringLiteral("session_id")).toString();
+            syncSubscriptions();
+            const QString text = std::exchange(m_pendingVoiceText, {});
+            if (!text.isEmpty() && !m_voiceSessionId.isEmpty())
+                queueMessageFor(m_voiceSessionId, text, {});
+        } else {
+            emit teamResult(method, result, QString());
+        }
     } else if (isIntelMethodName(method)) {
         if (method == QStringLiteral("connector.google.oauth.begin"))
             QDesktopServices::openUrl(QUrl(result.value(QStringLiteral("auth_url")).toString()));
@@ -5819,9 +5835,12 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             m_voiceModeStt = false;
             emit sttText(text);
             if (!text.trimmed().isEmpty()) {
-                if (m_voiceSessionId.isEmpty())
-                    m_voiceSessionId = m_sessionId;
-                sendMessage(text.trimmed());
+                if (m_voiceSessionId.isEmpty()) {
+                    m_pendingVoiceText = text.trimmed();
+                    ensureVoiceSession();
+                } else {
+                    queueMessageFor(m_voiceSessionId, text.trimmed(), {});
+                }
             } else if (m_handsFree) {
                 resumeListening();
             } else {

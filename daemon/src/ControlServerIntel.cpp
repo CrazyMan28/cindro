@@ -190,7 +190,8 @@ QString ControlServer::providerOf(const QString &sid)
     return QStringLiteral("api:") + ApiBrain::resolveProvider(o);
 }
 
-std::optional<ModelProfile> ControlServer::profileForNewSession(const QString &agentName, const QString &parentSid)
+std::optional<ModelProfile> ControlServer::profileForNewSession(const QString &agentName, const QString &parentSid,
+                                                                const QString &standingBotId)
 {
     if (m_nextSessionProfile) {
         auto p = m_nextSessionProfile;
@@ -206,8 +207,8 @@ std::optional<ModelProfile> ControlServer::profileForNewSession(const QString &a
         // a worker runs on worker.default unless its parent bot set its own
         if (auto p = m_modelProfiles.get(QStringLiteral("worker.default")))
             return p;
-    } else if (!m_creatingStandingFor.isEmpty()) {
-        bot = m_creatingStandingFor;
+    } else if (!standingBotId.isEmpty()) {
+        bot = standingBotId;
     } else if (!agentName.isEmpty()) {
         if (auto b = m_team.bot(AgentStore::slug(agentName)))
             bot = b->id;
