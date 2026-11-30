@@ -3717,6 +3717,82 @@ void Bridge::pollFrame()
     });
 }
 
+void Bridge::watchBotDesktop(const QString &botId, bool on)
+{
+    if (botId.isEmpty())
+        return;
+    auto it = m_botDesks.find(botId);
+    if (!on) {
+        if (it == m_botDesks.end() || --it->refs > 0)
+            return;
+        if (it->timer) it->timer->deleteLater();
+        if (it->reply) it->reply->abort();
+        if (m_frameProvider) m_frameProvider->clearSlot(QStringLiteral("bot/") + botId);
+        const bool wasUp = it->up;
+        m_botDesks.erase(it);
+        if (wasUp) emit botDesktopChanged(botId, false);
+        return;
+    }
+    if (it != m_botDesks.end()) { ++it->refs; return; }
+    BotDesk d;
+    d.refs = 1;
+    d.timer = new QTimer(this);
+    d.timer->setInterval(250);   // ~4 fps per bot: thumbnails + BigView
+    connect(d.timer, &QTimer::timeout, this, [this, botId] { botDeskTick(botId); });
+    m_botDesks.insert(botId, d);
+    m_botDesks[botId].timer->start();
+    botDeskTick(botId);
+}
+
+bool Bridge::botDesktopUp(const QString &botId) const
+{
+    auto it = m_botDesks.constFind(botId);
+    return it != m_botDesks.constEnd() && it->up;
+}
+
+void Bridge::botDeskTick(const QString &botId)
+{
+    auto it = m_botDesks.find(botId);
+    if (it == m_botDesks.end())
+        return;
+    if (it->url.isEmpty()) {
+        // Not streaming yet: ask the daemon where this bot's desktop is, every ~5s.
+        if (it->idleTicks++ % 20 != 0 || !m_connected)
+            return;
+        QVariantMap params;
+        params.insert(QStringLiteral("bot_id"), botId);
+        request(QStringLiteral("agent_desktop.info"), params, QStringLiteral("__botdesk__:") + botId);
+        return;
+    }
+    if (it->reply)
+        return;   // one in flight per bot
+    QNetworkRequest req{ QUrl(it->url) };
+    if (!it->bearer.isEmpty())
+        req.setRawHeader("Authorization", QByteArray("Bearer ") + it->bearer.toUtf8());
+    req.setTransferTimeout(2000);
+    QNetworkReply *r = m_net->get(req);
+    it->reply = r;
+    connect(r, &QNetworkReply::finished, this, [this, botId, r] {
+        r->deleteLater();
+        auto it2 = m_botDesks.find(botId);
+        if (it2 == m_botDesks.end())
+            return;
+        it2->reply = nullptr;
+        if (r->error() != QNetworkReply::NoError) {
+            // The desktop went away: drop the url and re-ask the daemon.
+            if (r->error() != QNetworkReply::OperationCanceledError) {
+                it2->url.clear(); it2->idleTicks = 0;
+                if (it2->up) { it2->up = false; emit botDesktopChanged(botId, false); }
+            }
+            return;
+        }
+        const QByteArray body = r->readAll();
+        if (!body.isEmpty() && m_frameProvider
+            && m_frameProvider->setSlotFrame(QStringLiteral("bot/") + botId, body))
+            emit botFrameReady(botId, ++it2->seq);
+    });
+}
+
 void Bridge::onFrameReplyFinished(QNetworkReply *reply)
 {
     if (!reply)
@@ -4819,6 +4895,17 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         // agent_desktop.info "no_agent_desktop" just means this session isn't
         // driving a nested desktop — clear the flag quietly (no error toast) and
         // revert the video bearer to the global engine's.
+        if (method == QStringLiteral("agent_desktop.info")
+            && ctx.startsWith(QStringLiteral("__botdesk__:"))) {
+            const QString bid = ctx.mid(QStringLiteral("__botdesk__:").size());
+            auto it = m_botDesks.find(bid);
+            if (it != m_botDesks.end() && it->up) {
+                it->up = false; it->url.clear();
+                if (m_frameProvider) m_frameProvider->clearSlot(QStringLiteral("bot/") + bid);
+                emit botDesktopChanged(bid, false);
+            }
+            return;
+        }
         if (method == QStringLiteral("agent_desktop.info")) {
             // Same stale-reply guard as the success branch: ignore a
             // no_agent_desktop that arrives for a session we already left.
@@ -5105,6 +5192,21 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     // the live preview at its per-session engine and flag it so the in-chat peek
     // (and Home/Computer) can mirror it even for a plain chat (not just explicit
     // co-work). This is what makes "watch it live" work for ordinary sessions.
+    if (method == QStringLiteral("agent_desktop.info")
+        && ctx.startsWith(QStringLiteral("__botdesk__:"))) {
+        const QString bid = ctx.mid(QStringLiteral("__botdesk__:").size());
+        auto it = m_botDesks.find(bid);
+        if (it == m_botDesks.end())
+            return;   // nobody watches it any more
+        const QString url = result.value(QStringLiteral("video_frame")).toString();
+        it->url = url;
+        it->bearer = result.value(QStringLiteral("bearer")).toString();
+        const bool was = it->up;
+        it->up = !url.isEmpty();
+        if (was != it->up)
+            emit botDesktopChanged(bid, it->up);
+        return;
+    }
     if (method == QStringLiteral("agent_desktop.info")) {
         // Drop a stale/out-of-order reply: if the user switched sessions while
         // this query was in flight, applying it would point the peek/mirror at

@@ -2,6 +2,8 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QNetworkReply>
+#include <QTimer>
 class QTcpServer;
 #include <QHash>
 #include <QJsonObject>
@@ -747,6 +749,12 @@ public:
     // from QML for an on-demand refresh).
     Q_INVOKABLE void pollFrame();
 
+    // E18.04: per-bot computer streams, one FrameProvider slot each
+    // ("image://jarvisframe/bot/<id>?<seq>"), so two bots stream at once.
+    // Ref-counted: every watcher calls watchBotDesktop(id, true) / (id, false).
+    Q_INVOKABLE void watchBotDesktop(const QString &botId, bool on);
+    Q_INVOKABLE bool botDesktopUp(const QString &botId) const;
+
     // ---- Generative widgets (CANVAS page) ----------------------------------
     // "Pop out" a rendered widget into a standalone frameless always-on-top
     // desktop window. Packages {id,title,spec} and emits spawnStandaloneWidget so
@@ -1085,6 +1093,8 @@ signals:
     // A new agent-desktop frame is in the FrameProvider; QML bumps its Image
     // source to "image://jarvisframe/agent?<seq>" to render it.
     void frameReady(int seq);
+    void botFrameReady(const QString &botId, int seq);
+    void botDesktopChanged(const QString &botId, bool up);
     // The agent's intended pointer (Wave 5 event bus): screen-normalized x,y in
     // [0,1] plus the action ("move"|"click"|"drag"|"scroll") and button. The
     // distinct-cursor overlay tracks this while `driving`.
@@ -1304,6 +1314,15 @@ private:
     bool m_mirroring = false;
     bool m_hasAgentDesktop = false;
     int m_frameSeq = 0;
+    struct BotDesk {
+        QString url, bearer;
+        QTimer *timer = nullptr;
+        QPointer<QNetworkReply> reply;
+        int seq = 0, refs = 0, idleTicks = 0;
+        bool up = false;
+    };
+    QHash<QString, BotDesk> m_botDesks;
+    void botDeskTick(const QString &botId);
 
     // Live-video poller (per-session computer-use engine GET /video/frame).
     FrameProvider *m_frameProvider = nullptr;

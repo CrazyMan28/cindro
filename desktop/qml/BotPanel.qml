@@ -110,13 +110,29 @@ Rectangle {
                 Section {
                     visible: bp.tab === "activity"
                     label: "Computer"
-                    PRow {
-                        icon: "desk"
-                        text: (bp.ident.name || "Its") + "’s computer"
-                        sub: bp.panel.computer && bp.panel.computer.state === "awake"
-                             ? "Awake" + (bp.panel.computer.app ? " · " + bp.panel.computer.app : "") : "Asleep · wakes when a task needs it"
-                        chevron: true
-                        onClicked: bp.openComputer((bp.panel.computer || {}).session_id || "")
+                    // .bp-comp: name + state, and the live thumbnail (E18.04)
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 92
+                        radius: 12
+                        color: compMa.containsMouse ? Tokens.s2 : "transparent"
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 10; spacing: 10
+                            ColumnLayout {
+                                Layout.fillWidth: true; spacing: 2
+                                Text { Layout.fillWidth: true; text: (bp.ident.name || "Its") + "’s computer"; color: Tokens.fg; elide: Text.ElideRight
+                                       font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+                                Text { Layout.fillWidth: true; elide: Text.ElideRight
+                                       text: deskThumb.live ? "Awake · streaming" : (bp.panel.computer && bp.panel.computer.state === "awake"
+                                             ? "Awake" + (bp.panel.computer.app ? " · " + bp.panel.computer.app : "") : "Asleep")
+                                       color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                            }
+                            BotDeskThumb { id: deskThumb; botId: bp.botId; active: bp.visible && bp.tab === "activity"
+                                           Layout.preferredWidth: 112; Layout.preferredHeight: 70 }
+                        }
+                        MouseArea { id: compMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: bp.openComputer((bp.panel.computer || {}).session_id || "") }
                     }
                 }
                 Section {

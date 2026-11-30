@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QImage>
 #include <QMutex>
 #include <QQuickImageProvider>
@@ -40,6 +41,23 @@ public:
         m_hasFrame = false;
     }
 
+    // E18.04: named slots, one per bot ("bot/<id>"), so several bots' computers
+    // stream at once. QML: Image { source: "image://jarvisframe/bot/<id>?<seq>" }.
+    bool setSlotFrame(const QString &slot, const QByteArray &jpeg)
+    {
+        QImage img;
+        if (!img.loadFromData(jpeg))
+            return false;
+        QMutexLocker lock(&m_mutex);
+        m_slots.insert(slot, std::move(img));
+        return true;
+    }
+    void clearSlot(const QString &slot)
+    {
+        QMutexLocker lock(&m_mutex);
+        m_slots.remove(slot);
+    }
+
     bool hasFrame() const
     {
         QMutexLocker lock(&m_mutex);
@@ -51,9 +69,14 @@ public:
     QImage requestImage(const QString &id, QSize *size,
                         const QSize &requestedSize) override
     {
-        Q_UNUSED(id);
         QMutexLocker lock(&m_mutex);
-        QImage out = m_hasFrame ? m_frame : placeholder();
+        // id is "agent" (the current session's desktop) or a slot name; strip ?seq.
+        const QString slot = id.section(QLatin1Char('?'), 0, 0);
+        QImage out;
+        if (slot != QLatin1String("agent") && m_slots.contains(slot))
+            out = m_slots.value(slot);
+        else
+            out = m_hasFrame ? m_frame : placeholder();
         if (size)
             *size = out.size();
         if (requestedSize.isValid() && !requestedSize.isEmpty()
@@ -76,4 +99,5 @@ private:
     mutable QMutex m_mutex;
     QImage m_frame;
     bool m_hasFrame = false;
+    QHash<QString, QImage> m_slots;
 };

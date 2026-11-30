@@ -110,7 +110,7 @@ Rectangle {
                     cache: false
                     asynchronous: false
                     smooth: true
-                    visible: bv.open && bridge.frameSeq > 0
+                    visible: bv.open && bridge.frameSeq > 0 && !botStream.live
                     source: ""
                     Connections {
                         target: bridge
@@ -118,10 +118,21 @@ Rectangle {
                         function onFrameReady(seq) { frame.source = "image://jarvisframe/agent?" + seq }
                     }
                 }
+                // this bot's own slot (E18.04); the session stream is the fallback
+                BotDeskThumb {
+                    id: botStream
+                    anchors.fill: parent
+                    radius: 14
+                    border.width: 0
+                    color: "transparent"
+                    botId: bv.botId
+                    active: bv.open && bv.kind === "desk"
+                    opacity: live ? 1 : 0
+                }
                 Column {
                     anchors.centerIn: parent
                     spacing: 12
-                    visible: !frame.visible
+                    visible: !frame.visible && !botStream.live
                     BotFace { anchors.horizontalCenter: parent.horizontalCenter; size: 64; bodyName: bv.body; color: bv.colour; state: "sleeping" }
                     Text { anchors.horizontalCenter: parent.horizontalCenter
                            text: bridge.connected ? bv.botName + "’s computer is asleep" : "cindro-core is unreachable"
