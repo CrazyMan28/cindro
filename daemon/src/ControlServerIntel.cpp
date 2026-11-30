@@ -641,7 +641,8 @@ void ControlServer::runProfileTest(const QString &provider, const QString &model
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     ControlTokens::scrubChildEnvironment(env);
     if (provider == QStringLiteral("codex")) {
-        args << QStringLiteral("exec") << QStringLiteral("--skip-git-repo-check");
+        args << QStringLiteral("exec") << QStringLiteral("--skip-git-repo-check")
+             << QStringLiteral("--ignore-user-config") << QStringLiteral("--sandbox") << QStringLiteral("read-only");
         if (!model.isEmpty())
             args << QStringLiteral("-m") << model;
     } else {
@@ -658,7 +659,9 @@ void ControlServer::runProfileTest(const QString &provider, const QString &model
         program = launch.program;
         env.insert(QStringLiteral("CLAUDE_CONFIG_DIR"),
                    launch.configDir.isEmpty() ? m_settings.claudeConfigDir() : launch.configDir);
-        args << QStringLiteral("-p") << QStringLiteral("--output-format") << QStringLiteral("text");
+        args << QStringLiteral("-p") << QStringLiteral("--output-format") << QStringLiteral("text")
+             << QStringLiteral("--strict-mcp-config") << QStringLiteral("--mcp-config")
+             << QStringLiteral("{\"mcpServers\":{}}") << QStringLiteral("--tools") << QString();
         if (!model.isEmpty())
             args << QStringLiteral("--model") << model;
     }

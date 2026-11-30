@@ -170,7 +170,7 @@ internal fun ModelProfileSheet(
                         ?: overview.data.obj("efforts").strings(provider)
                     if (effort !in nextEfforts) effort = ""
                 }
-                if (technical && provider.startsWith("api:"))
+                if ((technical || executionLimits) && provider.startsWith("api:"))
                     OutlinedTextField(model, { model = it }, label = { Text("Custom model ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (efforts.isNotEmpty())
                     ModelPicker("Reasoning effort", effort, listOf("" to "Provider default") + efforts.map { it to it }, "Provider default") { effort = it }
@@ -200,7 +200,7 @@ internal fun ModelProfileSheet(
                     ) { fallback = fallback + it }
                     ModelCopy("Choose from saved profiles. Set up a dedicated fallback in Advanced.")
                 }
-                ModelAction(if (executionLimits) "Hide execution limits" else "Execution limits") { executionLimits = !executionLimits }
+                ModelAction(if (executionLimits) "Hide advanced options" else "Advanced options") { executionLimits = !executionLimits }
                 if (executionLimits) {
                     ModelNumberField("Memory context budget · tokens", ctx) { ctx = it }
                     if (!technical) ModelNumberField("Parallel background turns", concurrency) { concurrency = it }

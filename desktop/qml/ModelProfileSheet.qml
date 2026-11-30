@@ -220,7 +220,7 @@ Popup {
                 }
                 TextField {
                     Layout.fillWidth: true
-                    visible: panel.chosenProvider.indexOf("api:") === 0 && panel.technical
+                    visible: panel.chosenProvider.indexOf("api:") === 0 && (panel.technical || panel.executionLimits)
                     placeholderText: "Custom model ID"
                     text: panel.chosenModel
                     onTextEdited: { panel.dirty = true; panel.chosenModel = text }
@@ -284,7 +284,7 @@ Popup {
                 }
                 Btn {
                     visible: !panel.draftOnly && !!panel.chosenProvider
-                    text: panel.executionLimits ? "Hide execution limits" : "Execution limits"
+                    text: panel.executionLimits ? "Hide advanced options" : "Advanced options"
                     variant: "ghost"; icon: "sliders"
                     onClicked: panel.executionLimits = !panel.executionLimits
                 }
