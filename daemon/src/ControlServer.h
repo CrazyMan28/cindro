@@ -35,6 +35,7 @@
 #include "jarvis/LendPolicyStore.h"
 #include "jarvis/TaskRouter.h"
 #include "jarvis/WorktreeManager.h"
+#include "jarvis/PolicyStore.h"
 #include "jarvis/Scheduler.h"
 #include "jarvis/SessionStore.h"
 #include "jarvis/SettingsStore.h"
@@ -305,6 +306,14 @@ public:
     KanbanStore &kanban() { return m_kanban; }
     Response eventsSinceResponse(const Request &req);
     Response lendResponse(const Request &req);
+    // ---- M2 E08: the ONE policy engine -----------------------------------------
+    // policy.decide / explain / dry_run / rev, policy.rules.*, grants.*, policy.mode.*
+    static bool isPolicyV2Method(const QString &method);
+    Response dispatchPolicyV2(const Request &req);
+    // Decide an action now (also used in-process by operatorGate, the gateway, ...).
+    Decision decideAction(CanonicalAction a, const QString &sessionId = QString());
+    PolicyContext buildPolicyContext();
+    PolicyStore &policy() { return m_policy; }
     // E04.01/E04.07: server + laptop + phone + Outpost machines in one view,
     // with lent tools, state and work waiting for each.
     Response devicesOverviewResponse(const Request &req);
@@ -1084,6 +1093,9 @@ private:
     // device channel's hello/heartbeat; read by the TaskRouter).
     LendPolicyStore m_lend;
     WorktreeManager m_worktrees; // E06.05
+    PolicyStore m_policy;        // E08
+    QHash<QString, int> m_policyCumulative; // "actor:hourBucket" -> sends/deletes allowed
+    QHash<QString, int> m_policyBatch;      // batchKey -> actions
 public:
     struct DeviceLive {
         QString kind;      // phone | laptop | pc | vm | server

@@ -190,6 +190,10 @@ bool ControlServer::start()
     if (!m_audit.open())
         qWarning("jarvisd: audit log unavailable: %s", qPrintable(m_audit.lastError()));
 
+    // E08: the v2 security policy (rules, grants, mode, revision).
+    if (!m_policy.load())
+        qWarning("jarvisd: policy_v2.json unreadable: %s", qPrintable(m_policy.lastError()));
+
     // E06.05: per-task git worktrees with locks.
     if (!m_worktrees.open())
         qWarning("jarvisd: worktree locks unavailable: %s", qPrintable(m_worktrees.lastError()));
@@ -695,6 +699,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = lendResponse(req);
     else if (m == QStringLiteral("devices.overview"))
         resp = devicesOverviewResponse(req);
+    else if (isPolicyV2Method(m))
+        resp = dispatchPolicyV2(req);
     else if (m == QStringLiteral("session.subscribe"))
         resp = handleSessionSubscribe(client, req);
     else if (m == QStringLiteral("widget.viewing"))
@@ -862,6 +868,11 @@ bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, Q
         QStringLiteral("emergency.status"), QStringLiteral("audit.verify"),
         // Read-only guardrail views (policy.test == "decide").
         QStringLiteral("policy.list"), QStringLiteral("policy.test"),
+        // E08/E11.06: the engine ASKS for decisions and may READ the policy;
+        // it never writes rules, grants or the mode.
+        QStringLiteral("policy.decide"), QStringLiteral("policy.explain"),
+        QStringLiteral("policy.rev"), QStringLiteral("policy.rules.list"),
+        QStringLiteral("grants.list"), QStringLiteral("policy.mode.get"),
         QStringLiteral("phone.policy.list"), QStringLiteral("phone.policy.test"),
         // phone.mcp is hard-gated daemon-side by Phone Permissions.
         QStringLiteral("phone.mcp"),
@@ -13472,6 +13483,197 @@ Response ControlServer::handleAuditExport(const Request &req)
         else
             r.insert(QStringLiteral("inline_error"), QStringLiteral("export larger than 4 MiB"));
     }
+    return Response::success(req.id, r);
+}
+
+// ===========================================================================
+// M2 E08 — the one policy engine
+// ===========================================================================
+
+bool ControlServer::isPolicyV2Method(const QString &m)
+{
+    static const QSet<QString> ms = {
+        QStringLiteral("policy.decide"), QStringLiteral("policy.explain"), QStringLiteral("policy.dry_run"),
+        QStringLiteral("policy.rev"), QStringLiteral("policy.rules.list"), QStringLiteral("policy.rules.add"),
+        QStringLiteral("policy.rules.remove"), QStringLiteral("grants.list"), QStringLiteral("grants.add"),
+        QStringLiteral("grants.revoke"), QStringLiteral("grants.set_agent"), QStringLiteral("policy.mode.get"),
+        QStringLiteral("policy.mode.set")};
+    return ms.contains(m);
+}
+
+PolicyContext ControlServer::buildPolicyContext()
+{
+    PolicyContext ctx;
+    ctx.nowMs = QDateTime::currentMSecsSinceEpoch();
+    ctx.estop = m_emergency.isEngaged();
+    // Trust-policy v1 rules decide through the same engine (migrated 1:1).
+    for (const QJsonValue &v : m_trustPolicies.rules()) {
+        const QJsonObject o = v.toObject();
+        ctx.rules << PolicyRule::fromV1(o.value(QStringLiteral("id")).toString(),
+                                        o.value(QStringLiteral("tool")).toString(),
+                                        o.value(QStringLiteral("app")).toString(),
+                                        o.value(QStringLiteral("action")).toString());
+    }
+    m_policy.applyTo(ctx);
+    const RouteDevices dev = routeDevices();
+    const LendSettings lend = routeLend();
+    ctx.laptopOnline = dev.laptopOnline;
+    ctx.lendFiles = lend.files;
+    ctx.lendDesktop = lend.desktop;
+    ctx.lendReal = lend.real;
+    ctx.cumulative = m_policyCumulative;
+    ctx.batchCounts = m_policyBatch;
+    // E09: the judge plugs in here; until a judge profile exists the engine
+    // fails closed (asks) for gray-area actions.
+    return ctx;
+}
+
+Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId)
+{
+    const PolicyContext ctx = buildPolicyContext();
+    const Decision d = PolicyEngine::decide(a, ctx);
+    if (d.decision == QStringLiteral("allow")) {
+        // Count what the hourly / batch limits watch.
+        const QString verb = a.tool.contains(QLatin1Char('.')) ? a.tool.section(QLatin1Char('.'), 1) : a.tool;
+        if (verb.contains(QStringLiteral("send")) || verb.contains(QStringLiteral("delete"))
+            || verb.contains(QStringLiteral("post")))
+            ++m_policyCumulative[a.actor + QLatin1Char(':') + QString::number(ctx.nowMs / (3600 * 1000))];
+        if (!a.batchKey.isEmpty())
+            ++m_policyBatch[a.batchKey];
+    }
+    m_audit.record(QStringLiteral("policy.decide"), d.decision == QStringLiteral("allow"),
+                   d.decision == QStringLiteral("deny") ? QStringLiteral("high")
+                   : d.decision == QStringLiteral("ask") ? QStringLiteral("medium") : QStringLiteral("low"),
+                   QStringLiteral("%1 %2 [%3 %4 rev %5] %6")
+                       .arg(d.decision, a.tool, d.layer, d.ruleIds.join(QLatin1Char(',')))
+                       .arg(d.policyRev).arg(d.actionHash.left(12)),
+                   sessionId);
+    if (m_eventLog.isOpen())
+        m_eventLog.append(QStringLiteral("policy.decision"), sessionId, -1,
+                          QJsonObject{{QStringLiteral("tool"), a.tool}, {QStringLiteral("decision"), d.decision},
+                                      {QStringLiteral("layer"), d.layer},
+                                      {QStringLiteral("rule_ids"), QJsonArray::fromStringList(d.ruleIds)},
+                                      {QStringLiteral("action_hash"), d.actionHash},
+                                      {QStringLiteral("policy_rev"), d.policyRev}});
+    return d;
+}
+
+Response ControlServer::dispatchPolicyV2(const Request &req)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+
+    auto actionFromParams = [&]() {
+        CanonicalAction a = CanonicalAction::fromJson(p.value(QStringLiteral("action")).toObject());
+        if (!human) {
+            // The engine never speaks as the user and cannot vouch for its own
+            // identity: it is an agent acting for the session it serves.
+            if (a.actor.isEmpty() || a.actor == QStringLiteral("you"))
+                a.actor = QStringLiteral("cindro");
+            a.actorKind = a.worker.isEmpty() ? QStringLiteral("agent") : QStringLiteral("worker");
+        }
+        return a;
+    };
+
+    if (m == QStringLiteral("policy.decide")) {
+        const CanonicalAction a = actionFromParams();
+        if (a.tool.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("action.tool is required"));
+        return Response::success(req.id, decideAction(a, p.value(QStringLiteral("session_id")).toString()).toJson());
+    }
+    if (m == QStringLiteral("policy.explain") || m == QStringLiteral("policy.dry_run")) {
+        const CanonicalAction a = actionFromParams();
+        PolicyContext ctx = buildPolicyContext();
+        if (m == QStringLiteral("policy.dry_run")) {
+            // Hypothetical policy: extra rules / another mode, nothing persisted.
+            for (const QJsonValue &v : p.value(QStringLiteral("rules")).toArray()) {
+                QString err;
+                const auto r = PolicyRule::fromJson(v.toObject(), &err);
+                if (!r)
+                    return Response::failure(req.id, QStringLiteral("bad_request"), err);
+                ctx.rules.prepend(*r);
+            }
+            if (p.contains(QStringLiteral("mode")))
+                ctx.mode = p.value(QStringLiteral("mode")).toString();
+        }
+        const Decision d = PolicyEngine::decide(a, ctx);
+        QJsonObject r = d.toJson();
+        r.insert(QStringLiteral("action"), a.toJson());
+        r.insert(QStringLiteral("mode"), ctx.mode);
+        QJsonArray matched;
+        for (const PolicyRule &rule : ctx.rules)
+            if (PolicyEngine::ruleMatches(rule, a, ctx.nowMs))
+                matched.append(rule.toJson());
+        r.insert(QStringLiteral("matching_rules"), matched);
+        r.insert(QStringLiteral("dry_run"), m == QStringLiteral("policy.dry_run"));
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("policy.rev") || m == QStringLiteral("policy.mode.get")) {
+        QJsonObject r;
+        r.insert(QStringLiteral("rev"), m_policy.rev());
+        r.insert(QStringLiteral("mode"), m_policy.mode());
+        r.insert(QStringLiteral("judge_shadow"), m_policy.judgeShadow());
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("policy.rules.list") || m == QStringLiteral("grants.list")) {
+        QJsonObject r = m_policy.toJson();
+        QJsonArray v1;
+        for (const QJsonValue &v : m_trustPolicies.rules())
+            v1.append(v);
+        r.insert(QStringLiteral("v1_rules"), v1);
+        return Response::success(req.id, r);
+    }
+
+    // ---- mutations: the user only (H-4); engine callers never reach here
+    // (not on its allowlist), checked again in case of a future channel.
+    if (!human)
+        return Response::failure(req.id, QStringLiteral("forbidden"),
+                                 QStringLiteral("agents cannot change policy, grants or the mode"));
+    QString err;
+    bool ok = false;
+    if (m == QStringLiteral("policy.rules.add")) {
+        const auto r = PolicyRule::fromJson(p.value(QStringLiteral("rule")).toObject(), &err);
+        ok = r && m_policy.addRule(*r, &err);
+    } else if (m == QStringLiteral("policy.rules.remove")) {
+        ok = m_policy.removeRule(p.value(QStringLiteral("id")).toString());
+        if (!ok)
+            err = QStringLiteral("no such rule");
+    } else if (m == QStringLiteral("grants.add")) {
+        StandingGrant g{p.value(QStringLiteral("id")).toString(), p.value(QStringLiteral("tool")).toString(),
+                        p.value(QStringLiteral("target")).toString(), p.value(QStringLiteral("task")).toString(),
+                        qint64(p.value(QStringLiteral("until")).toDouble(0))};
+        if (g.id.isEmpty())
+            g.id = QStringLiteral("G-") + QString::number(QDateTime::currentMSecsSinceEpoch(), 36);
+        // E08.06: temporary grants expire; a task grant without a task is refused.
+        if (p.value(QStringLiteral("scope")).toString() == QStringLiteral("task") && g.task.isEmpty())
+            err = QStringLiteral("a task-scoped grant needs task");
+        else
+            ok = m_policy.addGrant(g);
+    } else if (m == QStringLiteral("grants.revoke")) {
+        ok = m_policy.revokeGrant(p.value(QStringLiteral("id")).toString());
+        if (!ok && p.contains(QStringLiteral("agent")))
+            ok = m_policy.revokeAgentGroup(p.value(QStringLiteral("agent")).toString(),
+                                           p.value(QStringLiteral("group")).toString());
+        if (!ok)
+            err = QStringLiteral("no such grant");
+    } else if (m == QStringLiteral("grants.set_agent")) {
+        ok = m_policy.setAgentGrant(p.value(QStringLiteral("agent")).toString(),
+                                    p.value(QStringLiteral("group")).toString(),
+                                    p.value(QStringLiteral("mode")).toString());
+        if (!ok)
+            err = QStringLiteral("agent, group and mode (y|a|n) are required");
+    } else if (m == QStringLiteral("policy.mode.set")) {
+        ok = m_policy.setMode(p.value(QStringLiteral("mode")).toString(), &err);
+    }
+    if (!ok)
+        return Response::failure(req.id, QStringLiteral("bad_request"), err.isEmpty() ? m_policy.lastError() : err);
+    m_audit.record(m, true, QStringLiteral("high"),
+                   QStringLiteral("policy changed by %1 -> rev %2").arg(actor).arg(m_policy.rev()));
+    broadcastAdminEvent(QStringLiteral("policy.changed"), QJsonObject{{QStringLiteral("rev"), m_policy.rev()}});
+    QJsonObject r;
+    r.insert(QStringLiteral("rev"), m_policy.rev());
     return Response::success(req.id, r);
 }
 

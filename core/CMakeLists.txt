@@ -86,6 +86,9 @@ add_library(jarvis-core STATIC
     src/TaskRouter.cpp
     src/LendPolicyStore.cpp
     src/WorktreeManager.cpp
+    src/ActionCanon.cpp
+    src/PolicyEngine.cpp
+    src/PolicyStore.cpp
     src/OsvAdvisory.cpp
     src/NotifyService.cpp
     # Live-widget viewer-lease registry (battery gating: a live widget only runs
@@ -355,6 +358,13 @@ add_test(NAME task_router_test COMMAND task_router_test)
 add_executable(worktree_manager_test tests/worktree_manager_test.cpp)
 target_link_libraries(worktree_manager_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
 add_test(NAME worktree_manager_test COMMAND worktree_manager_test)
+
+# E08.01/E08.02 PolicyEngine precedence table + ActionCanon shared vectors.
+add_executable(policy_engine_test tests/policy_engine_test.cpp)
+target_link_libraries(policy_engine_test PRIVATE jarvis-core Qt6::Core)
+target_compile_definitions(policy_engine_test PRIVATE
+    JARVIS_SOURCE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+add_test(NAME policy_engine_test COMMAND policy_engine_test)
 
 # E07.01: audit hash chain (tamper detection), redaction, JSONL export/verify.
 add_executable(audit_chain_test tests/audit_chain_test.cpp)
