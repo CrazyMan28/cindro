@@ -287,11 +287,12 @@ Item {
     }
     Component {
         id: chatComp
-        JarvisPanel {
-            Component.onCompleted: shell.chatPanel = this
-            // The peek panel's "⛶ Full" jumps to the Computer page.
+        // M4 / E18.07: Bots = pinned + chats | the chat | the bot panel. The
+        // JarvisPanel inside is still THE chat (shell.chatPanel).
+        BotsPage {
+            id: botsPage
+            Component.onCompleted: shell.chatPanel = botsPage.chat
             onRequestComputerPage: shell.currentIndex = shell.computerIndex
-            // Slash-command navigation: /voice, /agents, /skills jump to their pages.
             onRequestVoice: shell.currentIndex = 2
             onRequestAgents: shell.currentIndex = 11
             onRequestSkills: shell.currentIndex = 10

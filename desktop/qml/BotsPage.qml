@@ -1,0 +1,212 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls.Basic
+
+// M4 / E18.07: Bots — the prototype LChat: left, PINNED bots as a face grid
+// (ui.prefs pins, synced across devices) and CHATS (every other bot, with a
+// pin button); centre, the chat with the bot's header (face, name, "role ·
+// thinks on cindro-core", panel toggle); right, the BotPanel. Picking a bot
+// opens its ONE standing session (E13).
+Item {
+    id: page
+    property alias chat: chatPanel
+    property var bots: []
+    property string botId: "exec"
+    property bool showPanel: true
+    property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
+    signal requestComputerPage()
+    signal requestVoice()
+    signal requestAgents()
+    signal requestSkills()
+
+    readonly property var pins: (bridge.uiPrefs || {}).pins || []
+    readonly property var allBots: demo ? [
+        { id: "exec", kind: "executive", identity: { name: "Cindro", body: "blob", colour: "#f4f4f5" }, face: { state: "idle" } },
+        { id: "forge", kind: "specialist", identity: { name: "Forge", body: "cloud", colour: "#f5a524" }, face: { state: "working" }, personality: "CI failed overnight on #212 — on it" },
+        { id: "sage", kind: "specialist", identity: { name: "Sage", body: "circle", colour: "#6aa8ff" }, face: { state: "idle" }, personality: "Calc study plan for Friday" },
+        { id: "brief", kind: "specialist", identity: { name: "Brief", body: "star", colour: "#a06bff" }, face: { state: "idle" }, personality: "Practice moved to 4:00" },
+        { id: "ledger", kind: "specialist", identity: { name: "Ledger", body: "drop", colour: "#3fd0c9" }, face: { state: "blocked" }, personality: "Six spring invoices are ready" },
+        { id: "rack", kind: "specialist", identity: { name: "Rack", body: "star", colour: "#e8893c" }, face: { state: "blocked" }, personality: "Voidcraft is lagging: the service has been up 21 days" }]
+        : bots.filter(function (b) { return b.kind !== "worker" })
+    function f(b) {
+        var i = b.identity || {}
+        return { id: b.id, name: i.name || b.name || "Cindro", body: i.body || b.body || "blob", colour: i.colour || b.colour || "#f4f4f5",
+                 state: (b.face || {}).state || "idle", line: b.personality || "" }
+    }
+    function botOf(id) { for (var i = 0; i < allBots.length; i++) if (allBots[i].id === id) return f(allBots[i]); return f({ id: id }) }
+    readonly property var pinnedBots: demo ? [allBots[0], allBots[1], allBots[2]]
+                                           : allBots.filter(function (b) { return pins.indexOf(b.id) >= 0 })
+    readonly property var chatBots: demo ? allBots.slice(3)
+                                         : allBots.filter(function (b) { return pins.indexOf(b.id) < 0 })
+
+    function pick(id) {
+        botId = id
+        if (bridge.connected) bridge.teamCall("bots.standing", { "id": id })
+    }
+    function togglePin(id) {
+        var p = pins.slice(); var i = p.indexOf(id)
+        if (i >= 0) p.splice(i, 1); else p.push(id)
+        bridge.setUiPrefs({ "pins": p })
+    }
+    Component.onCompleted: if (bridge.connected) bridge.teamCall("bots.list", {})
+    Connections {
+        target: bridge
+        function onConnectedChanged() { if (bridge.connected) bridge.teamCall("bots.list", {}) }
+        function onTeamChanged() { bridge.teamCall("bots.list", {}) }
+        function onTeamResult(method, result, error) {
+            if (error) return
+            if (method === "bots.list") page.bots = result.bots || []
+            else if (method === "bots.standing" && result.session_id && result.session_id !== bridge.sessionId)
+                bridge.openSession(result.session_id)
+        }
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // ---- left: pinned + chats ----
+        Rectangle {
+            Layout.preferredWidth: 240
+            Layout.fillHeight: true
+            color: Tokens.bg
+            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Tokens.line }
+            Flickable {
+                anchors.fill: parent
+                anchors.rightMargin: 1
+                contentHeight: side.implicitHeight + 28
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ColumnLayout {
+                    id: side
+                    x: 10; y: 16
+                    width: parent.width - 20
+                    spacing: 6
+                    Text { visible: page.pinnedBots.length > 0; Layout.leftMargin: 8; text: "PINNED"; color: Tokens.faint
+                           font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium; font.letterSpacing: 0.84 }
+                    GridLayout {
+                        visible: page.pinnedBots.length > 0
+                        Layout.fillWidth: true
+                        columns: 3
+                        columnSpacing: 4
+                        rowSpacing: 4
+                        Repeater {
+                            model: page.pinnedBots
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property var fb: page.f(modelData)
+                                readonly property bool on: page.botId === modelData.id
+                                Layout.fillWidth: true
+                                implicitHeight: 80
+                                radius: 14
+                                color: on ? Tokens.s2 : (pinMa.containsMouse ? Tokens.s1 : "transparent")
+                                Behavior on color { ColorAnimation { duration: 180 } }
+                                ColumnLayout {
+                                    anchors.centerIn: parent
+                                    spacing: 6
+                                    BotFace { Layout.alignment: Qt.AlignHCenter; size: 44; bodyName: fb.body; color: fb.colour; state: fb.state }
+                                    Text { Layout.alignment: Qt.AlignHCenter; text: fb.name; color: on ? Tokens.fg : Tokens.mut
+                                           font.family: Theme.fontSans; font.pixelSize: 12; elide: Text.ElideRight }
+                                }
+                                MouseArea { id: pinMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: page.pick(modelData.id) }
+                            }
+                        }
+                    }
+                    Text { visible: page.chatBots.length > 0; Layout.leftMargin: 8; Layout.topMargin: 12; text: "CHATS"; color: Tokens.faint
+                           font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium; font.letterSpacing: 0.84 }
+                    Repeater {
+                        model: page.chatBots
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property var fb: page.f(modelData)
+                            readonly property bool on: page.botId === modelData.id
+                            Layout.fillWidth: true
+                            implicitHeight: 60
+                            radius: 12
+                            color: on ? Tokens.s2 : (rowMa.containsMouse ? Tokens.s1 : "transparent")
+                            Behavior on color { ColorAnimation { duration: 180 } }
+                            RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 6; spacing: 10
+                                BotFace { size: 26; bodyName: fb.body; color: fb.colour; state: fb.state }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 1
+                                    Text { text: fb.name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                                    Text { Layout.fillWidth: true; text: fb.line; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; elide: Text.ElideRight }
+                                }
+                                Item {
+                                    width: 24; height: 24
+                                    opacity: rowMa.containsMouse ? 1 : 0
+                                    Behavior on opacity { NumberAnimation { duration: 150 } }
+                                    Icon { anchors.centerIn: parent; name: "pin"; size: 14; color: Tokens.mut }
+                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: page.togglePin(modelData.id) }
+                                }
+                            }
+                            MouseArea { id: rowMa; anchors.fill: parent; anchors.rightMargin: 30; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                        onClicked: page.pick(modelData.id) }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- centre: the chat ----
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.preferredWidth: 0
+            Layout.minimumWidth: 0
+            clip: true
+            spacing: 0
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 62
+                color: Tokens.bg
+                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Tokens.line }
+                RowLayout {
+                    anchors.fill: parent; anchors.leftMargin: 24; anchors.rightMargin: 24; spacing: 10
+                    BotFace { size: 30; bodyName: page.botOf(page.botId).body; color: page.botOf(page.botId).colour; state: page.botOf(page.botId).state }
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 0
+                        Text { text: page.botOf(page.botId).name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold }
+                        Text { text: (page.botId === "exec" ? "Executive" : "Specialist") + " · thinks on cindro-core"
+                               color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                    }
+                    Btn { small: true; variant: "ghost"; icon: "panel"; text: page.botOf(page.botId).name
+                          onClicked: page.showPanel = !page.showPanel }
+                }
+            }
+            JarvisPanel {
+                id: chatPanel
+                compact: true
+                Layout.fillWidth: true
+                Layout.preferredWidth: 0
+                Layout.minimumWidth: 0
+                Layout.fillHeight: true
+                onRequestComputerPage: page.requestComputerPage()
+                onRequestVoice: page.requestVoice()
+                onRequestAgents: page.requestAgents()
+                onRequestSkills: page.requestSkills()
+            }
+        }
+
+        // ---- right: the bot panel ----
+        BotPanel {
+            Layout.preferredWidth: page.showPanel ? 300 : 0
+            Layout.fillHeight: true
+            visible: Layout.preferredWidth > 1
+            clip: true
+            botId: page.botId
+            // --demo: no server, so show the picked bot from the sample team
+            panel: page.demo ? ({ bot: { id: page.botId, kind: page.botId === "exec" ? "executive" : "specialist",
+                                          identity: page.allBots.filter(function (b) { return b.id === page.botId })[0].identity },
+                                  face: { body: page.botOf(page.botId).body, colour: page.botOf(page.botId).colour, state: page.botOf(page.botId).state },
+                                  suggestions: [{ text: "Create a routine" }, { text: "Plan my evening" }],
+                                  activity: { label: "Watching today. Two things need you." },
+                                  voice_brain: { voice: "Default 1.0×", brain: "claude" } }) : ({})
+            Behavior on Layout.preferredWidth { NumberAnimation { duration: Theme.reducedMotion ? 0 : 320; easing.type: Easing.OutCubic } }
+            onOpenComputer: function (sid) { page.requestComputerPage() }
+            onSay: function (text) { chatPanel.injectUser(text) }
+        }
+    }
+}

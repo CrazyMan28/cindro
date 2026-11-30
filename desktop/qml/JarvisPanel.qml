@@ -71,6 +71,8 @@ Item {
     readonly property bool showDesktop: bridge.hasAgentDesktop || bridge.driving
                                         || bridge.coworkerSessionId.length > 0
     property bool peekOpen: false
+    // M4 BotsPage: the page draws the bot header, so drop the status/detail/context pills
+    property bool compact: false
     property real peekWidth: 320      // user-resizable (drag the left edge)
     property bool peekResizing: false
     property bool chatSearchOpen: false
@@ -1034,10 +1036,15 @@ Item {
         // ===== Sub-header: status line + model picker ========================
         RowLayout {
             Layout.fillWidth: true
+            // never let the pill row widen the whole chat column (it overflowed in narrow layouts)
+            Layout.minimumWidth: 0
+            Layout.maximumWidth: chatColumn.width
+            clip: true
             spacing: 10
 
             // status pill
             Rectangle {
+                visible: !panel.compact
                 Layout.alignment: Qt.AlignVCenter
                 radius: Theme.radiusXs
                 implicitWidth: statusRow.implicitWidth + 18
@@ -1073,6 +1080,7 @@ Item {
             // E13.10 Simple / Detailed: Detailed shows tool names and each tool's
             // policy, route, time, model, tokens and evidence.
             Rectangle {
+                visible: !panel.compact
                 Layout.alignment: Qt.AlignVCenter
                 radius: Theme.radiusXs
                 implicitWidth: detLbl.implicitWidth + 18
@@ -1097,7 +1105,7 @@ Item {
             }
 
             // E16.05 context meter + "why did it know that?"
-            ContextMeter { Layout.alignment: Qt.AlignVCenter }
+            ContextMeter { visible: !panel.compact; Layout.alignment: Qt.AlignVCenter }
 
             Item { Layout.fillWidth: true }
 
