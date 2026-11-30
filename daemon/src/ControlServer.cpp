@@ -344,6 +344,7 @@ bool ControlServer::start()
         // The scheduler fires due jobs by creating a session + sending the prompt.
         m_scheduler.setFireCallback(
             [this](const ScheduleRow &row) { return fireScheduledJob(row); });
+        syncBriefingSchedules(); // E15: built-ins exist from the first start (initProactive ran before open())
         // On a fired job: desktop notify + audit (HERMES_FEATURES §5).
         connect(&m_scheduler, &Scheduler::jobFired, this,
                 [this](const ScheduleRow &row, const QString &sessionId) {
@@ -10431,7 +10432,11 @@ QString ControlServer::fireScheduledJob(const ScheduleRow &row)
     // E15.04: a schedule runs in its bot's ONE standing session (ten check-ins
     // share one chat) unless it pins its own brain/model or a routed target.
     QString err;
-    if (row.brain.isEmpty() && row.model.isEmpty() && row.targetRef.isEmpty() && m_team.isOpen()) {
+    // Only check-ins / briefings (and jobs that name a bot) use it: an ordinary
+    // job keeps its fresh session + profile, as before M3.
+    const bool standingKind = row.kind == QStringLiteral("checkin") || row.kind == QStringLiteral("briefing") ||
+                              row.kind == QStringLiteral("recap") || row.kind == QStringLiteral("prep") || !row.botId.isEmpty();
+    if (standingKind && row.brain.isEmpty() && row.model.isEmpty() && row.targetRef.isEmpty() && m_team.isOpen()) {
         const QString bot = row.botId.isEmpty() ? QStringLiteral("exec") : row.botId;
         const QString standing = ensureStanding(bot, &err);
         if (!standing.isEmpty()) {

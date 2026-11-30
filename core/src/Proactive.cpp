@@ -238,7 +238,10 @@ QVector<Notification> ProactiveStore::unacked(int limit)
 {
     QVector<Notification> out;
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT %1 FROM notifications WHERE state='sent' ORDER BY id ASC LIMIT ?").arg(QLatin1String(kNCols)));
+    // The NEWEST `limit` unacked (shown oldest-first): a backlog past the cap
+    // drops the stalest, never what just happened.
+    q.prepare(QStringLiteral("SELECT * FROM (SELECT %1 FROM notifications WHERE state='sent' ORDER BY id DESC LIMIT ?) ORDER BY id ASC")
+                  .arg(QLatin1String(kNCols)));
     q.addBindValue(limit);
     if (q.exec())
         while (q.next())

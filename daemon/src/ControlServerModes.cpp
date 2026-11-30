@@ -69,7 +69,7 @@ QJsonObject ControlServer::activeModeJson(qint64 nowMs)
             const auto pm = m_modes.mode(was);
             Notification b = m_proactive.foldBacklog(nowMs, pm ? pm->label : was);
             if (!b.title.isEmpty())
-                m_proactive.route(b, DeliveryPolicy{}, nowMs);
+                m_proactive.route(b, deliveryPolicy(), nowMs); // quiet hours still apply
             QTimer::singleShot(0, this, [this] { deliverNotifications(); });
         }
     }

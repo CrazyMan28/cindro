@@ -470,8 +470,9 @@ Response ControlServer::dispatchIntel(const Request &req)
             return fail(QStringLiteral("unsupported"), why);
         // The judge / escalation profiles are security-relevant: a change asks
         // for the fingerprint (same binding as every approval).
-        if ((pr->roleKey == QStringLiteral("classifier") || pr->roleKey == QStringLiteral("escalation"))
-            && !p.value(QStringLiteral("approval_id")).isString()) {
+        // Always: the approved card applies the change itself (profile_set);
+        // no caller-supplied approval_id can skip it.
+        if (pr->roleKey == QStringLiteral("classifier") || pr->roleKey == QStringLiteral("escalation")) {
             CanonicalAction a;
             a.tool = QStringLiteral("profile.set");
             a.actor = QStringLiteral("you");

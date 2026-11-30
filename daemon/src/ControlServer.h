@@ -1639,6 +1639,7 @@ private:
     QHash<QString, QString> m_handoff;
     QHash<QString, QString> m_lastUserText;
     QHash<QString, QString> m_turnAssistantText;
+    bool m_applyingReview = false; // review.approve replaying a proposal (never a param)
     QHash<QString, qint64> m_modeSignals; // signal -> until ms
     void initModes();
     ResolvedMode resolveMode(qint64 nowMs);
