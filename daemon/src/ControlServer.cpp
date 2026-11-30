@@ -1182,6 +1182,54 @@ Response ControlServer::handleStatusGet(const Request &req)
     }
     r.insert(QStringLiteral("agents_running"), agentsRunning);
     r.insert(QStringLiteral("sessions_live"), int(m_brains.size()));
+
+    // M4 / E18.12 + E19.11: everything the boot sequence says, from real state
+    // (server · tailscale devices · bots awake · memory · what needs you · team).
+    if (req.params.value(QStringLiteral("boot")).toBool()) {
+        QJsonObject boot;
+        const QJsonObject ov = devicesOverview();
+        boot.insert(QStringLiteral("server"), ov.value(QStringLiteral("server")));
+        QJsonArray devs;
+        for (const QJsonValue &v : ov.value(QStringLiteral("devices")).toArray()) {
+            const QJsonObject d = v.toObject();
+            devs.append(QJsonObject{{QStringLiteral("name"), d.value(QStringLiteral("name"))},
+                                    {QStringLiteral("kind"), d.value(QStringLiteral("kind"))},
+                                    {QStringLiteral("online"), d.value(QStringLiteral("online"))}});
+        }
+        boot.insert(QStringLiteral("devices"), devs);
+        QJsonArray team;
+        int awake = 0;
+        if (m_team.isOpen())
+            for (const BotRow &b : m_team.bots(false, false)) {
+                ++awake;
+                if (b.kind == QStringLiteral("executive"))
+                    boot.insert(QStringLiteral("executive"), QJsonObject{{QStringLiteral("name"), b.name},
+                                                                         {QStringLiteral("face"), botFaceJson(b)}});
+                else
+                    team.append(QJsonObject{{QStringLiteral("id"), b.id}, {QStringLiteral("name"), b.name},
+                                            {QStringLiteral("face"), botFaceJson(b)}});
+            }
+        boot.insert(QStringLiteral("bots_awake"), awake);
+        boot.insert(QStringLiteral("team"), team);
+        boot.insert(QStringLiteral("sessions_live"), int(m_brains.size()));
+        int facts = 0, lessons = 0;
+        if (m_memory.isOpen())
+            for (const MemoryRow &mr : m_memory.listFor(MemoryAccess::user(), 0)) {
+                ++facts;
+                if (mr.kind == QStringLiteral("engineering") || mr.kind == QStringLiteral("procedure"))
+                    ++lessons;
+            }
+        boot.insert(QStringLiteral("memory_facts"), facts);
+        boot.insert(QStringLiteral("memory_lessons"), lessons);
+        int needs = 0;
+        for (auto it = m_pendingApprovals.constBegin(); it != m_pendingApprovals.constEnd(); ++it)
+            if (it->kind == QStringLiteral("ask") || it->kind == QStringLiteral("install"))
+                ++needs;
+        if (m_proactive.isOpen())
+            needs += int(m_proactive.proposals().size());
+        boot.insert(QStringLiteral("needs_you"), needs);
+        r.insert(QStringLiteral("boot"), boot);
+    }
     return Response::success(req.id, r);
 }
 

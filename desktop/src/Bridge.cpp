@@ -4748,6 +4748,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     }
     if (ctx == QStringLiteral("__heartbeat__"))
         return;
+    if (ctx == QStringLiteral("__boot__")) {
+        if (ok)
+            emit bootStatusLoaded(result.value(QStringLiteral("boot")).toMap());
+        return;
+    }
 
     if (method == QStringLiteral("approval.list") && ok) {
         for (const QVariant &v : result.value(QStringLiteral("approvals")).toList())
