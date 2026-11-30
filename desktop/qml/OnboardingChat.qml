@@ -1,0 +1,357 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls.Basic
+
+// M4 / E21.01: the first-run conversation, the prototype Onboarding() — no form
+// screens, just the main bot talking: look first (body + colour, live preview),
+// then its name and yours, its personality, what's on your plate (→ a proposed
+// team, E21.03), pairing the phone with a QR (E21.04), and the briefing time
+// last (creates the schedule, E21.08). Every answer goes to the server
+// (onboarding.answer), so the chat resumes after a restart or on the phone.
+Rectangle {
+    id: onb
+    color: "#000000"
+    signal finished()
+    property var st: ({})
+    property string err: ""
+    readonly property string stage: st.done ? "done" : (st.stage || "look")
+    readonly property var ex: st.executive || ({ name: "Cindro", face: { body: "blob", colour: "#f4f4f5" } })
+    readonly property var answers: st.answers || ({})
+    property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
+
+    // look: a live preview before it's saved
+    property string pickBody: (ex.face || {}).body || "blob"
+    property string pickColour: (ex.face || {}).colour || "#f4f4f5"
+    // names: two answers in the composer, then one onboarding.answer
+    property string botName: ""
+    // life: multi-select
+    property var life: []
+    // brief: team first (proposals from life), then the times
+    property bool teamDecided: false
+    property string qrSvg: ""
+
+    readonly property var shapes: ["blob", "cloud", "star", "clover", "flower", "drop", "circle"]
+    readonly property var colours: ["#f4f4f5", "#ff9f1c", "#3b82f6", "#a855f7", "#22c55e", "#2dd4bf", "#c0763a", "#ef4444", "#facc15", "#f472b6"]
+    readonly property var vibes: ["Calm & direct", "Warm & encouraging", "Dry & funny", "Strict coach", "Shy & careful", "Big & dramatic", "Curious"]
+    readonly property var lifeOpts: ["College classes", "Math", "Mock trial", "Cyber competition", "Family business", "Coding projects", "Minecraft server", "Fitness"]
+    readonly property var lines: ({
+        look: "Hey. I just woke up on cindro-core. 👋 Before anything else: what should I look like?",
+        names: "Love it. What should I call myself?",
+        personality: "Nice to meet you. Pick my personality. It changes how I talk and how I move.",
+        life: "What’s on your plate right now? Pick everything that applies.",
+        pair: "Your server is running. Let’s pair your phone so I can reach you and you can approve things with your fingerprint.",
+        brief: "Last thing: when should I brief you each morning? I’ll send it to your phone even if the laptop is off.",
+        done: "All set. I’ll keep an eye on everything. Say hi anytime."
+    })
+    function said(stage) {
+        var a = answers[stage] || {}
+        if (stage === "look") return "That’s me."
+        if (stage === "names") return (a.bot_name || "") + " · " + (a.user_name || "")
+        if (stage === "personality") return a.vibe || ""
+        if (stage === "life") return (a.areas || []).join(", ")
+        if (stage === "pair") return "Paired."
+        if (stage === "brief") return a.time || ""
+        return ""
+    }
+    function answer(stage, a) { err = ""; if (demo) { demoAdvance(stage, a); return } bridge.onboarding("onboarding.answer", { "stage": stage, "answer": a }) }
+    function demoAdvance(stage, a) {
+        var order = ["look", "names", "personality", "life", "pair", "brief"], i = order.indexOf(stage)
+        var ans = Object.assign({}, answers); ans[stage] = a
+        var ex2 = Object.assign({}, ex)
+        if (stage === "look") ex2.face = { body: a.body, colour: a.colour }
+        if (stage === "names") ex2.name = a.bot_name
+        st = Object.assign({}, st, { answers: ans, executive: ex2, stage: order[Math.min(i + 1, 5)], done: i === 5,
+                                     team_proposals: stage === "life" ? [{ identity: { name: "Scholar", body: "flower", colour: "#8AB4F8", personality: "Patient tutor" } },
+                                                                          { identity: { name: "Forge", body: "cloud", colour: "#ff9f1c", personality: "Builds and ships code" } }] : st.team_proposals })
+    }
+    Component.onCompleted: {
+        if (demo) { st = { stage: "look", answers: {}, executive: { name: "Cindro", face: { body: "blob", colour: "#f4f4f5" } } }; return }
+        bridge.onboarding("onboarding.get")
+    }
+    Connections {
+        target: bridge
+        function onOnboardingState(s, e) { if (e) onb.err = e; else if (s && s.stage !== undefined) onb.st = s }
+        function onPairingStarted(svg, code, payload, exp) { onb.qrSvg = svg }
+    }
+    onStageChanged: { botName = ""; if (stage === "pair" && !demo) bridge.devicesPairStart() }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // header
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 72
+            color: "#000000"
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Tokens.line }
+            RowLayout {
+                anchors.fill: parent; anchors.leftMargin: 24; anchors.rightMargin: 24; spacing: 12
+                BotFace { size: 40; Layout.preferredWidth: 40; Layout.maximumWidth: 40; bodyName: onb.stage === "look" ? onb.pickBody : ((onb.ex.face || {}).body || "blob")
+                          color: onb.stage === "look" ? onb.pickColour : ((onb.ex.face || {}).colour || "#f4f4f5") }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 0
+                    Text { Layout.fillWidth: true; text: onb.ex.name || "Cindro"; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold }
+                    Text { Layout.fillWidth: true; text: "first-time setup · on cindro-core"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                }
+                Btn { small: true; variant: "ghost"; text: "Finish later"; onClicked: onb.finished() }
+            }
+        }
+
+        // thread
+        Flickable {
+            id: thread
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentHeight: tcol.implicitHeight + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            onContentHeightChanged: if (contentHeight > height) contentY = contentHeight - height
+            Behavior on contentY { NumberAnimation { duration: Theme.reducedMotion ? 0 : 320; easing.type: Easing.OutCubic } }
+            ColumnLayout {
+                id: tcol
+                x: Math.max(24, (parent.width - 860) / 2)
+                width: Math.min(860, parent.width - 48)
+                y: 18
+                spacing: 16
+
+                // .onb-hero
+                BotFace {
+                    Layout.alignment: Qt.AlignHCenter
+                    size: 120
+                    track: true
+                    bodyName: onb.stage === "look" ? onb.pickBody : ((onb.ex.face || {}).body || "blob")
+                    color: onb.stage === "look" ? onb.pickColour : ((onb.ex.face || {}).colour || "#f4f4f5")
+                    state: onb.stage === "done" ? "happy" : "idle"
+                }
+
+                // answered stages: the bot's line, then you
+                Repeater {
+                    model: ["look", "names", "personality", "life", "pair", "brief"].filter(function (s) { return onb.answers[s] !== undefined && s !== onb.stage })
+                    delegate: ColumnLayout {
+                        required property string modelData
+                        Layout.fillWidth: true
+                        spacing: 10
+                        BotLine { text: onb.lines[modelData] }
+                        YouLine { text: onb.said(modelData) }
+                    }
+                }
+
+                // the current question
+                BotLine { text: onb.stage === "personality" && (onb.answers.names || {}).user_name
+                                ? "Nice to meet you, " + onb.answers.names.user_name + ". Pick my personality. It changes how I talk and how I move."
+                                : (onb.stage === "names" && onb.botName.length ? onb.botName + " it is. And what should I call you?" : onb.lines[onb.stage]) }
+
+                // ---- the card for this stage (.onb-card: rises in) ----
+                Item {
+                    id: cardHost
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 42
+                    implicitHeight: cardLoader.implicitHeight
+                    property real t: 0
+                    opacity: t
+                    transform: Translate { y: (1 - cardHost.t) * 12 }
+                    NumberAnimation on t { id: rise; from: 0; to: 1; duration: Theme.reducedMotion ? 0 : 450; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0.8, 0.2, 1, 1, 1] }
+                    Connections { target: onb; function onStageChanged() { cardHost.t = 0; rise.restart() } }
+                    Loader {
+                        id: cardLoader
+                        width: parent.width
+                        sourceComponent: ({ look: lookCard, personality: vibeCard, life: lifeCard, pair: pairCard, brief: briefCard, done: doneCard })[onb.stage] || null
+                    }
+                }
+                Text { visible: onb.err.length > 0; text: onb.err; color: Tokens.red; font.family: Theme.fontSans; font.pixelSize: 12; Layout.leftMargin: 42 }
+            }
+        }
+
+        // composer (names)
+        Item {
+            Layout.fillWidth: true
+            implicitHeight: 80
+            Rectangle {
+                x: Math.max(24, (parent.width - 860) / 2); y: 12
+                width: Math.min(860, parent.width - 48); height: 52
+                radius: 20; color: Tokens.s1; border.width: 1; border.color: field.activeFocus ? Tokens.faint : Tokens.line2
+                RowLayout {
+                    anchors.fill: parent; anchors.leftMargin: 16; anchors.rightMargin: 8; spacing: 8
+                    TextField {
+                        id: field
+                        Layout.fillWidth: true
+                        enabled: onb.stage === "names"
+                        placeholderText: onb.stage === "names" ? (onb.botName.length ? "Type your name…" : "Type a name for me…") : "Use the buttons above"
+                        color: Tokens.fg; placeholderTextColor: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 15
+                        background: null
+                        onAccepted: send.clicked()
+                        Component.onCompleted: forceActiveFocus()
+                    }
+                    Btn {
+                        id: send
+                        small: true; variant: "pri"; text: "Send"
+                        onClicked: {
+                            var v = field.text.trim(); if (!v.length || onb.stage !== "names") return
+                            field.text = ""
+                            if (!onb.botName.length) onb.botName = v
+                            else onb.answer("names", { "bot_name": onb.botName, "user_name": v })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- pieces ----
+    component BotLine: RowLayout {
+        property alias text: lineText.text
+        Layout.fillWidth: true
+        spacing: 12
+        BotFace { Layout.alignment: Qt.AlignTop; size: 30; Layout.preferredWidth: 30; Layout.maximumWidth: 30; bodyName: (onb.ex.face || {}).body || "blob"; color: (onb.ex.face || {}).colour || "#f4f4f5" }
+        Text { id: lineText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15; lineHeight: 1.45 }
+    }
+    component YouLine: Item {
+        property alias text: youText.text
+        Layout.fillWidth: true
+        implicitHeight: youBubble.height
+        Rectangle {
+            id: youBubble
+            anchors.right: parent.right
+            width: Math.min(parent.width * 0.72, youText.implicitWidth + 28)
+            height: youText.implicitHeight + 18
+            color: Tokens.s3; border.width: 1; border.color: Tokens.line2
+            topLeftRadius: 18; topRightRadius: 18; bottomLeftRadius: 18; bottomRightRadius: 4
+            Text { id: youText; x: 14; y: 9; width: parent.width - 28; wrapMode: Text.Wrap; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14 }
+        }
+    }
+
+    Component {
+        id: lookCard
+        ColumnLayout {
+            spacing: 10
+            Flow {
+                Layout.fillWidth: true; spacing: 6
+                Repeater {
+                    model: onb.shapes
+                    delegate: Rectangle {
+                        required property string modelData
+                        width: 62; height: 66; radius: 12
+                        color: onb.pickBody === modelData ? Tokens.s3 : (pm.containsMouse ? Tokens.s2 : "transparent")
+                        border.width: onb.pickBody === modelData ? 1 : 0; border.color: Tokens.line2
+                        Column {
+                            anchors.centerIn: parent; spacing: 2
+                            BotFace { anchors.horizontalCenter: parent.horizontalCenter; size: 40; bodyName: modelData; color: onb.pickColour }
+                            Text { anchors.horizontalCenter: parent.horizontalCenter; text: modelData; color: Tokens.faint; font.pixelSize: 10; font.family: Theme.fontSans }
+                        }
+                        MouseArea { id: pm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: onb.pickBody = modelData }
+                    }
+                }
+            }
+            Flow {
+                Layout.fillWidth: true; spacing: 8
+                Repeater {
+                    model: onb.colours
+                    delegate: Rectangle {
+                        required property string modelData
+                        width: 28; height: 28; radius: 14; color: modelData
+                        border.width: onb.pickColour === modelData ? 2 : 0; border.color: Tokens.fg
+                        scale: cm.containsMouse ? 1.12 : 1
+                        Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutBack } }
+                        MouseArea { id: cm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: onb.pickColour = modelData }
+                    }
+                }
+            }
+            Btn { variant: "pri"; small: true; text: "This is me"; onClicked: onb.answer("look", { "body": onb.pickBody, "colour": onb.pickColour }) }
+        }
+    }
+    Component {
+        id: vibeCard
+        Flow {
+            spacing: 6
+            Repeater { model: onb.vibes; delegate: Btn { required property string modelData; small: true; text: modelData; onClicked: onb.answer("personality", { "vibe": modelData }) } }
+        }
+    }
+    Component {
+        id: lifeCard
+        ColumnLayout {
+            spacing: 8
+            Flow {
+                Layout.fillWidth: true; spacing: 6
+                Repeater {
+                    model: onb.lifeOpts
+                    delegate: Btn {
+                        required property string modelData
+                        small: true; text: modelData
+                        variant: onb.life.indexOf(modelData) >= 0 ? "pri" : ""
+                        onClicked: { var l = onb.life.slice(), i = l.indexOf(modelData); if (i >= 0) l.splice(i, 1); else l.push(modelData); onb.life = l }
+                    }
+                }
+            }
+            Btn { small: true; text: "That’s everything"; enabled: onb.life.length > 0; onClicked: onb.answer("life", { "areas": onb.life }) }
+        }
+    }
+    Component {
+        id: pairCard
+        RowLayout {
+            spacing: 14
+            Rectangle {
+                width: 130; height: 130; radius: 10; color: "#ffffff"
+                Image { anchors.fill: parent; anchors.margins: 8; visible: onb.qrSvg.length > 0
+                        source: onb.qrSvg.length ? "data:image/svg+xml;utf8," + encodeURIComponent(onb.qrSvg) : ""; sourceSize.width: 228; sourceSize.height: 228; smooth: false }
+                Text { anchors.centerIn: parent; visible: !onb.qrSvg.length; text: onb.demo ? "QR" : "…"; color: "#000"; font.pixelSize: 14 }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 6
+                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13
+                       text: "Open the Cindro app on your phone and scan this. Your laptop is already connected." }
+                RowLayout { spacing: 6; Chip { text: "laptop paired"; kind: "ok" } Chip { text: "waiting for phone…" } }
+                RowLayout {
+                    spacing: 6
+                    Btn { small: true; text: "My phone scanned it"; onClicked: onb.answer("pair", {}) }
+                    Btn { small: true; variant: "ghost"; text: "Pair later"; onClicked: onb.answer("pair", { "later": true }) }
+                }
+            }
+        }
+    }
+    Component {
+        id: briefCard
+        ColumnLayout {
+            spacing: 10
+            // E21.03: the team proposed from the life interview — hire before the last question
+            ColumnLayout {
+                visible: !onb.teamDecided && (onb.st.team_proposals || []).length > 0
+                spacing: 8
+                Text { text: "Based on what you told me, here’s the team I’d hire. Each gets its own inbox, memory, workspace and desktop on the server."
+                       Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13 }
+                Flow {
+                    Layout.fillWidth: true; spacing: 10
+                    Repeater {
+                        model: onb.st.team_proposals || []
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property var idn: modelData.identity || modelData
+                            width: tRow.implicitWidth + 24; height: 60; radius: 14; color: Tokens.s1; border.width: 1; border.color: Tokens.line
+                            RowLayout { id: tRow; anchors.centerIn: parent; spacing: 10
+                                BotFace { size: 40; bodyName: idn.body || "blob"; color: idn.colour || "#f4f4f5"; state: "happy" }
+                                ColumnLayout { spacing: 0
+                                    Text { text: idn.name || ""; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+                                    Text { text: idn.personality || ""; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; elide: Text.ElideRight; Layout.maximumWidth: 180 } }
+                            }
+                        }
+                    }
+                }
+                RowLayout {
+                    spacing: 6
+                    Btn { variant: "pri"; small: true; text: "Hire them"
+                          onClicked: { if (!onb.demo) (onb.st.team_proposals || []).forEach(function (p) { bridge.teamCall("bots.hire", { "bot": p.identity ? Object.assign({}, p, p.identity) : p }) }); onb.teamDecided = true } }
+                    Btn { small: true; variant: "ghost"; text: "Not now"; onClicked: onb.teamDecided = true }
+                }
+            }
+            Flow {
+                visible: onb.teamDecided || (onb.st.team_proposals || []).length === 0
+                spacing: 6
+                Repeater { model: ["06:30", "06:58", "07:30"]; delegate: Btn { required property string modelData; small: true; text: modelData; onClicked: onb.answer("brief", { "time": modelData }) } }
+            }
+        }
+    }
+    Component {
+        id: doneCard
+        Btn { variant: "pri"; small: true; text: "Start working"; onClicked: onb.finished() }
+    }
+}

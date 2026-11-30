@@ -260,9 +260,15 @@ Item {
                     desc: "See the wake-up sequence again."
                     Btn { small: true; text: "Replay"; onClicked: Theme.bootReplays++ }
                 }
+                // E21.07: both idempotent — re-running never duplicates bots, schedules or pairings
                 Opt {
-                    title: "First-run setup"
-                    desc: "Run the onboarding conversation again."
+                    title: "Run the first-run chat again"
+                    desc: "Your bot asks the setup questions again. What you set stays until you answer differently."
+                    Btn { small: true; text: "Start"; onClicked: Theme.onboardingReplays++ }
+                }
+                Opt {
+                    title: "Run server setup again"
+                    desc: "The connection and server checks from the first launch."
                     Btn { small: true; text: "Start"; onClicked: Theme.setupReplays++ }
                 }
             }

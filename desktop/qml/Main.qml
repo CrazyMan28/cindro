@@ -199,6 +199,30 @@ Window {
             Connections { target: Theme; function onBootReplaysChanged() { bootLoader.done = false } }
         }
 
+        // ---- M4 / E21.01: the first-run chat (server state, resumable) --------
+        // Opens on connect while onboarding isn't done (once per launch unless
+        // "Finish later"), from Settings › Run the first-run chat again, or with
+        // --page onboarding for design shots.
+        Loader {
+            id: onbLoader
+            anchors.fill: parent
+            z: 9500
+            property bool open: typeof startPageName !== "undefined" && startPageName === "onboarding"
+            property bool dismissed: false
+            active: open && WindowController.mode !== "dock"
+            sourceComponent: OnboardingChat { onFinished: { onbLoader.open = false; onbLoader.dismissed = true } }
+            Connections {
+                target: bridge
+                function onConnectedChanged() { if (bridge.connected && !onbLoader.dismissed) bridge.onboarding("onboarding.get") }
+                function onOnboardingState(s, e) {
+                    if (!e && s && s.done === false && !onbLoader.dismissed && floatWin.setupComplete
+                        && !(typeof shotMode !== "undefined" && shotMode === true))
+                        onbLoader.open = true
+                }
+            }
+            Connections { target: Theme; function onOnboardingReplaysChanged() { onbLoader.dismissed = false; bridge.onboarding("onboarding.reset"); onbLoader.open = true } }
+        }
+
         // ---- SetupWizard overlay (first-launch; below the LockGate) --------
         Loader {
             anchors.fill: parent
