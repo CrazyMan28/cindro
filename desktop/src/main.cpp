@@ -67,6 +67,11 @@ int main(int argc, char **argv)
                                    QStringLiteral("Open Settings on a panel (design preview)."),
                                    QStringLiteral("panel"));
     parser.addOption(settingsOpt);
+    // Design QA: open the ⌘K palette with a query (read via Qt.application.arguments).
+    QCommandLineOption paletteOpt(QStringLiteral("palette"),
+                                  QStringLiteral("Open the command palette with a query (design preview)."),
+                                  QStringLiteral("query"));
+    parser.addOption(paletteOpt);
     // Start straight on the Voice Mode page (the plasmoid's "Voice Mode" button
     // launches `cindro-sidebar --voice`).
     QCommandLineOption voiceOpt(QStringLiteral("voice"),
