@@ -9,6 +9,7 @@
 #include <QtQml/qqmlregistration.h>
 
 #include "jarvis/ClientOutbox.h"
+#include "RemoteServer.h"
 
 class QJsonObject;
 class QWebSocket;
@@ -46,6 +47,10 @@ class Bridge : public QObject
     // E05.05: messages typed while the server is unreachable, held on this device
     // and sent once (same request_id) after reconnecting.
     Q_PROPERTY(int outboxCount READ outboxCount NOTIFY outboxChanged)
+    // E43.03: connected to a REMOTE cindro-core as a paired client (device key),
+    // and the title-bar label "Streaming from cindro-core · 23 ms".
+    Q_PROPERTY(bool remote READ isRemote NOTIFY serverChanged)
+    Q_PROPERTY(QString serverLabel READ serverLabel NOTIFY serverChanged)
     // Windowed chat history (fast open): an older page exists / is being fetched.
     Q_PROPERTY(bool historyHasMore READ historyHasMore NOTIFY historyPagingChanged)
     Q_PROPERTY(bool historyLoadingOlder READ historyLoadingOlder NOTIFY historyPagingChanged)
@@ -112,6 +117,15 @@ public:
 
     bool isConnected() const { return m_connected; }
     int outboxCount() const { return m_outbox.size(); }
+    bool isRemote() const { return m_remoteMode; }
+    QString serverLabel() const;
+
+    // E43.03: pair this desktop app with a remote cindro-core as a CLIENT
+    // (code from devices.pair_start{role:"client"} on the server). On success the
+    // app reconnects to it with its own device key; forgetServer() goes back to
+    // the local daemon.
+    Q_INVOKABLE void pairWithServer(const QString &url, const QString &code);
+    Q_INVOKABLE void forgetServer();
     bool historyHasMore() const { return m_historyHasMore; }
     bool historyLoadingOlder() const { return m_historyLoadingOlder; }
     QString sessionBrain() const { return m_sessionBrain; }
@@ -737,6 +751,8 @@ public:
 
 signals:
     void connectedChanged();
+    void serverChanged();
+    void pairingResult(bool ok, const QString &message);
     void outboxChanged();
     void sessionIdChanged();
     void statusChanged();
@@ -1160,6 +1176,17 @@ private:
     bool m_everConnected = false;
     void flushOutbox();
     void scheduleReconnect();
+    // E43.03 remote client state.
+    RemoteServer m_remote;
+    bool m_remoteMode = false;
+    bool m_remoteAuthed = false;
+    QString m_pairUrl, m_pairCode;   // a pairing in progress
+    QTimer *m_liveTimer = nullptr;   // latency ping + heartbeat
+    qint64 m_pingSentMs = 0;
+    int m_latencyMs = -1;
+    int m_liveTicks = 0;
+    void onSessionReady();
+    bool handleRemoteHandshake(const QJsonObject &obj);
     int m_idCounter = 0;
     QString m_sessionId;
     QString m_status = QStringLiteral("disconnected");

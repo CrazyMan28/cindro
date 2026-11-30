@@ -581,6 +581,36 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
         return;
     }
 
+    setReplyCtx(client, req, actor);
+    resp = dispatchRequest(client, req);
+    if (resp.deferred)
+        return; // E43.04: answered later by completeDeferred()
+
+    // E44.02: every authority/config mutation is audited with its actor.
+    if (isAuthorityMutation(m))
+        auditRpc(req, resp, actor);
+    idempotentStore(actor, req, resp);
+
+    // clientGuard is nullptr if a nested-event-loop handler above let this
+    // socket's disconnect free it; sendResponse() no-ops on nullptr.
+    sendResponse(clientGuard, resp);
+}
+
+// E43.02: ONE handler table for every Contract A caller — the loopback admin
+// app, the engine token, and remote desktop clients on the device channel
+// (DeviceServer routes client-role devices here). Callers gate first (role
+// scopes) and own idempotency + audit; this only dispatches. `client` is the
+// caller's socket (control or device channel) for the few socket-scoped methods.
+Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
+{
+    Response resp;
+    const QString &m = req.method;
+    // E43.04: a blocking Outpost/Proxmox flow is already waiting — queue this one
+    // (answered when its turn comes) instead of nesting a second wait inside it.
+    if (m_outpostNestDepth > 0 && isBlockingOutpostFamily(m)) {
+        m_outpostQueue.append(m_replyCtx);
+        return Response::deferredReply(req.id);
+    }
     if (m == QStringLiteral("ping"))
         resp = handlePing(req);
     else if (m == QStringLiteral("status.get"))
@@ -774,15 +804,27 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
     else
         resp = Response::failure(req.id, QStringLiteral("unknown_method"),
                                  QStringLiteral("unknown method: ") + m);
+    return resp;
+}
 
-    // E44.02: every authority/config mutation is audited with its actor.
-    if (isAuthorityMutation(m))
-        auditRpc(req, resp, actor);
-    idempotentStore(actor, req, resp);
-
-    // clientGuard is nullptr if a nested-event-loop handler above let this
-    // socket's disconnect free it; sendResponse() no-ops on nullptr.
-    sendResponse(clientGuard, resp);
+bool ControlServer::clientMayCall(const QString &method, QString *why)
+{
+    // A remote desktop client is the user's own app on another machine: it gets
+    // the full Contract A surface EXCEPT what must stay on the server host or
+    // behind the phone's fingerprint.
+    static const QSet<QString> hostOnly = {
+        QStringLiteral("update.apply"),          // replaces the server's binaries
+        QStringLiteral("extension.pair_start"),  // the extension lives on the host
+        QStringLiteral("file.push"),             // reads a server-local path
+        QStringLiteral("file.get"),
+        QStringLiteral("emergency.resume"),      // resume = fingerprint on the phone
+    };
+    if (hostOnly.contains(method)) {
+        if (why)
+            *why = method + QStringLiteral(" is not available to a remote desktop client");
+        return false;
+    }
+    return true;
 }
 
 // --- E44.01/E44.02: roles + audit -------------------------------------------
@@ -5665,8 +5707,16 @@ QJsonObject ControlServer::pendingAskJson(const QString &id, const PendingApprov
     return o;
 }
 
+QString ControlServer::takePairRole(const QString &code)
+{
+    return m_pairCodeRole.take(code);
+}
+
 void ControlServer::broadcastAdminEvent(const QString &event, const QJsonObject &data)
 {
+    // E43.01: remote desktop clients (device channel, role client) get the same
+    // admin-only cards (approvals, devices.changed) as the local app.
+    emit adminEvent(event, data);
     // Approval cards go to ADMIN control clients only (the desktop): an engine
     // connection can neither answer them nor needs to see them.
     QJsonObject frame;
@@ -6958,7 +7008,17 @@ Response ControlServer::handleDevicesPairStart(const Request &req)
                          QString::number(m_config.devicePort);
     const QString fp = m_deviceReg.identityFingerprint();
     const PairingCode pc = m_pairing.start(host, fp);
-    return Response::success(req.id, pc.toJson());
+    // E43.01: the ROLE is fixed by whoever minted the code (the admin app),
+    // never by what the device says at hello. "client" = a desktop app (Linux
+    // laptop / Windows PC) that drives the full Contract A surface remotely.
+    const QString role = req.params.value(QStringLiteral("role")).toString(QStringLiteral("phone"));
+    if (role != QStringLiteral("phone") && role != QStringLiteral("client"))
+        return Response::failure(req.id, QStringLiteral("bad_request"),
+                                 QStringLiteral("role must be phone or client"));
+    m_pairCodeRole.insert(pc.code, role);
+    QJsonObject out = pc.toJson();
+    out.insert(QStringLiteral("role"), role);
+    return Response::success(req.id, out);
 }
 
 Response ControlServer::handleExtensionPairStart(const Request &req)
@@ -7349,6 +7409,7 @@ void ControlServer::broadcastAuthEvent(const QString &challengeId, const QString
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
     for (QWebSocket *client : std::as_const(m_clients))
         client->sendTextMessage(payload);
+    emit adminEvent(QStringLiteral("auth.event"), data); // E43: remote desktop clients too
 }
 
 void ControlServer::broadcastSessionOpened(const QString &sessionId, const QString &title)
@@ -10397,10 +10458,18 @@ QJsonObject ControlServer::outpostHttp(const QString &httpMethod, const QString 
     QNetworkReply *reply = (httpMethod == QStringLiteral("GET"))
         ? nam.get(rq) : nam.post(rq, data);
 
+    // Multi-step Outpost/Proxmox flows still wait here (E43.04 converted the
+    // plain outpost.* proxies to async). While this waits, other clients are
+    // served by the loop; another blocking flow is QUEUED (dispatchRequest), so
+    // waits never stack inside each other.
     QEventLoop loop;
     QTimer::singleShot(localTimeoutMs, &loop, &QEventLoop::quit);
     connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    ++m_outpostNestDepth;
     loop.exec();
+    --m_outpostNestDepth;
+    if (m_outpostNestDepth == 0 && !m_outpostQueue.isEmpty())
+        QTimer::singleShot(0, this, &ControlServer::drainOutpostQueue);
     if (!reply->isFinished()) {
         reply->abort();
         reply->deleteLater();
@@ -10420,19 +10489,122 @@ QJsonObject ControlServer::outpostHttp(const QString &httpMethod, const QString 
     return d.isObject() ? d.object() : QJsonObject();
 }
 
+void ControlServer::setReplyCtx(QWebSocket *socket, const Request &req, const QString &actor)
+{
+    m_replyCtx.socket = socket;
+    m_replyCtx.req = req;
+    m_replyCtx.actor = actor;
+}
+
+void ControlServer::completeDeferred(const ReplyCtx &ctx, const Response &respIn)
+{
+    Response resp = respIn;
+    resp.id = ctx.req.id;
+    if (isAuthorityMutation(ctx.req.method))
+        auditRpc(ctx.req, resp, ctx.actor);
+    idempotentStore(ctx.actor, ctx.req, resp);
+    if (ctx.socket)
+        ctx.socket->sendTextMessage(
+            QString::fromUtf8(QJsonDocument(resp.toJson()).toJson(QJsonDocument::Compact)));
+}
+
+bool ControlServer::isBlockingOutpostFamily(const QString &method)
+{
+    return method == QStringLiteral("outpost.install_workload")
+           || method == QStringLiteral("outpost.install_dashboard")
+           || method == QStringLiteral("proxmoxop.tool")
+           || method.startsWith(QStringLiteral("proxmox."));
+}
+
+void ControlServer::drainOutpostQueue()
+{
+    if (m_outpostNestDepth > 0 || m_outpostQueue.isEmpty())
+        return;
+    const ReplyCtx next = m_outpostQueue.takeFirst();
+    QTimer::singleShot(0, this, [this, next] {
+        ActorScope scope(this, next.actor);
+        setReplyCtx(next.socket, next.req, next.actor);
+        const Response r = dispatchRequest(next.socket, next.req);
+        if (!r.deferred)
+            completeDeferred(next, r);
+        drainOutpostQueue();
+    });
+}
+
+void ControlServer::outpostHttpAsync(const QString &httpMethod, const QString &path,
+                                     const QJsonObject &body, int timeoutMs,
+                                     std::function<void(bool, QJsonObject)> cb)
+{
+    QString configDir = qEnvironmentVariable("OUTPOST_CONFIG_DIR");
+    if (configDir.isEmpty())
+        configDir = QDir::homePath() + QStringLiteral("/.config/jarvis");
+    QString token;
+    {
+        QFile f(configDir + QStringLiteral("/outpost_mcp_token"));
+        if (f.open(QIODevice::ReadOnly | QIODevice::Text))
+            token = QString::fromUtf8(f.readAll()).trimmed();
+    }
+    if (!m_nam)
+        m_nam = new QNetworkAccessManager(this);
+    QNetworkRequest rq(QUrl(QStringLiteral("http://127.0.0.1:%1%2").arg(outpostPort()).arg(path)));
+    rq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    rq.setTransferTimeout(timeoutMs);
+    if (!token.isEmpty())
+        rq.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
+    const QByteArray data = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    QNetworkReply *reply = httpMethod == QStringLiteral("GET") ? m_nam->get(rq) : m_nam->post(rq, data);
+    connect(reply, &QNetworkReply::finished, this, [reply, cb] {
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status == 0 && reply->error() != QNetworkReply::NoError) {
+            cb(false, QJsonObject());
+            return;
+        }
+        const QJsonDocument d = QJsonDocument::fromJson(reply->readAll());
+        cb(true, d.isObject() ? d.object() : QJsonObject());
+    });
+}
+
+// E43.04: the plain outpost.* proxies answer from a network callback — the
+// main thread never waits, so every other client stays live meanwhile.
+Response ControlServer::outpostProxyAsync(const Request &req, const QString &httpMethod,
+                                          const QString &path, const QJsonObject &body,
+                                          int timeoutMs, const QString &auditName,
+                                          const QString &risk, const QString &auditSummary,
+                                          bool remote, bool auditNeedsRemoteOk)
+{
+    const ReplyCtx ctx = m_replyCtx;
+    if (ctx.req.id != req.id || ctx.req.method != req.method) {
+        // Called outside the dispatcher (no reply target): keep the blocking path.
+        bool ok = false;
+        const QJsonObject r = outpostHttp(httpMethod, path, body, &ok, timeoutMs);
+        m_audit.record(auditName, ok && (!auditNeedsRemoteOk || r.value(QStringLiteral("ok")).toBool()),
+                       risk, auditSummary, QString(), remote);
+        if (!ok)
+            return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
+                                     QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
+        return Response::success(req.id, r);
+    }
+    outpostHttpAsync(httpMethod, path, body, timeoutMs,
+                     [this, ctx, auditName, risk, auditSummary, remote, auditNeedsRemoteOk](bool ok, QJsonObject r) {
+        ActorScope scope(this, ctx.actor);
+        m_audit.record(auditName, ok && (!auditNeedsRemoteOk || r.value(QStringLiteral("ok")).toBool()),
+                       risk, auditSummary, QString(), remote);
+        if (ok && ctx.req.method == QStringLiteral("outpost.list"))
+            m_outpostMachinesCache = r.value(QStringLiteral("machines")).toArray();
+        completeDeferred(ctx, ok ? Response::success(ctx.req.id, r)
+                                 : Response::failure(ctx.req.id, QStringLiteral("outpost_unreachable"),
+                                                     QStringLiteral("outpost-mcp (:%1) unreachable")
+                                                         .arg(outpostPort())));
+    });
+    return Response::deferredReply(req.id);
+}
+
 Response ControlServer::handleOutpostList(const Request &req)
 {
-    bool ok = false;
-    const QJsonObject r = outpostHttp(QStringLiteral("GET"),
-                                      QStringLiteral("/api/machines"), {}, &ok);
-    m_audit.record(QStringLiteral("outpost.list"), ok, QStringLiteral("low"),
-                   QStringLiteral("listed outpost machines"));
-    if (ok)
-        m_outpostMachinesCache = r.value(QStringLiteral("machines")).toArray();
-    if (!ok)
-        return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
-                                 QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
-    return Response::success(req.id, r);
+    return outpostProxyAsync(req, QStringLiteral("GET"), QStringLiteral("/api/machines"), {}, 30000,
+                             QStringLiteral("outpost.list"), QStringLiteral("low"),
+                             QStringLiteral("listed outpost machines"), false);
 }
 
 Response ControlServer::handleOutpostPairStart(const Request &req)
@@ -10440,29 +10612,17 @@ Response ControlServer::handleOutpostPairStart(const Request &req)
     QJsonObject body;
     body.insert(QStringLiteral("name"), req.params.value(QStringLiteral("name")).toString());
     body.insert(QStringLiteral("os_hint"), req.params.value(QStringLiteral("os_hint")).toString());
-    bool ok = false;
-    const QJsonObject r = outpostHttp(QStringLiteral("POST"),
-                                      QStringLiteral("/api/pair/start"), body, &ok);
-    m_audit.record(QStringLiteral("outpost.pair_start"), ok, QStringLiteral("medium"),
-                   QStringLiteral("started outpost pairing"));
-    if (!ok)
-        return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
-                                 QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
-    return Response::success(req.id, r);
+    return outpostProxyAsync(req, QStringLiteral("POST"), QStringLiteral("/api/pair/start"), body, 30000,
+                             QStringLiteral("outpost.pair_start"), QStringLiteral("medium"),
+                             QStringLiteral("started outpost pairing"), false);
 }
 
 Response ControlServer::handleOutpostPairStatus(const Request &req)
 {
     const QString bid = req.params.value(QStringLiteral("bootstrap_id")).toString();
-    bool ok = false;
-    const QJsonObject r = outpostHttp(QStringLiteral("GET"),
-                                      QStringLiteral("/api/pair/status/%1").arg(bid), {}, &ok);
-    m_audit.record(QStringLiteral("outpost.pair_status"), ok, QStringLiteral("low"),
-                   QStringLiteral("polled outpost pairing"));
-    if (!ok)
-        return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
-                                 QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
-    return Response::success(req.id, r);
+    return outpostProxyAsync(req, QStringLiteral("GET"), QStringLiteral("/api/pair/status/%1").arg(bid), {},
+                             30000, QStringLiteral("outpost.pair_status"), QStringLiteral("low"),
+                             QStringLiteral("polled outpost pairing"), false);
 }
 
 Response ControlServer::handleOutpostExec(const Request &req, bool remote)
@@ -10480,24 +10640,14 @@ Response ControlServer::handleOutpostExec(const Request &req, bool remote)
         body.insert(QStringLiteral("timeout"), timeoutSec);
     if (req.params.contains(QStringLiteral("shell")))
         body.insert(QStringLiteral("shell"), req.params.value(QStringLiteral("shell")).toString());
-    bool ok = false;
-    // Local wait must outlast the caller's remote timeout (+slack), with the 60s
-    // floor for a bare exec — otherwise a long-running remote step is aborted
-    // client-side while it's still running on the machine. Clamp to a 10-min
-    // ceiling (covers the 180s/300s Proxmox install steps) so a caller-supplied
-    // timeout can't pin outpostHttp's nested event loop open for days. Bound the
-    // double BEFORE the int cast to avoid overflow on an absurd value.
+    // Local wait outlasts the caller's remote timeout (+slack), 60 s floor,
+    // 10-min ceiling. E43.04: answered from the network callback — the daemon
+    // keeps serving every other client while a long remote step runs.
     const int localMs = int(qBound(60000.0, (timeoutSec + 10) * 1000.0, 600000.0));
-    const QJsonObject r = outpostHttp(QStringLiteral("POST"),
-                                      QStringLiteral("/api/exec"), body, &ok, localMs);
-    m_audit.record(QStringLiteral("outpost.exec"), ok && r.value(QStringLiteral("ok")).toBool(),
-                   QStringLiteral("high"),
-                   QStringLiteral("outpost %1: %2").arg(machine, cmd.left(80)),
-                   QString(), remote);
-    if (!ok)
-        return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
-                                 QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
-    return Response::success(req.id, r);
+    return outpostProxyAsync(req, QStringLiteral("POST"), QStringLiteral("/api/exec"), body, localMs,
+                             QStringLiteral("outpost.exec"), QStringLiteral("high"),
+                             QStringLiteral("outpost %1: %2").arg(machine, cmd.left(80)), remote,
+                             /*auditNeedsRemoteOk=*/true);
 }
 
 Response ControlServer::handleOutpostScreenshot(const Request &req)
@@ -10508,16 +10658,10 @@ Response ControlServer::handleOutpostScreenshot(const Request &req)
                                  QStringLiteral("machine is required"));
     QJsonObject body;
     body.insert(QStringLiteral("machine"), machine);
-    bool ok = false;
-    const QJsonObject r = outpostHttp(QStringLiteral("POST"),
-                                      QStringLiteral("/api/screenshot"), body, &ok);
-    m_audit.record(QStringLiteral("outpost.screenshot"),
-                   ok && r.value(QStringLiteral("ok")).toBool(), QStringLiteral("medium"),
-                   QStringLiteral("outpost screenshot %1").arg(machine));
-    if (!ok)
-        return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
-                                 QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
-    return Response::success(req.id, r);
+    return outpostProxyAsync(req, QStringLiteral("POST"), QStringLiteral("/api/screenshot"), body, 60000,
+                             QStringLiteral("outpost.screenshot"), QStringLiteral("medium"),
+                             QStringLiteral("outpost screenshot %1").arg(machine), false,
+                             /*auditNeedsRemoteOk=*/true);
 }
 
 Response ControlServer::handleOutpostRevoke(const Request &req)
@@ -10528,15 +10672,9 @@ Response ControlServer::handleOutpostRevoke(const Request &req)
                                  QStringLiteral("machine is required"));
     QJsonObject body;
     body.insert(QStringLiteral("machine"), machine);
-    bool ok = false;
-    const QJsonObject r = outpostHttp(QStringLiteral("POST"),
-                                      QStringLiteral("/api/revoke"), body, &ok);
-    m_audit.record(QStringLiteral("outpost.revoke"), ok, QStringLiteral("low"),
-                   QStringLiteral("revoked outpost machine %1").arg(machine));
-    if (!ok)
-        return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
-                                 QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
-    return Response::success(req.id, r);
+    return outpostProxyAsync(req, QStringLiteral("POST"), QStringLiteral("/api/revoke"), body, 30000,
+                             QStringLiteral("outpost.revoke"), QStringLiteral("low"),
+                             QStringLiteral("revoked outpost machine %1").arg(machine), false);
 }
 
 // --- Proxmox workload manager: install + status/report/restart/blocklist ---

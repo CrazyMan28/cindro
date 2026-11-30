@@ -274,6 +274,7 @@ qt_add_executable(cindro-sidebar
     ${SHELL_DIR}/WindowController.h
     ${DESKTOP_DIR}/src/Bridge.cpp
     ${CORE_DIR}/src/ClientOutbox.cpp   # E05.05 offline outbox (sidebar does not link jarvis-core)
+    ${DESKTOP_DIR}/src/RemoteServer.cpp   # E43.03 remote client (device key)
     ${DESKTOP_DIR}/src/Bridge.h
     ${DESKTOP_DIR}/src/FrameProvider.h
 )
@@ -339,6 +340,7 @@ target_include_directories(cindro-sidebar PRIVATE
 target_link_libraries(cindro-sidebar PRIVATE
     Qt6::Core Qt6::Gui Qt6::Quick Qt6::Qml Qt6::QuickControls2
     Qt6::WebSockets Qt6::Network Qt6::Multimedia
+    ${SODIUM_TARGET}   # E43.03 ed25519 client key
     # GetIfTable2/FreeMibTable (Bridge::pollStats' Windows NET-stats path).
     iphlpapi)
 target_compile_features(cindro-sidebar PRIVATE cxx_std_20)

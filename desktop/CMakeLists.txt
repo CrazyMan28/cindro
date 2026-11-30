@@ -22,6 +22,9 @@ qt_add_executable(cindro-sidebar
     # because the sidebar does not link jarvis-core; windows/CMakeLists.txt lists it
     # the same way).
     ../core/src/ClientOutbox.cpp
+    # E43.03 remote client (device key + pairing with a remote cindro-core).
+    src/RemoteServer.cpp
+    src/RemoteServer.h
 )
 
 # Theme.qml is a QML singleton (declares `pragma Singleton`); flag it so the
@@ -125,7 +128,11 @@ target_include_directories(cindro-sidebar PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../core/include
 )
 
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SIDEBAR_SODIUM REQUIRED IMPORTED_TARGET libsodium)
+
 target_link_libraries(cindro-sidebar PRIVATE
+    PkgConfig::SIDEBAR_SODIUM   # E43.03 ed25519 client key
     Qt6::Core
     Qt6::Gui
     Qt6::Quick

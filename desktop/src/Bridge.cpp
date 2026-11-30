@@ -16,6 +16,7 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QTimer>
+#include <QRegularExpression>
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
 #include <QNetworkReply>
@@ -53,10 +54,13 @@
 #include <iphlpapi.h>
 #endif
 
+namespace { QString jarvisConfigDir(); } // defined below
+
 Bridge::Bridge(QObject *parent)
     : QObject(parent)
     , m_socket(new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this))
     , m_outbox(jarvis::dataDir() + QStringLiteral("/desktop_outbox.json"))
+    , m_remote(jarvisConfigDir())
 {
     // E05.05: anything typed while the server was unreachable survives an app
     // restart and is sent once on the next connection.
@@ -64,6 +68,17 @@ Bridge::Bridge(QObject *parent)
     m_reconnectTimer = new QTimer(this);
     m_reconnectTimer->setSingleShot(true);
     connect(m_reconnectTimer, &QTimer::timeout, this, &Bridge::connectToDaemon);
+    // E43.03: latency to a remote server (ping) and the device heartbeat.
+    m_liveTimer = new QTimer(this);
+    m_liveTimer->setInterval(10000);
+    connect(m_liveTimer, &QTimer::timeout, this, [this] {
+        if (!m_connected || !m_remoteMode)
+            return;
+        m_pingSentMs = QDateTime::currentMSecsSinceEpoch();
+        request(QStringLiteral("ping"), {}, QStringLiteral("__latency__"));
+        if (++m_liveTicks % 3 == 0)
+            request(QStringLiteral("device.heartbeat"), {}, QStringLiteral("__heartbeat__"));
+    });
     connect(m_socket, &QWebSocket::connected, this, &Bridge::onConnected);
     connect(m_socket, &QWebSocket::disconnected, this, &Bridge::onDisconnected);
     connect(m_socket, &QWebSocket::textMessageReceived, this, &Bridge::onTextMessageReceived);
@@ -447,10 +462,127 @@ void Bridge::connectToDaemon()
         // Still attempt connect; daemon may reject, which surfaces a clear error.
     }
     setStatus(QStringLiteral("connecting"));
-    m_socket->open(QUrl(controlUrl()));
+    // E43.03: a paired remote cindro-core wins over the local daemon; a pairing
+    // in progress dials the URL being paired.
+    m_remoteAuthed = false;
+    const bool wasRemote = m_remoteMode;
+    if (!m_pairCode.isEmpty()) {
+        m_remoteMode = true;
+        m_socket->open(QUrl(m_pairUrl));
+    } else if (m_remote.load()) {
+        m_remoteMode = true;
+        m_socket->open(QUrl(m_remote.url()));
+    } else {
+        m_remoteMode = false;
+        m_socket->open(QUrl(controlUrl()));
+    }
+    if (wasRemote != m_remoteMode)
+        emit serverChanged();
+}
+
+QString Bridge::serverLabel() const
+{
+    if (!m_remoteMode)
+        return QStringLiteral("This computer");
+    const QString name = m_remote.serverName().isEmpty() ? QStringLiteral("cindro-core")
+                                                         : m_remote.serverName();
+    if (!m_connected)
+        return QStringLiteral("cindro-core unreachable");
+    return m_latencyMs >= 0 ? QStringLiteral("Streaming from %1 · %2 ms").arg(name).arg(m_latencyMs)
+                            : QStringLiteral("Streaming from %1").arg(name);
+}
+
+void Bridge::pairWithServer(const QString &url, const QString &code)
+{
+    const QString u = RemoteServer::normalizeUrl(url);
+    static const QRegularExpression codeRe(QStringLiteral("^\\d{6}$"));
+    if (u.isEmpty() || !codeRe.match(code.trimmed()).hasMatch()) {
+        emit pairingResult(false, QStringLiteral("Enter the server address and the 6-digit code."));
+        return;
+    }
+    m_pairUrl = u;
+    m_pairCode = code.trimmed();
+    if (m_socket->state() != QAbstractSocket::UnconnectedState)
+        m_socket->abort();
+    m_connected = false;
+    emit connectedChanged();
+    connectToDaemon();
+}
+
+void Bridge::forgetServer()
+{
+    m_remote.forget();
+    if (m_socket->state() != QAbstractSocket::UnconnectedState)
+        m_socket->abort();
+    m_remoteMode = false;
+    emit serverChanged();
+    QTimer::singleShot(0, this, &Bridge::connectToDaemon);
+}
+
+// E43.03: the device-channel handshake for a remote client. Returns true when
+// the frame was a handshake frame (consumed).
+bool Bridge::handleRemoteHandshake(const QJsonObject &obj)
+{
+    if (obj.contains(QStringLiteral("challenge"))) {
+        QJsonObject sig;
+        sig.insert(QStringLiteral("sig"),
+                   m_remote.signChallengeB64(obj.value(QStringLiteral("challenge")).toString()));
+        m_socket->sendTextMessage(QString::fromUtf8(QJsonDocument(sig).toJson(QJsonDocument::Compact)));
+        return true;
+    }
+    if (obj.value(QStringLiteral("paired")).toBool()) {
+        const QString host = QUrl(m_pairUrl).host();
+        m_remote.savePaired(m_pairUrl, obj.value(QStringLiteral("device_id")).toString(),
+                            obj.value(QStringLiteral("fp")).toString(), host);
+        m_pairCode.clear();
+        m_pairUrl.clear();
+        emit pairingResult(true, QStringLiteral("Paired with ") + host);
+        // Reconnect as a normal client (challenge/sign) on the saved URL.
+        m_socket->close();
+        return true;
+    }
+    if (obj.value(QStringLiteral("authed")).toBool()) {
+        // Pin: the server identity must be the one we paired with.
+        const QString fp = obj.value(QStringLiteral("fp")).toString();
+        if (!m_remote.pinnedFingerprint().isEmpty() && fp != m_remote.pinnedFingerprint()) {
+            setStatus(QStringLiteral("server identity changed — re-pair"));
+            emit errorOccurred(QStringLiteral("cindro-core's identity changed since pairing; "
+                                              "refusing to connect (re-pair in Settings)"));
+            m_socket->close();
+            return true;
+        }
+        m_remoteAuthed = true;
+        onSessionReady();
+        return true;
+    }
+    if (obj.contains(QStringLiteral("error"))) {
+        const QString msg = obj.value(QStringLiteral("error")).toObject()
+                                .value(QStringLiteral("message")).toString(QStringLiteral("refused"));
+        if (!m_pairCode.isEmpty()) {
+            m_pairCode.clear();
+            m_pairUrl.clear();
+            emit pairingResult(false, msg);
+        }
+        setStatus(QStringLiteral("server refused: ") + msg);
+        return true;
+    }
+    return false;
 }
 
 void Bridge::onConnected()
+{
+    if (m_remoteMode) {
+        // E43.03: prove this machine's device key first; the session starts on
+        // {"authed":true} (onSessionReady).
+        setStatus(QStringLiteral("signing in to cindro-core"));
+        const QJsonObject hello = m_remote.hello(m_pairCode);
+        m_socket->sendTextMessage(QString::fromUtf8(QJsonDocument(hello).toJson(QJsonDocument::Compact)));
+        return;
+    }
+    onSessionReady();
+}
+
+void Bridge::onSessionReady()
 {
     const bool resumed = m_everConnected;
     m_everConnected = true;
@@ -473,6 +605,14 @@ void Bridge::onConnected()
     // was held in the outbox.
     syncSubscriptions(resumed);
     flushOutbox();
+    if (m_remoteMode) {
+        m_liveTicks = 0;
+        m_pingSentMs = QDateTime::currentMSecsSinceEpoch();
+        request(QStringLiteral("ping"), {}, QStringLiteral("__latency__"));
+        request(QStringLiteral("device.heartbeat"), {}, QStringLiteral("__heartbeat__"));
+        m_liveTimer->start();
+    }
+    emit serverChanged();
 }
 
 void Bridge::flushOutbox()
@@ -514,6 +654,8 @@ void Bridge::syncSubscriptions(bool resume)
         ids << m_voiceSessionId;
     QVariantMap params;
     params.insert(QStringLiteral("session_ids"), ids);
+    // The list is our whole view (the device channel defaults to "add").
+    params.insert(QStringLiteral("mode"), QStringLiteral("replace"));
     if (resume) {
         const QJsonObject since = m_outbox.sinceSeqFor(ids);
         if (!since.isEmpty())
@@ -526,6 +668,10 @@ void Bridge::onDisconnected()
 {
     const bool was = m_connected;
     m_connected = false;
+    m_remoteAuthed = false;
+    m_liveTimer->stop();
+    m_latencyMs = -1;
+    emit serverChanged();
     // Answers for in-flight requests on the dead socket will never come; the
     // outbox still holds them and re-sends with the same request_id.
     for (auto it = m_inflightRequestIds.cbegin(); it != m_inflightRequestIds.cend(); ++it)
@@ -4049,6 +4195,10 @@ void Bridge::onTextMessageReceived(const QString &message)
     }
     const QJsonObject obj = doc.object();
 
+    // E43.03: device-channel handshake frames before the session is ready.
+    if (m_remoteMode && !m_remoteAuthed && handleRemoteHandshake(obj))
+        return;
+
     // Unsolicited 2FA unlock event: the daemon fanned out a challenge state change
     // (a paired phone approved/denied). The LockGate listens on authStateChanged
     // to unlock instantly without waiting for the next auth.status poll.
@@ -4179,6 +4329,13 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         m_outbox.ack(rid);
         emit outboxChanged();
     }
+    if (ctx == QStringLiteral("__latency__")) {
+        m_latencyMs = int(QDateTime::currentMSecsSinceEpoch() - m_pingSentMs);
+        emit serverChanged();
+        return;
+    }
+    if (ctx == QStringLiteral("__heartbeat__"))
+        return;
 
     if (!ok) {
         const QString msg = error.value(QStringLiteral("message")).toString();

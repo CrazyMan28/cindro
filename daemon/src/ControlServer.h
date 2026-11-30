@@ -27,6 +27,10 @@
 #include "jarvis/KanbanStore.h"
 #include "jarvis/ApprovalStore.h"
 #include <optional>
+#include <functional>
+#include <QPointer>
+#include <QWebSocket>
+#include <QNetworkAccessManager>
 #include "jarvis/EventLog.h"
 #include "jarvis/LendPolicyStore.h"
 #include "jarvis/TaskRouter.h"
@@ -331,6 +335,9 @@ signals:
     void approvalResolved(const QJsonObject &ev);
     // E04.03: a device was revoked — the device channel drops its sockets NOW.
     void deviceRevoked(const QString &deviceId);
+    // E43.01: an admin-only event (approval.*, devices.changed) — forwarded to
+    // client-role devices on the device channel.
+    void adminEvent(const QString &event, const QJsonObject &data);
     // E04.05/E04.07: a device came online / went offline / changed what it lends
     // (lent tools appear and disappear live). data = devices.overview delta.
     void devicesChanged(const QJsonObject &data);
@@ -372,6 +379,43 @@ private slots:
 
 private:
     void handleRequest(QWebSocket *client, const Request &req);
+public:
+    // E43.02: the shared Contract A dispatcher (no gating, no send).
+    Response dispatchRequest(QWebSocket *client, const Request &req);
+    // E43.01: role scope for a remote desktop client (paired device, role
+    // "client"): everything the local admin app can do EXCEPT the methods that
+    // must stay on the server host or behind the phone's fingerprint.
+    static bool clientMayCall(const QString &method, QString *why);
+    // E43.04 deferred replies: the dispatcher records WHO asked (socket, id,
+    // actor) before dispatch; an async handler takes it and answers later via
+    // completeDeferred() — no nested event loop on the main thread.
+    struct ReplyCtx {
+        QPointer<QWebSocket> socket;
+        Request req;
+        QString actor;
+    };
+    void setReplyCtx(QWebSocket *socket, const Request &req, const QString &actor);
+    void completeDeferred(const ReplyCtx &ctx, const Response &resp);
+    // Role a pairing code was minted for ("phone" if unknown). One-shot.
+    QString takePairRole(const QString &code);
+private:
+    QHash<QString, QString> m_pairCodeRole;
+    ReplyCtx m_replyCtx;
+    QNetworkAccessManager *m_nam = nullptr; // E43.04 async outpost proxy
+    // Async outpost-mcp HTTP: cb(reachable, body) runs on the main thread when
+    // the reply (or the timeout) lands.
+    void outpostHttpAsync(const QString &httpMethod, const QString &path, const QJsonObject &body,
+                          int timeoutMs, std::function<void(bool, QJsonObject)> cb);
+    Response outpostProxyAsync(const Request &req, const QString &httpMethod, const QString &path,
+                               const QJsonObject &body, int timeoutMs, const QString &auditName,
+                               const QString &risk, const QString &auditSummary, bool remote,
+                               bool auditNeedsRemoteOk = false);
+    // Outpost/Proxmox flows still on the blocking helper run ONE at a time: a
+    // second one is queued until the first returns instead of nesting inside it.
+    int m_outpostNestDepth = 0;
+    QList<ReplyCtx> m_outpostQueue;
+    static bool isBlockingOutpostFamily(const QString &method);
+    void drainOutpostQueue();
     void sendResponse(QWebSocket *client, const Response &resp);
     void broadcastSessionEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
     // Persist + fan out a DAEMON-synthesized lifecycle event (turn_started on

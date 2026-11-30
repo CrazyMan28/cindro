@@ -121,6 +121,26 @@ bool DeviceServer::start()
         connect(m_control, &ControlServer::deviceRevoked, this, [this](const QString &id) {
             closeDeviceSockets(id, QStringLiteral("device revoked"));
         });
+        // E43.01: admin-only cards (approval.requested/resolved, ...) also reach
+        // remote desktop CLIENTS — the local app gets them on the control channel.
+        connect(m_control, &ControlServer::adminEvent, this,
+                [this](const QString &event, const QJsonObject &data) {
+            if (event == QStringLiteral("devices.changed") || event == QStringLiteral("approval.resolved"))
+                return; // already fanned out to every authed device
+            QJsonObject frame;
+            frame.insert(QStringLiteral("v"), 1);
+            frame.insert(QStringLiteral("event"), event);
+            frame.insert(QStringLiteral("data"), data);
+            const QString payload =
+                QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
+            for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it) {
+                if (!it.value().authed)
+                    continue;
+                const auto row = m_control->devices().get(it.value().deviceId);
+                if (row && row->role == QStringLiteral("client"))
+                    it.key()->sendTextMessage(payload);
+            }
+        });
         connect(m_control, &ControlServer::devicesChanged, this, [this](const QJsonObject &d) {
             QJsonObject frame;
             frame.insert(QStringLiteral("v"), 1);
@@ -470,6 +490,11 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
         const DeviceRow row = m_control->devices().pair(pubkey, c.name);
         c.authed = true;
         c.deviceId = row.id;
+        // E43.01: the role comes from the code the admin minted, never from hello.
+        const QString pairedRole = m_control->takePairRole(pairCode);
+        m_control->devices().describe(row.id, QString(), QString(),
+                                      pairedRole.isEmpty() ? QStringLiteral("phone") : pairedRole,
+                                      QString());
         // Leave a visible trail for every successful pairing (mirrors
         // auth.verify_pin / outpost.pair_start). remote=true: it came in over
         // the device channel.
@@ -555,9 +580,9 @@ void DeviceServer::onDeviceAuthed(QWebSocket *client, Conn &c)
 {
     DeviceRegistry &reg = m_control->devices();
     const QJsonObject &h = c.helloInfo;
+    // kind/platform/machine come from the device; its ROLE never does (E43.01).
     reg.describe(c.deviceId, h.value(QStringLiteral("kind")).toString(),
-                 h.value(QStringLiteral("platform")).toString(),
-                 h.value(QStringLiteral("role")).toString(),
+                 h.value(QStringLiteral("platform")).toString(), QString(),
                  h.value(QStringLiteral("machine_id")).toString());
     const auto row = reg.get(c.deviceId);
     if (!row)
@@ -925,6 +950,43 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
     // E05.02: a retried request (same request_id) returns the first answer.
     if (auto replay = m_control->idempotentReplay(actor, req)) {
         sendResponse(clientGuard, *replay);
+        return;
+    }
+
+    // E43.01: a desktop app paired as a CLIENT (Linux laptop / Windows PC) drives
+    // the full Contract A surface over this authenticated device socket — routed
+    // into the same dispatcher as the local admin app (E43.02), minus host-only
+    // methods. Device-native verbs (subscribe/resume, heartbeat, mirror, auth,
+    // approvals) keep their device-channel handling below.
+    static const QSet<QString> deviceNative = {
+        QStringLiteral("ping"), QStringLiteral("session.subscribe"),
+        QStringLiteral("events.since"), QStringLiteral("device.heartbeat"),
+        QStringLiteral("device.capabilities"), QStringLiteral("mirror.start"),
+        QStringLiteral("mirror.stop"), QStringLiteral("auth.approve"), QStringLiteral("auth.deny"),
+        QStringLiteral("approval.respond"), QStringLiteral("push.register"),
+        QStringLiteral("devices.overview"),
+    };
+    if (const auto row = m_control->devices().get(c.deviceId);
+        row && row->role == QStringLiteral("client") && !deviceNative.contains(m)) {
+        QString why;
+        if (!ControlServer::clientMayCall(m, &why)) {
+            resp = Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("forbidden: ") + why);
+        } else {
+            // session.create from a client: subscribe this socket to the new chat.
+            m_control->setReplyCtx(client, req, actor);
+            resp = m_control->dispatchRequest(client, req);
+            if (resp.deferred)
+                return; // E43.04: answered later by completeDeferred()
+            if (resp.ok && !clientGuard.isNull() && m_conns.contains(client)) {
+                const QString sid = resp.result.value(QStringLiteral("session_id")).toString();
+                if (!sid.isEmpty())
+                    m_conns[client].subscribedSessions.insert(sid);
+            }
+        }
+        if (ControlServer::isAuthorityMutation(m))
+            m_control->auditRpc(req, resp, actor);
+        m_control->idempotentStore(actor, req, resp);
+        sendResponse(clientGuard, resp);
         return;
     }
 
