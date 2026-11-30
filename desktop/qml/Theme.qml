@@ -25,6 +25,12 @@ QtObject {
     // a local toggle writes through bridge.setUiPrefs.
     property bool detailedChat: typeof bridge !== "undefined" && bridge && bridge.uiPrefs
                                 && bridge.detailFor("chat") === "detailed"
+    // E18.11 Settings › Appearance: faces follow the pointer (ui.prefs.track),
+    // and "Replay start-up" / "First-run setup" (Main.qml watches the counters).
+    property bool trackPointer: !(typeof bridge !== "undefined" && bridge && bridge.uiPrefs
+                                  && bridge.uiPrefs.track === false)
+    property int bootReplays: 0
+    property int setupReplays: 0
     property bool reducedMotion: (typeof reducedMotionDefault !== "undefined" && reducedMotionDefault === true)
                                  || (typeof bridge !== "undefined" && bridge && bridge.uiPrefs
                                      && bridge.uiPrefs.motion === "reduced")

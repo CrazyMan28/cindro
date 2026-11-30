@@ -101,6 +101,7 @@ qt_add_qml_module(cindro-sidebar
         qml/BotsPage.qml
         qml/BigView.qml
         qml/BotDeskThumb.qml
+        qml/SettingsShell.qml
         qml/Card.qml
         qml/ContextMeter.qml
         qml/CommandCenter.qml

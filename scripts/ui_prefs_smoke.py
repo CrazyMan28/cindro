@@ -31,7 +31,7 @@ async def smoke(d):
     phone, _, _, _ = await pair_device(d, adm, "prefs-phone")
 
     p = await adm.call("ui.prefs.get", {})
-    ok(p.get("detail") == "simple" and p.get("motion") == "full" and p.get("boot") is True and p.get("pins") == [],
+    ok(p.get("detail") == "simple" and p.get("motion") == "full" and p.get("boot") is True and p.get("track") is True and p.get("pins") == [],
        "defaults", p)
 
     r = await adm.call("ui.prefs.set", {"prefs": {"detail": "detailed"}})
@@ -50,7 +50,7 @@ async def smoke(d):
     r = await adm.call("ui.prefs.set", {"prefs": {"screens": {"chat": None}}})
     ok("chat" not in r.get("screens", {}), "a null override returns the screen to the global level", r)
 
-    for bad in ({"detail": "loud"}, {"motion": "fast"}, {"boot": "yes"}, {"screens": {"chat": "x"}}):
+    for bad in ({"detail": "loud"}, {"motion": "fast"}, {"boot": "yes"}, {"track": 1}, {"screens": {"chat": "x"}}):
         r = await adm.call("ui.prefs.set", {"prefs": bad})
         ok(err(r) == "bad_request", f"refused: {bad}", r)
     r = await eng.call("ui.prefs.set", {"prefs": {"detail": "simple"}})
