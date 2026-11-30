@@ -169,7 +169,7 @@ private fun BotPanelSheet(repo: JarvisRepository, b: Bot, onModel: () -> Unit, o
             .onSuccess { p = it }
     }
     val face = p?.o("face")
-    Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             BotFace(body = face?.s("body")?.ifBlank { null } ?: b.body, color = face?.s("colour")?.ifBlank { null } ?: b.colour,
                 state = face?.s("state")?.ifBlank { null } ?: b.faceState, size = 84.dp)
@@ -220,6 +220,11 @@ private fun BotPanelSheet(repo: JarvisRepository, b: Bot, onModel: () -> Unit, o
                 SectionLabel("Remembers")
                 val n = lib.get("memories")?.asInt ?: 0
                 PanelRow(if (n > 0) "$n private memories" else "Nothing private yet; it uses shared memory.")
+            }
+        }
+        if (tab == "activity") {
+            BotVoicePicker(repo, b.id) {
+                p = repo.rpc("bots.panel", JsonObject().apply { addProperty("id", b.id) })
             }
         }
     }

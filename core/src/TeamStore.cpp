@@ -18,7 +18,7 @@ qint64 now() { return QDateTime::currentMSecsSinceEpoch(); }
 
 constexpr const char *kBotCols =
     "id,slug,kind,parent_id,name,body,colour,personality,memory_scope,workspace_root,"
-    "profile_ref,trust_domain,stage,archived,created,updated";
+    "profile_ref,trust_domain,stage,archived,created,updated,voice_id";
 constexpr const char *kMsgCols =
     "id,to_agent,to_session,from_agent,thread,kind,body,dedupe_key,state,created,delivered_at,acked_at";
 
@@ -41,6 +41,7 @@ BotRow botFrom(const QSqlQuery &q)
     b.archived = q.value(13).toInt() != 0;
     b.created = q.value(14).toLongLong();
     b.updated = q.value(15).toLongLong();
+    b.voiceId = q.value(16).toString();
     return b;
 }
 
@@ -77,6 +78,7 @@ QJsonObject BotRow::toJson() const
                        {QStringLiteral("memory_scope"), memoryScope},
                        {QStringLiteral("workspace_root"), workspaceRoot},
                        {QStringLiteral("profile_ref"), profileRef},
+                       {QStringLiteral("voice_id"), voiceId},
                        {QStringLiteral("trust_domain"), trustDomain},
                        {QStringLiteral("stage"), stage},
                        {QStringLiteral("archived"), archived},
@@ -105,6 +107,7 @@ BotRow BotRow::fromJson(const QJsonObject &o)
     b.memoryScope = o.value(QStringLiteral("memory_scope")).toString();
     b.workspaceRoot = o.value(QStringLiteral("workspace_root")).toString();
     b.profileRef = o.value(QStringLiteral("profile_ref")).toString();
+    b.voiceId = o.value(QStringLiteral("voice_id")).toString();
     b.trustDomain = o.value(QStringLiteral("trust_domain")).toString(QStringLiteral("personal"));
     b.stage = o.value(QStringLiteral("stage")).toString(QStringLiteral("supervised"));
     b.archived = o.value(QStringLiteral("archived")).toBool();
@@ -203,6 +206,9 @@ bool TeamStore::migrate()
         QStringLiteral("CREATE TABLE IF NOT EXISTS held (kind TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,"
                        " PRIMARY KEY(kind, key))"),
     });
+    mig.addStep(2, QStringLiteral("per-bot speech voice"), QStringList{
+        QStringLiteral("ALTER TABLE bots ADD COLUMN voice_id TEXT DEFAULT ''"),
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -245,13 +251,13 @@ bool TeamStore::upsertBot(const BotRow &in)
     b.created = prev ? prev->created : now();
     b.updated = now();
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("INSERT OR REPLACE INTO bots (%1) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    q.prepare(QStringLiteral("INSERT OR REPLACE INTO bots (%1) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
                   .arg(QLatin1String(kBotCols)));
     for (const QVariant &v : {QVariant(b.id), QVariant(b.slug), QVariant(b.kind), QVariant(b.parentId),
                               QVariant(b.name), QVariant(b.body), QVariant(b.colour), QVariant(b.personality),
                               QVariant(b.memoryScope), QVariant(b.workspaceRoot), QVariant(b.profileRef),
                               QVariant(b.trustDomain), QVariant(b.stage), QVariant(b.archived ? 1 : 0),
-                              QVariant(b.created), QVariant(b.updated)})
+                              QVariant(b.created), QVariant(b.updated), QVariant(b.voiceId)})
         q.addBindValue(v);
     if (!q.exec()) {
         m_lastError = q.lastError().text();

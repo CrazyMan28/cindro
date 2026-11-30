@@ -782,6 +782,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("session.history") ||
         method == QStringLiteral("session.subscribe") ||
         method == QStringLiteral("events.since") ||
+        method == QStringLiteral("phone.event.subscribe") ||
         method == QStringLiteral("device.heartbeat") ||
         method == QStringLiteral("device.capabilities") ||
         method == QStringLiteral("devices.overview") ||
@@ -1023,6 +1024,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("session.delete"),
         QStringLiteral("session.history"), QStringLiteral("session.search"),
         QStringLiteral("session.subscribe"), QStringLiteral("events.since"),
+        QStringLiteral("phone.event.subscribe"),
         QStringLiteral("device.heartbeat"), QStringLiteral("device.capabilities"),
         QStringLiteral("devices.overview"),
         QStringLiteral("task.queue"),
@@ -1081,7 +1083,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("bots.list"), QStringLiteral("bots.get"), QStringLiteral("bots.panel"),
         QStringLiteral("bots.propose"), QStringLiteral("bots.hire"), QStringLiteral("bots.identity.set"),
         QStringLiteral("bots.archive"), QStringLiteral("bots.restore"), QStringLiteral("bots.stage.set"),
-        QStringLiteral("bots.standing"), QStringLiteral("bots.suggestion.hide"),
+        QStringLiteral("bots.standing"), QStringLiteral("bots.suggestion.hide"), QStringLiteral("bots.voice.set"),
         QStringLiteral("inbox.send"), QStringLiteral("inbox.list"), QStringLiteral("inbox.ack"),
         QStringLiteral("inbox.threads"), QStringLiteral("inbox.thread"),
         QStringLiteral("team.links.set"), QStringLiteral("team.links.list"),
@@ -1204,7 +1206,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
     // approvals) keep their device-channel handling below.
     static const QSet<QString> deviceNative = {
         QStringLiteral("ping"), QStringLiteral("session.subscribe"),
-        QStringLiteral("events.since"), QStringLiteral("device.heartbeat"),
+        QStringLiteral("events.since"), QStringLiteral("phone.event.subscribe"),
+        QStringLiteral("device.heartbeat"),
         QStringLiteral("device.capabilities"), QStringLiteral("mirror.start"),
         QStringLiteral("mirror.stop"), QStringLiteral("auth.approve"), QStringLiteral("auth.deny"),
         QStringLiteral("approval.respond"), QStringLiteral("push.register"),
@@ -1264,6 +1267,9 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devSessionSubscribe(client, c, req);
     } else if (m == QStringLiteral("events.since")) {
         resp = m_control->eventsSinceResponse(req);
+    } else if (m == QStringLiteral("phone.event.subscribe")) {
+        c.phoneEvents = req.params.value(QStringLiteral("on")).toBool(true);
+        resp = m_control->phoneEventSubscriptionResponse(req, c.phoneEvents);
     } else if (m == QStringLiteral("device.heartbeat") || m == QStringLiteral("device.capabilities")) {
         resp = devHeartbeat(c, req);
     } else if (m == QStringLiteral("devices.overview")) {
@@ -2116,7 +2122,7 @@ void DeviceServer::onFilePushed(const QJsonObject &descriptor)
 
 void DeviceServer::onPhoneEvent(const QJsonObject &data)
 {
-    // Call events are session-independent — deliver to every authed device.
+    // Call events are session-independent. Deliver them once per subscribed socket.
     QJsonObject frame;
     frame.insert(QStringLiteral("v"), kProtocolVersion);
     frame.insert(QStringLiteral("event"), QStringLiteral("phone.event"));
@@ -2124,7 +2130,7 @@ void DeviceServer::onPhoneEvent(const QJsonObject &data)
     const QString payload =
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
     for (auto it = m_conns.begin(); it != m_conns.end(); ++it) {
-        if (it.value().authed)
+        if (it.value().authed && it.value().phoneEvents)
             it.key()->sendTextMessage(payload);
     }
 }

@@ -78,6 +78,7 @@ Rectangle {
     // E21.08 fact review (candidates from the server; you keep / edit / add) + voice
     property var factEdits: []      // [{text, keep}]
     property var voices: []
+    property string voiceError: ""
     // E21.09: each bot's folder on this laptop, picked at the end of the chat
     property var hired: []          // [{id, name}] hired from this chat
     property var folderPick: ({})   // bot id -> path chosen here
@@ -112,7 +113,7 @@ Rectangle {
         personality: "Nice to meet you. Pick my personality. It changes how I talk and how I move.",
         life: "What’s on your plate right now? Pick everything that applies.",
         facts: "Here’s what I picked up so far. Keep what’s right, fix what isn’t. Only what you keep goes into my memory.",
-        voice: "Want me to talk out loud too? Pick a voice, or skip it. You can change it any time.",
+        voice: "Want me to listen and talk out loud? We can set up Mistral speech and try a few voices.",
         connect: "Got it. Connect the accounts I should look at. You sign in with your own account and choose exactly what I can see.",
         pair: "Your server is running. Let’s pair your phone so I can reach you and you can approve things with your fingerprint.",
         brief: "Last thing: when should I brief you each morning? I’ll send it to your phone even if the laptop is off.",
@@ -168,6 +169,7 @@ Rectangle {
         function onOnboardingState(s, e) { if (e) onb.err = e; else if (s && s.stage !== undefined) onb.st = s }
         function onPairingStarted(svg, code, payload, exp) { onb.qrSvg = svg }
         function onVoicesListed(rows) { onb.voices = rows.slice(0, 8) }
+        function onVoiceCloneResult(ok, error) { if (onb.stage === "voice") onb.voiceError = ok ? "" : error }
         function onDevicesChanged() { if (onb.stage === "pair") bridge.devicesOverview() }
         function onDevicesOverviewLoaded(ov) {
             if (onb.stage !== "pair") return
@@ -592,6 +594,11 @@ Rectangle {
         id: voiceCard
         ColumnLayout {
             spacing: 8
+            SpeechSetupCard {
+                Layout.fillWidth: true
+                visible: !onb.demo
+                onConfigured: { onb.pickVoice = ""; bridge.listVoices() }
+            }
             Flow {
                 Layout.fillWidth: true; Layout.maximumWidth: 600; spacing: 6
                 Repeater {
@@ -600,11 +607,12 @@ Rectangle {
                         required property var modelData
                         small: true; text: modelData.label || modelData.id
                         variant: onb.pickVoice === modelData.id ? "pri" : ""
-                        onClicked: { onb.pickVoice = modelData.id; if (!onb.demo) bridge.previewVoice(modelData.id) }
+                        onClicked: { onb.pickVoice = modelData.id; onb.voiceError = ""; if (!onb.demo) bridge.previewVoice(modelData.id) }
                     }
                 }
             }
             Text { visible: !onb.voices.length; text: "Loading voices…"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+            Text { Layout.fillWidth: true; visible: onb.voiceError.length > 0; text: onb.voiceError; color: Theme.danger; wrapMode: Text.WordWrap }
             RowLayout {
                 spacing: 6
                 Btn { variant: "pri"; small: true; enabled: onb.pickVoice.length > 0; text: "Use this voice"; onClicked: onb.answer("voice", { "voice": onb.pickVoice }) }
@@ -626,6 +634,20 @@ Rectangle {
                 Layout.fillWidth: true; spacing: 6
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13
                        text: "Open the Cindro app on your phone and scan this. Your laptop is already connected." }
+                Text {
+                    Layout.fillWidth: true
+                    visible: !onb.demo
+                    wrapMode: Text.Wrap
+                    color: Tokens.faint
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                    readonly property var phone: onb.st.native_phone || ({})
+                    readonly property string executive: (phone.bot_extensions || {}).exec || ""
+                    text: phone.user_extension && executive
+                          ? "Native phone service reached. Your extension is " + phone.user_extension
+                            + " and mine is " + executive + "."
+                          : phone.reachable ? "Looking up native phone extensions…" : "Native phone service unavailable."
+                }
                 RowLayout { spacing: 6; Chip { text: "laptop paired"; kind: "ok" } Chip { text: onb.phonePaired ? "phone paired" : "waiting for phone…"; kind: onb.phonePaired ? "ok" : "" } }
                 // the phone paired: move on by itself (its own setup continues there)
                 Timer { running: onb.phonePaired; interval: 1400; onTriggered: onb.answer("pair", { "device": "phone" }) }

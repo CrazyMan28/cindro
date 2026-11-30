@@ -36,18 +36,18 @@ bool waitFor(QNetworkReply *reply, int timeoutMs)
 }
 
 // Extract a Mistral error message from a JSON error body, else a fallback.
-QString errorFromBody(const QByteArray &body, const QString &fallback)
+QString errorFromBody(const QByteArray &body, const QString &fallback, const QString &apiKey)
 {
     const QJsonDocument doc = QJsonDocument::fromJson(body);
     if (doc.isObject()) {
         const QJsonObject o = doc.object();
-        const QString msg = o.value(QStringLiteral("message")).toString();
+        QString msg = o.value(QStringLiteral("message")).toString();
         if (!msg.isEmpty())
-            return msg;
+            return msg.replace(apiKey, QStringLiteral("[redacted]"));
         const QJsonObject e = o.value(QStringLiteral("error")).toObject();
-        const QString em = e.value(QStringLiteral("message")).toString();
+        QString em = e.value(QStringLiteral("message")).toString();
         if (!em.isEmpty())
-            return em;
+            return em.replace(apiKey, QStringLiteral("[redacted]"));
     }
     return fallback;
 }
@@ -72,6 +72,55 @@ QString extForMime(const QString &mime)
 } // namespace
 
 VoiceService::VoiceService(QString apiKey) : m_apiKey(std::move(apiKey)) {}
+
+namespace {
+QJsonObject getCatalog(const QUrl &url, const QString &key, int timeoutMs)
+{
+    if (key.isEmpty())
+        return {};
+    QNetworkAccessManager nam;
+    QNetworkRequest request(url);
+    request.setRawHeader("Authorization", QByteArray("Bearer ") + key.toUtf8());
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    QNetworkReply *reply = nam.get(request);
+    if (!waitFor(reply, timeoutMs) || reply->error() != QNetworkReply::NoError)
+        return {};
+    return QJsonDocument::fromJson(reply->readAll()).object();
+}
+} // namespace
+
+QJsonObject VoiceService::models(int timeoutMs) const
+{
+    return getCatalog(QUrl(base() + QStringLiteral("/models")), m_apiKey, timeoutMs);
+}
+
+QJsonObject VoiceService::presetVoices(int timeoutMs) const
+{
+    QUrl url(base());
+    url.setPath(QStringLiteral("/v2/audio/voices"));
+    url.setQuery(QStringLiteral("page_size=50&type=preset"));
+    return getCatalog(url, m_apiKey, timeoutMs);
+}
+
+QJsonObject VoiceService::speechModels(const QJsonArray &modelCards)
+{
+    QJsonArray stt, tts, realtime;
+    for (const QJsonValue &value : modelCards) {
+        const QJsonObject model = value.toObject();
+        const QString id = model.value(QStringLiteral("id")).toString();
+        if (id.isEmpty() || model.value(QStringLiteral("archived")).toBool())
+            continue;
+        const QJsonObject capabilities = model.value(QStringLiteral("capabilities")).toObject();
+        if (capabilities.value(QStringLiteral("audio_transcription")).toBool() && !stt.contains(id))
+            stt.append(id);
+        if (capabilities.value(QStringLiteral("audio_speech")).toBool() && !tts.contains(id))
+            tts.append(id);
+        if (capabilities.value(QStringLiteral("audio_transcription_realtime")).toBool() && !realtime.contains(id))
+            realtime.append(id);
+    }
+    return {{QStringLiteral("stt"), stt}, {QStringLiteral("tts"), tts},
+            {QStringLiteral("realtime_stt"), realtime}};
+}
 
 QString VoiceService::mimeForFormat(const QString &format)
 {
@@ -104,6 +153,7 @@ VoiceService::Result VoiceService::stt(const QByteArray &audio, const QString &m
     QNetworkAccessManager nam;
     QNetworkRequest rq(QUrl(base() + QStringLiteral("/audio/transcriptions")));
     rq.setRawHeader("Authorization", QByteArray("Bearer ") + m_apiKey.toUtf8());
+    rq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
 
     auto *multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
 
@@ -149,7 +199,7 @@ VoiceService::Result VoiceService::stt(const QByteArray &audio, const QString &m
 
     const QJsonDocument doc = QJsonDocument::fromJson(body);
     if (nerr != QNetworkReply::NoError || !doc.isObject()) {
-        r.error = errorFromBody(body, QStringLiteral("transcription request failed"));
+        r.error = errorFromBody(body, QStringLiteral("transcription request failed"), m_apiKey);
         return r;
     }
     const QJsonObject o = doc.object();
@@ -182,6 +232,7 @@ VoiceService::Result VoiceService::tts(const QString &text, const QString &voice
     QNetworkRequest rq(QUrl(base() + QStringLiteral("/audio/speech")));
     rq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     rq.setRawHeader("Authorization", QByteArray("Bearer ") + m_apiKey.toUtf8());
+    rq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
 
     QJsonObject reqBody;
     reqBody.insert(QStringLiteral("model"), model.isEmpty() ? defaultTtsModel() : model);
@@ -192,7 +243,7 @@ VoiceService::Result VoiceService::tts(const QString &text, const QString &voice
     if (!refAudioB64.isEmpty())
         reqBody.insert(QStringLiteral("ref_audio"), refAudioB64);
     else
-        reqBody.insert(QStringLiteral("voice"), voice.isEmpty() ? defaultVoice() : voice);
+        reqBody.insert(QStringLiteral("voice_id"), voice.isEmpty() ? defaultVoice() : voice);
     reqBody.insert(QStringLiteral("response_format"), fmt);
 
     QNetworkReply *reply =
@@ -210,7 +261,7 @@ VoiceService::Result VoiceService::tts(const QString &text, const QString &voice
     reply->deleteLater();
 
     if (nerr != QNetworkReply::NoError) {
-        r.error = errorFromBody(body, QStringLiteral("speech synthesis request failed"));
+        r.error = errorFromBody(body, QStringLiteral("speech synthesis request failed"), m_apiKey);
         return r;
     }
 
@@ -223,11 +274,15 @@ VoiceService::Result VoiceService::tts(const QString &text, const QString &voice
     const QJsonObject o = doc.object();
     const QString b64 = o.value(QStringLiteral("audio_data")).toString();
     if (b64.isEmpty()) {
-        r.error = errorFromBody(body, QStringLiteral("speech response had no audio_data"));
+        r.error = errorFromBody(body, QStringLiteral("speech response had no audio_data"), m_apiKey);
+        return r;
+    }
+    r.audio = QByteArray::fromBase64(b64.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    if (r.audio.isEmpty()) {
+        r.error = QStringLiteral("speech response contained invalid audio");
         return r;
     }
     r.ok = true;
-    r.audio = QByteArray::fromBase64(b64.toLatin1());
     r.mime = mimeForFormat(fmt);
     return r;
 }

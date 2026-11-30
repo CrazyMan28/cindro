@@ -33,6 +33,7 @@ add_executable(jarvisd
     src/ControlServerModes.cpp
     src/ControlServerUi.cpp
     src/ControlServerOnboarding.cpp
+    src/ControlServerPhoneIdentity.cpp
     src/ControlServerWorkspace.cpp
     src/ControlServerMemory.cpp
     src/DeviceServer.cpp

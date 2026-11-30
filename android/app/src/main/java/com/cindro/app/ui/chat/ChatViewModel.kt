@@ -689,7 +689,7 @@ class ChatViewModel(
                 override fun <T : ViewModel> create(modelClass: Class<T>): T =
                     ChatViewModel(
                         repo = app.repository,
-                        voice = VoiceController(app.repository, app.ttsPlayer),
+                        voice = VoiceController(app.repository, app.ttsPlayer, sessionId),
                         voiceSettings = app.voiceSettings,
                         appPrefs = app.appPrefs,
                         haptics = Haptics(app),

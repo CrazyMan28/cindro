@@ -28,10 +28,39 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QLoggingCategory>
+#include <QRegularExpression>
 
 #include <cstdio>
 
 namespace {
+
+#ifdef Q_OS_LINUX
+void removeBundledLibraryPath()
+{
+    const QDir appDir(QCoreApplication::applicationDirPath() + QStringLiteral("/../.."));
+    if (!QFileInfo::exists(appDir.filePath(QStringLiteral("AppRun"))))
+        return;
+
+    // AppRun and the Cindro Core unit set LD_LIBRARY_PATH for packaged Qt.
+    // glibc saves that search path at exec, including for later dlopen calls.
+    // Drop the bundle from the environment that new processes inherit so host
+    // tools such as npm's Codex launcher load their own OpenSSL and other libs.
+    const QString bundlePath = QDir(appDir.filePath(QStringLiteral("usr/lib"))).canonicalPath();
+    if (bundlePath.isEmpty())
+        return;
+    QStringList paths = qEnvironmentVariable("LD_LIBRARY_PATH")
+                            .split(QRegularExpression(QStringLiteral("[:;]")));
+    const auto removed = paths.removeIf([&bundlePath](const QString &path) {
+        return !path.isEmpty() && QDir(path).canonicalPath() == bundlePath;
+    });
+    if (!removed)
+        return;
+    if (paths.isEmpty())
+        qunsetenv("LD_LIBRARY_PATH");
+    else
+        qputenv("LD_LIBRARY_PATH", QFile::encodeName(paths.join(QLatin1Char(':'))));
+}
+#endif
 
 // E44.01: two control credentials (see core ControlTokens.h): the ADMIN token
 // (<configDir>/admin/admin_token, dir 0700) for the desktop and other human
@@ -95,6 +124,10 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("jarvisd"));
     QCoreApplication::setOrganizationName(QStringLiteral("jarvis"));
+
+#ifdef Q_OS_LINUX
+    removeBundledLibraryPath();
+#endif
 
     const QStringList args = app.arguments();
     if (args.contains(QStringLiteral("--audit-verify")) ||
