@@ -113,6 +113,19 @@ bool DeviceServer::start()
     if (m_control) {
         connect(m_control, &ControlServer::sessionEvent,
                 this, &DeviceServer::onSessionEvent);
+        // E05.03: approval.resolved{by_device} to EVERY authed device, so a
+        // second phone/laptop showing the same prompt marks it stale at once.
+        connect(m_control, &ControlServer::approvalResolved, this, [this](const QJsonObject &ev) {
+            QJsonObject frame;
+            frame.insert(QStringLiteral("v"), 1);
+            frame.insert(QStringLiteral("event"), QStringLiteral("approval.resolved"));
+            frame.insert(QStringLiteral("data"), ev);
+            const QString payload =
+                QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
+            for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it)
+                if (it.value().authed)
+                    it.key()->sendTextMessage(payload);
+        });
         // device->phone file push -> 'file.offer' event to phones.
         connect(m_control, &ControlServer::filePushed,
                 this, &DeviceServer::onFilePushed);
@@ -506,6 +519,7 @@ QString DeviceServer::tierFor(const QString &method)
     if (method == QStringLiteral("session.list") ||
         method == QStringLiteral("session.history") ||
         method == QStringLiteral("session.subscribe") ||
+        method == QStringLiteral("events.since") ||
         method == QStringLiteral("session.search") ||
         method == QStringLiteral("queue.list") ||
         method == QStringLiteral("queue.get") ||
@@ -653,7 +667,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("session.send"),    QStringLiteral("session.cancel"),
         QStringLiteral("session.delete"),
         QStringLiteral("session.history"), QStringLiteral("session.search"),
-        QStringLiteral("session.subscribe"),
+        QStringLiteral("session.subscribe"), QStringLiteral("events.since"),
         QStringLiteral("task.queue"),
         QStringLiteral("task.list"),       QStringLiteral("push.register"),
         QStringLiteral("approval.respond"),
@@ -748,6 +762,12 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
     const QString actor = QStringLiteral("device:") + c.deviceId;
     ControlServer::ActorScope actorScope(m_control, actor);
 
+    // E05.02: a retried request (same request_id) returns the first answer.
+    if (auto replay = m_control->idempotentReplay(actor, req)) {
+        sendResponse(clientGuard, *replay);
+        return;
+    }
+
     if (m == QStringLiteral("ping")) {
         QJsonObject r;
         r.insert(QStringLiteral("pong"), true);
@@ -766,6 +786,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devSessionHistory(req);
     } else if (m == QStringLiteral("session.subscribe")) {
         resp = devSessionSubscribe(client, c, req);
+    } else if (m == QStringLiteral("events.since")) {
+        resp = m_control->eventsSinceResponse(req);
     } else if (m == QStringLiteral("session.search")) {
         resp = devSessionSearch(req);
     } else if (m == QStringLiteral("session.set_goals")) {
@@ -928,6 +950,7 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
     // E44.02: audit every authority/config mutation from the phone, with actor.
     if (ControlServer::isAuthorityMutation(m))
         m_control->auditRpc(req, resp, actor);
+    m_control->idempotentStore(actor, req, resp);
     // clientGuard is nullptr if a nested-event-loop handler above let this
     // socket's disconnect free it; sendResponse() no-ops on nullptr.
     sendResponse(clientGuard, resp);
@@ -1198,9 +1221,10 @@ Response DeviceServer::devApprovalRespond(const Request &req)
     const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
     const QString approvalId = req.params.value(QStringLiteral("approval_id")).toString();
     const QString decision = req.params.value(QStringLiteral("decision")).toString();
-    QString err;
-    if (!m_control->respondApprovalFor(sessionId, approvalId, decision, &err))
-        return Response::failure(req.id, QStringLiteral("no_session"), err);
+    QString err, code;
+    if (!m_control->respondApprovalFor(sessionId, approvalId, decision, &err, &code))
+        return Response::failure(req.id, code.isEmpty() ? QStringLiteral("no_session") : code,
+                                 err);
     return Response::success(req.id);
 }
 

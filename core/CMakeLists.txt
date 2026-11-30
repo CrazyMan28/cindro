@@ -80,6 +80,8 @@ add_library(jarvis-core STATIC
     src/InjectionGuard.cpp
     src/ToolLoopGuard.cpp
     src/KanbanStore.cpp
+    src/ApprovalStore.cpp
+    src/EventLog.cpp
     src/OsvAdvisory.cpp
     src/NotifyService.cpp
     # Live-widget viewer-lease registry (battery gating: a live widget only runs
@@ -324,6 +326,11 @@ target_link_libraries(schema_migrator_test PRIVATE jarvis-core Qt6::Core Qt6::Sq
 target_compile_definitions(schema_migrator_test PRIVATE
     JARVIS_SOURCE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
 add_test(NAME schema_migrator_test COMMAND schema_migrator_test)
+
+# E05.02/E05.03: persisted approvals (first-valid-wins) + global event log/idempotency.
+add_executable(approval_store_test tests/approval_store_test.cpp)
+target_link_libraries(approval_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME approval_store_test COMMAND approval_store_test)
 
 # E07.01: audit hash chain (tamper detection), redaction, JSONL export/verify.
 add_executable(audit_chain_test tests/audit_chain_test.cpp)

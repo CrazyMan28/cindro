@@ -25,6 +25,9 @@
 #include "jarvis/AgentStore.h"
 #include "jarvis/Protocol.h"
 #include "jarvis/KanbanStore.h"
+#include "jarvis/ApprovalStore.h"
+#include <optional>
+#include "jarvis/EventLog.h"
 #include "jarvis/Scheduler.h"
 #include "jarvis/SessionStore.h"
 #include "jarvis/SettingsStore.h"
@@ -278,7 +281,16 @@ public:
     // Idempotent w.r.t. a missing row; false only on a store error.
     bool deleteSession(const QString &sessionId, QString *err);
     bool respondApprovalFor(const QString &sessionId, const QString &approvalId,
-                            const QString &decision, QString *err);
+                            const QString &decision, QString *err,
+                            QString *errCode = nullptr);
+
+    // E05.02 request idempotency, shared by the control and device channels: a
+    // request carrying params.request_id runs at most once per (actor, method,
+    // request_id); retries get the first (successful) response back verbatim.
+    std::optional<Response> idempotentReplay(const QString &actor, const Request &req);
+    void idempotentStore(const QString &actor, const Request &req, const Response &resp);
+    EventLog &eventLog() { return m_eventLog; }
+    Response eventsSinceResponse(const Request &req);
 
     // 2FA + fingerprint cross-device unlock (FEATURE). Called by the DeviceServer
     // when a paired phone (already passed BiometricPrompt) sends auth.approve over
@@ -300,6 +312,9 @@ public:
     void replaySessionTo(QWebSocket *client, const QString &sessionId, int sinceSeq);
 
 signals:
+    // E05.03: an approval was resolved (first-valid-wins) — the device channel
+    // fans {approval_id, decision, session_id, by_device} to every authed device.
+    void approvalResolved(const QJsonObject &ev);
     // Fired after every brain event is persisted (Contract C device fan-out).
     void sessionEvent(const QString &sessionId, const jarvis::NormalizedBrainEvent &ev);
     // A phone-server event (incoming_call/call_message/...) for device mirror.
@@ -998,6 +1013,13 @@ private:
     static constexpr int kMaxQueueWorkers = 2;
     static constexpr qint64 kQueueStaleMs = 3 * 60 * 1000;
     KanbanStore m_kanban;
+    // E05.03: persisted approvals (first-valid-wins); E05.02: global event log +
+    // request_id idempotency.
+    ApprovalStore m_approvalStore;
+    EventLog m_eventLog;
+    void restorePersistedApprovals();
+    void noteGlobalEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
+    void announceApprovalResolved(const QJsonObject &ev);
     QTimer *m_queueTimer = nullptr;
     QTimer *m_proxmoxMailboxTimer = nullptr;
     QHash<QString, QString> m_queueItemBySession; // sessionId -> work item id
@@ -1093,6 +1115,7 @@ private:
         QString subject;      // install: what was approved
         bool consumed = false;
         qint64 at = 0;
+        QString by;           // E05.03: actor that resolved it ("device:<id>", "admin")
     };
     QHash<QString, ResolvedApproval> m_resolvedApprovals;
     QString registerAsk(const QString &kind, const QString &askKind,

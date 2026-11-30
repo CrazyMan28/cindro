@@ -189,6 +189,15 @@ bool ControlServer::start()
     if (!m_audit.open())
         qWarning("jarvisd: audit log unavailable: %s", qPrintable(m_audit.lastError()));
 
+    // E05.02/E05.03: global event log + idempotency, persisted approvals.
+    if (!m_eventLog.open())
+        qWarning("jarvisd: event log unavailable: %s", qPrintable(m_eventLog.lastError()));
+    if (!m_approvalStore.open())
+        qWarning("jarvisd: approval store unavailable: %s",
+                 qPrintable(m_approvalStore.lastError()));
+    else
+        restorePersistedApprovals();
+
     // Durable kanban work queue (jarvis#76 item 7): reclaim any items whose
     // worker died with the previous daemon, then start the dispatcher loop.
     if (!m_kanban.open()) {
@@ -532,6 +541,13 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
         }
     }
 
+    // E05.02: a retried request (same request_id) gets the first answer back
+    // instead of running twice (double-tapped Send, outbox replay on reconnect).
+    if (auto replay = idempotentReplay(actor, req)) {
+        sendResponse(clientGuard, *replay);
+        return;
+    }
+
     if (m == QStringLiteral("ping"))
         resp = handlePing(req);
     else if (m == QStringLiteral("status.get"))
@@ -610,6 +626,8 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
         resp = handleTwilioVerifyStatus(req);
     else if (m == QStringLiteral("phone.twilio_caller_ids_list"))
         resp = handleTwilioCallerIdsList(req);
+    else if (m == QStringLiteral("events.since"))
+        resp = eventsSinceResponse(req);
     else if (m == QStringLiteral("session.subscribe"))
         resp = handleSessionSubscribe(client, req);
     else if (m == QStringLiteral("widget.viewing"))
@@ -721,6 +739,7 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
     // E44.02: every authority/config mutation is audited with its actor.
     if (isAuthorityMutation(m))
         auditRpc(req, resp, actor);
+    idempotentStore(actor, req, resp);
 
     // clientGuard is nullptr if a nested-event-loop handler above let this
     // socket's disconnect free it; sendResponse() no-ops on nullptr.
@@ -4803,8 +4822,16 @@ static QString genApprovalId(const QString &kind)
 }
 
 bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &approvalId,
-                                       const QString &decision, QString *err)
+                                       const QString &decision, QString *err,
+                                       QString *errCode)
 {
+    auto fail = [&](const QString &code, const QString &msg) {
+        if (err)
+            *err = msg;
+        if (errCode)
+            *errCode = code;
+        return false;
+    };
     // Daemon-side gated approvals (real-screen take-over + injection gate) are
     // authorized ONLY through the pending-approval registry: the approval id must
     // be actually pending for THIS exact session (defeats a forged / enumerated
@@ -4819,27 +4846,50 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
     if (registryAsk) {
         auto it = m_pendingApprovals.find(approvalId);
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        if (it == m_pendingApprovals.end() || (it->expiresAt != 0 && now > it->expiresAt) ||
-            (!sessionId.isEmpty() && it->sessionId != sessionId)) {
-            if (err)
-                *err = QStringLiteral("no pending approval matches this id/session");
-            return false;
+        if (it == m_pendingApprovals.end()) {
+            // E05.03: tell a late second responder it lost the race (and to whom),
+            // rather than a bare "not found".
+            if (auto done = m_resolvedApprovals.constFind(approvalId);
+                done != m_resolvedApprovals.constEnd())
+                return fail(QStringLiteral("stale"),
+                            QStringLiteral("approval already resolved: ") + done->decision
+                                + (done->by.isEmpty() ? QString()
+                                                      : QStringLiteral(" by ") + done->by));
+            return fail(QStringLiteral("no_session"),
+                        QStringLiteral("no pending approval matches this id/session"));
         }
+        if ((it->expiresAt != 0 && now > it->expiresAt) ||
+            (!sessionId.isEmpty() && it->sessionId != sessionId))
+            return fail(QStringLiteral("no_session"),
+                        QStringLiteral("no pending approval matches this id/session"));
         if (decision != QStringLiteral("allow") && decision != QStringLiteral("always") &&
-            decision != QStringLiteral("deny")) {
-            if (err)
-                *err = QStringLiteral("decision must be exactly allow, always or deny");
-            return false;
+            decision != QStringLiteral("deny"))
+            return fail(QStringLiteral("bad_request"),
+                        QStringLiteral("decision must be exactly allow, always or deny"));
+        const bool allow = decision != QStringLiteral("deny");
+        // E05.03 first-valid-wins: the persisted row decides the race.
+        if (m_approvalStore.isOpen()) {
+            ApprovalRow winner;
+            const auto rr = m_approvalStore.resolve(
+                approvalId, allow ? QStringLiteral("allow") : QStringLiteral("deny"),
+                currentActor(), QString(), now, &winner);
+            if (rr == ApprovalStore::ResolveResult::Stale)
+                return fail(QStringLiteral("stale"),
+                            QStringLiteral("approval already resolved: ") + winner.state
+                                + QStringLiteral(" by ") + winner.resolvedBy);
+            if (rr == ApprovalStore::ResolveResult::Expired)
+                return fail(QStringLiteral("expired"), QStringLiteral("approval expired"));
+            // NotFound (e.g. store opened late) / Error: fall back to memory.
         }
         const PendingApproval pa = it.value();
         m_pendingApprovals.erase(it); // single-use
-        const bool allow = decision != QStringLiteral("deny");
         ResolvedApproval ra;
         ra.decision = allow ? QStringLiteral("allow") : QStringLiteral("deny");
         ra.kind = pa.kind;
         ra.sessionId = pa.sessionId;
         ra.subject = pa.payload.value(QStringLiteral("subject")).toString();
         ra.at = now;
+        ra.by = currentActor();
         m_resolvedApprovals.insert(approvalId, ra);
         m_audit.record(QStringLiteral("approval.") + pa.kind, allow, QStringLiteral("high"),
                        QStringLiteral("%1 %2 (%3) by %4")
@@ -4850,7 +4900,8 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         ev.insert(QStringLiteral("approval_id"), approvalId);
         ev.insert(QStringLiteral("decision"), ra.decision);
         ev.insert(QStringLiteral("session_id"), pa.sessionId);
-        broadcastAdminEvent(QStringLiteral("approval.resolved"), ev);
+        ev.insert(QStringLiteral("by_device"), ra.by);
+        announceApprovalResolved(ev);
         if (pa.kind == QStringLiteral("plan") && allow && !pa.sessionId.isEmpty()) {
             // present_plan "Approve & Build": the DAEMON grants the per-session
             // override (what plan.exit + plan.approve used to do from the engine).
@@ -5462,14 +5513,18 @@ Response ControlServer::handleApprovalRespond(const Request &req)
     const QString approvalId = req.params.value(QStringLiteral("approval_id")).toString();
     const QString decision = req.params.value(QStringLiteral("decision")).toString();
 
-    QString err;
-    if (!respondApprovalFor(sessionId, approvalId, decision, &err))
-        return Response::failure(req.id, QStringLiteral("no_session"), err);
+    QString err, code;
+    if (!respondApprovalFor(sessionId, approvalId, decision, &err, &code))
+        return Response::failure(req.id, code.isEmpty() ? QStringLiteral("no_session") : code,
+                                 err);
     // E44.03: a DENY may carry the user's free-text note (present_plan's
     // "Request Changes" feedback). Text can only ever revise — never approve.
     if (auto it = m_resolvedApprovals.find(approvalId);
-        it != m_resolvedApprovals.end() && it->decision == QStringLiteral("deny"))
+        it != m_resolvedApprovals.end() && it->decision == QStringLiteral("deny")) {
         it->note = req.params.value(QStringLiteral("note")).toString().left(8000);
+        if (m_approvalStore.isOpen() && !it->note.isEmpty())
+            m_approvalStore.setNote(approvalId, it->note);
+    }
     return Response::success(req.id);
 }
 
@@ -5485,6 +5540,9 @@ void ControlServer::reapResolvedApprovals()
                               it->kind == QStringLiteral("plan") ||
                               it->kind == QStringLiteral("install");
         if (registry && it->expiresAt != 0 && now > it->expiresAt) {
+            if (m_approvalStore.isOpen())
+                m_approvalStore.resolve(it.key(), QStringLiteral("expired"),
+                                        QStringLiteral("daemon"), QString(), it->expiresAt);
             ResolvedApproval ra;
             ra.decision = QStringLiteral("expired");
             ra.kind = it->kind;
@@ -5522,6 +5580,24 @@ QString ControlServer::registerAsk(const QString &kind, const QString &askKind,
     pa.risk = risk;
     pa.payload = payload;
     m_pendingApprovals.insert(id, pa);
+    if (m_approvalStore.isOpen()) {
+        // E05.03: the ask survives a daemon restart.
+        ApprovalRow row;
+        row.id = id;
+        row.kind = kind;
+        row.askKind = askKind;
+        row.sessionId = sessionId;
+        row.question = question;
+        row.options = options;
+        row.risk = risk;
+        row.payload = payload;
+        row.subject = payload.value(QStringLiteral("subject")).toString();
+        row.createdAt = pa.createdAt;
+        row.expiresAt = pa.expiresAt;
+        if (!m_approvalStore.insert(row))
+            qWarning("jarvisd: approval %s not persisted: %s", qPrintable(id),
+                     qPrintable(m_approvalStore.lastError()));
+    }
     broadcastAdminEvent(QStringLiteral("approval.requested"), pendingAskJson(id, pa));
     return id;
 }
@@ -5552,6 +5628,125 @@ void ControlServer::broadcastAdminEvent(const QString &event, const QJsonObject 
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
     for (QWebSocket *client : std::as_const(m_adminClients))
         client->sendTextMessage(payload);
+}
+
+// E05.02: index every persisted session event in the global log (kind only —
+// the event body already lives in events).
+void ControlServer::noteGlobalEvent(const QString &sessionId, const NormalizedBrainEvent &ev)
+{
+    if (ev.seq < 0 || !m_eventLog.isOpen())
+        return;
+    QJsonObject d;
+    d.insert(QStringLiteral("kind"), NormalizedBrainEvent::kindToString(ev.kind));
+    m_eventLog.append(QStringLiteral("session.event"), sessionId, ev.seq, d);
+}
+
+// events.since{gseq, limit}: one ordered feed of everything that happened on the
+// server (session events by reference, approvals resolved, ...). A client that
+// was away resumes from its last gseq; session bodies come from
+// session.history since_seq.
+Response ControlServer::eventsSinceResponse(const Request &req)
+{
+    if (!m_eventLog.isOpen())
+        return Response::failure(req.id, QStringLiteral("unavailable"),
+                                 QStringLiteral("event log unavailable"));
+    const qint64 since = qint64(req.params.value(QStringLiteral("gseq")).toDouble(0));
+    const int limit = req.params.value(QStringLiteral("limit")).toInt(500);
+    bool more = false;
+    QJsonArray arr;
+    for (const LoggedEvent &e : m_eventLog.since(since, limit, &more))
+        arr.append(e.toJson());
+    QJsonObject r;
+    r.insert(QStringLiteral("events"), arr);
+    r.insert(QStringLiteral("has_more"), more);
+    r.insert(QStringLiteral("last_gseq"), m_eventLog.lastGseq());
+    return Response::success(req.id, r);
+}
+
+// E05.03: one place that announces a resolution — desktop admin clients, every
+// authed device (approvalResolved -> DeviceServer), and the global event log.
+void ControlServer::announceApprovalResolved(const QJsonObject &ev)
+{
+    broadcastAdminEvent(QStringLiteral("approval.resolved"), ev);
+    if (m_eventLog.isOpen())
+        m_eventLog.append(QStringLiteral("approval.resolved"),
+                          ev.value(QStringLiteral("session_id")).toString(), -1, ev);
+    emit approvalResolved(ev);
+}
+
+// E05.03: after a restart, every still-valid registry ask is pending again and
+// recent answers remain readable through approval.status.
+void ControlServer::restorePersistedApprovals()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_approvalStore.expire(now);
+    m_approvalStore.prune(now - 7LL * 24 * 3600 * 1000);
+    int restored = 0;
+    for (const ApprovalRow &row : m_approvalStore.pending(now)) {
+        if (row.kind != QStringLiteral("ask") && row.kind != QStringLiteral("plan") &&
+            row.kind != QStringLiteral("install"))
+            continue;
+        PendingApproval pa;
+        pa.sessionId = row.sessionId;
+        pa.kind = row.kind;
+        pa.createdAt = row.createdAt;
+        pa.expiresAt = row.expiresAt;
+        pa.askKind = row.askKind;
+        pa.question = row.question;
+        pa.options = row.options;
+        pa.risk = row.risk;
+        pa.payload = row.payload;
+        m_pendingApprovals.insert(row.id, pa);
+        ++restored;
+    }
+    for (const ApprovalRow &row : m_approvalStore.resolvedSince(now - 10 * 60 * 1000)) {
+        ResolvedApproval ra;
+        ra.decision = row.state;
+        ra.note = row.note;
+        ra.kind = row.kind;
+        ra.sessionId = row.sessionId;
+        ra.subject = row.subject;
+        ra.consumed = row.consumed;
+        ra.at = row.resolvedAt;
+        ra.by = row.resolvedBy;
+        m_resolvedApprovals.insert(row.id, ra);
+    }
+    if (restored > 0)
+        qInfo("jarvisd: restored %d pending approval(s) from the store", restored);
+}
+
+// E05.02 idempotency. request_id is opt-in per request; only SUCCESSFUL
+// responses are remembered (a refusal such as emergency_stop must stay
+// retryable once the cause is gone).
+static QString requestIdOf(const Request &req)
+{
+    const QJsonValue v = req.params.value(QStringLiteral("request_id"));
+    if (!v.isString())
+        return QString();
+    const QString s = v.toString();
+    return (s.isEmpty() || s.size() > 128) ? QString() : s;
+}
+
+std::optional<Response> ControlServer::idempotentReplay(const QString &actor, const Request &req)
+{
+    const QString rid = requestIdOf(req);
+    if (rid.isEmpty() || !m_eventLog.isOpen())
+        return std::nullopt;
+    const auto cached =
+        m_eventLog.cachedResponse(EventLog::idempotencyKey(actor, req.method, rid));
+    if (!cached)
+        return std::nullopt;
+    QJsonObject result = *cached;
+    result.insert(QStringLiteral("idempotent_replay"), true);
+    return Response::success(req.id, result);
+}
+
+void ControlServer::idempotentStore(const QString &actor, const Request &req, const Response &resp)
+{
+    const QString rid = requestIdOf(req);
+    if (rid.isEmpty() || !resp.ok || !m_eventLog.isOpen())
+        return;
+    m_eventLog.storeResponse(EventLog::idempotencyKey(actor, req.method, rid), resp.result);
 }
 
 Response ControlServer::handleApprovalRequest(const Request &req)
@@ -5646,13 +5841,17 @@ Response ControlServer::handleApprovalCancel(const Request &req)
     ra.kind = it->kind;
     ra.sessionId = it->sessionId;
     ra.at = QDateTime::currentMSecsSinceEpoch();
+    ra.by = currentActor();
+    if (m_approvalStore.isOpen())
+        m_approvalStore.resolve(id, ra.decision, ra.by, QString(), ra.at);
     m_pendingApprovals.erase(it);
     m_resolvedApprovals.insert(id, ra);
     QJsonObject ev;
     ev.insert(QStringLiteral("approval_id"), id);
     ev.insert(QStringLiteral("decision"), ra.decision);
     ev.insert(QStringLiteral("session_id"), ra.sessionId);
-    broadcastAdminEvent(QStringLiteral("approval.resolved"), ev);
+    ev.insert(QStringLiteral("by_device"), ra.by);
+    announceApprovalResolved(ev);
     return Response::success(req.id);
 }
 
@@ -5681,6 +5880,8 @@ bool ControlServer::consumeInstallApproval(const QString &approvalId, const QStr
         it->consumed || it->subject != subject)
         return false;
     it->consumed = true;
+    if (m_approvalStore.isOpen())
+        m_approvalStore.consume(approvalId);
     return true;
 }
 
@@ -11951,6 +12152,7 @@ void ControlServer::publishLifecycleEvent(const QString &sessionId,
     NormalizedBrainEvent ev = evIn;
     noteFaceEvent(sessionId, ev);
     ev.seq = m_store.appendEvent(sessionId, ev, &ev.ts); // E05.01: live seq == stored seq
+    noteGlobalEvent(sessionId, ev);
     broadcastSessionEvent(sessionId, ev);
     emit sessionEvent(sessionId, ev);
 }
@@ -12052,6 +12254,7 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
     // Persist first so history is durable even if no client is connected. The
     // assigned seq is stamped onto the live frame (E05.01).
     ev.seq = m_store.appendEvent(sessionId, ev, &ev.ts);
+    noteGlobalEvent(sessionId, ev);
 
     // Mirror brain lifecycle into the session row state.
     if (ev.kind == NormalizedBrainEvent::Kind::ThreadStarted) {
