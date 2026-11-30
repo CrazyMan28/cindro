@@ -16,3 +16,16 @@ mem_congested_pct = 90.0
 project_tracker_agent_name = "proxmox-pve"
 project_tracker_project_id = "proj-jarvis"
 project_tracker_url = "http://100.114.201.41:8790/mcp"
+
+# For optional R710 reservations, copy this example to ci_protection.toml.
+# List only authorized local guest IDs.
+# [ci_protection]
+# cindro_vmid = 120
+# cindro_max_cores = 4
+#
+# [ci_protection.profiles."104"]
+# label = "CI runner"
+# min_cores = 4
+# min_memory_mb = 8192
+# service = "actions-runner.service"  # optional read-only health probe
+# os = "linux"

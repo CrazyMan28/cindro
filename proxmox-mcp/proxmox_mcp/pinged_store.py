@@ -130,6 +130,13 @@ def record(rules_file: Path, events_file: Path, rule_id: str, fired: bool,
     return {"ok": False, "error": f"no rule with id {rule_id!r}"}
 
 
+def append_incident(events_file: Path, event: dict) -> None:
+    # The incident state and the inbox log are written separately. An
+    # identical event identity is safe to reattempt after an interrupted write.
+    if not any(row.get("eid") == event["eid"] for row in mailbox.read_jsonl(events_file)):
+        _append_event(events_file, event)
+
+
 def _append_event(events_file: Path, event: dict) -> None:
     mailbox.append_jsonl(events_file, event)
     # Cap the file so years of daily rules can't grow it unbounded.

@@ -14,13 +14,14 @@ import json
 import shutil
 import subprocess
 import sys
+import re
 import time
 from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from proxmox_mcp import (config, mailbox, pinged_store, profile_store, proxmox_ops,
+from proxmox_mcp import (ci_protection, config, mailbox, pinged_store, profile_store, proxmox_ops,
                          scout, scout_runner, scout_status, state_store,
                          tracker_client)
 from proxmox_mcp.memory_store import MemoryStore
@@ -44,8 +45,70 @@ def register_inventory(mcp: FastMCP) -> list[str]:
     return ["proxmox_inventory"]
 
 
+def _ci_guest_snapshot(vms: list[dict], cores: int) -> dict[int, dict]:
+    guests = {
+        vm["vmid"]: {**vm, "memory": vm["memory_mb"], "kind": "qemu"}
+        for vm in vms
+    }
+    for container in scout.pct_list():
+        resources = proxmox_ops.container_config(container["vmid"], cores)
+        guests[container["vmid"]] = {**container, **resources, "kind": "lxc"}
+    return guests
+
+
+async def _ci_health(protection: ci_protection.Protection, host: dict, settings: dict,
+                     guests: dict[int, dict]) -> dict:
+    pressure = ci_protection.pressure(host, settings)
+    incidents = {
+        f"host-{resource}": {"name": "Proxmox CI headroom", "result": reason}
+        for resource, reason in pressure.items()
+    }
+    observed = {"host-cpu-sample", "host-memory-sample"}
+    for resource in ("cpu", "memory"):
+        if f"{resource}-sample" not in pressure:
+            observed.add(f"host-{resource}")
+    for vmid, profile in protection.profiles.items():
+        guest = guests.get(vmid, {})
+        incident = {"name": profile.label, "vmid": vmid}
+        observed.add(f"{vmid}-inventory")
+        if not guest:
+            incidents[f"{vmid}-inventory"] = dict(incident, result=f"CI guest {vmid} is absent from local inventory")
+            continue
+        observed.update((f"{vmid}-allocation", f"{vmid}-stopped"))
+        if proxmox_ops.configured_vcpus(guest) < profile.min_cores or guest.get("memory", 0) < profile.min_memory_mb:
+            incidents[f"{vmid}-allocation"] = dict(incident,
+                result=f"Guest {vmid} is below its CI floor of {profile.min_cores} vCPU and {profile.min_memory_mb} MiB")
+        if guest.get("status") != "running":
+            incidents[f"{vmid}-stopped"] = dict(incident, result=f"CI guest {vmid} is {guest.get('status', 'unreachable')}")
+            continue
+        if not profile.service:
+            continue
+        try:
+            result = await asyncio.to_thread(scout.guest_service, vmid, profile.service, "status",
+                                             kind=guest["kind"], os_family=profile.os_family, timeout=5.0)
+        except (OSError, proxmox_ops.CommandError):
+            result = {"ok": False}
+        running = result.get("ok", False)
+        if profile.os_family == "windows" and guest["kind"] != "lxc":
+            running = running and re.search(r"(?m)^Status\s*:\s*Running\s*$", result.get("out", "")) is not None
+        if running:
+            observed.add(f"{vmid}-service")
+        else:
+            incidents[f"{vmid}-service"] = dict(incident, result=f"{profile.service} on CI guest {vmid} is down or unreachable")
+    if protection.cindro_vmid in guests:
+        observed.add("cindro-quota")
+        cindro = guests[protection.cindro_vmid]
+        if proxmox_ops.configured_vcpus(cindro) > protection.cindro_max_cores:
+            incidents["cindro-quota"] = {"name": "Cindro Core CPU budget", "vmid": protection.cindro_vmid,
+                                           "result": f"Cindro Core exceeds its {protection.cindro_max_cores} vCPU budget"}
+    active = ci_protection.record_incidents(config.CI_HEALTH_FILE, config.PINGED_EVENTS_FILE, incidents,
+                                          int(time.time() * 1000), observed=observed)
+    return {"active_incidents": active}
+
+
 def register(mcp: FastMCP) -> list[str]:
     memory = MemoryStore(config.MEMORY_DB)
+    health_lock = asyncio.Lock()
 
     @mcp.tool()
     async def proxmox_status() -> dict[str, Any]:
@@ -53,7 +116,8 @@ def register(mcp: FastMCP) -> list[str]:
         per-VM {vmid,name,status,cores,memory_mb,cpu_pct,mem_pct,hotplug,
         blocklisted,pending_restart,last_action,last_action_at}. Call this
         FIRST each tick to see what (if anything) is congested."""
-        cfg = config.settings()
+        cfg = config.settings(strict=True)
+        protection = ci_protection.from_settings(cfg)
         node = cfg["node"]
         blocklist = state_store.load_blocklist(config.BLOCKLIST_FILE)
         state = state_store.load(config.STATE_FILE)
@@ -79,16 +143,23 @@ def register(mcp: FastMCP) -> list[str]:
             entry = state_store.vm_entry(state, vmid)
             vms.append({
                 "vmid": vmid, "name": row["name"], "status": row["status"],
-                "cores": vm_cfg["cores"], "memory_mb": vm_cfg["memory"],
+                "cores": vm_cfg["cores"], "sockets": vm_cfg.get("sockets", 1),
+                "vcpus": proxmox_ops.configured_vcpus(vm_cfg), "memory_mb": vm_cfg["memory"],
                 "cpu_pct": round(cpu_pct, 1), "mem_pct": round(mem_pct, 1),
                 "hotplug": sorted(vm_cfg["hotplug"]),
-                "blocklisted": vmid in blocklist,
+                "blocklisted": vmid in blocklist or vmid in protection.profiles,
                 "pending_restart": entry["pending_restart"],
                 "last_action": entry["last_action"],
                 "last_action_at": entry["last_action_at"],
             })
+        health = None
+        if protection.profiles or protection.cindro_vmid:
+            guests = _ci_guest_snapshot(vms, node_cores)
+            async with health_lock:
+                health = await _ci_health(protection, host, cfg, guests)
         return {
             "node": node,
+            "ci_health": health,
             "host": {"cores": node_cores, "mem_mb": node_mem_mb,
                      "reserve_cores": cfg["reserve_cores"], "reserve_mem_mb": cfg["reserve_mem_mb"]},
             "vms": vms,
@@ -108,17 +179,45 @@ def register(mcp: FastMCP) -> list[str]:
         from then on) — THIS TOOL NEVER RESTARTS, STOPS, OR STARTS A VM.
         Returns {ok, reason, applied_live_cores, applied_live_memory,
         pending_restart, cores, memory_mb}."""
-        cfg = config.settings()
+        try:
+            cfg = config.settings(strict=True)
+            protection = ci_protection.from_settings(cfg)
+        except (config.SettingsError, ValueError) as exc:
+            return {"ok": False, "reason": str(exc)}
+        if vmid in protection.profiles:
+            return {"ok": False, "reason": "CI guest is protected from automated tuning"}
+        if vmid == protection.cindro_vmid:
+            cfg = {**cfg, "max_cores_per_vm": min(cfg["max_cores_per_vm"], protection.cindro_max_cores)}
         node = cfg["node"]
         blocklist = state_store.load_blocklist(config.BLOCKLIST_FILE)
         state = state_store.load(config.STATE_FILE)
         entry = state_store.vm_entry(state, vmid)
 
-        vm_cfg = proxmox_ops.qm_config(vmid)
-        all_vm_configs = [proxmox_ops.qm_config(r["vmid"]) for r in proxmox_ops.qm_list()]
+        configs_by_id = {row["vmid"]: proxmox_ops.qm_config(row["vmid"]) for row in proxmox_ops.qm_list()}
+        if vmid not in configs_by_id:
+            return {"ok": False, "reason": "target guest is absent from the host inventory"}
+        vm_cfg = configs_by_id[vmid]
         host = proxmox_ops.host_status(node)
         node_cores = int(host.get("cpuinfo", {}).get("cpus", 0))
         node_mem_mb = int(host.get("memory", {}).get("total", 0)) // (1024 * 1024)
+        accounted = configs_by_id
+        if protection.profiles or protection.cindro_vmid:
+            pressured = ci_protection.pressure(host, cfg)
+            if pressured:
+                return {"ok": False, "reason": "CI headroom: " + ", ".join(pressured.values())}
+            current = {guest: proxmox_ops.qm_config(guest, current=True) for guest in configs_by_id}
+            if (proxmox_ops.configured_vcpus(current[vmid]) != proxmox_ops.configured_vcpus(vm_cfg) or
+                    current[vmid]["memory"] != vm_cfg["memory"] or
+                    current[vmid].get("sockets", 1) != vm_cfg.get("sockets", 1)):
+                return {"ok": False, "reason": "target guest already has a pending resource change"}
+            accounted = {guest: ci_protection.maximum_allocation(pending, current[guest])
+                         for guest, pending in configs_by_id.items()}
+            for container in scout.pct_list():
+                guest = container["vmid"]
+                pending = proxmox_ops.container_config(guest, node_cores)
+                current_container = proxmox_ops.container_config(guest, node_cores, current=True)
+                accounted[guest] = ci_protection.maximum_allocation(pending, current_container)
+        all_vm_configs = list(accounted.values()) + ci_protection.reserve_floors(accounted, protection)
         now_ms = int(time.time() * 1000)
 
         decision = proxmox_ops.decide_tune(
@@ -127,11 +226,16 @@ def register(mcp: FastMCP) -> list[str]:
             current_cores=vm_cfg["cores"], current_memory_mb=vm_cfg["memory"],
             hotplug=vm_cfg["hotplug"], all_vm_configs=all_vm_configs,
             node_cores=node_cores, node_mem_mb=node_mem_mb, cfg=cfg,
-            last_action_at_ms=entry["last_action_at"], now_ms=now_ms,
+            last_action_at_ms=entry["last_action_at"], now_ms=now_ms, sockets=vm_cfg.get("sockets", 1),
         )
         if not decision["ok"]:
             return {"ok": False, "reason": decision["reason"]}
 
+        if (protection.profiles or protection.cindro_vmid) and decision["memory_mb"] is not None:
+            memory_bump = decision["memory_mb"] - vm_cfg["memory"]
+            pressured = ci_protection.pressure(host, cfg, memory_bump)
+            if pressured:
+                return {"ok": False, "reason": "CI headroom: " + ", ".join(pressured.values())}
         proxmox_ops.qm_set(vmid, cores=decision["cores"], memory_mb=decision["memory_mb"])
 
         pending_restart = entry["pending_restart"]
@@ -167,6 +271,9 @@ def register(mcp: FastMCP) -> list[str]:
         out, err}. This is diagnostic only — it has no more power to change
         the VM's own OS state than any command you choose to pass, but it is
         NOT a substitute for proxmox_tune/qm; it never touches VM config."""
+        protection = ci_protection.from_settings(config.settings(strict=True))
+        if vmid in protection.profiles:
+            return {"ok": False, "error": "CI guest permits only scoped status checks"}
         return proxmox_ops.guest_exec(vmid, argv, timeout_sec)
 
     @mcp.tool()
@@ -416,7 +523,8 @@ def register(mcp: FastMCP) -> list[str]:
         or user task. Deliberately NO stop verb and NO VM power — heal,
         don't kill. Refused for blocklisted VMs (except status)."""
         vmid = int(vmid)
-        blocklist = state_store.load_blocklist(config.BLOCKLIST_FILE)
+        protection = ci_protection.from_settings(config.settings(strict=True))
+        blocklist = state_store.load_blocklist(config.BLOCKLIST_FILE) | protection.profiles.keys()
         kind, os_family = "qemu", ""
         meta = profile_store.read_meta(profile_store.load(config.PROFILES_DIR, vmid))
         if meta:

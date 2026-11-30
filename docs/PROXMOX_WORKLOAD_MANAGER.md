@@ -415,3 +415,29 @@ default (all VMs in scope).
    (glibc 2.41), gated by `packaging/check-glibc-baseline.sh` (highest need in
    the F42 build: 2.39) and run unpatched on debian:trixie in CI
    (`appimage-distro-smoke`). The quarantine above is only for older releases.
+
+### R710 CI reservations
+
+The optional `[ci_protection]` table in the workload manager's `/etc/jarvis-proxmox-agent/ci_protection.toml`
+guards automatic tuning and is preserved by the installer. Set `cindro_vmid` to the actual Cindro Core guest and
+leave `cindro_max_cores = 4` unless a higher cap, up to 6, has been authorized.
+For each CI guest, add a `[ci_protection.profiles."<vmid>"]` table with its
+approved CPU and memory floors and a user-facing `label`. Choose those values
+from the existing allocations and measured CI demand. An optional exact
+`service` name and `os` (`linux` or `windows`) enable a read-only guest service
+check.
+
+The autonomous tuner counts QEMU and LXC allocations, reserves any shortfall
+under the declared CI floors, and defers increases when host CPU or available
+RAM reaches its configured threshold or telemetry is missing. It refuses
+automatic tuning, service changes, and unrestricted guest commands against
+the listed CI guests. Status reports active incidents and emits one Pinged
+event per incident until a successful check clears the condition.
+
+To verify on the R710, an operator can set the guest IDs and floors, call
+`proxmox_status`, and compare its host telemetry and guest allocations with the
+Proxmox console while an ordinary CI job runs. A tuning request against a listed
+CI guest should immediately return `CI guest is protected from automated tuning`.
+Check that consecutive reads of an existing incident keep the same
+`first_seen` and create one Pinged event. This procedure requires neither
+restarting a CI guest nor changing its existing allocation.
