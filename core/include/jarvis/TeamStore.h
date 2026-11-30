@@ -41,6 +41,7 @@ struct BotRow {
     bool archived = false;
     qint64 created = 0;
     qint64 updated = 0;
+    QString voiceId;      // empty inherits the server voice
 
     QJsonObject toJson() const;
     static BotRow fromJson(const QJsonObject &o);

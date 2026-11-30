@@ -419,10 +419,10 @@ class JarvisRepository(
     }
 
     /** TTS: text -> {audioB64, mime}. Defaults to mp3 (ExoPlayer/MediaPlayer plays it). */
-    suspend fun voiceTts(text: String, voice: String? = null, format: String = "mp3"): Pair<String, String>? {
+    suspend fun voiceTts(text: String, fallbackVoice: String? = null, format: String = "mp3", sessionId: String? = null): Pair<String, String>? {
         val r = client.request(
             "voice.tts",
-            Params.of("text" to text, "voice" to voice, "format" to format),
+            Params.of("text" to text, "fallback_voice" to fallbackVoice, "format" to format, "session_id" to sessionId),
             timeoutMs = 60_000,
         ).orThrow()
         val b64 = r.get("audio_b64")?.takeIf { !it.isJsonNull }?.asString ?: return null

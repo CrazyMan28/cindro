@@ -156,11 +156,13 @@ QJsonObject ControlServer::onboardingState()
     }
     QJsonObject state = m_onboarding;
     state.remove(QStringLiteral("legacy"));
+    state.insert(QStringLiteral("native_phone"), nativePhoneStatus());
     const QString phase = str(state, "phase");
     state.insert(QStringLiteral("done"), phase == QStringLiteral("completed"));
     if (const auto exec = m_team.bot(kExec))
         state.insert(QStringLiteral("executive"), QJsonObject{{QStringLiteral("name"), exec->name},
-            {QStringLiteral("face"), botFaceJson(*exec)}, {QStringLiteral("personality"), exec->personality}});
+            {QStringLiteral("face"), botFaceJson(*exec)}, {QStringLiteral("personality"), exec->personality},
+            {QStringLiteral("voice_id"), exec->voiceId}});
     const QString sid = str(state, "session_id");
     if (const auto row = m_store.get(sid); row && isExecutiveSetup(*row)) {
         const Brain *brain = m_brains.value(sid);
@@ -640,16 +642,9 @@ Response ControlServer::applyOnboardingCard(const Request &req, const QJsonObjec
             {QStringLiteral("tags"), QJsonArray{QStringLiteral("onboarding"), QStringLiteral("reviewed"), tag}}}), stableId);
     }
     if (kind == QStringLiteral("voice")) {
-        const QString voice = str(req.params, "voice");
-        const auto voices = handleVoiceListVoices(call(QStringLiteral("voice.list_voices"), {}))
-                                .result.value(QStringLiteral("voices")).toArray();
-        for (const auto &item : voices)
-            if (str(item.toObject(), "id") == voice) {
-                m_settings.setTtsVoice(voice);
-                m_settings.saveConfig();
-                return Response::success(req.id);
-            }
-        return fail(QStringLiteral("Choose an available voice."));
+        const auto voice = req.params.value(QStringLiteral("voice"));
+        return dispatchTeam(call(QStringLiteral("bots.voice.set"),
+            {{QStringLiteral("id"), kExec}, {QStringLiteral("voice_id"), voice}}));
     }
     if (kind == QStringLiteral("briefing")) {
         QJsonObject patch;
@@ -911,7 +906,7 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
                           : kind == QStringLiteral("connector_access") ? QStringLiteral("connector.grant")
                           : kind == QStringLiteral("memory_remove") ? QStringLiteral("memory.remove")
                           : (kind == QStringLiteral("identity") || kind == QStringLiteral("bot_update")) ? QStringLiteral("bots.identity.set")
-                          : kind == QStringLiteral("model") ? QStringLiteral("profile.set") : QStringLiteral("settings.set");
+                          : kind == QStringLiteral("model") ? QStringLiteral("profile.set") : QStringLiteral("bots.voice.set");
             approval.actor = actor;
             approval.actorKind = QStringLiteral("user");
             approval.args = actionParams;

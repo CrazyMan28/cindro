@@ -150,6 +150,7 @@ public:
     DeviceRegistry &devices() { return m_deviceReg; }
     PairingManager &pairing() { return m_pairing; }
     FcmSender *fcm() { return m_fcm.get(); }
+    Response phoneEventSubscriptionResponse(const Request &req, bool on) const;
     // DeviceServer registers a probe so the unlock flow knows whether a phone is
     // actually CONNECTED + authed over the device WS (a reachable approver even
     // when Firebase/FCM is unavailable).
@@ -191,6 +192,9 @@ public:
     // Voice (Mistral Voxtral, laptop-proxied). Shared by Contract A + Contract C.
     Response handleVoiceStt(const Request &req);
     Response handleVoiceTts(const Request &req);
+    Response handleVoiceConfig(const Request &req);
+    QJsonObject speechConfig() const;
+    bool isConfiguredVoice(const QString &id);
     // Curated list of Mistral Voxtral voice slugs for the TTS picker, plus the
     // user's NAMED cloned voices (the library) and the current default.
     Response handleVoiceListVoices(const Request &req);
@@ -550,7 +554,7 @@ private:
     // /model, GET/POST /api/screening, /api/sms-agent, /api/voices, /api/calls),
     // keeping the bearer in the daemon. Covers the per-agent config the original
     // app drives over HTTP (not MCP). Returns {status, data|text}.
-    Response handlePhoneHttp(const Request &req);
+    Response handlePhoneHttp(const Request &req, int timeoutMs = 30000);
     // phone.config get/set/test — read/write the Jarvis-managed phone.env
     // (Twilio creds, server tokens, port). Control/loopback channel ONLY.
     Response handlePhoneConfig(const Request &req);
@@ -585,6 +589,16 @@ private:
     QWebSocket *m_phoneWs = nullptr;
     bool m_phoneWsReconnectPending = false;
     QSet<QWebSocket *> m_phoneEventClients;
+    bool m_phoneAuthenticated = false;
+    bool m_phoneIdentitySyncPending = false;
+    bool m_phoneIdentitySyncRunning = false;
+    bool m_phoneIdentitySyncAgain = false;
+    quint64 m_phoneConnectionGeneration = 0;
+    QString m_phoneUserExtension;
+    QHash<QString, QString> m_phoneBotExtensions;
+    QJsonObject nativePhoneStatus();
+    void schedulePhoneIdentitySync(int delayMs = 0);
+    void syncPhoneIdentities();
     // Session manager (Contract A): a client declares which session ids it is
     // currently viewing; the daemon then fans session.event frames ONLY for those
     // ids to it. Needs the socket, so it is dispatched with `client` (unlike the
@@ -1004,6 +1018,7 @@ private:
     // parsing). Created in start() once m_store is open.
     SettingsStore m_settings;
     VoiceLibrary m_voiceLib; // named cloned-voice library (manifest + clips)
+    bool m_configuringSpeech = false;
     // Cross-platform self-update: runs packaging/update.sh / windows/update.ps1
     // and parses their JSON. A QTimer re-checks `main` on the auto_update interval
     // and NOTIFIES on "behind" (never auto-applies). Configured in start().

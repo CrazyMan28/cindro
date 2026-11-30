@@ -20,6 +20,7 @@ Rectangle {
     property var login: ({})
     property string qrSvg: ""
     property var voices: []
+    property string voiceError: ""
     property bool modelOpen: false
     property bool progressOpen: false
     property var modelProposal: ({})
@@ -106,6 +107,7 @@ Rectangle {
         }
         function onPairingStarted(svg, code, payload, exp) { setup.qrSvg = svg }
         function onVoicesListed(rows) { setup.voices = rows }
+        function onVoiceCloneResult(ok, error) { setup.voiceError = ok ? "" : error }
         function onIntelResult(method, result, error) {
             if (method === "auth.chatgpt.login") {
                 if (error) setup.errorText = error
@@ -473,6 +475,15 @@ Rectangle {
                                     }
                                 }
                             }
+                            Copy {
+                                visible: proposal.kind === "pair"
+                                color: Tokens.mut
+                                readonly property var phone: setup.setupData.native_phone || {}
+                                readonly property string ext: (phone.bot_extensions || {}).exec || ""
+                                text: phone.user_extension && ext
+                                    ? qsTr("Your phone extension is %1. The executive’s is %2.").arg(phone.user_extension).arg(ext)
+                                    : phone.reachable ? qsTr("Looking up phone extensions…") : qsTr("Native phone service unavailable.")
+                            }
                             Image {
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.preferredWidth: 170
@@ -480,6 +491,15 @@ Rectangle {
                                 visible: proposal.kind === "pair" && !!setup.qrSvg
                                 source: visible ? "data:image/svg+xml;utf8," + encodeURIComponent(setup.qrSvg) : ""
                             }
+                            Loader {
+                                active: proposal.kind === "voice"
+                                visible: active
+                                Layout.fillWidth: true
+                                sourceComponent: Component {
+                                    SpeechSetupCard { onConfigured: bridge.listVoices() }
+                                }
+                            }
+                            Copy { visible: proposal.kind === "voice" && !!setup.voiceError; text: setup.voiceError }
                             SetupChoice {
                                 id: voicePicker
                                 Layout.fillWidth: true

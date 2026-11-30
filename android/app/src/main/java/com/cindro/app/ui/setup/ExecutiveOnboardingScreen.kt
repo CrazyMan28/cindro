@@ -483,7 +483,7 @@ private fun VoiceControls(repo: JarvisRepository, enabled: Boolean, onApply: (Js
         TextButton(onClick = {
             scope.launch {
                 try {
-                    val preview = repo.voiceTts("Hello. This is how I’ll sound in Cindro.", voice)
+                    val preview = repo.voicePreviewClone(voice)
                     if (preview == null) error = "Voice preview is unavailable."
                     else app.ttsPlayer.play(preview.first, preview.second)
                 } catch (e: CancellationException) { throw e }

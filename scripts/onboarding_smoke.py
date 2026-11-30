@@ -84,6 +84,8 @@ for line in sys.stdin:
             response += "\nCINDRO_CARD " + json.dumps({"kind":"memory_edit", "memory_id":memory_id,
                 "text":"Practises flake trumpet on Saturdays", "reason":"User correction"})
             response += '\nCINDRO_CARD {"kind":"connector_access","bot_id":"exec","scope":"github.read","decision":"grant"}'
+        if "VOICE_CARD" in actual:
+            response += '\nCINDRO_CARD {"kind":"voice"}'
         if "PAIR_CARD" in actual:
             response += '\nCINDRO_CARD {"kind":"pair"}'
         emit(id=rid, result=result)
@@ -150,6 +152,12 @@ async def run(daemon, real=False):
     ok(not rejected(await admin.call("skills.get", {"name": "executive-onboarding"})), "the built-in skill is installed")
     ok(rejected(await engine.call("onboarding.get"), "forbidden"), "engine tokens cannot read onboarding")
     ok(rejected(await engine.call("onboarding.reset"), "forbidden"), "engine tokens cannot change setup status")
+    speech = await admin.call("voice.config")
+    ok(speech.get("mistral_configured") is False and "api_key" not in speech, "speech status exposes only configuration metadata")
+    ok(rejected(await engine.call("voice.config", {"action": "mistral", "api_key": "test-key"}), "forbidden"),
+       "an engine token cannot configure speech credentials")
+    ok(rejected(await admin.call("voice.config", {"action": "mistral", "api_key": "bad\nkey"}), "bad_request"),
+       "malformed speech credentials are refused before network requests")
     ok(rejected(await admin.call("onboarding.finish"), "not_started"), "cannot finish before choosing an executive")
     ok(rejected(await admin.call("onboarding.answer", {"stage": "look"}), "upgrade_required"), "old scripted actions cannot write")
     ok(rejected(await admin.call("onboarding.start", {"provider": "chatgpt", "model": "fake-missing"}), "provider_unavailable"),
@@ -260,6 +268,15 @@ async def run(daemon, real=False):
                 ok(rejected(result), "approval cannot grant access to an unconnected account")
             ok("github.read" not in json.dumps((await admin.call("connector.list")).get("grants", {})),
                "no connector permissions changed")
+        await turn(admin, sid, "VOICE_CARD")
+        voice_state = await admin.call("onboarding.get")
+        voice_card = next(c for c in voice_state["cards"].values() if c["kind"] == "voice")
+        voice_args = {"card_id": voice_card["id"], "action": "apply"}
+        ok(rejected(await admin.call("onboarding.card", {**voice_args, "voice": "unknown-test-voice"}), "bad_request"),
+           "an unavailable voice cannot be saved through onboarding")
+        ok(not rejected(await admin.call("onboarding.card", {**voice_args, "voice": "en_paul_neutral"})) and
+           (await admin.call("bots.get", {"id": "exec"})).get("voice_id") == "en_paul_neutral",
+           "the voice card updates the executive's own voice")
         await turn(admin, sid, "FORCE_FAIL")
         state = await admin.call("onboarding.get")
         ok(state.get("session_state") == "error" and not state.get("done"), "provider failure stays visible and leaves onboarding active")

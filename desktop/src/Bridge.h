@@ -227,6 +227,7 @@ public:
     // voice.list_voices -> emits voicesListed(QVariantList) on response. Each row
     // is {id, label}; used by the Settings TTS voice picker.
     Q_INVOKABLE void listVoices();
+    Q_INVOKABLE void voiceConfig(const QString &action, const QString &key = {});
 
     // ---- Contract A v2 ------------------------------------------------------
     // session.create with explicit profile/title plus optional callback routing.
@@ -890,6 +891,7 @@ signals:
 
     // Result of voice.list_voices: rows of {id, label} for the TTS picker.
     void voicesListed(const QVariantList &voices);
+    void voiceConfigResult(const QString &action, const QVariantMap &state, const QString &error);
     // Per-provider extras from voice.list_voices (emitted from the same reply):
     // STT/TTS provider rows ({id,label,available}) and a {provider: [voices]} map
     // so the picker can switch provider client-side without a round-trip.
@@ -1513,9 +1515,6 @@ private:
     // ---- Voice MODE (QtMultimedia capture + playback, orb state) ------------
     QString m_voiceState = QStringLiteral("idle");
     QString m_agentMode = QStringLiteral("coworker"); // plan|build|coworker (settings.get)
-    QString m_ttsVoice;                 // preferred TTS slug (from settings.get)
-    QString m_sttProvider = QStringLiteral("voxtral"); // STT provider (settings.get)
-    QString m_ttsProvider = QStringLiteral("voxtral"); // TTS provider (settings.get)
     // Capture: QAudioSource pulls int16 mono 16k PCM into m_voiceIo's buffer.
     QAudioSource *m_audioSource = nullptr;
     QIODevice *m_voiceIo = nullptr;     // the QAudioSource pull device (owned by it)
@@ -1534,7 +1533,7 @@ private:
     // Pending TTS REQUESTS (text not yet sent), drained one at a time so the
     // generated audio is appended to m_ttsQueue in strict order. `voiceMode`
     // tags the voice-mode path (drives orb + hands-free resume).
-    struct TtsReq { QString text; bool voiceMode; };
+    struct TtsReq { QString text; bool voiceMode; QString sessionId; };
     QList<TtsReq> m_ttsReqQueue;
     bool m_ttsReqInFlight = false;     // a voice.tts request is awaiting its reply
     bool m_ttsPlaying = false;         // a clip is currently on the player

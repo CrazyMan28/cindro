@@ -265,6 +265,7 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/ControlServerUi.cpp
     ${DAEMON_DIR}/src/ControlServerOnboarding.cpp
     ${DAEMON_DIR}/skills.qrc
+    ${DAEMON_DIR}/src/ControlServerPhoneIdentity.cpp
     ${DAEMON_DIR}/src/ControlServerWorkspace.cpp
     ${DAEMON_DIR}/src/ControlServerMemory.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp

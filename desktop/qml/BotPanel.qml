@@ -11,6 +11,9 @@ Rectangle {
     property var panel: ({})
     property string tab: "activity"
     property bool hideSugg: false
+    property bool choosingVoice: false
+    property var voiceOptions: []
+    property string voiceError: ""
     signal openComputer(string sessionId)
     signal say(string text)
 
@@ -24,13 +27,23 @@ Rectangle {
     function roleOf(k) { return k === "executive" ? "Executive" : k === "worker" ? "Worker" : "Specialist" }
 
     function load() { if (bridge.connected && botId.length) bridge.teamCall("bots.panel", { "id": botId }) }
-    onBotIdChanged: { panel = ({}); load() }
+    onBotIdChanged: { panel = ({}); choosingVoice = false; voiceError = ""; load() }
     Component.onCompleted: load()
     Timer { interval: 8000; running: bp.visible && bridge.connected; repeat: true; onTriggered: bp.load() }
     Connections {
         target: bridge
         function onTeamResult(method, result, error) {
             if (method === "bots.panel" && !error && result.bot && result.bot.id === bp.botId) bp.panel = result
+            if (method === "bots.voice.set" && bp.choosingVoice) {
+                bp.voiceError = error
+                if (!error && result.id === bp.botId) { bp.choosingVoice = false; bp.load() }
+            }
+        }
+        function onVoicesListed(rows) {
+            bp.voiceOptions = [{ id: "", label: "Server default" }].concat(rows)
+        }
+        function onVoiceCloneResult(ok, error) {
+            if (!ok && bp.choosingVoice) bp.voiceError = error
         }
         function onTeamChanged() { bp.load() }
     }
@@ -143,7 +156,41 @@ Rectangle {
                 Section {
                     visible: bp.tab === "activity"
                     label: "Voice & brain"
-                    PRow { text: "Voice"; value: (bp.panel.voice_brain || {}).voice || "Default"; clickable: false }
+                    PRow {
+                        text: "Voice"
+                        value: (bp.panel.voice_brain || {}).voice || "Server default"
+                        clickable: !!bp.bot.id && bp.bot.kind !== "worker" && bp.bot.archived !== true
+                        chevron: clickable
+                        onClicked: { bp.choosingVoice = !bp.choosingVoice; bp.voiceError = ""; if (bp.choosingVoice) bridge.listVoices() }
+                    }
+                    ColumnLayout {
+                        visible: bp.choosingVoice
+                        Layout.fillWidth: true
+                        ComboBox {
+                            id: botVoice
+                            Layout.fillWidth: true
+                            model: bp.voiceOptions
+                            textRole: "label"
+                            valueRole: "id"
+                            onModelChanged: currentIndex = Math.max(0, indexOfValue(bp.bot.voice_id || ""))
+                        }
+                        RowLayout {
+                            Btn {
+                                small: true; text: "Preview"
+                                enabledBtn: botVoice.currentIndex > 0
+                                onClicked: { bp.voiceError = ""; bridge.previewVoice(botVoice.currentValue) }
+                            }
+                            Btn {
+                                small: true; text: "Save voice"
+                                enabledBtn: botVoice.currentIndex >= 0
+                                onClicked: bridge.teamCall("bots.voice.set", { id: bp.botId, voice_id: botVoice.currentValue })
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true; visible: bp.voiceError.length > 0
+                            text: bp.voiceError; color: Theme.danger; wrapMode: Text.WordWrap
+                        }
+                    }
                     PRow { text: "Thinks with"; value: ((bp.panel.voice_brain || {}).brain || "—") + " on cindro-core"; clickable: false }
                     PRow { text: "Personality"; value: bp.ident.personality || bp.bot.personality || "—"; clickable: false }
                 }

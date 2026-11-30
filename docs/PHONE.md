@@ -31,6 +31,13 @@ needed, not hand-edited here.
 | 106 | Claude |
 | 107 | Mistral Screener |
 
+Cindro verifies the user and executive extensions when its authenticated connection to the
+phone service comes up. The onboarding pairing card shows the result. Active specialists get
+extensions in the 2000–9999 range through the existing agent registry. The phone database
+keeps each assignment under the bot's stable ID across renames and restarts. An archived bot's
+extension stays reserved and returns to the active directory when restored. Twilio credentials
+are optional for registration.
+
 ## How it's wired into Cindro
 - **Service:** `phone/server` runs on `:8801` (loopback + tailnet). Build with
   `cd phone/server && npm install && npm run build`; run `node dist/main.js`. Its 168 tests
