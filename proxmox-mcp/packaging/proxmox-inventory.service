@@ -1,0 +1,24 @@
+[Unit]
+Description=Read-only Proxmox VM and container inventory for Cindro
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Environment=PROXMOX_MCP_INVENTORY_ONLY=1
+Environment=PROXMOX_MCP_HOST=127.0.0.1
+Environment=PROXMOX_MCP_PORT=8802
+Environment=PYTHONPATH=
+EnvironmentFile=-/etc/jarvis-proxmox-agent/inventory.env
+LoadCredential=pve_inventory_token:/etc/jarvis-proxmox-agent/inventory-token.json
+LoadCredential=pve_inventory_ca:/etc/jarvis-proxmox-agent/inventory-ca.pem
+LoadCredential=inventory_mcp_token:/etc/jarvis-proxmox-agent/inventory-mcp-token
+ExecStart=/opt/jarvis-proxmox-agent/proxmox-mcp/.venv/bin/proxmox-mcp
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

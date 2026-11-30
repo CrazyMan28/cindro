@@ -5,6 +5,7 @@ Layout mirrors outpost-mcp/server.py, minus the pairing/websocket machinery
 this service doesn't need (it only ever has one caller, on the same host).
 """
 
+import os
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -20,7 +21,9 @@ mcp = FastMCP(
     streamable_http_path="/mcp",
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
-PROXMOX_TOOLS = tools_proxmox.register(mcp)
+INVENTORY_ONLY = os.environ.get("PROXMOX_MCP_INVENTORY_ONLY") == "1"
+PROXMOX_TOOLS = (tools_proxmox.register_inventory(mcp) if INVENTORY_ONLY
+                 else tools_proxmox.register(mcp))
 mcp_app = mcp.streamable_http_app()
 
 
@@ -57,6 +60,8 @@ app.mount("/", mcp_app)
 
 def main() -> None:
     h, p = config.host(), config.port()
+    if INVENTORY_ONLY and h not in {"127.0.0.1", "::1"}:
+        raise SystemExit("Proxmox inventory MCP must bind to loopback")
     config.get_bearer_token()  # generate + persist on first start
     print(f"proxmox-mcp v{__version__} starting on {h}:{p}/mcp")
     uvicorn.run(app, host=h, port=p, log_level="info")

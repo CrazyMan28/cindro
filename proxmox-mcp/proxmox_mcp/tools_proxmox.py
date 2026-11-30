@@ -28,6 +28,22 @@ from proxmox_mcp.memory_store import MemoryStore
 _REPLIED_TASK_TTL_MS = 24 * 3600 * 1000
 
 
+def register_inventory(mcp: FastMCP) -> list[str]:
+    def read_guests() -> list[dict]:
+        with proxmox_ops.Inventory.from_environment() as inventory:
+            return inventory.guests()
+
+    @mcp.tool()
+    async def proxmox_inventory() -> dict[str, Any]:
+        """List QEMU VMs and containers visible to the read-only PVE API token."""
+        try:
+            return {"ok": True, "vms": await asyncio.to_thread(read_guests)}
+        except proxmox_ops.InventoryError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    return ["proxmox_inventory"]
+
+
 def register(mcp: FastMCP) -> list[str]:
     memory = MemoryStore(config.MEMORY_DB)
 

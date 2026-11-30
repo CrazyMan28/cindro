@@ -117,6 +117,14 @@ def get_bearer_token() -> str:
     env = os.environ.get("PROXMOX_MCP_TOKEN")
     if env:
         return env.strip()
+    if os.environ.get("PROXMOX_MCP_INVENTORY_ONLY") == "1":
+        credentials = os.environ.get("CREDENTIALS_DIRECTORY")
+        if not credentials:
+            raise RuntimeError("Proxmox inventory MCP bearer credential is required")
+        token = (Path(credentials) / "inventory_mcp_token").read_text().strip()
+        if not token:
+            raise RuntimeError("Proxmox inventory MCP bearer credential is empty")
+        return token
     try:
         existing = MCP_TOKEN_FILE.read_text().strip()
         if existing:
