@@ -30,6 +30,10 @@ Rectangle {
     // brief: team first (proposals from life), then the times
     property bool teamDecided: false
     property string qrSvg: ""
+    // E21.04: the pair card notices the phone itself (devices.changed -> overview)
+    property var phonesBefore: null   // phone ids when the QR appeared
+    property bool phonePaired: false
+    function phoneIds(ov) { return (ov.devices || []).filter(function (d) { return d.kind === "phone" }).map(function (d) { return d.id }) }
     // E21.03 connector cards: what's connected (connector.list), which provider's
     // consent is open, and the scopes the user reviewed for the main bot.
     property var conns: []
@@ -130,6 +134,13 @@ Rectangle {
         function onOnboardingState(s, e) { if (e) onb.err = e; else if (s && s.stage !== undefined) onb.st = s }
         function onPairingStarted(svg, code, payload, exp) { onb.qrSvg = svg }
         function onVoicesListed(rows) { onb.voices = rows.slice(0, 8) }
+        function onDevicesChanged() { if (onb.stage === "pair") bridge.devicesOverview() }
+        function onDevicesOverviewLoaded(ov) {
+            if (onb.stage !== "pair") return
+            var ids = onb.phoneIds(ov)
+            if (onb.phonesBefore === null) { onb.phonesBefore = ids; return }
+            if (ids.some(function (id) { return onb.phonesBefore.indexOf(id) < 0 })) onb.phonePaired = true
+        }
         function onTeamResult(method, result, error) {
             if (method === "bots.hire" && !error && result.bot && result.bot.id)
                 onb.hired = onb.hired.concat([{ id: result.bot.id, name: result.bot.name || (result.bot.identity || {}).name || "Bot" }])
@@ -148,7 +159,7 @@ Rectangle {
             onb.loadConns()
         }
     }
-    onStageChanged: { botName = ""; if (stage === "pair" && !demo) bridge.devicesPairStart(); if (stage === "connect") loadConns(); if (stage === "facts") seedFacts(); if (stage === "voice" && !demo) bridge.listVoices() }
+    onStageChanged: { botName = ""; if (stage === "pair" && !demo) { phonesBefore = null; phonePaired = false; bridge.devicesOverview(); bridge.devicesPairStart() } if (stage === "connect") loadConns(); if (stage === "facts") seedFacts(); if (stage === "voice" && !demo) bridge.listVoices() }
 
     ColumnLayout {
         anchors.fill: parent
@@ -547,10 +558,12 @@ Rectangle {
                 Layout.fillWidth: true; spacing: 6
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13
                        text: "Open the Cindro app on your phone and scan this. Your laptop is already connected." }
-                RowLayout { spacing: 6; Chip { text: "laptop paired"; kind: "ok" } Chip { text: "waiting for phone…" } }
+                RowLayout { spacing: 6; Chip { text: "laptop paired"; kind: "ok" } Chip { text: onb.phonePaired ? "phone paired" : "waiting for phone…"; kind: onb.phonePaired ? "ok" : "" } }
+                // the phone paired: move on by itself (its own setup continues there)
+                Timer { running: onb.phonePaired; interval: 1400; onTriggered: onb.answer("pair", { "device": "phone" }) }
                 RowLayout {
                     spacing: 6
-                    Btn { small: true; text: "My phone scanned it"; onClicked: onb.answer("pair", {}) }
+                    Btn { small: true; text: onb.phonePaired ? "Continue" : "My phone scanned it"; variant: onb.phonePaired ? "pri" : ""; onClicked: onb.answer("pair", {}) }
                     Btn { small: true; variant: "ghost"; text: "Pair later"; onClicked: onb.answer("pair", { "later": true }) }
                 }
             }
