@@ -798,7 +798,7 @@ public:
     // E18.04: per-bot computer streams, one FrameProvider slot each
     // ("image://jarvisframe/bot/<id>?<seq>"), so two bots stream at once.
     // Ref-counted: every watcher calls watchBotDesktop(id, true) / (id, false).
-    Q_INVOKABLE void watchBotDesktop(const QString &botId, bool on);
+    Q_INVOKABLE void watchBotDesktop(const QString &botId, bool on, bool wake = false);
     Q_INVOKABLE bool botDesktopUp(const QString &botId) const;
 
     // ---- Generative widgets (CANVAS page) ----------------------------------
@@ -1386,7 +1386,7 @@ private:
         QString url, bearer;
         QTimer *timer = nullptr;
         QPointer<QNetworkReply> reply;
-        int seq = 0, refs = 0, idleTicks = 0;
+        int seq = 0, refs = 0, wakeRefs = 0, idleTicks = 0;
         bool up = false;
     };
     QHash<QString, BotDesk> m_botDesks;

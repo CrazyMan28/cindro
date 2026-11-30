@@ -463,8 +463,10 @@ void DeviceServer::onSocketDisconnected()
     // release its live-widget viewer + pin leases so unwatched widgets idle.
     if (auto it = m_conns.find(client); it != m_conns.end()) {
         const QSet<QString> mirrored = it.value().mirroring;
-        for (const QString &sid : mirrored)
+        for (const QString &sid : mirrored) {
+            m_control->setDeviceDesktopViewing(sid, false);
             stopPump(sid);
+        }
         const QString deviceId = it.value().deviceId;
         if (!deviceId.isEmpty() && m_control) {
             m_control->widgetLeases().clearSource(QStringLiteral("phone:") + deviceId);
@@ -1800,7 +1802,10 @@ Response DeviceServer::devMirrorStart(Conn &c, QWebSocket *client, const Request
                                  QStringLiteral("session_id is required"));
 
     // Only a coworker+agent session has a nested desktop to mirror.
-    const AgentDesktopInfo desk = m_control->agentDesktopFor(sessionId);
+    QString error;
+    const auto desk = m_control->wakeDesktopForViewer(sessionId, &error);
+    if (error.startsWith(QStringLiteral("desktop_busy:")))
+        return Response::failure(req.id, QStringLiteral("desktop_busy"), error);
     if (!desk.up)
         return Response::failure(req.id, QStringLiteral("no_agent_desktop"),
                                  QStringLiteral("session has no nested agent desktop: ") +
@@ -1808,6 +1813,7 @@ Response DeviceServer::devMirrorStart(Conn &c, QWebSocket *client, const Request
 
     if (!c.mirroring.contains(sessionId)) {
         c.mirroring.insert(sessionId);
+        m_control->setDeviceDesktopViewing(sessionId, true);
         startPump(sessionId); // ref-counted; opens the MJPEG read once
     }
 
@@ -1827,8 +1833,10 @@ Response DeviceServer::devMirrorStop(Conn &c, QWebSocket *client, const Request 
 {
     Q_UNUSED(client);
     const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
-    if (c.mirroring.remove(sessionId))
+    if (c.mirroring.remove(sessionId)) {
+        m_control->setDeviceDesktopViewing(sessionId, false);
         stopPump(sessionId); // ref-counted; closes when the last subscriber drops
+    }
     QJsonObject ok;
     ok.insert(QStringLiteral("ok"), true);
     return Response::success(req.id, ok);

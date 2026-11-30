@@ -127,6 +127,7 @@ Rectangle {
                     color: "transparent"
                     botId: bv.botId
                     active: bv.open && bv.kind === "desk"
+                    wakeOnView: true
                     opacity: live ? 1 : 0
                 }
                 Column {

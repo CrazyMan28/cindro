@@ -7,6 +7,8 @@ Rectangle {
     id: th
     property string botId: ""
     property bool active: visible
+    property bool wakeOnView: false
+    property bool waking: false
     readonly property bool live: img.status === Image.Ready && seq > 0 && up
     property int seq: 0
     property bool up: false
@@ -19,16 +21,19 @@ Rectangle {
     property string watched: ""
     function sync() {
         var want = active && botId.length ? botId : ""
-        if (want === watched) return
-        if (watched.length) bridge.watchBotDesktop(watched, false)
-        watched = want; seq = 0
+        if (want === watched && waking === wakeOnView) return
+        if (watched.length) bridge.watchBotDesktop(watched, false, waking)
+        watched = want
+        waking = wakeOnView
+        seq = 0
         up = want.length ? bridge.botDesktopUp(want) : false
-        if (want.length) bridge.watchBotDesktop(want, true)
+        if (want.length) bridge.watchBotDesktop(want, true, waking)
     }
     onBotIdChanged: sync()
     onActiveChanged: sync()
+    onWakeOnViewChanged: sync()
     Component.onCompleted: sync()
-    Component.onDestruction: if (watched.length) bridge.watchBotDesktop(watched, false)
+    Component.onDestruction: if (watched.length) bridge.watchBotDesktop(watched, false, waking)
 
     Connections {
         target: bridge

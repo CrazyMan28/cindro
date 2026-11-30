@@ -181,6 +181,10 @@ ControlServer::~ControlServer()
 
 bool ControlServer::start()
 {
+#ifdef Q_OS_LINUX
+    if (m_config.isServer())
+        m_agentDesktops.setActiveLimit(2); // E00.11: reserve CPU until the physical footprint is measured.
+#endif
     if (!m_store.open()) {
         m_lastError = QStringLiteral("failed to open session store: ") + m_store.lastError();
         return false;
@@ -3535,6 +3539,7 @@ AgentDesktopInfo ControlServer::ensureAgentDesktop(const QString &sessionId, QSt
 {
 #ifdef Q_OS_LINUX
     if (m_config.isServer()) {
+        updateDesktopProtection();
         const QString domain = agentDesktopDomain(sessionId);
         const QString bot = persistentDesktopBot(sessionId, domain);
         const auto desktop = bot.isEmpty() ? m_agentDesktops.ensure(sessionId, err)
@@ -3546,6 +3551,8 @@ AgentDesktopInfo ControlServer::ensureAgentDesktop(const QString &sessionId, QSt
                 *err = QStringLiteral("desktop_busy: desktop trust settings changed during startup");
             return {};
         }
+        if (desktop.up)
+            m_deskLastActive.insert(sessionId, QDateTime::currentMSecsSinceEpoch());
         return desktop;
     }
 #endif
@@ -3559,7 +3566,7 @@ void ControlServer::revalidateAgentDesktopBindings()
         return;
     for (const QString &sid : m_brains.keys()) {
         const AgentDesktopInfo desktop = m_agentDesktops.info(sid);
-        if (!desktop.up)
+        if (!desktop.up && !desktop.suspended)
             continue;
         const QString domain = agentDesktopDomain(sid);
         const QString bot = persistentDesktopBot(sid, domain);
@@ -3747,6 +3754,24 @@ QString ControlServer::prefetchMemoryBlock(const QString &query)
     return MemoryStore::renderPromptBlock(hits);
 }
 
+void ControlServer::updateDesktopProtection()
+{
+#ifdef Q_OS_LINUX
+    const QString botPrefix = QStringLiteral("desktop-bot:");
+    QStringList protectedSessions = m_deviceDesktopViewers.keys();
+    for (const QString &scope : m_widgetLeases.activeScopes()) {
+        if (scope.startsWith(botPrefix))
+            protectedSessions.append(botViewingSession(scope.mid(botPrefix.size())));
+        else if (scope != QStringLiteral("all"))
+            protectedSessions.append(scope);
+    }
+    for (auto it = m_brains.cbegin(); it != m_brains.cend(); ++it)
+        if (it.value() && it.value()->isBusy())
+            protectedSessions.append(it.key());
+    m_agentDesktops.setProtectedSessions(protectedSessions);
+#endif
+}
+
 void ControlServer::sweepIdleDesktops()
 {
     // Idle threshold: 8 minutes of no turn AND not currently viewed. Conservative
@@ -3758,19 +3783,42 @@ void ControlServer::sweepIdleDesktops()
     const QStringList viewed = m_widgetLeases.activeScopes();
     const bool anyAllViewer = viewed.contains(QStringLiteral("all"));
 
-    const QList<QString> autos = m_autoComputerSessions.values();
-    for (const QString &sid : autos) {
+    updateDesktopProtection();
+    const auto sessions = m_autoComputerSessions | m_explicitServerDesktops;
+    for (const QString &sid : sessions) {
         if (!m_agentDesktops.has(sid))
             continue;                         // already down
         if (Brain *b = m_brains.value(sid, nullptr); b && b->isBusy())
             continue;                         // mid-turn — never tear down
-        if (viewed.contains(sid) || anyAllViewer)
+        if (viewed.contains(sid))
             continue;                         // being watched (chat/peek/canvas)
         const qint64 last = m_deskLastActive.value(sid, 0);
         if (last > 0 && now - last < kIdleMs)
             continue;                         // ran a turn recently
-        // Idle + unviewed + not busy → free the compositor + engine (keep the
-        // reservation so the next turn re-provisions an identical desktop).
+#ifdef Q_OS_LINUX
+        const auto desktop = m_agentDesktops.info(sid);
+        if (m_config.isServer() && !desktop.ownerKey.isEmpty() && desktop.ownerKey != sid) {
+            // Protect the whole bot display if any of its sessions was used
+            // recently, is running, or holds a viewer lease.
+            bool recentlyUsed = false;
+            if (const auto bot = botRowOf(sid)) {
+                for (const QString &other : m_team.sessionsForBot(bot->id)) {
+                    const qint64 previous = m_deskLastActive.value(other);
+                    if (previous > 0 && now - previous < kIdleMs &&
+                        m_agentDesktops.info(other).ownerKey == desktop.ownerKey) {
+                        recentlyUsed = true;
+                        break;
+                    }
+                }
+            }
+            if (!recentlyUsed && m_agentDesktops.suspendSession(sid))
+                qInfo("jarvisd: suspended idle bot desktop %s", qPrintable(desktop.ownerKey));
+            continue;
+        }
+#endif
+        // Ephemeral and legacy desktops are safe to re-provision on their reserved engine endpoint.
+        if (anyAllViewer || !m_autoComputerSessions.contains(sid))
+            continue;
         m_agentDesktops.teardown(sid);
         qInfo("jarvisd: idle-teardown agent desktop for unviewed session %s (battery)",
               qPrintable(sid));
@@ -4825,8 +4873,14 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // works again. ensure() is a no-op if the desktop is already up.
     if ((m_autoComputerSessions.contains(sessionId) || m_explicitServerDesktops.contains(sessionId)) &&
         !m_agentDesktops.has(sessionId)) {
+        const bool suspended = m_agentDesktops.info(sessionId).suspended;
         QString deskErr;
-        ensureAgentDesktop(sessionId, &deskErr);
+        const auto desk = ensureAgentDesktop(sessionId, &deskErr);
+        if (suspended && !desk.up) {
+            if (err)
+                *err = deskErr;
+            return false;
+        }
     }
     // Codex review (PR #130): a brain constructed while its desktop was
     // transiently busy (createSession()'s sandbox_busy branch) has NO
@@ -4909,6 +4963,9 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         m_pendingTakeOverRebind.remove(sessionId);
     }
     m_deskLastActive.insert(sessionId, QDateTime::currentMSecsSinceEpoch());
+#ifdef Q_OS_LINUX
+    m_agentDesktops.touchSession(sessionId);
+#endif
 
     // If the brain is mid-turn (or winding down after the `final` event), QUEUE
     // this turn and flush it on turnFinished — never reject the user's message.
@@ -6028,7 +6085,9 @@ Response ControlServer::handleSessionSend(const Request &req)
     if (human && m_store.standingBot(sessionId).isEmpty())
         noteIntent(sessionId, text, QStringLiteral("user"));
     if (!sendToSession(sessionId, text, images, &err, human ? QStringLiteral("user") : QString()))
-        return Response::failure(req.id, QStringLiteral("no_session"), err);
+        return Response::failure(req.id, err.startsWith(QStringLiteral("desktop_busy:"))
+                                             ? QStringLiteral("desktop_busy") : QStringLiteral("no_session"),
+                                 err);
 
     QJsonObject result;
     result.insert(QStringLiteral("accepted"), true);
@@ -6392,10 +6451,13 @@ Response ControlServer::handleWidgetViewing(QWebSocket *client, const Request &r
     const bool active = req.params.value(QStringLiteral("active")).toBool(true);
     const QString source =
         QStringLiteral("desktop:") + QString::number(reinterpret_cast<quintptr>(client), 16);
-    if (active)
+    if (active) {
         m_widgetLeases.touch(scope, kind, source);
-    else
+        if (kind == QStringLiteral("mirror"))
+            wakeDesktopForViewer(scope);
+    } else {
         m_widgetLeases.clear(scope, source);
+    }
     QJsonObject result;
     result.insert(QStringLiteral("ok"), true);
     return Response::success(req.id, result);
@@ -7999,22 +8061,52 @@ AgentDesktopInfo ControlServer::agentDesktopFor(const QString &sessionId) const
     return m_agentDesktops.info(sessionId);
 }
 
+AgentDesktopInfo ControlServer::wakeDesktopForViewer(const QString &sessionId, QString *error)
+{
+    const auto desktop = m_agentDesktops.info(sessionId);
+    if (desktop.suspended && !m_emergency.isEngaged())
+        return ensureAgentDesktop(sessionId, error);
+    return desktop;
+}
+
+void ControlServer::setDeviceDesktopViewing(const QString &sessionId, bool active)
+{
+    if (active) {
+        ++m_deviceDesktopViewers[sessionId];
+    } else {
+        const auto it = m_deviceDesktopViewers.find(sessionId);
+        if (it != m_deviceDesktopViewers.end() && --it.value() == 0)
+            m_deviceDesktopViewers.erase(it);
+    }
+}
+
+QString ControlServer::botViewingSession(const QString &botId)
+{
+    QString suspended;
+    for (const QString &sessionId : m_team.sessionsForBot(botId)) {
+        const auto desktop = m_agentDesktops.info(sessionId);
+        if (desktop.up)
+            return sessionId;
+        if (desktop.suspended && suspended.isEmpty())
+            suspended = sessionId;
+    }
+    return suspended.isEmpty() ? m_store.standingSession(botId) : suspended;
+}
+
 Response ControlServer::handleAgentDesktopInfo(const Request &req)
 {
     QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
-    // E18.04: per-bot lookup — {bot_id} resolves to that bot's standing session,
-    // so the desktop can stream several bots' computers at once (one slot each).
     const QString botId = req.params.value(QStringLiteral("bot_id")).toString();
-    if (sessionId.isEmpty() && !botId.isEmpty()) {
-        // Prefer a session of this bot whose desktop is up (task sessions get
-        // their own desktops); fall back to its standing chat.
-        for (const QString &sid : m_team.sessionsForBot(botId)) {
-            if (m_agentDesktops.info(sid).up) { sessionId = sid; break; }
-        }
-        if (sessionId.isEmpty())
-            sessionId = m_store.standingSession(botId);
-    }
-    const AgentDesktopInfo desk = m_agentDesktops.info(sessionId);
+    if (sessionId.isEmpty() && !botId.isEmpty())
+        sessionId = botViewingSession(botId);
+
+    const bool viewing = req.params.value(QStringLiteral("viewing")).toBool() &&
+                         (currentActor() == QStringLiteral("admin") ||
+                          currentActor().startsWith(QStringLiteral("device:")));
+    QString error;
+    const auto desk = viewing ? wakeDesktopForViewer(sessionId, &error) : m_agentDesktops.info(sessionId);
+    if (error.startsWith(QStringLiteral("desktop_busy:")))
+        return Response::failure(req.id, QStringLiteral("desktop_busy"), error);
     if (!desk.up)
         return Response::failure(req.id, QStringLiteral("no_agent_desktop"),
                                  QStringLiteral("no nested agent desktop for session: ") +
@@ -14843,9 +14935,11 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
     // processes) survives, temporary grants are revoked, then we COUNT what is
     // still running and report it (the UI shows "nothing left running" or not).
     int desktops = 0;
-    for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it)
-        if (m_agentDesktops.has(it.key()))
+    for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it) {
+        const auto desktop = m_agentDesktops.info(it.key());
+        if (desktop.up || desktop.suspended)
             ++desktops;
+    }
     m_agentDesktops.teardownAll();
     int revokedGrants = 0;
     for (const StandingGrant &g : m_policy.standing())
@@ -15814,9 +15908,11 @@ QJsonObject ControlServer::stopReconciliation()
     r.insert(QStringLiteral("busy_sessions"), busy);
     r.insert(QStringLiteral("busy_session_ids"), busyIds);
     int desks = 0;
-    for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it)
-        if (m_agentDesktops.has(it.key()))
+    for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it) {
+        const auto desktop = m_agentDesktops.info(it.key());
+        if (desktop.up || desktop.suspended)
             ++desks;
+    }
     r.insert(QStringLiteral("agent_desktops"), desks);
     r.insert(QStringLiteral("running_queue_items"), int(m_queueItemBySession.size()));
     r.insert(QStringLiteral("pending_approvals"), int(m_pendingApprovals.size()));

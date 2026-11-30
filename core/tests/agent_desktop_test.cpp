@@ -132,5 +132,21 @@ HTTPServer(("127.0.0.1", int(os.environ["COMPUTER_USE_PORT"])), Handler).serve_f
     check(QDir().mkpath(orphan) && write(orphan + "/config.yaml", "stale"), "seed an orphaned engine config");
     restarted.sweepOrphans();
     check(!QFileInfo::exists(orphan), "orphan sweep removes engine configs without depending on sway filenames");
+    restarted.teardownAll();
+    restarted.setActiveLimit(2);
+    const auto a = restarted.ensureForBot("test-a", "test-bot-a", "personal", &error);
+    const auto b = restarted.ensureForBot("test-b", "test-bot-b", "personal", &error);
+    check(a.up && b.up, "two desktops fit in the active pool");
+    restarted.setProtectedSessions({"test-a", "test-b"});
+    check(!restarted.ensureForBot("test-c", "test-bot-c", "personal", &error).up && error.startsWith("desktop_busy:"),
+          "a third desktop cannot evict a protected one");
+    restarted.setProtectedSessions({"test-b"});
+    check(restarted.ensureForBot("test-c", "test-bot-c", "personal", &error).up && restarted.info("test-a").suspended,
+          "admission suspends the eligible least recently used desktop");
+    const auto resumed = restarted.ensureForBot("test-a", "test-bot-a", "personal", &error);
+    check(resumed.up && resumed.swaysock == a.swaysock && resumed.swayPid == a.swayPid,
+          "resume keeps the original compositor and its windows");
+    check(restarted.info("test-c").suspended && restarted.info("test-b").up,
+          "resuming takes a slot and leaves protected desktops awake");
     return failures != 0;
 }
