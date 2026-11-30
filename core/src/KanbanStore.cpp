@@ -5,6 +5,9 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QSet>
 #include <QRandomGenerator>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -15,7 +18,23 @@ namespace jarvis {
 namespace {
 constexpr const char *kCols =
     "id,title,prompt,status,priority,brain,model,profile,session_id,"
-    "parent_item_id,result,heartbeat_at,created,updated,started,ended,tags";
+    "parent_item_id,result,heartbeat_at,created,updated,started,ended,tags,"
+    // E06.02 (step 2)
+    "type,spec_json,device_affinity,lease_owner,lease_until,attempt,checkpoint_json,"
+    "COALESCE(idempotency_key,''),deadline,budget_json,objective_id,worktree,thread_id,"
+    "location,route_json,owner_agent";
+
+// A null QString binds as SQL NULL; the task columns are NOT NULL ''.
+QString nn(const QString &s) { return s.isNull() ? QStringLiteral("") : s; }
+
+QJsonObject obj(const QVariant &v)
+{
+    return QJsonDocument::fromJson(v.toString().toUtf8()).object();
+}
+QString js(const QJsonObject &o)
+{
+    return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
+}
 
 WorkItem itemFromQuery(const QSqlQuery &q)
 {
@@ -37,6 +56,22 @@ WorkItem itemFromQuery(const QSqlQuery &q)
     w.started = q.value(14).toLongLong();
     w.ended = q.value(15).toLongLong();
     w.tags = q.value(16).toString();
+    w.type = q.value(17).toString();
+    w.spec = obj(q.value(18));
+    w.deviceAffinity = q.value(19).toString();
+    w.leaseOwner = q.value(20).toString();
+    w.leaseUntil = q.value(21).toLongLong();
+    w.attempt = q.value(22).toInt();
+    w.checkpoint = obj(q.value(23));
+    w.idempotencyKey = q.value(24).toString();
+    w.deadline = q.value(25).toLongLong();
+    w.budget = obj(q.value(26));
+    w.objectiveId = q.value(27).toString();
+    w.worktree = q.value(28).toString();
+    w.threadId = q.value(29).toString();
+    w.location = q.value(30).toString();
+    w.route = obj(q.value(31));
+    w.ownerAgent = q.value(32).toString();
     return w;
 }
 } // namespace
@@ -67,6 +102,43 @@ QJsonObject WorkItem::toJson() const
     o.insert(QStringLiteral("ended"), ended);
     if (!tags.isEmpty())
         o.insert(QStringLiteral("tags"), tags);
+    // E06.02 / E06.09 / E06.11
+    o.insert(QStringLiteral("type"), type);
+    o.insert(QStringLiteral("spec"), spec);
+    o.insert(QStringLiteral("device_affinity"), deviceAffinity);
+    o.insert(QStringLiteral("lease_until"), leaseUntil);
+    o.insert(QStringLiteral("attempt"), attempt);
+    if (!checkpoint.isEmpty())
+        o.insert(QStringLiteral("checkpoint"), checkpoint);
+    if (!idempotencyKey.isEmpty())
+        o.insert(QStringLiteral("idempotency_key"), idempotencyKey);
+    if (deadline > 0)
+        o.insert(QStringLiteral("deadline"), deadline);
+    if (!budget.isEmpty())
+        o.insert(QStringLiteral("budget"), budget);
+    if (!objectiveId.isEmpty())
+        o.insert(QStringLiteral("objective_id"), objectiveId);
+    if (!worktree.isEmpty())
+        o.insert(QStringLiteral("worktree"), worktree);
+    if (!threadId.isEmpty())
+        o.insert(QStringLiteral("thread_id"), threadId);
+    o.insert(QStringLiteral("location"), location.isEmpty() ? QStringLiteral("server_desktop") : location);
+    if (!route.isEmpty())
+        o.insert(QStringLiteral("route"), route);
+    if (!ownerAgent.isEmpty())
+        o.insert(QStringLiteral("owner_agent"), ownerAgent);
+    o.insert(QStringLiteral("deps"), QJsonArray::fromStringList(deps));
+    return o;
+}
+
+QJsonObject TaskEvent::toJson() const
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("ts"), ts);
+    o.insert(QStringLiteral("actor"), actor);
+    o.insert(QStringLiteral("action"), action);
+    if (!detail.isEmpty())
+        o.insert(QStringLiteral("detail"), detail);
     return o;
 }
 
@@ -167,6 +239,48 @@ bool KanbanStore::migrate()
             "CREATE INDEX IF NOT EXISTS idx_work_queue_status"
             " ON work_queue(status, priority DESC, created ASC)"),
     });
+    // E06.02: the work queue becomes the durable task fabric.
+    mig.addStep(2, QStringLiteral("task fabric: type/spec/lease/checkpoint/idempotency + deps + events"),
+                [](QSqlDatabase &db, QString *err) {
+        const struct { const char *col, *decl; } cols[] = {
+            {"type", "TEXT NOT NULL DEFAULT 'agent'"},
+            {"spec_json", "TEXT NOT NULL DEFAULT '{}'"},
+            {"device_affinity", "TEXT NOT NULL DEFAULT ''"},
+            {"lease_owner", "TEXT NOT NULL DEFAULT ''"},
+            {"lease_until", "INTEGER NOT NULL DEFAULT 0"},
+            {"attempt", "INTEGER NOT NULL DEFAULT 0"},
+            {"checkpoint_json", "TEXT NOT NULL DEFAULT '{}'"},
+            {"idempotency_key", "TEXT DEFAULT NULL"},
+            {"deadline", "INTEGER NOT NULL DEFAULT 0"},
+            {"budget_json", "TEXT NOT NULL DEFAULT '{}'"},
+            {"objective_id", "TEXT NOT NULL DEFAULT ''"},
+            {"worktree", "TEXT NOT NULL DEFAULT ''"},
+            {"thread_id", "TEXT NOT NULL DEFAULT ''"},
+            {"location", "TEXT NOT NULL DEFAULT ''"},
+            {"route_json", "TEXT NOT NULL DEFAULT '{}'"},
+            {"owner_agent", "TEXT NOT NULL DEFAULT ''"},
+        };
+        for (const auto &c : cols)
+            if (!SchemaMigrator::addColumnIfMissing(db, QStringLiteral("work_queue"),
+                                                    QString::fromLatin1(c.col),
+                                                    QString::fromLatin1(c.decl), err))
+                return false;
+        const char *sql[] = {
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_work_queue_idem ON work_queue(idempotency_key)"
+            " WHERE idempotency_key IS NOT NULL",
+            "CREATE INDEX IF NOT EXISTS idx_work_queue_session ON work_queue(session_id)",
+            "CREATE TABLE IF NOT EXISTS task_deps (task_id TEXT NOT NULL, dep_id TEXT NOT NULL,"
+            " PRIMARY KEY (task_id, dep_id))",
+            "CREATE TABLE IF NOT EXISTS task_events (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " task_id TEXT NOT NULL, ts INTEGER NOT NULL, actor TEXT NOT NULL DEFAULT '',"
+            " action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '')",
+            "CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, id)",
+        };
+        for (const char *q : sql)
+            if (!SchemaMigrator::exec(db, QString::fromLatin1(q), err))
+                return false;
+        return true;
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -255,7 +369,9 @@ std::optional<WorkItem> KanbanStore::get(const QString &id)
     q.addBindValue(id);
     if (!q.exec() || !q.next())
         return std::nullopt;
-    return itemFromQuery(q);
+    WorkItem w = itemFromQuery(q);
+    w.deps = depsOf(id);
+    return w;
 }
 
 QVector<WorkItem> KanbanStore::list(const QString &status, int limit)
@@ -415,6 +531,372 @@ bool KanbanStore::releaseClaim(const QString &id)
         return false;
     }
     return q.numRowsAffected() > 0;
+}
+
+// ===========================================================================
+// E06.02 TaskStore
+// ===========================================================================
+
+QString KanbanStore::create(const TaskSpec &t, bool *existed)
+{
+    if (existed)
+        *existed = false;
+    if (t.prompt.trimmed().isEmpty()) {
+        m_lastError = QStringLiteral("task prompt is empty");
+        return QString();
+    }
+    static const QStringList kTypes = {QStringLiteral("user"), QStringLiteral("agent"),
+                                       QStringLiteral("side_effect")};
+    if (!kTypes.contains(t.type)) {
+        m_lastError = QStringLiteral("type must be user, agent or side_effect");
+        return QString();
+    }
+    if (!t.idempotencyKey.isEmpty()) {
+        if (auto prior = findByIdempotencyKey(t.idempotencyKey)) {
+            if (existed)
+                *existed = true;
+            return prior->id;
+        }
+    }
+    for (const QString &d : t.deps) {
+        if (!get(d)) {
+            m_lastError = QStringLiteral("unknown dependency: ") + d;
+            return QString();
+        }
+    }
+    const QString id = genId();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral(
+        "INSERT INTO work_queue (id,title,prompt,status,priority,brain,model,profile,session_id,"
+        " parent_item_id,result,heartbeat_at,created,updated,started,ended,tags,type,spec_json,"
+        " device_affinity,idempotency_key,deadline,budget_json,objective_id,owner_agent)"
+        " VALUES (?,?,?,'pending',?,?,?,?,'',?,'',0,?,?,0,0,?,?,?,?,?,?,?,?,?)"));
+    q.addBindValue(id);
+    q.addBindValue(t.title.trimmed().isEmpty() ? t.prompt.left(60) : t.title.trimmed());
+    q.addBindValue(t.prompt);
+    q.addBindValue(t.priority);
+    q.addBindValue(nn(t.brain));
+    q.addBindValue(nn(t.model));
+    q.addBindValue(nn(t.profile));
+    q.addBindValue(nn(t.parentItemId));
+    q.addBindValue(now);
+    q.addBindValue(now);
+    q.addBindValue(nn(t.tags));
+    q.addBindValue(t.type);
+    q.addBindValue(js(t.spec));
+    q.addBindValue(nn(t.deviceAffinity));
+    q.addBindValue(t.idempotencyKey.isEmpty() ? QVariant() : QVariant(t.idempotencyKey));
+    q.addBindValue(t.deadline);
+    q.addBindValue(js(t.budget));
+    q.addBindValue(nn(t.objectiveId));
+    q.addBindValue(nn(t.ownerAgent));
+    if (!q.exec()) {
+        // A racing create with the same key lost to the UNIQUE index: return the winner.
+        if (!t.idempotencyKey.isEmpty()) {
+            if (auto prior = findByIdempotencyKey(t.idempotencyKey)) {
+                if (existed)
+                    *existed = true;
+                return prior->id;
+            }
+        }
+        m_lastError = q.lastError().text();
+        return QString();
+    }
+    for (const QString &d : t.deps)
+        addDep(id, d);
+    logEvent(id, QString(), QStringLiteral("created"), t.type);
+    return id;
+}
+
+std::optional<WorkItem> KanbanStore::findByIdempotencyKey(const QString &key)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM work_queue WHERE idempotency_key=?").arg(QLatin1String(kCols)));
+    q.addBindValue(key);
+    if (!q.exec() || !q.next())
+        return std::nullopt;
+    return itemFromQuery(q);
+}
+
+std::optional<WorkItem> KanbanStore::findBySession(const QString &sessionId)
+{
+    if (sessionId.isEmpty())
+        return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM work_queue WHERE session_id=? AND status='running'"
+                             " ORDER BY started DESC LIMIT 1").arg(QLatin1String(kCols)));
+    q.addBindValue(sessionId);
+    if (!q.exec() || !q.next())
+        return std::nullopt;
+    return itemFromQuery(q);
+}
+
+QStringList KanbanStore::depsOf(const QString &id)
+{
+    QStringList out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT dep_id FROM task_deps WHERE task_id=? ORDER BY dep_id"));
+    q.addBindValue(id);
+    if (q.exec())
+        while (q.next())
+            out << q.value(0).toString();
+    return out;
+}
+
+bool KanbanStore::wouldCycle(const QString &id, const QString &depId)
+{
+    // Adding id -> depId cycles iff id is reachable from depId.
+    QStringList stack{depId};
+    QSet<QString> seen;
+    while (!stack.isEmpty()) {
+        const QString cur = stack.takeLast();
+        if (cur == id)
+            return true;
+        if (seen.contains(cur))
+            continue;
+        seen.insert(cur);
+        stack << depsOf(cur);
+    }
+    return false;
+}
+
+bool KanbanStore::addDep(const QString &id, const QString &depId, QString *err)
+{
+    if (id == depId || wouldCycle(id, depId)) {
+        if (err)
+            *err = QStringLiteral("dependency would create a cycle");
+        return false;
+    }
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT OR IGNORE INTO task_deps (task_id, dep_id) VALUES (?,?)"));
+    q.addBindValue(id);
+    q.addBindValue(depId);
+    if (!q.exec()) {
+        if (err)
+            *err = q.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+bool KanbanStore::depsSatisfied(const QString &id)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT COUNT(*) FROM task_deps d LEFT JOIN work_queue w ON w.id=d.dep_id"
+                             " WHERE d.task_id=? AND (w.status IS NULL OR w.status<>'done')"));
+    q.addBindValue(id);
+    return q.exec() && q.next() && q.value(0).toInt() == 0;
+}
+
+std::optional<WorkItem> KanbanStore::claimReady(const QString &leaseOwner, qint64 leaseMs,
+                                                const QStringList &affinities)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM work_queue WHERE status='pending'"
+                             " ORDER BY priority DESC, created ASC LIMIT 200")
+                  .arg(QLatin1String(kCols)));
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return std::nullopt;
+    }
+    QVector<WorkItem> candidates;
+    while (q.next())
+        candidates.push_back(itemFromQuery(q));
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (WorkItem w : candidates) {
+        if (!w.deviceAffinity.isEmpty() && !affinities.contains(w.deviceAffinity))
+            continue;
+        // spec.not_before (unix ms): a task queued "for later" waits until then.
+        if (w.spec.value(QStringLiteral("not_before")).toDouble(0) > double(now))
+            continue;
+        if (!depsSatisfied(w.id))
+            continue;
+        QSqlQuery up(m_db);
+        // Guarded on status so two dispatchers can never double-claim.
+        up.prepare(QStringLiteral(
+            "UPDATE work_queue SET status='running', lease_owner=?, lease_until=?, heartbeat_at=?,"
+            " attempt=attempt+1, started=CASE WHEN started=0 THEN ? ELSE started END, updated=?"
+            " WHERE id=? AND status='pending'"));
+        up.addBindValue(nn(leaseOwner));
+        up.addBindValue(now + leaseMs);
+        up.addBindValue(now);
+        up.addBindValue(now);
+        up.addBindValue(now);
+        up.addBindValue(w.id);
+        if (!up.exec() || up.numRowsAffected() == 0)
+            continue;
+        w.status = QStringLiteral("running");
+        w.leaseOwner = leaseOwner;
+        w.leaseUntil = now + leaseMs;
+        w.attempt += 1;
+        w.deps = depsOf(w.id);
+        logEvent(w.id, leaseOwner, QStringLiteral("claimed"),
+                 QStringLiteral("attempt %1%2").arg(w.attempt)
+                     .arg(w.sessionId.isEmpty() ? QString() : QStringLiteral(" (resume ") + w.sessionId + QLatin1Char(')')));
+        return w;
+    }
+    return std::nullopt;
+}
+
+bool KanbanStore::renewLease(const QString &id, qint64 leaseMs)
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE work_queue SET lease_until=?, heartbeat_at=? WHERE id=? AND status='running'"));
+    q.addBindValue(now + leaseMs);
+    q.addBindValue(now);
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+QStringList KanbanStore::reclaimExpiredLeases(qint64 nowMs)
+{
+    const qint64 now = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
+    QStringList ids;
+    QSqlQuery s(m_db);
+    s.prepare(QStringLiteral("SELECT id FROM work_queue WHERE status='running' AND lease_until>0 AND lease_until<?"));
+    s.addBindValue(now);
+    if (s.exec())
+        while (s.next())
+            ids << s.value(0).toString();
+    for (const QString &id : ids) {
+        QSqlQuery u(m_db);
+        // Keep session_id / thread_id / checkpoint: the next claim resumes there.
+        u.prepare(QStringLiteral("UPDATE work_queue SET status='pending', lease_owner='', lease_until=0,"
+                                 " updated=? WHERE id=? AND status='running'"));
+        u.addBindValue(now);
+        u.addBindValue(id);
+        u.exec();
+        logEvent(id, QStringLiteral("daemon"), QStringLiteral("lease_expired"),
+                 QStringLiteral("reclaimed; resumes in the same session"));
+    }
+    return ids;
+}
+
+namespace {
+bool setCol(QSqlDatabase &db, const QString &id, const char *col, const QVariant &v,
+            const char *extraWhere = "")
+{
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("UPDATE work_queue SET %1=?, updated=? WHERE id=?%2")
+                  .arg(QLatin1String(col), QLatin1String(extraWhere)));
+    q.addBindValue(v.typeId() == QMetaType::QString ? QVariant(nn(v.toString())) : v);
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+} // namespace
+
+bool KanbanStore::setCheckpoint(const QString &id, const QJsonObject &cp)
+{
+    const bool ok = setCol(m_db, id, "checkpoint_json", js(cp));
+    if (ok)
+        logEvent(id, QString(), QStringLiteral("checkpoint"), cp.value(QStringLiteral("step")).toString());
+    return ok;
+}
+bool KanbanStore::setThread(const QString &id, const QString &t) { return setCol(m_db, id, "thread_id", t); }
+bool KanbanStore::setSession(const QString &id, const QString &s) { return setCol(m_db, id, "session_id", s); }
+bool KanbanStore::setWorktree(const QString &id, const QString &w) { return setCol(m_db, id, "worktree", w); }
+
+bool KanbanStore::setLocation(const QString &id, const QString &location, const QJsonObject &route)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE work_queue SET location=?, route_json=?, updated=? WHERE id=?"));
+    q.addBindValue(nn(location));
+    q.addBindValue(js(route));
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+bool KanbanStore::queueUntilOnline(const QString &id, const QString &needs)
+{
+    const bool ok = setCol(m_db, id, "status", QStringLiteral("waiting"),
+                           " AND status IN ('pending','running')");
+    if (ok)
+        logEvent(id, QStringLiteral("router"), QStringLiteral("waiting"), needs);
+    return ok;
+}
+
+QVector<WorkItem> KanbanStore::waiting() { return list(QStringLiteral("waiting"), 500); }
+
+bool KanbanStore::releaseWaiting(const QString &id)
+{
+    const bool ok = setCol(m_db, id, "status", QStringLiteral("pending"), " AND status='waiting'");
+    if (ok)
+        logEvent(id, QStringLiteral("router"), QStringLiteral("released"), QStringLiteral("device online"));
+    return ok;
+}
+
+bool KanbanStore::hold(const QString &id)
+{
+    // A running task is held only once its worker stops (the daemon cancels it).
+    const bool ok = setCol(m_db, id, "status", QStringLiteral("held"),
+                           " AND status IN ('pending','running','waiting')");
+    if (ok)
+        logEvent(id, QString(), QStringLiteral("held"));
+    return ok;
+}
+
+bool KanbanStore::resume(const QString &id)
+{
+    const bool ok = setCol(m_db, id, "status", QStringLiteral("pending"), " AND status='held'");
+    if (ok)
+        logEvent(id, QString(), QStringLiteral("resumed"));
+    return ok;
+}
+
+bool KanbanStore::retry(const QString &id)
+{
+    QSqlQuery q(m_db);
+    // A retry is a deliberate fresh run: new session, cleared lease.
+    q.prepare(QStringLiteral("UPDATE work_queue SET status='pending', session_id='', thread_id='',"
+                             " lease_owner='', lease_until=0, heartbeat_at=0, ended=0, updated=?"
+                             " WHERE id=? AND status IN ('error','cancelled','blocked')"));
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    q.addBindValue(id);
+    const bool ok = q.exec() && q.numRowsAffected() > 0;
+    if (ok)
+        logEvent(id, QString(), QStringLiteral("retry"));
+    return ok;
+}
+
+bool KanbanStore::reassign(const QString &id, const QString &affinity)
+{
+    const bool ok = setCol(m_db, id, "device_affinity", affinity,
+                           " AND status IN ('pending','held','waiting','error','blocked')");
+    if (ok)
+        logEvent(id, QString(), QStringLiteral("reassigned"), affinity.isEmpty() ? QStringLiteral("any") : affinity);
+    return ok;
+}
+
+void KanbanStore::logEvent(const QString &id, const QString &actor, const QString &action,
+                           const QString &detail)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT INTO task_events (task_id, ts, actor, action, detail) VALUES (?,?,?,?,?)"));
+    q.addBindValue(id);
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    q.addBindValue(nn(actor));
+    q.addBindValue(action);
+    q.addBindValue(nn(detail));
+    q.exec();
+}
+
+QVector<TaskEvent> KanbanStore::events(const QString &id, int limit)
+{
+    QVector<TaskEvent> out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT ts, actor, action, detail FROM task_events WHERE task_id=?"
+                             " ORDER BY id ASC LIMIT ?"));
+    q.addBindValue(id);
+    q.addBindValue(limit);
+    if (q.exec())
+        while (q.next())
+            out.push_back(TaskEvent{q.value(0).toLongLong(), q.value(1).toString(),
+                                    q.value(2).toString(), q.value(3).toString()});
+    return out;
 }
 
 } // namespace jarvis

@@ -28,6 +28,9 @@
 #include "jarvis/ApprovalStore.h"
 #include <optional>
 #include "jarvis/EventLog.h"
+#include "jarvis/LendPolicyStore.h"
+#include "jarvis/TaskRouter.h"
+#include "jarvis/WorktreeManager.h"
 #include "jarvis/Scheduler.h"
 #include "jarvis/SessionStore.h"
 #include "jarvis/SettingsStore.h"
@@ -195,6 +198,11 @@ public:
     // channel (queue.add/list/get/cancel/remove/set_priority).
     Response dispatchQueueMethod(const Request &req);
     static bool isQueueMethod(const QString &method);
+    // E06.10 durable task fabric: task.create/get/list/events/hold/resume/retry/
+    // reassign/cancel/deps/checkpoint/route (queue.* stay as aliases). remote =
+    // device channel (the tier map in DeviceServer gates which).
+    Response dispatchTaskMethod(const Request &req, bool remote);
+    static bool isTaskMethod(const QString &method);
 
     // E07.05 emergency stop -- emergency.stop / emergency.resume /
     // emergency.status. No model, provider or network is involved. Reached from
@@ -290,7 +298,9 @@ public:
     std::optional<Response> idempotentReplay(const QString &actor, const Request &req);
     void idempotentStore(const QString &actor, const Request &req, const Response &resp);
     EventLog &eventLog() { return m_eventLog; }
+    KanbanStore &kanban() { return m_kanban; }
     Response eventsSinceResponse(const Request &req);
+    Response lendResponse(const Request &req);
 
     // 2FA + fingerprint cross-device unlock (FEATURE). Called by the DeviceServer
     // when a paired phone (already passed BiometricPrompt) sends auth.approve over
@@ -1016,6 +1026,41 @@ private:
     // E05.03: persisted approvals (first-valid-wins); E05.02: global event log +
     // request_id idempotency.
     ApprovalStore m_approvalStore;
+    // E04.04 per-device lend settings; E04.02 live device state (filled by the
+    // device channel's hello/heartbeat; read by the TaskRouter).
+    LendPolicyStore m_lend;
+    WorktreeManager m_worktrees; // E06.05
+public:
+    struct DeviceLive {
+        QString kind;      // phone | laptop | pc | vm | server
+        QString platform;  // android | linux | windows | ...
+        QString name;
+        QJsonObject caps;
+        QJsonObject resources;
+        qint64 lastHeartbeat = 0;
+        bool online = false;
+    };
+    void noteDeviceLive(const QString &deviceId, const DeviceLive &d);
+    void noteDeviceOffline(const QString &deviceId);
+    QHash<QString, DeviceLive> deviceLive() const { return m_deviceLive; }
+    LendPolicyStore &lend() { return m_lend; }
+    RouteDevices routeDevices() const;
+    LendSettings routeLend() const;
+    // Re-route waiting tasks (a device came online / lend changed).
+    void rerouteWaitingTasks();
+private:
+    QHash<QString, DeviceLive> m_deviceLive;
+    static constexpr qint64 kTaskLeaseMs = 3 * 60 * 1000;
+    // E06.07: worker sessions are children of a standing session so the roster
+    // only shows permanent bots. agent name ("" = the shared work queue) -> sid.
+    QString standingSessionFor(const QString &agent);
+    void startOrResumeTask(const WorkItem &item);
+    // E06.08 runaway-delegation guard. Returns an error message, empty if allowed.
+    QString delegationRefusal(const QString &callerSession, bool spawningSubagent);
+    static constexpr int kMaxChildrenPerSession = 4;
+    static constexpr int kMaxLiveSubagents = 8;
+    static constexpr int kMaxTasksPerSessionPerHour = 20;
+    QHash<QString, QList<qint64>> m_taskCreatesBySession;
     EventLog m_eventLog;
     void restorePersistedApprovals();
     void noteGlobalEvent(const QString &sessionId, const NormalizedBrainEvent &ev);

@@ -157,6 +157,8 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/ApprovalStore.cpp   # M1 E05 (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/EventLog.cpp   # M1 E05 (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/TaskRouter.cpp   # M1 E06 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/LendPolicyStore.cpp   # M1 E04 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/WorktreeManager.cpp   # M1 E06 (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/ClientOutbox.cpp   # M1 E05 (must match core/CMakeLists.txt)
     # Headers (AUTOMOC) — same set as core/CMakeLists.txt.
     ${CORE_DIR}/include/jarvis/Protocol.h

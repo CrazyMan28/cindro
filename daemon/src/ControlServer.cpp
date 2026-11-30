@@ -189,6 +189,14 @@ bool ControlServer::start()
     if (!m_audit.open())
         qWarning("jarvisd: audit log unavailable: %s", qPrintable(m_audit.lastError()));
 
+    // E06.05: per-task git worktrees with locks.
+    if (!m_worktrees.open())
+        qWarning("jarvisd: worktree locks unavailable: %s", qPrintable(m_worktrees.lastError()));
+
+    // E04.04: per-device lend settings (pairing alone grants nothing).
+    if (!m_lend.load())
+        qWarning("jarvisd: lend policy unreadable: %s", qPrintable(m_lend.lastError()));
+
     // E05.02/E05.03: global event log + idempotency, persisted approvals.
     if (!m_eventLog.open())
         qWarning("jarvisd: event log unavailable: %s", qPrintable(m_eventLog.lastError()));
@@ -206,8 +214,32 @@ bool ControlServer::start()
         // Brains never survive a restart: every 'running' row at boot is an
         // orphan by definition — reclaim NOW (staleMs=0), not after the tick
         // loop's 3-minute silence threshold.
+        // E06.03: leased tasks keep their session/thread/checkpoint and resume
+        // in the SAME session; only legacy (lease-less) rows start over.
+        const QStringList resumable = m_kanban.reclaimExpiredLeases(
+            QDateTime::currentMSecsSinceEpoch() + 365LL * 24 * 3600 * 1000);
+        if (!resumable.isEmpty())
+            qInfo("jarvisd: %lld task(s) will resume in their own session",
+                  static_cast<long long>(resumable.size()));
         if (const int n = m_kanban.reclaimStale(0); n > 0)
             qInfo("jarvisd: reclaimed %d orphaned work item(s) back to pending", n);
+        // E06.06: rows the phone queued into the old Contract C tasks table were
+        // written but never executed. Move every still-queued one into the task
+        // fabric once (the old row is marked migrated) so it runs exactly once.
+        for (const TaskRow &t : m_store.listTasks()) {
+            if (t.state != QStringLiteral("queued"))
+                continue;
+            TaskSpec ts;
+            ts.title = t.text.left(60);
+            ts.prompt = t.text;
+            ts.type = QStringLiteral("user");
+            ts.idempotencyKey = QStringLiteral("contract-c-task:") + t.id;
+            if (t.whenAt > 0)
+                ts.spec.insert(QStringLiteral("not_before"), double(t.whenAt));
+            ts.spec.insert(QStringLiteral("origin"), QStringLiteral("device:") + t.deviceId);
+            if (!m_kanban.create(ts).isEmpty())
+                m_store.updateTaskState(t.id, QStringLiteral("migrated"));
+        }
         m_queueTimer = new QTimer(this);
         m_queueTimer->setInterval(5000);
         connect(m_queueTimer, &QTimer::timeout, this, &ControlServer::tickWorkQueue);
@@ -628,6 +660,8 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
         resp = handleTwilioCallerIdsList(req);
     else if (m == QStringLiteral("events.since"))
         resp = eventsSinceResponse(req);
+    else if (m == QStringLiteral("devices.lend.get") || m == QStringLiteral("devices.lend.set"))
+        resp = lendResponse(req);
     else if (m == QStringLiteral("session.subscribe"))
         resp = handleSessionSubscribe(client, req);
     else if (m == QStringLiteral("widget.viewing"))
@@ -732,6 +766,8 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
         resp = dispatchOpsMethod(req, /*remote=*/false);
     else if (isQueueMethod(m))
         resp = dispatchQueueMethod(req);
+    else if (isTaskMethod(m))
+        resp = dispatchTaskMethod(req, /*remote=*/false);
     else
         resp = Response::failure(req.id, QStringLiteral("unknown_method"),
                                  QStringLiteral("unknown method: ") + m);
@@ -763,6 +799,11 @@ bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, Q
         QStringLiteral("session.list"), QStringLiteral("session.history"),
         QStringLiteral("session.search"), QStringLiteral("session.set_goals"),
         QStringLiteral("session.subscribe"),
+        // E06 task fabric: a bot may create/read tasks and record its own
+        // checkpoints; hold/retry/reassign/cancel stay with people.
+        QStringLiteral("task.create"), QStringLiteral("task.list"), QStringLiteral("task.get"),
+        QStringLiteral("task.events"), QStringLiteral("task.checkpoint"),
+        QStringLiteral("task.deps"), QStringLiteral("task.route"),
         // Plan Mode: the model may restrict itself / lift a SELF restriction;
         // plan.approve (lifting the user's Settings plan mode) is admin-only —
         // present_plan now asks through approval.request{kind:"plan"}.
@@ -841,6 +882,7 @@ bool ControlServer::isAuthorityMutation(const QString &m)
         QStringLiteral("connectors.add"), QStringLiteral("connectors.set_client"),
         QStringLiteral("connectors.remove"),
         QStringLiteral("devices.pair_start"), QStringLiteral("devices.revoke"),
+        QStringLiteral("devices.lend.set"),
         QStringLiteral("extension.pair_start"),
         QStringLiteral("take_over.request"), QStringLiteral("take_over.cancel"),
         QStringLiteral("update.apply"),
@@ -3856,6 +3898,10 @@ void ControlServer::onTurnFinished(const QString &sessionId)
         m_kanban.updateStatus(itemId,
                               failed ? QStringLiteral("error") : QStringLiteral("done"),
                               sessionId, summary);
+        // E06.05: a finished task frees its worktree lock (the checkout stays
+        // for review; an error keeps the lock so a retry continues there).
+        if (!failed)
+            m_worktrees.release(itemId, /*removeCheckout=*/false);
         m_notify.taskDone(QStringLiteral("Work item done: ") +
                           (m_kanban.get(itemId) ? m_kanban.get(itemId)->title : itemId));
         qInfo("jarvisd: work item %s finished (%s)", qPrintable(itemId),
@@ -5628,6 +5674,32 @@ void ControlServer::broadcastAdminEvent(const QString &event, const QJsonObject 
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
     for (QWebSocket *client : std::as_const(m_adminClients))
         client->sendTextMessage(payload);
+}
+
+// E04.04: per-device lend settings. Admin (desktop app) or the paired device
+// itself at the biometric tier; never the engine (not on its allowlist).
+Response ControlServer::lendResponse(const Request &req)
+{
+    const QString id = req.params.value(QStringLiteral("device_id")).toString();
+    if (req.method == QStringLiteral("devices.lend.get")) {
+        QJsonObject r;
+        if (id.isEmpty())
+            r.insert(QStringLiteral("devices"), m_lend.toJson());
+        else
+            r.insert(QStringLiteral("lend"), m_lend.get(id).toJson());
+        return Response::success(req.id, r);
+    }
+    QString err;
+    if (!m_lend.set(id, req.params.value(QStringLiteral("patch")).toObject(), &err))
+        return Response::failure(req.id, QStringLiteral("bad_request"),
+                                 err.isEmpty() ? m_lend.lastError() : err);
+    m_audit.record(QStringLiteral("devices.lend.set"), true, QStringLiteral("medium"),
+                   QStringLiteral("%1 lend -> %2").arg(id, QString::fromUtf8(QJsonDocument(
+                       req.params.value(QStringLiteral("patch")).toObject()).toJson(QJsonDocument::Compact))));
+    rerouteWaitingTasks();
+    QJsonObject r;
+    r.insert(QStringLiteral("lend"), m_lend.get(id).toJson());
+    return Response::success(req.id, r);
 }
 
 // E05.02: index every persisted session event in the global log (kind only —
@@ -8137,6 +8209,12 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
     if (task.trimmed().isEmpty())
         return Response::failure(req.id, QStringLiteral("bad_request"),
                                  QStringLiteral("task is required"));
+    // E06.08 runaway-delegation guard (depth 1 for workers, spawn caps).
+    if (const QString why = delegationRefusal(parent, /*spawningSubagent=*/true); !why.isEmpty()) {
+        m_audit.record(QStringLiteral("agents.dispatch"), false, QStringLiteral("medium"),
+                       QStringLiteral("refused: ") + why, parent);
+        return Response::failure(req.id, QStringLiteral("delegation_refused"), why);
+    }
     // An agent NAME is optional — with none we spawn a generic ad-hoc subagent.
     const QString label = agent.isEmpty() ? QStringLiteral("subagent") : agent;
     // Spawn a CHILD session that runs AS the agent. A stored def supplies brain/
@@ -8957,14 +9035,22 @@ Response ControlServer::dispatchQueueMethod(const Request &req)
         if (prompt.trimmed().isEmpty())
             return Response::failure(req.id, QStringLiteral("bad_request"),
                                      QStringLiteral("prompt is required"));
-        const QString id = m_kanban.enqueue(
-            p.value(QStringLiteral("title")).toString(), prompt,
-            p.value(QStringLiteral("priority")).toInt(0),
-            p.value(QStringLiteral("brain")).toString(),
-            p.value(QStringLiteral("model")).toString(),
-            p.value(QStringLiteral("profile")).toString(),
-            p.value(QStringLiteral("tags")).toString(),
-            p.value(QStringLiteral("parent_item_id")).toString());
+        // E06.08: a worker may not promote work into new top-level tasks.
+        const QString caller = p.value(QStringLiteral("created_by_session")).toString();
+        if (const QString why = delegationRefusal(caller, false); !why.isEmpty())
+            return Response::failure(req.id, QStringLiteral("delegation_refused"), why);
+        // E06.02: queue.add is an alias of task.create{type:"agent"}.
+        TaskSpec ts;
+        ts.title = p.value(QStringLiteral("title")).toString();
+        ts.prompt = prompt;
+        ts.priority = p.value(QStringLiteral("priority")).toInt(0);
+        ts.brain = p.value(QStringLiteral("brain")).toString();
+        ts.model = p.value(QStringLiteral("model")).toString();
+        ts.profile = p.value(QStringLiteral("profile")).toString();
+        ts.tags = p.value(QStringLiteral("tags")).toString();
+        ts.parentItemId = p.value(QStringLiteral("parent_item_id")).toString();
+        ts.type = QStringLiteral("agent");
+        const QString id = m_kanban.create(ts);
         if (id.isEmpty())
             return Response::failure(req.id, QStringLiteral("error"),
                                      m_kanban.lastError());
@@ -9034,6 +9120,179 @@ Response ControlServer::dispatchQueueMethod(const Request &req)
                              QStringLiteral("unknown queue method: ") + m);
 }
 
+bool ControlServer::isTaskMethod(const QString &method)
+{
+    return method.startsWith(QStringLiteral("task.")) && method != QStringLiteral("task.queue");
+}
+
+// E06.10: the durable task fabric API. Every mutation is recorded in the
+// task's own event trail (task.events) and the audit log.
+Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    if (!m_kanban.isOpen())
+        return Response::failure(req.id, QStringLiteral("unavailable"),
+                                 QStringLiteral("task store unavailable"));
+    const QString id = p.value(QStringLiteral("id")).toString();
+    const QString actor = currentActor();
+    auto taskJson = [this](const QString &tid) {
+        auto w = m_kanban.get(tid);
+        return w ? w->toJson() : QJsonObject();
+    };
+    auto okTask = [&](const QString &tid) {
+        QJsonObject r;
+        r.insert(QStringLiteral("task"), taskJson(tid));
+        return Response::success(req.id, r);
+    };
+    if (m == QStringLiteral("task.create")) {
+        const QString caller = p.value(QStringLiteral("created_by_session")).toString();
+        if (const QString why = delegationRefusal(caller, false); !why.isEmpty())
+            return Response::failure(req.id, QStringLiteral("delegation_refused"), why);
+        TaskSpec ts;
+        ts.title = p.value(QStringLiteral("title")).toString();
+        ts.prompt = p.value(QStringLiteral("prompt")).toString();
+        // E06.09: a task created by a person over an admin/device channel is a
+        // user task unless the caller says otherwise; the engine creates agent tasks.
+        const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+        ts.type = p.value(QStringLiteral("type")).toString(human ? QStringLiteral("user")
+                                                                 : QStringLiteral("agent"));
+        ts.priority = p.value(QStringLiteral("priority")).toInt(0);
+        ts.brain = p.value(QStringLiteral("brain")).toString();
+        ts.model = p.value(QStringLiteral("model")).toString();
+        ts.profile = p.value(QStringLiteral("profile")).toString();
+        ts.tags = p.value(QStringLiteral("tags")).toString();
+        ts.spec = p.value(QStringLiteral("spec")).toObject();
+        ts.deviceAffinity = p.value(QStringLiteral("device_affinity")).toString();
+        ts.idempotencyKey = p.value(QStringLiteral("idempotency_key")).toString();
+        ts.deadline = qint64(p.value(QStringLiteral("deadline")).toDouble(0));
+        ts.budget = p.value(QStringLiteral("budget")).toObject();
+        ts.objectiveId = p.value(QStringLiteral("objective_id")).toString();
+        ts.ownerAgent = p.value(QStringLiteral("owner_agent")).toString();
+        for (const QJsonValue &v : p.value(QStringLiteral("deps")).toArray())
+            ts.deps << v.toString();
+        // E06.11: placement comes from the spec or explicit words — there is no
+        // per-message "target" picker any more; reject the old field loudly.
+        if (p.contains(QStringLiteral("target")))
+            return Response::failure(req.id, QStringLiteral("bad_request"),
+                                     QStringLiteral("no target picker: say where in the task "
+                                                    "text or set spec.placement"));
+        bool existed = false;
+        const QString tid = m_kanban.create(ts, &existed);
+        if (tid.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), m_kanban.lastError());
+        if (!existed)
+            m_kanban.logEvent(tid, actor, QStringLiteral("created_by"), ts.type);
+        m_audit.record(QStringLiteral("task.create"), true,
+                       ts.type == QStringLiteral("side_effect") ? QStringLiteral("medium")
+                                                                : QStringLiteral("low"),
+                       QStringLiteral("%1 task %2: %3").arg(ts.type, tid, ts.title.left(60)));
+        QJsonObject r;
+        r.insert(QStringLiteral("id"), tid);
+        r.insert(QStringLiteral("existed"), existed);
+        r.insert(QStringLiteral("task"), taskJson(tid));
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("task.list")) {
+        QJsonArray arr;
+        const QString type = p.value(QStringLiteral("type")).toString();
+        for (const WorkItem &w : m_kanban.list(p.value(QStringLiteral("status")).toString(),
+                                               p.value(QStringLiteral("limit")).toInt(200))) {
+            if (!type.isEmpty() && w.type != type)
+                continue;
+            QJsonObject o = w.toJson();
+            o.insert(QStringLiteral("deps"), QJsonArray::fromStringList(m_kanban.depsOf(w.id)));
+            arr.append(o);
+        }
+        QJsonObject r;
+        r.insert(QStringLiteral("tasks"), arr);
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("task.route")) {
+        // Dry-run placement (no task needed): what would the router do now?
+        RouteSpec rs;
+        rs.text = p.value(QStringLiteral("text")).toString();
+        const QJsonObject sp = p.value(QStringLiteral("spec")).toObject();
+        rs.needs = sp.value(QStringLiteral("needs")).toString();
+        rs.placement = sp.value(QStringLiteral("placement")).toString();
+        rs.os = sp.value(QStringLiteral("os")).toString();
+        return Response::success(req.id, TaskRouter::route(rs, routeDevices(), routeLend()).toJson());
+    }
+    const auto w = m_kanban.get(id);
+    if (!w)
+        return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("unknown task"));
+    if (m == QStringLiteral("task.get"))
+        return okTask(id);
+    if (m == QStringLiteral("task.events") || m == QStringLiteral("task.audit")) {
+        QJsonArray arr;
+        for (const TaskEvent &e : m_kanban.events(id))
+            arr.append(e.toJson());
+        QJsonObject r;
+        r.insert(QStringLiteral("events"), arr);
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("task.deps")) {
+        for (const QJsonValue &v : p.value(QStringLiteral("add")).toArray()) {
+            QString err;
+            if (!m_kanban.get(v.toString()))
+                return Response::failure(req.id, QStringLiteral("bad_request"),
+                                         QStringLiteral("unknown dependency: ") + v.toString());
+            if (!m_kanban.addDep(id, v.toString(), &err))
+                return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        }
+        return okTask(id);
+    }
+    if (m == QStringLiteral("task.checkpoint")) {
+        // Workers record progress so a resume never repeats a side effect.
+        if (!m_kanban.setCheckpoint(id, p.value(QStringLiteral("checkpoint")).toObject()))
+            return Response::failure(req.id, QStringLiteral("error"), m_kanban.lastError());
+        return okTask(id);
+    }
+    bool ok = false;
+    if (m == QStringLiteral("task.hold")) {
+        if (w->status == QStringLiteral("running") && !w->sessionId.isEmpty()) {
+            QString cerr;
+            cancelSession(w->sessionId, &cerr);
+            m_queueItemBySession.remove(w->sessionId);
+            m_kanban.updateStatus(id, QStringLiteral("pending")); // so hold() can take it
+        }
+        ok = m_kanban.hold(id);
+    } else if (m == QStringLiteral("task.resume")) {
+        ok = m_kanban.resume(id);
+    } else if (m == QStringLiteral("task.retry")) {
+        ok = m_kanban.retry(id);
+    } else if (m == QStringLiteral("task.reassign")) {
+        const QString aff = p.value(QStringLiteral("device_affinity")).toString();
+        static const QRegularExpression affRe(QStringLiteral("^(|server|laptop|phone|device:[A-Za-z0-9_.-]{1,64})$"));
+        if (!affRe.match(aff).hasMatch())
+            return Response::failure(req.id, QStringLiteral("bad_request"),
+                                     QStringLiteral("device_affinity must be server, laptop, phone, device:<id> or empty"));
+        ok = m_kanban.reassign(id, aff);
+        if (ok && w->status == QStringLiteral("waiting"))
+            m_kanban.releaseWaiting(id); // re-routed on the next tick
+    } else if (m == QStringLiteral("task.cancel")) {
+        if (w->status == QStringLiteral("running") && !w->sessionId.isEmpty()) {
+            QString cerr;
+            cancelSession(w->sessionId, &cerr);
+            m_queueItemBySession.remove(w->sessionId);
+        }
+        ok = m_kanban.updateStatus(id, QStringLiteral("cancelled"));
+        if (ok)
+            m_kanban.logEvent(id, actor, QStringLiteral("cancelled"));
+    } else {
+        return Response::failure(req.id, QStringLiteral("unknown_method"),
+                                 QStringLiteral("unknown task method: ") + m);
+    }
+    Q_UNUSED(remote);
+    if (!ok)
+        return Response::failure(req.id, QStringLiteral("bad_state"),
+                                 QStringLiteral("%1 not allowed while the task is %2")
+                                     .arg(m.mid(5), w->status));
+    m_kanban.logEvent(id, actor, m.mid(5) + QStringLiteral("_by"));
+    m_audit.record(m, true, QStringLiteral("low"), QStringLiteral("task ") + id);
+    return okTask(id);
+}
+
 // Dispatcher loop: heartbeat live workers, reclaim orphans, and start pending
 // items while worker slots are free. Worker sessions are ordinary top-level
 // sessions (full memory context; visible in every surface's session list).
@@ -9043,63 +9302,305 @@ void ControlServer::tickWorkQueue()
     // (pending items stay pending; nothing is claimed or reclaimed).
     if (m_emergency.isEngaged())
         return;
-    // 1) Liveness: heartbeat every tracked worker whose session still exists.
+    // 1) Leases. Brain events renew them as they arrive (onBrainEvent); here a
+    //    worker whose brain is still alive is renewed too (a long silent tool
+    //    call). A worker whose session vanished is released for a fresh run.
     for (auto it = m_queueItemBySession.begin(); it != m_queueItemBySession.end();) {
         if (m_store.get(it.key()).has_value()) {
-            m_kanban.heartbeat(it.value());
+            if (m_brains.contains(it.key()))
+                m_kanban.renewLease(it.value(), kTaskLeaseMs);
             ++it;
         } else {
-            // Session deleted out from under the item — reclaim it. releaseClaim
-            // clears session_id/heartbeat back to a clean pending state (updateStatus
-            // with an empty session_id deliberately leaves the column untouched, so
-            // it can't be used here to null out the now-dead session pointer).
             m_kanban.releaseClaim(it.value());
             it = m_queueItemBySession.erase(it);
         }
     }
 
-    // 2) Reclaim items whose worker (possibly a previous daemon) went silent.
-    if (const int n = m_kanban.reclaimStale(kQueueStaleMs); n > 0)
-        qInfo("jarvisd: reclaimed %d stale work item(s)", n);
+    // 2) Reclaim expired leases. They keep session/thread/checkpoint, so the
+    //    claim below RESUMES them in the same session (E06.03).
+    for (const QString &id : m_kanban.reclaimExpiredLeases()) {
+        for (auto it = m_queueItemBySession.begin(); it != m_queueItemBySession.end(); ++it)
+            if (it.value() == id) {
+                m_queueItemBySession.erase(it);
+                break;
+            }
+        qInfo("jarvisd: task %s lease expired; it resumes in its own session", qPrintable(id));
+    }
 
-    // 3) Fill free worker slots. claimNext() itself returns nullopt on an
-    // empty backlog (guarded UPDATE), so no separate peek query is needed.
+    // 3) Work that waits for a device: re-route with the current device state.
+    rerouteWaitingTasks();
+
+    // 4) Fill free worker slots with READY tasks (deps done, not held, not
+    //    pinned to another device).
     while (m_queueItemBySession.size() < kMaxQueueWorkers) {
-        auto item = m_kanban.claimNext();
+        auto item = m_kanban.claimReady(QStringLiteral("jarvisd"), kTaskLeaseMs,
+                                        {QString(), QStringLiteral("server")});
         if (!item)
             return;
-        QString err;
-        const QString sid = createSession(
-            item->profile.isEmpty() ? QStringLiteral("coworker") : item->profile,
-            item->brain, item->model, /*cwd=*/QString(),
-            QStringLiteral("Queue: ") + item->title, &err);
-        if (sid.isEmpty()) {
-            m_kanban.updateStatus(item->id, QStringLiteral("error"), QString(),
-                                  QStringLiteral("failed to start worker: ") + err);
-            qWarning("jarvisd: work item %s failed to start: %s",
-                     qPrintable(item->id), qPrintable(err));
+        // E06.04/E06.11: place it from the spec + the user's words only.
+        RouteSpec rs;
+        rs.text = item->title + QLatin1Char('\n') + item->prompt;
+        rs.needs = item->spec.value(QStringLiteral("needs")).toString();
+        rs.placement = item->spec.value(QStringLiteral("placement")).toString();
+        rs.os = item->spec.value(QStringLiteral("os")).toString();
+        for (const QJsonValue &v : item->spec.value(QStringLiteral("synced_roots")).toArray())
+            rs.syncedRoots << v.toString();
+        const RouteResult route = TaskRouter::route(rs, routeDevices(), routeLend());
+        m_kanban.setLocation(item->id, route.where, route.toJson());
+        if (!route.ok) {
+            if (route.where == QStringLiteral("queue_until_online")) {
+                m_kanban.queueUntilOnline(item->id, route.needs);
+            } else {
+                m_kanban.updateStatus(item->id, QStringLiteral("blocked"), QString(),
+                                      QStringLiteral("not placed: ") + route.reason);
+                m_kanban.logEvent(item->id, QStringLiteral("router"), QStringLiteral("blocked"),
+                                  route.label);
+            }
             continue;
         }
-        m_kanban.updateStatus(item->id, QStringLiteral("running"), sid);
-        m_queueItemBySession.insert(sid, item->id);
-        const QString prompt = QStringLiteral(
-            "[WORK QUEUE ITEM %1] %2\n\n%3\n\nWhen the task is complete, end with "
-            "a short SUMMARY of what was done (it becomes the item's result).")
-            .arg(item->id, item->title, item->prompt);
-        QString serr;
-        if (!sendToSession(sid, prompt, {}, &serr)) {
-            m_kanban.updateStatus(item->id, QStringLiteral("error"), sid,
-                                  QStringLiteral("failed to send task: ") + serr);
-            m_queueItemBySession.remove(sid);
-            continue;
-        }
-        m_audit.record(QStringLiteral("queue.start"), true, QStringLiteral("low"),
-                       QStringLiteral("work item %1 -> session %2")
-                           .arg(item->id, sid),
-                       sid);
-        qInfo("jarvisd: work item %s started in session %s", qPrintable(item->id),
-              qPrintable(sid));
+        startOrResumeTask(*item);
     }
+}
+
+RouteDevices ControlServer::routeDevices() const
+{
+    RouteDevices d;
+    for (auto it = m_deviceLive.cbegin(); it != m_deviceLive.cend(); ++it) {
+        const DeviceLive &dl = it.value();
+        if (!dl.online)
+            continue;
+        if (dl.kind == QStringLiteral("laptop") || dl.kind == QStringLiteral("pc")) {
+            d.laptopOnline = true;
+            d.laptopOs = dl.platform == QStringLiteral("windows") ? QStringLiteral("windows")
+                                                                  : QStringLiteral("linux");
+            break;
+        }
+    }
+    return d;
+}
+
+LendSettings ControlServer::routeLend() const
+{
+    // The online laptop's settings; when none is online, what ANY laptop
+    // identity lends decides "queued" (it would run once back) vs "none".
+    LendSettings out;
+    out.files = out.desktop = out.claude = false;
+    out.real = QStringLiteral("never");
+    bool any = false;
+    for (auto it = m_deviceLive.cbegin(); it != m_deviceLive.cend(); ++it) {
+        const DeviceLive &dl = it.value();
+        if (dl.online && (dl.kind == QStringLiteral("laptop") || dl.kind == QStringLiteral("pc")))
+            return m_lend.get(it.key()).toRouter();
+    }
+    const QJsonObject all = m_lend.toJson();
+    for (auto it = all.constBegin(); it != all.constEnd(); ++it) {
+        const LendSettings l = m_lend.get(it.key()).toRouter();
+        out.files |= l.files;
+        out.desktop |= l.desktop;
+        out.claude |= l.claude;
+        if (l.real == QStringLiteral("ask"))
+            out.real = QStringLiteral("ask");
+        any = true;
+    }
+    if (!any)
+        out.real = QStringLiteral("ask");
+    return out;
+}
+
+void ControlServer::noteDeviceLive(const QString &deviceId, const DeviceLive &d)
+{
+    const bool cameOnline = !m_deviceLive.value(deviceId).online && d.online;
+    m_deviceLive.insert(deviceId, d);
+    if (cameOnline) {
+        if (m_eventLog.isOpen())
+            m_eventLog.append(QStringLiteral("device.state"), QString(), -1,
+                              QJsonObject{{QStringLiteral("device_id"), deviceId},
+                                          {QStringLiteral("state"), QStringLiteral("online")}});
+        rerouteWaitingTasks(); // laptop back: its queued work moves at once
+    }
+}
+
+void ControlServer::noteDeviceOffline(const QString &deviceId)
+{
+    auto it = m_deviceLive.find(deviceId);
+    if (it == m_deviceLive.end() || !it->online)
+        return;
+    it->online = false;
+    if (m_eventLog.isOpen())
+        m_eventLog.append(QStringLiteral("device.state"), QString(), -1,
+                          QJsonObject{{QStringLiteral("device_id"), deviceId},
+                                      {QStringLiteral("state"), QStringLiteral("offline")}});
+}
+
+void ControlServer::rerouteWaitingTasks()
+{
+    if (!m_kanban.isOpen())
+        return;
+    const RouteDevices dev = routeDevices();
+    const LendSettings lend = routeLend();
+    for (const WorkItem &w : m_kanban.waiting()) {
+        RouteSpec rs;
+        rs.text = w.title + QLatin1Char('\n') + w.prompt;
+        rs.needs = w.spec.value(QStringLiteral("needs")).toString();
+        rs.placement = w.spec.value(QStringLiteral("placement")).toString();
+        rs.os = w.spec.value(QStringLiteral("os")).toString();
+        const RouteResult r = TaskRouter::route(rs, dev, lend);
+        if (r.ok && m_kanban.releaseWaiting(w.id))
+            m_kanban.setLocation(w.id, r.where, r.toJson());
+    }
+}
+
+QString ControlServer::standingSessionFor(const QString &agent)
+{
+    // Persisted map agent -> standing session id (<config>/standing_sessions.json).
+    const QString path = Config::configDir() + QStringLiteral("/standing_sessions.json");
+    QJsonObject map;
+    {
+        QFile f(path);
+        if (f.open(QIODevice::ReadOnly))
+            map = QJsonDocument::fromJson(f.readAll()).object();
+    }
+    const QString key = agent.isEmpty() ? QStringLiteral("_work_queue") : agent;
+    const QString known = map.value(key).toString();
+    if (!known.isEmpty() && m_store.get(known))
+        return known;
+    QString err;
+    // The standing session is a container for workers (never driven itself):
+    // "coder" so creating it never provisions a nested agent desktop.
+    const QString sid = createSession(QStringLiteral("coder"), QString(), QString(), QString(),
+                                      agent.isEmpty() ? QStringLiteral("Work queue")
+                                                      : agent + QStringLiteral(" · work"),
+                                      &err, QString(), QString(), agent);
+    if (sid.isEmpty())
+        return QString();
+    map.insert(key, sid);
+    QSaveFile f(path);
+    if (f.open(QIODevice::WriteOnly)) {
+        f.write(QJsonDocument(map).toJson(QJsonDocument::Compact));
+        f.commit();
+    }
+    return sid;
+}
+
+void ControlServer::startOrResumeTask(const WorkItem &item)
+{
+    // E06.03: a reclaimed task resumes in the SAME session (the brain revives
+    // on its stored thread) with its checkpoint, instead of a fresh session that
+    // would redo side effects.
+    const bool resume = !item.sessionId.isEmpty() && m_store.get(item.sessionId).has_value();
+    QString sid = item.sessionId;
+    if (!resume) {
+        // E06.07: workers are children of the owner's standing session.
+        const QString parent = standingSessionFor(item.ownerAgent);
+        // E06.05: a coding task (spec.repo) runs in its OWN locked worktree;
+        // two tasks can never share one, and a retry gets the same one back.
+        QString cwd = item.worktree;
+        const QString repo = item.spec.value(QStringLiteral("repo")).toString();
+        if (cwd.isEmpty() && !repo.isEmpty()) {
+            const auto wt = m_worktrees.acquire(
+                item.id, repo, item.spec.value(QStringLiteral("base")).toString(QStringLiteral("HEAD")));
+            if (!wt) {
+                m_kanban.updateStatus(item.id, QStringLiteral("blocked"), QString(),
+                                      QStringLiteral("worktree: ") + m_worktrees.lastError());
+                m_kanban.logEvent(item.id, QStringLiteral("jarvisd"), QStringLiteral("blocked"),
+                                  m_worktrees.lastError());
+                return;
+            }
+            cwd = wt->path;
+            m_kanban.setWorktree(item.id, cwd);
+        }
+        QString err;
+        // Default worker profile: a computer-using co-worker when the user lets
+        // Cindro use a computer, otherwise a plain coder session.
+        const QString defProfile = m_settings.letJarvisUseComputer() ? QStringLiteral("coworker")
+                                                                     : QStringLiteral("coder");
+        sid = createSession(item.profile.isEmpty() ? defProfile : item.profile,
+                            item.brain, item.model, cwd,
+                            QStringLiteral("Task: ") + item.title, &err, QString(), parent);
+        if (sid.isEmpty()) {
+            m_kanban.updateStatus(item.id, QStringLiteral("error"), QString(),
+                                  QStringLiteral("failed to start worker: ") + err);
+            qWarning("jarvisd: task %s failed to start: %s", qPrintable(item.id), qPrintable(err));
+            return;
+        }
+        m_kanban.setSession(item.id, sid);
+    }
+    m_queueItemBySession.insert(sid, item.id);
+    const QString where = item.route.value(QStringLiteral("label")).toString();
+    QString prompt;
+    if (resume) {
+        prompt = QStringLiteral(
+            "[RESUMING TASK %1 · attempt %2] The worker running this task stopped (daemon "
+            "restart or lost lease). Continue from the last checkpoint below. Do NOT repeat "
+            "any external side effect already recorded there.\n\nCheckpoint: %3\n\nTask: %4")
+            .arg(item.id).arg(item.attempt)
+            .arg(QString::fromUtf8(QJsonDocument(item.checkpoint).toJson(QJsonDocument::Compact)),
+                 item.prompt);
+    } else {
+        prompt = QStringLiteral(
+            "[TASK %1 · %2 · runs on: %3] %4\n\n%5\n\nRecord progress with task_checkpoint "
+            "after each step that changes something outside this chat. When the task is "
+            "complete, end with a short SUMMARY of what was done (it becomes the task's result).")
+            .arg(item.id, item.type, where.isEmpty() ? QStringLiteral("cindro-core") : where,
+                 item.title, item.prompt);
+    }
+    QString serr;
+    if (!sendToSession(sid, prompt, {}, &serr)) {
+        m_kanban.updateStatus(item.id, QStringLiteral("error"), sid,
+                              QStringLiteral("failed to send task: ") + serr);
+        m_queueItemBySession.remove(sid);
+        return;
+    }
+    m_kanban.logEvent(item.id, QStringLiteral("jarvisd"),
+                      resume ? QStringLiteral("resumed_in_session") : QStringLiteral("started"), sid);
+    m_audit.record(resume ? QStringLiteral("task.resume") : QStringLiteral("queue.start"), true,
+                   QStringLiteral("low"),
+                   QStringLiteral("task %1 -> session %2").arg(item.id, sid), sid);
+    qInfo("jarvisd: task %s %s in session %s", qPrintable(item.id),
+          resume ? "resumed" : "started", qPrintable(sid));
+}
+
+// E06.08: workers never delegate further (depth 1), no recursive promotion of
+// a worker's work into new top-level tasks, and spawn caps bound fan-out.
+QString ControlServer::delegationRefusal(const QString &callerSession, bool spawningSubagent)
+{
+    if (callerSession.isEmpty())
+        return QString();
+    const auto row = m_store.get(callerSession);
+    const bool isWorker = m_queueItemBySession.contains(callerSession);
+    const bool isChild = row && !row->parentSessionId.isEmpty();
+    // A subagent of a standing session is fine only when the standing session
+    // is a real top-level bot; a worker or a subagent is a leaf.
+    if (isWorker || isChild) {
+        return spawningSubagent
+                   ? QStringLiteral("workers and subagents may not spawn further agents (depth 1)")
+                   : QStringLiteral("a worker may not create new top-level tasks (no recursive promotion)");
+    }
+    if (spawningSubagent) {
+        int children = 0, live = 0;
+        for (const SessionRow &s : m_store.list()) {
+            if (s.parentSessionId.isEmpty())
+                continue;
+            const bool running = s.state == QStringLiteral("running");
+            live += running ? 1 : 0;
+            if (s.parentSessionId == callerSession && running)
+                ++children;
+        }
+        if (children >= kMaxChildrenPerSession)
+            return QStringLiteral("spawn cap: this session already runs %1 subagents").arg(children);
+        if (live >= kMaxLiveSubagents)
+            return QStringLiteral("spawn cap: %1 subagents are already running").arg(live);
+        return QString();
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QList<qint64> &hits = m_taskCreatesBySession[callerSession];
+    while (!hits.isEmpty() && now - hits.first() > 3600 * 1000)
+        hits.removeFirst();
+    if (hits.size() >= kMaxTasksPerSessionPerHour)
+        return QStringLiteral("spawn cap: %1 tasks created by this session in the last hour")
+            .arg(hits.size());
+    hits.append(now);
+    return QString();
 }
 
 Response ControlServer::dispatchOpsMethod(const Request &req, bool remote)
@@ -12255,6 +12756,13 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
     // assigned seq is stamped onto the live frame (E05.01).
     ev.seq = m_store.appendEvent(sessionId, ev, &ev.ts);
     noteGlobalEvent(sessionId, ev);
+    // E06.03: a worker's own events are its liveness proof — renew its task
+    // lease as they arrive, and remember the thread it runs on (resume target).
+    if (auto qit = m_queueItemBySession.constFind(sessionId); qit != m_queueItemBySession.constEnd()) {
+        m_kanban.renewLease(qit.value(), kTaskLeaseMs);
+        if (ev.kind == NormalizedBrainEvent::Kind::ThreadStarted && !ev.threadId().isEmpty())
+            m_kanban.setThread(qit.value(), ev.threadId());
+    }
 
     // Mirror brain lifecycle into the session row state.
     if (ev.kind == NormalizedBrainEvent::Kind::ThreadStarted) {

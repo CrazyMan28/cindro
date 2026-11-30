@@ -524,6 +524,10 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("queue.list") ||
         method == QStringLiteral("queue.get") ||
         method == QStringLiteral("task.list") ||
+        method == QStringLiteral("task.get") ||
+        method == QStringLiteral("devices.lend.get") ||
+        method == QStringLiteral("task.events") ||
+        method == QStringLiteral("task.route") ||
         method == QStringLiteral("memory.list") ||
         method == QStringLiteral("memory.search") ||
         method == QStringLiteral("skills.list") ||
@@ -562,6 +566,14 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("session.delete") ||
         method == QStringLiteral("session.set_goals") ||
         method == QStringLiteral("task.queue") ||
+        // E06.10 task controls from the phone (create/hold/resume/retry/
+        // reassign/cancel are deliberate user actions on the user's own work).
+        method == QStringLiteral("task.create") ||
+        method == QStringLiteral("task.hold") ||
+        method == QStringLiteral("task.resume") ||
+        method == QStringLiteral("task.retry") ||
+        method == QStringLiteral("task.reassign") ||
+        method == QStringLiteral("task.cancel") ||
         method == QStringLiteral("push.register") ||
         method == QStringLiteral("memory.add") ||
         method == QStringLiteral("memory.remove") ||
@@ -616,6 +628,8 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("settings.set") ||
         method == QStringLiteral("mcp.add") ||
         method == QStringLiteral("devices.revoke") ||
+        // E04.04: what this device lends is a security setting.
+        method == QStringLiteral("devices.lend.set") ||
         // Editing the permission guardrails is itself security-sensitive.
         method == QStringLiteral("policy.add") ||
         method == QStringLiteral("policy.update") ||
@@ -670,6 +684,12 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("session.subscribe"), QStringLiteral("events.since"),
         QStringLiteral("task.queue"),
         QStringLiteral("task.list"),       QStringLiteral("push.register"),
+        QStringLiteral("task.get"),        QStringLiteral("task.events"),
+        QStringLiteral("task.route"),      QStringLiteral("task.create"),
+        QStringLiteral("task.hold"),       QStringLiteral("task.resume"),
+        QStringLiteral("task.retry"),      QStringLiteral("task.reassign"),
+        QStringLiteral("task.cancel"),
+        QStringLiteral("devices.lend.get"), QStringLiteral("devices.lend.set"),
         QStringLiteral("approval.respond"),
         QStringLiteral("mirror.start"),    QStringLiteral("mirror.stop"),
         // Contract A v3 mirrored to the phone: memory + self-authored skills.
@@ -788,6 +808,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devSessionSubscribe(client, c, req);
     } else if (m == QStringLiteral("events.since")) {
         resp = m_control->eventsSinceResponse(req);
+    } else if (m == QStringLiteral("devices.lend.get") || m == QStringLiteral("devices.lend.set")) {
+        resp = m_control->lendResponse(req);
     } else if (m == QStringLiteral("session.search")) {
         resp = devSessionSearch(req);
     } else if (m == QStringLiteral("session.set_goals")) {
@@ -817,6 +839,9 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devTaskQueue(c, req);
     } else if (m == QStringLiteral("task.list")) {
         resp = devTaskList(c, req);
+    } else if (ControlServer::isTaskMethod(m)) {
+        // E06.10: the same task fabric API as the control channel.
+        resp = m_control->dispatchTaskMethod(req, /*remote=*/true);
     } else if (m == QStringLiteral("push.register")) {
         resp = devPushRegister(c, req);
     } else if (m == QStringLiteral("approval.respond")) {
@@ -1160,36 +1185,48 @@ Response DeviceServer::devSessionSearch(const Request &req)
 
 Response DeviceServer::devTaskQueue(Conn &c, const Request &req)
 {
+    // E06.06: the phone's "queue a task" goes into the ONE task fabric and is
+    // executed by the dispatcher (the old Contract C tasks table was written
+    // but never run). A user task; `when` (unix ms) becomes spec.not_before.
     const QString text = req.params.value(QStringLiteral("text")).toString();
-    if (text.isEmpty())
+    if (text.trimmed().isEmpty())
         return Response::failure(req.id, QStringLiteral("bad_request"),
                                  QStringLiteral("text is required"));
-
-    TaskRow t;
-    t.id = genTaskId();
-    t.deviceId = c.deviceId;
-    t.text = text;
-    // `when` accepts a unix-ms timestamp; absent/<=0 => run asap.
-    t.whenAt = qint64(req.params.value(QStringLiteral("when")).toDouble(0));
-    t.state = QStringLiteral("queued");
-    t.created = QDateTime::currentMSecsSinceEpoch();
-    t.updated = t.created;
-
-    if (!m_control->store().createTask(t))
+    TaskSpec ts;
+    ts.title = text.left(60);
+    ts.prompt = text;
+    ts.type = QStringLiteral("user");
+    const qint64 when = qint64(req.params.value(QStringLiteral("when")).toDouble(0));
+    if (when > 0)
+        ts.spec.insert(QStringLiteral("not_before"), double(when));
+    ts.spec.insert(QStringLiteral("origin"), QStringLiteral("device:") + c.deviceId);
+    bool existed = false;
+    const QString id = m_control->kanban().create(ts, &existed);
+    if (id.isEmpty())
         return Response::failure(req.id, QStringLiteral("store_error"),
-                                 m_control->store().lastError());
-
+                                 m_control->kanban().lastError());
+    m_control->kanban().logEvent(id, QStringLiteral("device:") + c.deviceId,
+                                 QStringLiteral("queued_from_phone"));
     QJsonObject result;
-    result.insert(QStringLiteral("task_id"), t.id);
-    result.insert(QStringLiteral("state"), t.state);
+    result.insert(QStringLiteral("task_id"), id);
+    result.insert(QStringLiteral("state"), QStringLiteral("queued"));
     return Response::success(req.id, result);
 }
 
 Response DeviceServer::devTaskList(Conn &c, const Request &req)
 {
+    // The phone sees the whole task fabric (its own queued tasks included),
+    // in the legacy row shape {id, text, state, ...} plus the full task.
+    Q_UNUSED(c);
     QJsonArray arr;
-    for (const TaskRow &t : m_control->store().listTasks(c.deviceId))
-        arr.append(t.toJson());
+    for (const WorkItem &w : m_control->kanban().list(QString(),
+                                                      req.params.value(QStringLiteral("limit")).toInt(200))) {
+        QJsonObject o = w.toJson();
+        o.insert(QStringLiteral("text"), w.prompt);
+        o.insert(QStringLiteral("state"), w.status == QStringLiteral("pending")
+                                              ? QStringLiteral("queued") : w.status);
+        arr.append(o);
+    }
     QJsonObject result;
     result.insert(QStringLiteral("tasks"), arr);
     return Response::success(req.id, result);

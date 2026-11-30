@@ -492,6 +492,11 @@ def register(mcp: FastMCP) -> None:
         try:
             params = {"prompt": prompt, "title": title, "priority": priority,
                       "brain": brain, "model": model, "tags": tags}
+            # E06.08: the daemon refuses task creation from a worker (no
+            # recursive promotion) -- it needs to know who is asking.
+            caller = daemon_client.current_session_id("")
+            if caller:
+                params["created_by_session"] = caller
             return json.dumps(daemon_client.call("queue.add", params))
         except Exception as exc:  # noqa: BLE001
             return _err(exc)
@@ -503,6 +508,22 @@ def register(mcp: FastMCP) -> None:
         finished."""
         try:
             return json.dumps(daemon_client.call("queue.list", {"status": status}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def task_checkpoint(task_id: str, step: str, done: list[str] | None = None,
+                        note: str = "") -> str:
+        """Record progress on the durable TASK you are running (E06.02). Call it
+        after every step that changes something outside this chat (a file
+        written, a message sent, a deploy). If your worker is restarted, the task
+        resumes in this same session with this checkpoint, and you must not
+        repeat anything listed in `done`."""
+        try:
+            return json.dumps(daemon_client.call("task.checkpoint", {
+                "id": task_id,
+                "checkpoint": {"step": step, "done": done or [], "note": note},
+            }))
         except Exception as exc:  # noqa: BLE001
             return _err(exc)
 
