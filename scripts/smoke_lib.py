@@ -279,3 +279,99 @@ def run_main(coro_fn, prefix: str, description: str = "") -> None:
         return finish(d, args.keep)
 
     sys.exit(asyncio.run(main()))
+
+
+# --- E10: approvals are proofs ----------------------------------------------------------
+# Live smokes approve the way the phone does: an EC P-256 key pair per slot (the
+# Android Keystore "bio" + "cred" keys) signing "cindro-approval-v1\n"+JCS{...}.
+# Needs `cryptography` (uv run --with cryptography). The JCS canonicalizer is the
+# engine's own (computer-use/computer_use_mcp/action_canon.py).
+
+RECOVERY_PIN = "482913"
+
+
+def _jcs(obj) -> bytes:
+    import importlib.util
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "computer-use",
+                     "computer_use_mcp", "action_canon.py")
+    spec = importlib.util.spec_from_file_location("_action_canon", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.canonicalize(obj).encode() if isinstance(mod.canonicalize(obj), str) else mod.canonicalize(obj)
+
+
+def approval_message(ch: dict, scope: str, method: str, device_id: str) -> bytes:
+    body = {"approval_id": ch["approval_id"], "nonce": ch["nonce"], "action_hash": ch["action_hash"],
+            "policy_rev": ch["policy_rev"], "expires_at": ch["expires_at"], "scope": scope,
+            "method": method, "device_id": device_id, "daemon_fp": ch["daemon_fp"]}
+    return b"cindro-approval-v1\n" + _jcs(body)
+
+
+class ApprovalPhone:
+    """A paired phone with enrolled P-256 approval keys (bio + cred)."""
+
+    def __init__(self, rpc, device_id, sk):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        self.rpc, self.device_id, self.sk = rpc, device_id, sk
+        self.keys = {"bio": ec.generate_private_key(ec.SECP256R1()),
+                     "cred": ec.generate_private_key(ec.SECP256R1())}
+
+    @staticmethod
+    def spki(key) -> str:
+        from cryptography.hazmat.primitives import serialization
+        return base64.b64encode(key.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+
+    def sign(self, slot: str, msg: bytes) -> str:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        return base64.b64encode(self.keys[slot].sign(msg, ec.ECDSA(hashes.SHA256()))).decode()
+
+    async def enrol(self, extra: dict | None = None) -> dict:
+        ch = await self.rpc.call("device.approval_key.challenge", {})
+        msg = lambda slot: f"cindro-approval-key-v1\n{ch['nonce']}\n{self.device_id}\n{slot}".encode()  # noqa: E731
+        params = {s: {"spki": self.spki(self.keys[s]), "sig": self.sign(s, msg(s))} for s in ("bio", "cred")}
+        params.update(extra or {})
+        return await self.rpc.call("device.approval_key.register", params)
+
+    async def challenge(self, approval_id: str) -> dict | None:
+        pend = await self.rpc.call("approval.pending", {})
+        for a in pend.get("approvals", []):
+            if a.get("approval_id") == approval_id:
+                return a.get("challenge")
+        return None
+
+    def proof(self, ch: dict, scope: str = "once", slot: str = "bio", device_id: str | None = None) -> dict:
+        method = {"bio": "biometric", "cred": "device_pin"}[slot]
+        sig = self.sign(slot, approval_message(ch, scope, method, device_id or self.device_id))
+        return {"key": slot, "scope": scope, "sig": sig}
+
+    async def approve(self, approval_id: str, scope: str = "once", slot: str = "bio",
+                      session_id: str = "", decision: str = "allow") -> dict:
+        ch = await self.challenge(approval_id)
+        if not ch:
+            return {"__error__": {"code": "no_challenge", "message": approval_id}}
+        return await self.rpc.call("approval.respond", {
+            "session_id": session_id, "approval_id": approval_id, "decision": decision,
+            "proof": self.proof(ch, scope, slot)})
+
+
+async def approval_phone(d: "Daemon", ctl: "Rpc", name: str = "smoke-phone") -> ApprovalPhone:
+    rpc, device_id, _, sk = await pair_device(d, ctl, name, {"kind": "phone", "platform": "android"})
+    phone = ApprovalPhone(rpc, device_id, sk)
+    r = await phone.enrol()
+    if not r.get("ok"):
+        raise RuntimeError(f"approval-key enrolment failed: {r}")
+    return phone
+
+
+async def admin_allow(ctl: "Rpc", params: dict) -> dict:
+    """Allow from the admin app with the recovery PIN (no phone has approval keys).
+    Sets the PIN on first use."""
+    st = await ctl.call("recovery_pin.status", {})
+    if not st.get("set"):
+        await ctl.call("recovery_pin.set", {"pin": RECOVERY_PIN})
+    p = dict(params)
+    p.setdefault("decision", "allow")
+    p["recovery_pin"] = RECOVERY_PIN
+    return await ctl.call("approval.respond", p)

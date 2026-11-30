@@ -318,6 +318,24 @@ public:
     // auth.verify_pin { challenge_id, pin } -> authStateChanged(...,"approved") on
     // success, pinRejected() on a wrong PIN. The reliable local unlock fallback.
     Q_INVOKABLE void verifyPin(const QString &challengeId, const QString &pin);
+    // E10.12: first run with no reachable phone — set the recovery PIN, then unlock with it.
+    Q_INVOKABLE void setupRecoveryPin(const QString &challengeId, const QString &pin);
+    // E10.06: approve a pending ask with the recovery PIN (only works while no
+    // phone has approval keys — the daemon enforces it).
+    Q_INVOKABLE void approveWithRecoveryPin(const QString &approvalId, const QString &pin);
+    // E10.14 Settings: recovery PIN + approval phones -> recoveryPinStatus(map) / recoveryPinResult(ok, msg).
+    Q_INVOKABLE void loadRecoveryPinStatus();
+    // E11.07: stop everything (no fingerprint) / resume; scoped switches; incidents.
+    Q_INVOKABLE void emergencyStop(const QString &reason = QStringLiteral("stopped from the desktop"));
+    Q_INVOKABLE void emergencyResume();
+    Q_INVOKABLE void killSwitch(const QString &scope, const QString &id, bool stop);
+    Q_INVOKABLE void loadSecurity();
+    // E12.07 Passwords: typed here, never in a transcript, never queued offline.
+    Q_INVOKABLE void vaultList();
+    Q_INVOKABLE void vaultAdd(const QString &origin, const QString &username, const QString &password,
+                              const QString &profileId, const QString &mode);
+    Q_INVOKABLE void vaultRemove(const QString &id);
+    Q_INVOKABLE void setRecoveryPin(const QString &pin, const QString &currentPin);
 
     // ---- Memory (Contract A v3) --------------------------------------------
     // memory.list { limit? } -> memoriesListed(QVariantList).
@@ -476,6 +494,8 @@ public:
     // ---- E06.10 Tasks (durable task fabric) ---------------------------------
     // task.list -> tasksListed(QVariantList of task objects).
     Q_INVOKABLE void taskList();
+    // E08.10 Policy Studio: policy.* / grants.* only -> policyResult(method, result, error).
+    Q_INVOKABLE void policyCall(const QString &method, const QVariantMap &params = {});
     // action: hold | resume | retry | cancel. Refreshes the list after.
     Q_INVOKABLE void taskAction(const QString &action, const QString &id);
     // affinity: "" (any) | server | laptop | phone
@@ -749,7 +769,14 @@ public:
     Q_INVOKABLE void deleteSavedWidget(const QString &id);
     Q_INVOKABLE void renderSavedWidget(const QString &id, const QString &target);
 
+    // E08.09: the structured approval card for a pending ask (empty if none).
+    Q_INVOKABLE QVariantMap approvalCard(const QString &approvalId) const
+    {
+        return m_daemonAsks.value(approvalId).card;
+    }
+
 signals:
+    void policyResult(const QString &method, const QVariantMap &result, const QString &error);
     void connectedChanged();
     void serverChanged();
     void pairingResult(bool ok, const QString &message);
@@ -845,7 +872,15 @@ signals:
     // auth.event push. "approved" unlocks the gate; "denied"/"expired" -> retry.
     void authStateChanged(const QString &challengeId, const QString &state);
     // A PIN unlock attempt was rejected (wrong PIN) — the LockGate shakes/clears.
-    void pinRejected();
+    void pinRejected(const QString &message = QString());
+    // E10.06: an Approve from this app went to the phone (code forwarded_to_phone)
+    // or needs the recovery PIN (no_approver) / was refused (bad_pin, locked_out).
+    void approvalForwarded(const QString &approvalId, const QString &code, const QString &message);
+    void recoveryPinStatus(const QVariantMap &status);
+    void emergencyReport(const QVariantMap &report, bool engaged);
+    void vaultListed(const QVariantList &entries, const QVariantList &profiles, const QString &error);
+    void securityLoaded(const QVariantList &switches, const QVariantList &incidents, bool globalStop);
+    void recoveryPinResult(bool ok, const QString &message);
 
     // ---- Memory results (Contract A v3) ------------------------------------
     // memory.list / memory.search both resolve here. `isSearch` lets the UI tell
@@ -1071,6 +1106,11 @@ private slots:
     void onSocketError();
 
 private:
+    QString m_pinSetupChallenge, m_pinSetupPin; // E10.12: unlock right after the first PIN is set
+    QVariantList m_lastSwitches, m_lastIncidents; // E11
+    QVariantList m_vaultEntries, m_vaultProfiles; // E12
+    bool m_lastGlobalStop = false;
+
     int nextId();
     // Append one record (widget or {op:...}) to the widgets bus file.
     void appendWidgetBusRecord(const QJsonObject &record);
@@ -1277,6 +1317,9 @@ private:
         QString allowLabel; // options[0]
         QString denyLabel;  // options[1]
         QString kind;
+        // E08.09: the server's structured card + label -> once|task|standing|deny.
+        QVariantMap card;
+        QHash<QString, QString> labelScope;
     };
     QHash<QString, DaemonAsk> m_daemonAsks;
     void surfaceDaemonAsk(const QJsonObject &data);

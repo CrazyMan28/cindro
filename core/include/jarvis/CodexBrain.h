@@ -37,6 +37,13 @@ public:
         // gates this on coworker+agent, exactly as ClaudeBrain uses
         // bypassPermissions for the same case.
         bool driveMcp = false;
+        // E08.04: Codex's NATIVE shell / apply_patch never pass through the
+        // policy engine, and danger-full-access leaves them unconfined. So a
+        // brain that runs danger-full-access (driveMcp) gets them switched OFF
+        // unless this is explicitly true (only the user's own laptop sessions
+        // may set it; never on cindro-core). Everything the agent does then goes
+        // through gated MCP tools.
+        bool nativeExec = false;
         // When non-empty, run codex under an ISOLATED CODEX_HOME at this path so it
         // sees ONLY the daemon-injected computer-use MCP — NOT the user's global
         // ~/.codex/config.toml servers (hand-desktop / desktop-use / vm-*), which
@@ -63,6 +70,9 @@ public:
     // Map a session profile to the codex sandbox mode.
     // coder -> workspace-write, coworker -> workspace-write.
     static QString sandboxForProfile(const QString &profile);
+    // E08.04: `-c` overrides that remove the native shell/apply_patch when the
+    // brain would otherwise run them unconfined.
+    static QStringList nativeExecOverrides(const Options &o);
 
     explicit CodexBrain(Options opts, QObject *parent = nullptr);
     ~CodexBrain() override;

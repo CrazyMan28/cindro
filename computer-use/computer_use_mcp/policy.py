@@ -156,12 +156,16 @@ def _log(tool: str, app: str, action: str, rule: dict | None, allowed: bool) -> 
         pass  # audit must never break the tool path
 
 
-def _approve(question: str, kind: str) -> dict:
+def _approve(question: str, kind: str, action: dict | None = None) -> dict:
     """Security ask via the daemon approval registry (never the file bus).
-    Fails closed: any error is a non-approval."""
+    With `action` the approval is bound to it (E08.07). Fails closed: any error
+    is a non-approval."""
     try:
+        if action is None:
+            return ask_bus.request_approval(question, ["Allow", "Deny"], kind=kind,
+                                            timeout=_ASK_TIMEOUT)
         return ask_bus.request_approval(question, ["Allow", "Deny"], kind=kind,
-                                        timeout=_ASK_TIMEOUT)
+                                        timeout=_ASK_TIMEOUT, action=action)
     except Exception:  # noqa: BLE001
         return {"approved": False, "decision": "error"}
 
@@ -608,6 +612,126 @@ def bust_plan_cache(session_id: str = "") -> None:
     _PLAN_CACHE.pop(sid, None)
 
 
+# --- E08.03: the ONE policy engine (daemon policy.decide) -------------------
+# Every tool call asks the daemon's PolicyEngine first. Its decision is final:
+#   deny                      -> raise (no ask can override a hard deny)
+#   ask (rule / mandatory /   -> the daemon approval registry (phone / desktop);
+#        mode Ask)               anything but an explicit allow is a deny
+#   ask (fail_closed /        -> no promoted judge yet (E09.08 shadow mode): the
+#        classifier shadow)      legacy behaviour stands — trust-policy v1 rules
+#                                are inside the engine; the v1 gate applies its default
+#   daemon unreachable        -> read-only tools still run; anything that could
+#                                change something is refused (fail closed)
+_READ_TOOL = __import__("re").compile(
+    r"^(screenshot|snapshot|screen_|get_|list_|read_|find|search|query|todo_read|"
+    r"bg_status|bg_logs|ask_user|notify_user|plan_status|wait|sleep|describe|inspect)"
+    r"|_(status|list|get|read|logs|search|info|snapshot|screenshot)$")
+_DECIDE_TIMEOUT = float(os.environ.get("JARVIS_POLICY_DECIDE_TIMEOUT", "30"))  # a promoted judge may take ~25 s
+
+
+# --- E12.03: secrets never come back out of a tool -------------------------
+_SECRET_RX = __import__("re").compile(
+    r"(sk-(?:ant-|proj-|live-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|"
+    r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|"
+    r"(?i:(?:password|passwd|secret|api[_-]?key|token|bearer)[\"']?\s*[:=]\s*[\"']?)[^\s\"',;}]{6,})")
+
+
+def redact_text(text: str) -> str:
+    """Mask credential-shaped strings in anything a tool returns (clipboard,
+    logs, page text, command output) before the model sees it."""
+    if not isinstance(text, str) or not text:
+        return text
+
+    def _mask(m):
+        s = m.group(0)
+        for sep in (":", "="):
+            if sep in s[:40] and not s.startswith(("sk-", "gh", "xox", "AKIA", "AIza", "eyJ", "-----")):
+                head = s[: s.index(sep) + 1]
+                return head + "[REDACTED]"
+        return "[REDACTED]"
+
+    return _SECRET_RX.sub(_mask, text)
+
+
+def _redact_result(result):
+    try:
+        blocks = result[0] if isinstance(result, tuple) else result
+        for b in blocks or []:
+            if getattr(b, "type", "") == "text" and isinstance(getattr(b, "text", None), str):
+                b.text = redact_text(b.text)
+    except Exception:  # noqa: BLE001 - never break a tool over redaction
+        pass
+    return result
+
+
+def policy_tool_name(tool: str) -> str:
+    """Engine tool -> policy tool name: the first '_' becomes the group dot
+    (browser_click -> browser.click, bg_start -> bg.start)."""
+    return tool.replace("_", ".", 1) if "_" in tool else tool
+
+
+def is_read_tool(tool: str) -> bool:
+    return bool(_READ_TOOL.search(tool))
+
+
+def _decide_gate(tool: str, arguments: Any) -> bool:
+    """Returns True when the daemon decided (so the legacy v1 gate is skipped)."""
+    args = arguments if isinstance(arguments, dict) else {}
+    action = {"tool": policy_tool_name(tool), "args": {k: v for k, v in args.items()
+                                                       if isinstance(k, str)}}
+    doc = _load()
+    if _needs_app(doc):
+        action["args"]["app"] = _current_app()  # v1 app-scoped rules match on args./app
+    if os.environ.get("JARVIS_AGENT_SWAYSOCK"):
+        # This engine drives the agent's OWN isolated nested desktop, never the
+        # user's screen: the engine treats ordinary UI work there as routine.
+        action["target"] = "desktop:agent"
+    sid = os.environ.get("JARVIS_AGENT_SESSION", "")
+    try:
+        d = daemon_client.call("policy.decide", {"action": action, "session_id": sid},
+                               timeout=_DECIDE_TIMEOUT)
+    except Exception as exc:  # noqa: BLE001 - daemon down / old daemon
+        if "unknown method" in str(exc).lower():
+            return False  # pre-E08 daemon: the legacy gate decides
+        if is_read_tool(tool) or tool in _ASK_EXEMPT:
+            return False  # reads keep working on the legacy gate
+        _log(tool, "", "deny", {"id": "policy-unreachable"}, False)
+        raise PermissionError(
+            f"Blocked: the policy service is unreachable, so '{tool}' fails closed "
+            "(only read-only tools run until it is back). Do not retry in a loop.")
+    decision, layer = d.get("decision"), d.get("layer", "")
+    if decision not in ("allow", "ask", "deny"):
+        if is_read_tool(tool) or tool in _ASK_EXEMPT:
+            return False
+        raise PermissionError(f"Blocked: the policy service gave no decision for '{tool}' (fails closed).")
+    rule = {"id": ",".join(d.get("rule_ids") or []) or layer}
+    if decision == "allow":
+        return True
+    if decision == "deny":
+        _log(tool, "", "deny", rule, False)
+        raise PermissionError(
+            f"Blocked by policy ({rule['id']}): {d.get('reason', '')}. "
+            "Do not retry this tool; explain what you wanted to do.")
+    # ask
+    # An ask is always a real ask (also when the judge is off or in shadow):
+    # the engine never falls back to the permissive legacy default.
+    if tool in _ASK_EXEMPT:
+        return True
+    q = (f"Cindro wants to run '{tool}' — {d.get('reason', 'needs your approval')} "
+         f"[action {str(d.get('action_hash', ''))[:12]}, policy rev {d.get('policy_rev')}]. Allow it?")
+    res = _approve(q, "tool", action)
+    if res.get("approved"):
+        _log(tool, "", "ask", rule, True)
+        return True
+    _log(tool, "", "ask", rule, False)
+    raise PermissionError(
+        f"Policy rule {rule['id']} required approval for '{tool}' and the user "
+        f"{'denied it' if res.get('decision') == 'deny' else 'did not approve in time'}. "
+        "Do not retry; continue without it or ask the user in chat.")
+
+
 def _plan_mode_gate(tool: str, arguments: Any) -> None:
     if tool in _PLAN_SAFE_TOOLS:
         return
@@ -632,11 +756,12 @@ def install(mcp) -> None:
 
     async def gated_call_tool(name: str, arguments: dict, *args, **kwargs):
         _plan_mode_gate(name, arguments)  # PLAN mode: hard deny, no ask-bus escalation
-        gate(name)  # trust policy: raises to reject; FastMCP turns it into an error
+        if not _decide_gate(name, arguments):  # E08.03: the daemon's one engine decides
+            gate(name)  # legacy trust policy (pre-E08 daemon / unreachable + read tool)
         _phone_gate(name, arguments)  # phone permissions: deny + interactive ask
         _scan_command(name, arguments)  # command scanner: raises to reject
         _scan_tui_layout(name, arguments)  # tui log-page path approval: raises to reject
-        return await orig(name, arguments, *args, **kwargs)
+        return _redact_result(await orig(name, arguments, *args, **kwargs))  # E12.03
 
     mgr.call_tool = gated_call_tool
     mgr._jarvis_policy_gated = True

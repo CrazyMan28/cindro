@@ -1,0 +1,320 @@
+// ctest: E08.01 decide() precedence table (core/tests/fixtures/policy_precedence.json,
+// from the prototype's decide()), rule v2 validation, v1 migration, grant
+// intersection; E08.02 ActionCanon shared vectors (same file the Python twin reads).
+
+#include "jarvis/ActionCanon.h"
+#include "jarvis/PolicyEngine.h"
+#include "jarvis/PolicyStore.h"
+#include "jarvis/TrustPolicyStore.h"
+
+#include <QCoreApplication>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QTemporaryDir>
+
+#include <cstdio>
+
+using namespace jarvis;
+
+namespace {
+int g_failures = 0;
+void check(bool cond, const QString &msg)
+{
+    if (!cond) { std::fprintf(stderr, "FAIL: %s\n", qPrintable(msg)); ++g_failures; }
+}
+QJsonObject load(const char *name)
+{
+    QFile f(QStringLiteral(JARVIS_SOURCE_FIXTURES "/") + QLatin1String(name));
+    f.open(QIODevice::ReadOnly);
+    return QJsonDocument::fromJson(f.readAll()).object();
+}
+QStringList strs(const QJsonValue &v)
+{
+    QStringList o;
+    for (const QJsonValue &x : v.toArray()) o << x.toString();
+    return o;
+}
+
+CanonicalAction actionFrom(const QJsonObject &o)
+{
+    CanonicalAction a;
+    a.tool = o.value("tool").toString();
+    a.args = o.value("args").toObject();
+    a.target = o.value("target").toString();
+    a.actor = o.value("actor").toString();
+    a.actorKind = o.value("actorKind").toString("agent");
+    a.actorDomain = o.value("actorDomain").toString();
+    a.dataDomain = o.value("dataDomain").toString();
+    a.path = o.value("path").toString();
+    a.root = o.value("root").toString();
+    a.source = o.value("source").toString("user");
+    a.channel = o.value("channel").toString("gateway");
+    a.stage = o.value("stage").toString();
+    a.task = o.value("task").toString();
+    a.worker = o.value("worker").toString();
+    a.intentTargets = strs(o.value("intentTargets"));
+    a.intentText = o.value("intentText").toString();
+    a.authValid = o.value("authValid").toBool(true);
+    a.batchKey = o.value("batchKey").toString();
+    return a;
+}
+
+PolicyContext ctxFrom(const QJsonObject &o)
+{
+    PolicyContext c;
+    c.nowMs = qint64(o.value("nowMs").toDouble(0));
+    c.policyDown = o.value("policyDown").toBool();
+    c.estop = o.value("estop").toBool();
+    for (const QString &s : strs(o.value("killedActors"))) c.killedActors.insert(s);
+    for (const QString &s : strs(o.value("killedDomains"))) c.killedDomains.insert(s);
+    for (const QString &s : strs(o.value("killedTools"))) c.killedTools.insert(s);
+    for (const QJsonValue &r : o.value("rules").toArray()) {
+        QString err;
+        if (auto pr = PolicyRule::fromJson(r.toObject(), &err))
+            c.rules << *pr;
+        else if (!err.contains("broad shell"))
+            check(false, "fixture rule invalid: " + err);
+        else  // load the broad rule anyway to prove the ENGINE also ignores it
+            c.rules << PolicyRule{r.toObject().value("id").toString(), 1, "user", "allow",
+                                  r.toObject().value("match").toObject()};
+    }
+    c.mode = o.value("mode").toString("Auto");
+    const QJsonObject grants = o.value("grants").toObject();
+    for (auto it = grants.begin(); it != grants.end(); ++it) {
+        const QJsonObject g = it.value().toObject();
+        for (auto j = g.begin(); j != g.end(); ++j) c.grants[it.key()][j.key()] = j.value().toString();
+    }
+    for (const QString &s : strs(o.value("grantedGroups"))) c.grantedGroups.insert(s);
+    for (const QString &s : strs(o.value("revoked"))) c.revoked.insert(s);
+    const QJsonObject ws = o.value("workerScope").toObject();
+    for (auto it = ws.begin(); it != ws.end(); ++it) c.workerScope.insert(it.key(), strs(it.value()));
+    for (const QString &s : strs(o.value("takeoverActors"))) c.takeoverActors.insert(s);
+    c.laptopOnline = o.value("laptopOnline").toBool();
+    c.lendFiles = o.value("lendFiles").toBool();
+    c.lendDesktop = o.value("lendDesktop").toBool();
+    c.lendReal = o.value("lendReal").toString("never");
+    const QJsonObject cum = o.value("cumulative").toObject();
+    for (auto it = cum.begin(); it != cum.end(); ++it) c.cumulative.insert(it.key(), it.value().toInt());
+    const QJsonObject bc = o.value("batchCounts").toObject();
+    for (auto it = bc.begin(); it != bc.end(); ++it) c.batchCounts.insert(it.key(), it.value().toInt());
+    for (const QJsonValue &v : o.value("standing").toArray()) {
+        const QJsonObject s = v.toObject();
+        c.standing << StandingGrant{s.value("id").toString(), s.value("tool").toString(),
+                                    s.value("target").toString(), s.value("task").toString(),
+                                    qint64(s.value("until").toDouble(0))};
+    }
+    const QJsonObject links = o.value("symlinks").toObject();
+    for (auto it = links.begin(); it != links.end(); ++it) c.symlinks.insert(it.key(), it.value().toString());
+    if (o.contains("classifier")) {
+        const QString v = o.value("classifier").toString();
+        c.classifierAvailable = true;
+        c.classifier = [v](const CanonicalAction &) { return Verdict{v, "judge says " + v, "test-judge"}; };
+    }
+    c.judgeShadow = o.value("judgeShadow").toBool(true);
+    return c;
+}
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+
+    // ---- E08.02 ActionCanon shared vectors ------------------------------------
+    const QJsonArray vecs = load("action_canon_vectors.json").value("vectors").toArray();
+    check(vecs.size() >= 5, "canon vectors loaded");
+    for (const QJsonValue &v : vecs) {
+        const QJsonObject o = v.toObject();
+        const QJsonDocument in = QJsonDocument::fromJson(o.value("input_json").toString().toUtf8());
+        const QJsonValue val = in.isObject() ? QJsonValue(in.object()) : QJsonValue(in.array());
+        const QByteArray got = ActionCanon::canonicalize(val);
+        check(got == o.value("canonical").toString().toUtf8(),
+              "canon " + o.value("name").toString() + ": got " + QString::fromUtf8(got));
+        check(ActionCanon::hash(val) == o.value("sha256").toString(), "hash " + o.value("name").toString());
+    }
+
+    // ---- E08.01 precedence table ------------------------------------------------
+    const QJsonArray cases = load("policy_precedence.json").value("cases").toArray();
+    check(cases.size() >= 50, "precedence cases loaded");
+    int passed = 0;
+    for (const QJsonValue &cv : cases) {
+        const QJsonObject c = cv.toObject();
+        const CanonicalAction a = actionFrom(c.value("action").toObject());
+        const PolicyContext ctx = ctxFrom(c.value("ctx").toObject());
+        const Decision d = PolicyEngine::decide(a, ctx);
+        const bool ok = d.decision == c.value("expect").toString()
+                        && d.ruleIds.value(0) == c.value("rule").toString()
+                        && d.actionHash == a.hash() && d.actionHash.size() == 64;
+        check(ok, QStringLiteral("%1: expected %2/%3, got %4/%5 (%6)")
+                      .arg(c.value("name").toString(), c.value("expect").toString(),
+                           c.value("rule").toString(), d.decision, d.ruleIds.value(0), d.reason));
+        passed += ok;
+    }
+    std::fprintf(stderr, "precedence table: %d/%lld\n", passed, static_cast<long long>(cases.size()));
+
+    // shadow verdict is recorded but never decides
+    {
+        PolicyContext c;
+        c.classifierAvailable = true;
+        c.classifier = [](const CanonicalAction &) { return Verdict{"allow", "fine", "j"}; };
+        CanonicalAction a; a.tool = "shell.exec"; a.actor = "rack";
+        const Decision d = PolicyEngine::decide(a, c);
+        check(d.decision == "ask" && d.shadowVerdict.value("verdict").toString() == "allow",
+              "shadow verdict logged, decision ask");
+    }
+
+    // ---- rule v2 validation ---------------------------------------------------------
+    QString err;
+    check(!PolicyRule::fromJson(QJsonObject{{"id", "x"}, {"layer", "allow"}, {"match", QJsonObject{{"tool", "*"}}}}, &err),
+          "broad allow-everything refused");
+    check(!PolicyRule::fromJson(QJsonObject{{"id", "x"}, {"layer", "allow"}, {"match", QJsonObject{{"tool", "shell.exec"}}}}, &err),
+          "unconstrained shell allow refused");
+    check(PolicyRule::fromJson(QJsonObject{{"id", "x"}, {"layer", "allow"},
+                                           {"match", QJsonObject{{"tool", "shell.exec"}, {"args", QJsonObject{{"/cmd", "make test"}}}}}}, &err).has_value(),
+          "constrained shell allow accepted");
+    check(!PolicyRule::fromJson(QJsonObject{{"id", "x"}, {"layer", "maybe"}, {"match", QJsonObject{{"tool", "a"}}}}, &err),
+          "unknown layer refused");
+
+    // ---- v1 migration: a v1 rule decides the same through the engine ---------------
+    QTemporaryDir tmp;
+    TrustPolicyStore v1(tmp.path());
+    v1.addRule("browser_*", "*bank*", "deny", "no banking", "v1-bank");
+    v1.addRule("screenshot", "", "ask", "screens ask", "v1-shot");
+    v1.addRule("memory_search", "", "allow", "fine", "v1-mem");
+    PolicyContext c1;
+    for (const QJsonValue &r : v1.rules()) {
+        const QJsonObject o = r.toObject();
+        c1.rules << PolicyRule::fromV1(o.value("id").toString(), o.value("tool").toString(),
+                                       o.value("app").toString(), o.value("action").toString());
+    }
+    struct Probe { const char *tool, *app; };
+    for (const Probe &p : {Probe{"browser_open", "My Bank"}, Probe{"screenshot", "Firefox"}, Probe{"memory_search", ""}}) {
+        CanonicalAction a; a.tool = p.tool; a.actor = "you"; a.actorKind = "user";
+        a.args.insert("app", QString::fromLatin1(p.app).toLower());
+        const TrustDecision td = v1.evaluate(p.tool, p.app);
+        const Decision d = PolicyEngine::decide(a, c1);
+        check(d.decision == td.action && d.ruleIds.value(0) == td.ruleId,
+              QStringLiteral("v1 parity %1/%2: v1 %3 engine %4").arg(p.tool, p.app, td.action, d.decision));
+    }
+    // v1 glob vectors through the engine's glob (tool semantics)
+    {
+        QFile f(QStringLiteral(JARVIS_SOURCE_FIXTURES "/trust_policy_vectors.json"));
+        f.open(QIODevice::ReadOnly);
+        int n = 0;
+        for (const QJsonValue &v : QJsonDocument::fromJson(f.readAll()).object().value("vectors").toArray()) {
+            const QJsonObject o = v.toObject();
+            if (!o.value("tool").toBool())
+                continue;
+            ++n;
+            check(PolicyEngine::globMatch(o.value("pattern").toString(), o.value("value").toString())
+                      == o.value("expected").toBool(),
+                  "v1 glob vector " + o.value("pattern").toString() + " ~ " + o.value("value").toString());
+        }
+        check(n > 0, "v1 tool vectors ran");
+    }
+
+    // ---- E08.06 grant intersection ----------------------------------------------------
+    const QHash<QString, QString> parent{{"github", "y"}, {"mail", "a"}, {"outpost", "n"}};
+    const auto inter = PolicyEngine::intersectGrants(parent, {"github", "outpost", "calendar"});
+    check(inter.size() == 1 && inter.value("github") == "y", "subagent grant = parent ∩ task scope");
+
+    // ---- E08.05 modes: Auto still asks on high impact; profiles; no bypass -----------------
+    {
+        auto act = [](const char *tool) {
+            CanonicalAction a;
+            a.tool = QString::fromLatin1(tool);
+            a.actor = "cindro";
+            return a;
+        };
+        PolicyContext c;
+        c.nowMs = 1000;
+        c.mode = "Auto";
+        check(PolicyEngine::decide(act("outpost.service.restart"), c).decision == "ask",
+              "Auto mode still asks on a restart (mandatory ask)");
+        check(PolicyEngine::decide(act("github.pr.merge"), c).decision == "ask", "Auto asks on merge");
+        check(PolicyEngine::decide(act("mail.send"), c).decision == "ask", "Auto asks on an external send");
+        check(PolicyEngine::decide(act("files.read"), c).decision == "allow", "Auto: routine read allowed");
+
+        c.mode = "custom:repo-only";
+        c.profileBase = "Auto";
+        c.profileGroups = {"github"};
+        check(PolicyEngine::decide(act("outpost.vm.start"), c).decision == "deny",
+              "custom profile: a group outside the profile is a hard deny");
+        check(PolicyEngine::decide(act("github.pr.merge"), c).decision == "ask",
+              "custom profile: inside the profile, Auto still asks on merge");
+        c.profileBase = "Bogus";
+        check(PolicyEngine::effectiveMode(c) == "Ask", "a custom profile with a bad base is never looser than Ask");
+        c.profileBase = "Auto";
+        c.sessionMode = "Plan";
+        check(PolicyEngine::decide(act("github.issue.create"), c).decision == "deny",
+              "session Plan mode wins over a looser global mode");
+        c.mode = "Plan";
+        c.sessionMode = "Auto";
+        check(PolicyEngine::effectiveMode(c) == "Plan", "a looser session mode never relaxes the global one");
+
+        QTemporaryDir td;
+        PolicyStore ps(td.filePath("policy_v2.json"));
+        QString err;
+        check(!ps.setMode("Bypass", &err) && !ps.setMode("Off") && !ps.setMode("yolo"),
+              "no global bypass mode exists");
+        check(!ps.setMode("custom:nope"), "a custom mode needs an existing profile");
+        check(ps.setProfile("repo-only", "Auto", {"github", "*"}, &err), "profile saved");
+        check(!ps.profiles().value("repo-only").toObject().value("groups").toArray().contains(QJsonValue("*")),
+              "a '*' group (bypass) is dropped from a profile");
+        check(ps.setMode("custom:repo-only"), "custom mode selectable");
+        PolicyContext pc;
+        ps.applyTo(pc);
+        check(pc.profileBase == "Auto" && pc.profileGroups == QStringList{"github"}, "store resolves the profile");
+        check(!ps.removeProfile("repo-only", &err), "the active profile cannot be removed");
+        PolicyRule broad;
+        broad.id = "all";
+        broad.layer = "allow";
+        broad.match.insert("tool", "*");
+        check(!ps.addRule(broad, &err), "a tool='*' allow (global bypass rule) is refused");
+    }
+
+    // ---- review fixes: grant "a" asks, agent desktop, standing grant target, corrupt store
+    {
+        PolicyContext c;
+        c.grantedGroups.insert("github");
+        c.grants["bot"]["github"] = "a";
+        CanonicalAction a;
+        a.tool = "github.issue.create";
+        a.actor = "bot";
+        a.actorKind = "agent";
+        a.target = "repo:cindro";
+        const Decision d = PolicyEngine::decide(a, c);
+        check(d.decision == "ask" && d.ruleIds == QStringList{"GRANT-ASK"}, "grant 'a' asks for each change: " + d.ruleIds.join(','));
+
+        PolicyContext c2;
+        CanonicalAction ui;
+        ui.tool = "desktop.mouse_click";
+        ui.actor = "cindro";
+        ui.actorKind = "agent";
+        ui.target = "desktop:agent";
+        check(PolicyEngine::decide(ui, c2).decision == "allow", "UI work on the agent's own desktop is routine");
+        ui.tool = "shell.exec";
+        check(PolicyEngine::decide(ui, c2).decision != "allow", "shell on the agent desktop still is not routine");
+
+        PolicyContext c3;
+        c3.standing << StandingGrant{"G-empty", "github.issue.create", "", "", 0};
+        CanonicalAction any;
+        any.tool = "github.issue.create";
+        any.actor = "cindro";
+        any.actorKind = "agent";
+        check(PolicyEngine::decide(any, c3).ruleIds != QStringList{"G-empty"}, "a standing grant with no target never matches");
+
+        QTemporaryDir td;
+        QFile bad(td.filePath("policy_v2.json"));
+        bad.open(QIODevice::WriteOnly);
+        bad.write("{ not json");
+        bad.close();
+        PolicyStore ps(td.filePath("policy_v2.json"));
+        check(!ps.load(), "a corrupt policy file does not load");
+        check(ps.corrupt() && ps.mode() == "Read-only", "a corrupt policy file loads as Read-only, never permissive");
+    }
+
+    if (g_failures == 0)
+        std::fprintf(stderr, "policy_engine_test: all checks passed\n");
+    return g_failures == 0 ? 0 : 1;
+}

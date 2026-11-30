@@ -74,6 +74,10 @@ def _content_to_jsonable(result: Any) -> Any:
 
 def _make_forwarder(upstream_name: str):
     async def forward(**kwargs: Any) -> Any:
+        from jarvis_mcp import scope as _scope
+        if _scope.current.get() is not None:  # E24.05: owner-only
+            return {"error": "forbidden", "tool": upstream_name,
+                    "message": "computer-use tools are not available to a scoped token"}
         try:
             async with _session() as session:
                 result = await session.call_tool(upstream_name, kwargs)

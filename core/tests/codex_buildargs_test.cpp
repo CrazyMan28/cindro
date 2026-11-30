@@ -148,6 +148,28 @@ int main()
               "no `--` terminator when there are no images");
     }
 
+    // --- E08.04: danger-full-access never ships with an ungated native shell ---
+    {
+        CodexBrain::Options opts;
+        opts.driveMcp = true;
+        CodexBrain brain(opts);
+        const QStringList args = brain.buildArgs(prompt);
+        check(hasPair(args, QStringLiteral("-c"), QStringLiteral("features.shell_tool=false")),
+              "drive mode switches the native shell off");
+        check(hasPair(args, QStringLiteral("-c"), QStringLiteral("include_apply_patch_tool=false")),
+              "drive mode switches native apply_patch off");
+        CodexBrain resumed([&] { auto o = opts; o.resumeThreadId = QStringLiteral("t1"); return o; }());
+        check(hasPair(resumed.buildArgs(prompt), QStringLiteral("-c"),
+                      QStringLiteral("features.shell_tool=false")),
+              "resume (bypass flag) also switches the native shell off");
+        CodexBrain::Options lap = opts;
+        lap.nativeExec = true;
+        check(CodexBrain::nativeExecOverrides(lap).isEmpty(), "explicit laptop opt-in keeps it");
+        CodexBrain::Options confined;
+        check(CodexBrain::nativeExecOverrides(confined).isEmpty(),
+              "workspace-write keeps the OS-confined native shell");
+    }
+
     if (g_failures == 0)
         std::fprintf(stderr, "codex_buildargs_test: ALL PASS\n");
     return g_failures == 0 ? 0 : 1;

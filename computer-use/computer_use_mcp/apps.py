@@ -49,6 +49,14 @@ def _isolate_browser_argv(argv: list[str]) -> list[str]:
         return argv
     if any(a.startswith("--user-data-dir") for a in argv):
         return argv  # caller already pinned a profile
+    # E12.05: a profile the daemon granted this session (browser_profile_use) —
+    # owned by a bot + trust domain, locked to us; vault-bound ones expose a
+    # DevTools port ONLY for the daemon's own login fill (agents can't use CDP there).
+    granted = os.environ.get("JARVIS_BROWSER_PROFILE_DIR", "")
+    if granted:
+        return [argv[0], f"--user-data-dir={granted}", "--remote-debugging-port=0",
+                "--remote-allow-origins=http://127.0.0.1", "--no-first-run",
+                "--no-default-browser-check"] + argv[1:]
     profile = _agent_profile_dir("chrome")
     # Insert flags right after the binary so they apply before any URL args.
     return [argv[0], f"--user-data-dir={profile}", "--no-first-run",

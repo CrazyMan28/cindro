@@ -59,6 +59,8 @@ sealed interface ChatItem {
         val summary: String,
         val risk: String,
         val resolved: String? = null, // null | "allow" | "deny" | "always"
+        /** E08.09: the structured policy card (registry asks); null = legacy card. */
+        val card: com.cindro.app.protocol.ApprovalCardEvent? = null,
     ) : ChatItem
 
     /** A turn-level error. */

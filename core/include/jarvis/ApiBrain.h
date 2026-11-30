@@ -94,6 +94,13 @@ public:
         // the user (same pattern as the synchronous MCP client below). Null
         // (default) = no gating, today's behavior.
         std::function<int(const QString &name, const QJsonObject &args)> approveTool;
+        // E08.08: the ASYNC gate (preferred over approveTool when set). The
+        // daemon answers later by calling `done(0 allow | non-zero deny)` — no
+        // nested event loop, the daemon's loop keeps running while the user
+        // decides. `done` may be called at most once; calling it after the
+        // brain is gone is safe.
+        std::function<void(const QString &name, const QJsonObject &args,
+                           std::function<void(int)> done)> approveToolAsync;
         // Context compression (jarvis#76 item 6): when > 0 and the estimated
         // prompt exceeds this many tokens, older history is collapsed into a
         // digest before the request (the PreCompact hook fires first and may
@@ -227,6 +234,15 @@ private:
     // the chat request (or stop at the iteration cap). Replaces finishTurn() for
     // that turn.
     void runToolCallsAndContinue();
+    // E08.08: one tool call at a time so an async gate can pause the round.
+    void runNextToolCall();
+    void runGatedToolCall(const QJsonObject &tc, int gateDecision);
+    void finishToolRound();
+    QJsonArray m_roundCalls;
+    int m_roundIdx = 0;
+    QJsonArray m_roundImages;
+    QStringList m_roundImageTools;
+    quint64 m_roundGen = 0; // bumps on cancel/new turn: stale gate answers are ignored
 
     // Fire PreCompact + compress m_history when past the configured budget.
     void compressIfNeeded();

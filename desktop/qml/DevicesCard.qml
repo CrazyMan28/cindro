@@ -118,9 +118,11 @@ Rectangle {
                         delegate: Rectangle {
                             id: sw
                             required property var modelData
+                            // lend is null for a device that has never lent anything
+                            readonly property var lend: drow.modelData.lend || ({})
                             readonly property bool on: sw.modelData.k === "real"
-                                                       ? drow.modelData.lend.real === "ask"
-                                                       : !!drow.modelData.lend[sw.modelData.k]
+                                                       ? sw.lend.real === "ask"
+                                                       : !!sw.lend[sw.modelData.k]
                             radius: Theme.radiusSm
                             implicitWidth: swt.implicitWidth + 22; implicitHeight: 26
                             color: sw.on ? Theme.accentFaint : Theme.surfaceDeep

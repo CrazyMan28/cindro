@@ -127,7 +127,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
           $vcpkg = $env:VCPKG_INSTALLATION_ROOT
           if (-not $vcpkg) { $vcpkg = "C:\vcpkg" }
-          & "$vcpkg\vcpkg.exe" install libsodium libqrencode --triplet x64-windows
+          & "$vcpkg\vcpkg.exe" install libsodium libqrencode openssl --triplet x64-windows
           if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
           "VCPKG_ROOT=$vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append
 

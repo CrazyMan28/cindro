@@ -1,5 +1,8 @@
 #include "jarvis/ApiBrain.h"
 
+#include <QPointer>
+#include <memory>
+
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -1031,69 +1034,112 @@ void ApiBrain::runToolCallsAndContinue()
         m_history.append(assistantMsg);
 
     // Execute each call against the computer-use MCP endpoint, threading results
-    // back into history as {role:"tool",tool_call_id,content}.
-    QJsonArray roundImages;
-    QStringList imageTools;
-    for (const QJsonValue &tcv : toolCalls) {
+    // back into history as {role:"tool",tool_call_id,content}. One call at a
+    // time (runNextToolCall) so an async permission gate can pause the round.
+    m_roundCalls = toolCalls;
+    m_roundIdx = 0;
+    m_roundImages = QJsonArray();
+    m_roundImageTools.clear();
+    ++m_roundGen;
+    runNextToolCall();
+}
+
+void ApiBrain::runNextToolCall()
+{
+    while (m_roundIdx < m_roundCalls.size()) {
         if (m_cancelled)
             return;
-        const QJsonObject tc = tcv.toObject();
-        const QString id = tc.value(QStringLiteral("id")).toString();
+        const QJsonObject tc = m_roundCalls.at(m_roundIdx).toObject();
         const QJsonObject fn = tc.value(QStringLiteral("function")).toObject();
         const QString name = fn.value(QStringLiteral("name")).toString();
-        const QString argStr = fn.value(QStringLiteral("arguments")).toString();
-        QJsonParseError perr{};
-        const QJsonDocument argDoc = QJsonDocument::fromJson(argStr.toUtf8(), &perr);
+        const QJsonDocument argDoc = QJsonDocument::fromJson(fn.value(QStringLiteral("arguments")).toString().toUtf8());
         const QJsonObject args = argDoc.isObject() ? argDoc.object() : QJsonObject{};
-
-        emitEvent(NormalizedBrainEvent::toolCall(id, name, args,
+        emitEvent(NormalizedBrainEvent::toolCall(tc.value(QStringLiteral("id")).toString(), name, args,
                                                  QStringLiteral("computer-use")));
-        QString output;
-        // Permission gate (daemon-owned, e.g. the Proxmox operator): consulted
-        // synchronously before the tool runs and MAY BLOCK asking the user.
-        // Non-zero == deny -> the model gets a denial result and moves on; the
-        // tool is never executed. Null gate = ungated (today's behavior).
-        if (m_opts.approveTool && m_opts.approveTool(name, args) != 0) {
-            if (m_cancelled)
-                return; // cancel() raced in while the gate was blocking
-            output = QStringLiteral(
-                "{\"status\":\"denied\",\"reason\":\"blocked by the permission "
-                "policy or denied by the user\"}");
-            emitEvent(NormalizedBrainEvent::toolResult(id, false, output, name, args,
-                                                       QStringLiteral("computer-use")));
-            QJsonObject deniedMsg;
-            deniedMsg.insert(QStringLiteral("role"), QStringLiteral("tool"));
-            deniedMsg.insert(QStringLiteral("tool_call_id"), id);
-            deniedMsg.insert(QStringLiteral("content"), output);
-            m_history.append(deniedMsg);
-            continue;
+        if (m_opts.approveToolAsync) {
+            // Permission gate (daemon-owned, e.g. the Proxmox operator): it may
+            // ask the user; the round resumes when it answers.
+            const quint64 gen = m_roundGen;
+            QPointer<ApiBrain> self(this);
+            auto answered = std::make_shared<bool>(false);
+            m_opts.approveToolAsync(name, args, [self, gen, tc, answered](int decision) {
+                if (*answered)
+                    return;
+                *answered = true;
+                // Always continue from the event loop, never inside the caller.
+                if (!self)
+                    return; // the brain is gone (session closed) — nothing to resume
+                QMetaObject::invokeMethod(self.data(), [self, gen, tc, decision] {
+                    if (!self || self->m_cancelled || gen != self->m_roundGen)
+                        return;
+                    self->runGatedToolCall(tc, decision);
+                    ++self->m_roundIdx;
+                    self->runNextToolCall();
+                }, Qt::QueuedConnection);
+            });
+            return; // paused until the gate answers
         }
-        QJsonArray images;
-        const bool ok = callMcpTool(name, args, &output, m_toolImages ? &images : nullptr);
+        // Synchronous gate (legacy); non-zero == deny. Null gate = ungated.
+        const int decision = m_opts.approveTool ? m_opts.approveTool(name, args) : 0;
         if (m_cancelled)
-            return; // cancel() raced in during the (blocking) MCP call
-        if (!images.isEmpty()) {
-            for (const QJsonValue &iv : std::as_const(images))
-                roundImages.append(iv);
-            imageTools << name;
-            if (output.isEmpty())
-                output = QStringLiteral("[image returned — attached below]");
-        }
-        emitEvent(NormalizedBrainEvent::toolResult(id, ok, output, name, args,
-                                                   QStringLiteral("computer-use")));
-
-        QJsonObject toolMsg;
-        toolMsg.insert(QStringLiteral("role"), QStringLiteral("tool"));
-        toolMsg.insert(QStringLiteral("tool_call_id"), id);
-        toolMsg.insert(QStringLiteral("content"), output);
-        m_history.append(toolMsg);
+            return; // cancel() raced in while the gate was blocking
+        runGatedToolCall(tc, decision);
+        ++m_roundIdx;
     }
+    finishToolRound();
+}
 
+void ApiBrain::runGatedToolCall(const QJsonObject &tc, int gateDecision)
+{
+    const QString id = tc.value(QStringLiteral("id")).toString();
+    const QJsonObject fn = tc.value(QStringLiteral("function")).toObject();
+    const QString name = fn.value(QStringLiteral("name")).toString();
+    const QJsonDocument argDoc = QJsonDocument::fromJson(fn.value(QStringLiteral("arguments")).toString().toUtf8());
+    const QJsonObject args = argDoc.isObject() ? argDoc.object() : QJsonObject{};
+    QString output;
+    if (gateDecision != 0) {
+        // The model gets a denial result and moves on; the tool never runs.
+        output = QStringLiteral(
+            "{\"status\":\"denied\",\"reason\":\"blocked by the permission "
+            "policy or denied by the user\"}");
+        emitEvent(NormalizedBrainEvent::toolResult(id, false, output, name, args,
+                                                   QStringLiteral("computer-use")));
+        QJsonObject deniedMsg;
+        deniedMsg.insert(QStringLiteral("role"), QStringLiteral("tool"));
+        deniedMsg.insert(QStringLiteral("tool_call_id"), id);
+        deniedMsg.insert(QStringLiteral("content"), output);
+        m_history.append(deniedMsg);
+        return;
+    }
+    QJsonArray images;
+    const bool ok = callMcpTool(name, args, &output, m_toolImages ? &images : nullptr);
+    if (m_cancelled)
+        return; // cancel() raced in during the (blocking) MCP call
+    if (!images.isEmpty()) {
+        for (const QJsonValue &iv : std::as_const(images))
+            m_roundImages.append(iv);
+        m_roundImageTools << name;
+        if (output.isEmpty())
+            output = QStringLiteral("[image returned — attached below]");
+    }
+    emitEvent(NormalizedBrainEvent::toolResult(id, ok, output, name, args,
+                                               QStringLiteral("computer-use")));
+    QJsonObject toolMsg;
+    toolMsg.insert(QStringLiteral("role"), QStringLiteral("tool"));
+    toolMsg.insert(QStringLiteral("tool_call_id"), id);
+    toolMsg.insert(QStringLiteral("content"), output);
+    m_history.append(toolMsg);
+}
+
+void ApiBrain::finishToolRound()
+{
+    if (m_cancelled)
+        return;
     // `tool` messages are text-only on the OpenAI wire: hand the round's images
     // to the model in one follow-up user message so it can actually SEE them.
-    if (m_toolImages && !roundImages.isEmpty()) {
+    if (m_toolImages && !m_roundImages.isEmpty()) {
         pruneToolImages(m_history, kKeepToolImageMessages - 1);
-        m_history.append(toolImagesMessage(imageTools, roundImages));
+        m_history.append(toolImagesMessage(m_roundImageTools, m_roundImages));
     }
 
     // Iteration cap: stop runaway loops.
@@ -1284,6 +1330,7 @@ bool ApiBrain::callMcpTool(const QString &name, const QJsonObject &args, QString
 void ApiBrain::cancel()
 {
     m_cancelled = true;
+    ++m_roundGen; // E08.08: a gate answer arriving later resumes nothing
     if (m_backoffTimer)
         m_backoffTimer->stop();
     if (m_reply) {

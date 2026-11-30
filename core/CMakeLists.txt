@@ -21,6 +21,8 @@ find_package(Qt6 REQUIRED COMPONENTS Core Sql WebSockets Network)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
 pkg_check_modules(QRENCODE REQUIRED IMPORTED_TARGET libqrencode)
+# E10.03: ECDSA P-256 verification for phone approval proofs (libsodium has no P-256).
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 # libsecret (freedesktop Secret Service client) — OPTIONAL: SecretCipher uses it
 # to OS-protect secrets.json (see core/include/jarvis/SecretCipher.h), but a
@@ -33,6 +35,16 @@ pkg_check_modules(LIBSECRET QUIET IMPORTED_TARGET libsecret-1)
 
 add_library(jarvis-core STATIC
     src/Protocol.cpp
+    # E10.03/E10.08 approval proofs (OpenSSL P-256) + recovery PIN (Argon2id).
+    src/ApprovalProof.cpp
+    src/ApprovalKeyStore.cpp
+    # E11 trust domains, kill switches, pre-change snapshots.
+    src/SecurityStores.cpp
+    # E09 intent envelope, security judge, constitution.
+    src/Judge.cpp
+    # E12 model-blind vault + browser profiles.
+    src/VaultStore.cpp
+    src/RecoveryPin.cpp
     src/Config.cpp
     # E44.01 admin vs engine control tokens (admin/admin_token vs control_token).
     src/ControlTokens.cpp
@@ -86,6 +98,9 @@ add_library(jarvis-core STATIC
     src/TaskRouter.cpp
     src/LendPolicyStore.cpp
     src/WorktreeManager.cpp
+    src/ActionCanon.cpp
+    src/PolicyEngine.cpp
+    src/PolicyStore.cpp
     src/OsvAdvisory.cpp
     src/NotifyService.cpp
     # Live-widget viewer-lease registry (battery gating: a live widget only runs
@@ -172,6 +187,7 @@ target_link_libraries(jarvis-core
     PRIVATE
         PkgConfig::SODIUM
         PkgConfig::QRENCODE
+        OpenSSL::Crypto
 )
 
 if(LIBSECRET_FOUND)
@@ -355,6 +371,29 @@ add_test(NAME task_router_test COMMAND task_router_test)
 add_executable(worktree_manager_test tests/worktree_manager_test.cpp)
 target_link_libraries(worktree_manager_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
 add_test(NAME worktree_manager_test COMMAND worktree_manager_test)
+
+# E08.01/E08.02 PolicyEngine precedence table + ActionCanon shared vectors.
+add_executable(policy_engine_test tests/policy_engine_test.cpp)
+target_link_libraries(policy_engine_test PRIVATE jarvis-core Qt6::Core)
+target_compile_definitions(policy_engine_test PRIVATE
+    JARVIS_SOURCE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+add_test(NAME policy_engine_test COMMAND policy_engine_test)
+# E08.11 negative test pack (injection, confused deputy, path escape, schema
+# change, lost connectivity, delegation, direct CLI bypass).
+add_executable(policy_negative_test tests/policy_negative_test.cpp)
+target_link_libraries(policy_negative_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME policy_negative_test COMMAND policy_negative_test)
+# E10.03/E10.08 approval proofs + recovery PIN.
+add_executable(approval_proof_test tests/approval_proof_test.cpp)
+target_link_libraries(approval_proof_test PRIVATE jarvis-core Qt6::Core OpenSSL::Crypto)
+add_test(NAME approval_proof_test COMMAND approval_proof_test)
+# E09 intent narrowing, judge parsing/egress, constitution.
+add_executable(judge_test tests/judge_test.cpp)
+target_link_libraries(judge_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME judge_test COMMAND judge_test)
+add_executable(vault_store_test tests/vault_store_test.cpp)
+target_link_libraries(vault_store_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME vault_store_test COMMAND vault_store_test)
 
 # E07.01: audit hash chain (tamper detection), redaction, JSONL export/verify.
 add_executable(audit_chain_test tests/audit_chain_test.cpp)

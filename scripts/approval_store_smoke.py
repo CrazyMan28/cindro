@@ -13,7 +13,7 @@ E05.02 idempotency + global log:
   * the same request_id from a different device is a different request
   * events.since returns the session events and approval.resolved in one gseq order
 
-    env -u PYTHONPATH uv run --with 'websockets,pynacl' python scripts/approval_store_smoke.py
+    env -u PYTHONPATH uv run --with 'websockets,pynacl,cryptography' python scripts/approval_store_smoke.py
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from smoke_lib import control, ok, pair_device, run_main, wait_for  # noqa: E402
+from smoke_lib import ApprovalPhone, control, ok, pair_device, run_main, wait_for  # noqa: E402
 
 
 def turns(d) -> int:
@@ -37,6 +37,9 @@ async def smoke(d):
     ctl = await control(d)
     eng = await control(d, d.engine_token())
     phone, phone_id, _, phone_sk = await pair_device(d, ctl, "phone")
+    aphone = ApprovalPhone(phone, phone_id, phone_sk)  # E10: approvals are signed
+    en = await aphone.enrol()
+    ok(en.get("ok"), "phone enrolled approval keys", en)
     s = await ctl.call("session.create", {"profile": "coder", "brain": "codex", "title": "appr"})
     sid = s["session_id"]
 
@@ -58,7 +61,8 @@ async def smoke(d):
     # --- first-valid-wins across two devices -------------------------------------------
     phone, _, _, _ = await pair_device(d, ctl, "phone", sk=phone_sk)
     laptop, laptop_id, _, _ = await pair_device(d, ctl, "laptop")
-    r1 = await phone.call("approval.respond", {"session_id": sid, "approval_id": aid, "decision": "allow"})
+    aphone.rpc = phone
+    r1 = await aphone.approve(aid, session_id=sid)
     r2 = await laptop.call("approval.respond", {"session_id": sid, "approval_id": aid, "decision": "deny"})
     ok("__error__" not in r1, "phone answers first: accepted", r1)
     ok(r2.get("__error__", {}).get("code") == "stale"

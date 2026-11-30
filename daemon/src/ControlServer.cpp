@@ -1,5 +1,7 @@
 #include "ControlServer.h"
 
+#include "jarvis/ActionCanon.h"
+#include "jarvis/Redactor.h"
 #include "jarvis/ApiBrain.h"
 #include "jarvis/BotFaceState.h"
 #include "jarvis/Brain.h"
@@ -39,6 +41,12 @@
 #include <QPointer>
 #include <QProcess>
 #include <QRandomGenerator>
+#include <QElapsedTimer>
+#include <QSaveFile>
+#include <QCryptographicHash>
+
+#include <sodium.h>
+#include <unistd.h>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSharedPointer>
@@ -190,6 +198,10 @@ bool ControlServer::start()
     if (!m_audit.open())
         qWarning("jarvisd: audit log unavailable: %s", qPrintable(m_audit.lastError()));
 
+    // E08: the v2 security policy (rules, grants, mode, revision).
+    if (!m_policy.load())
+        qWarning("jarvisd: policy_v2.json unreadable: %s", qPrintable(m_policy.lastError()));
+
     // E06.05: per-task git worktrees with locks.
     if (!m_worktrees.open())
         qWarning("jarvisd: worktree locks unavailable: %s", qPrintable(m_worktrees.lastError()));
@@ -210,10 +222,50 @@ bool ControlServer::start()
         m_eventLog.pruneIdempotency(QDateTime::currentMSecsSinceEpoch() - 7LL * 24 * 3600 * 1000);
     };
     pruneLog();
+    // E08.06: temporary grants / rules expire (the engine also checks expiry at
+    // decide time); old hourly-limit buckets are dropped.
+    auto *grantTimer = new QTimer(this);
+    grantTimer->setInterval(60 * 1000);
+    connect(grantTimer, &QTimer::timeout, this, [this] {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (m_policy.pruneExpired(now) > 0)
+            onPolicyChanged(QStringLiteral("grant expired"));
+        const QString cur = QLatin1Char(':') + QString::number(now / (3600 * 1000));
+        for (auto it = m_policyCumulative.begin(); it != m_policyCumulative.end();)
+            it = it.key().endsWith(cur) ? std::next(it) : m_policyCumulative.erase(it);
+    });
+    grantTimer->start();
     auto *pruneTimer = new QTimer(this);
     pruneTimer->setInterval(3600 * 1000);
     connect(pruneTimer, &QTimer::timeout, this, pruneLog);
     pruneTimer->start();
+    // E10: approval keys + recovery PIN live in the config dir (0600).
+    m_approvalKeys.setPath(Config::configDir() + QStringLiteral("/approval_keys.json"));
+    m_recoveryPin = std::make_unique<RecoveryPin>(Config::configDir() + QStringLiteral("/recovery_pin.json"));
+    m_domains.setPath(Config::configDir() + QStringLiteral("/trust_domains.json"));
+    m_kills.setPath(Config::configDir() + QStringLiteral("/kill_switches.json"));
+    m_snapshots.setDir(dataDir() + QStringLiteral("/snapshots"));
+    m_constitution.setPath(Config::configDir() + QStringLiteral("/constitution.json"));
+    loadJudgeState();
+    loadIntents();
+    // E24: user MCP servers are reached ONLY through the per-session gateway.
+    // Outside $HOME on purpose: the sandbox masks the whole home directory.
+    McpRegistry::setStdioSandboxDir(QDir::tempPath() + QStringLiteral("/cindro-mcp-") + QString::number(getuid()));
+    loadToolPins();
+    startGateway();
+    // E12: the vault (key via SecretCipher) and the browser profile store.
+    m_vault.setDir(Config::configDir() + QStringLiteral("/vault"));
+    {
+        QString verr;
+        if (!m_vault.open(&verr))
+            qWarning("jarvisd: vault locked: %s", qPrintable(verr));
+    }
+    m_profiles.setDir(dataDir() + QStringLiteral("/browser-profiles"));
+    // E12.05: migrate away from per-session Chrome profiles — sweep the ones whose
+    // session no longer exists (they used to leak forever).
+    for (const QString &sid : QDir(dataDir() + QStringLiteral("/agent")).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+        if (!m_store.get(sid))
+            QDir(dataDir() + QStringLiteral("/agent/") + sid + QStringLiteral("/chrome")).removeRecursively();
     if (!m_approvalStore.open())
         qWarning("jarvisd: approval store unavailable: %s",
                  qPrintable(m_approvalStore.lastError()));
@@ -719,6 +771,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = lendResponse(req);
     else if (m == QStringLiteral("devices.overview"))
         resp = devicesOverviewResponse(req);
+    else if (isPolicyV2Method(m))
+        resp = dispatchPolicyV2(req);
     else if (m == QStringLiteral("session.subscribe"))
         resp = handleSessionSubscribe(client, req);
     else if (m == QStringLiteral("widget.viewing"))
@@ -729,6 +783,18 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handlePhoneEventSubscribe(client, req);
     else if (m == QStringLiteral("approval.respond"))
         resp = handleApprovalRespond(req);
+    else if (m == QStringLiteral("approval.pending"))
+        resp = handleApprovalPending(req);
+    else if (isSecurityMethod(m))
+        resp = dispatchSecurity(req);
+    else if (isJudgeMethod(m))
+        resp = dispatchJudge(req);
+    else if (isGatewayMethod(m))
+        resp = dispatchGateway(req);
+    else if (isVaultMethod(m))
+        resp = dispatchVault(req);
+    else if (m.startsWith(QStringLiteral("recovery_pin.")) || m == QStringLiteral("auth.pin"))
+        resp = handleRecoveryPin(req);
     else if (m == QStringLiteral("approval.request"))
         resp = handleApprovalRequest(req);
     else if (m == QStringLiteral("approval.status"))
@@ -894,6 +960,21 @@ bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, Q
         QStringLiteral("emergency.status"), QStringLiteral("audit.verify"),
         // Read-only guardrail views (policy.test == "decide").
         QStringLiteral("policy.list"), QStringLiteral("policy.test"),
+        // E08/E11.06: the engine ASKS for decisions and may READ the policy;
+        // it never writes rules, grants or the mode.
+        QStringLiteral("policy.decide"), QStringLiteral("policy.explain"),
+        QStringLiteral("policy.rev"), QStringLiteral("policy.rules.list"),
+        QStringLiteral("grants.list"), QStringLiteral("policy.mode.get"), QStringLiteral("policy.consume"),
+        // E11: read-only security views + taking a pre-change snapshot.
+        QStringLiteral("domains.list"), QStringLiteral("killswitch.list"), QStringLiteral("snapshot.take"),
+        QStringLiteral("snapshot.list"),
+        // E09: read the judge / constitution / intent; PROPOSE a constitution rule.
+        QStringLiteral("judge.profile.get"), QStringLiteral("judge.status"), QStringLiteral("constitution.list"),
+        QStringLiteral("constitution.propose"), QStringLiteral("intent.get"), QStringLiteral("policy.decisions"),
+        // E12: the agent may ASK to be logged in (it never sees a password) and
+        // take / release a browser profile it is allowed to use.
+        QStringLiteral("vault.list"), QStringLiteral("vault.login"), QStringLiteral("browser.profile.acquire"),
+        QStringLiteral("browser.profile.release"), QStringLiteral("browser.profile.list"),
         QStringLiteral("phone.policy.list"), QStringLiteral("phone.policy.test"),
         // phone.mcp is hard-gated daemon-side by Phone Permissions.
         QStringLiteral("phone.mcp"),
@@ -1531,7 +1612,7 @@ Response ControlServer::handleSettingsGet(const Request &req)
     s.insert(QStringLiteral("api_context_max_tokens"), m_settings.apiContextMaxTokens());
 
     // Whether a desktop unlock PIN is set (boolean only — never the PIN/hash).
-    s.insert(QStringLiteral("has_desktop_pin"), m_settings.hasDesktopPin());
+    s.insert(QStringLiteral("has_desktop_pin"), m_recoveryPin->isSet() || m_settings.hasDesktopPin());
 
     // Theme prefs (persisted in config.toml as theme_json). Fall back to a
     // sane default HUD theme when none has been set yet.
@@ -1628,8 +1709,15 @@ Response ControlServer::handleSettingsSet(const Request &req)
         prefsTouched = true;
     }
     if (patch.contains(QStringLiteral("desktop_pin"))) {
-        // Write-only: set or clear the desktop unlock PIN (hashed in SettingsStore).
-        m_settings.setDesktopPin(patch.value(QStringLiteral("desktop_pin")).toString());
+        // E10.08/E10.14: the desktop PIN IS the recovery PIN (Argon2id, persisted
+        // lockout). Changing it needs the current one; it can never be cleared.
+        QString err;
+        if (!m_recoveryPin->set(patch.value(QStringLiteral("desktop_pin")).toString(),
+                                patch.value(QStringLiteral("desktop_pin_current")).toString(), &err))
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        m_settings.setDesktopPin(QString()); // drop the legacy SHA-256 hash
+        m_audit.record(QStringLiteral("recovery_pin.set"), true, QStringLiteral("high"),
+                       QStringLiteral("recovery PIN set from settings by ") + currentActor());
         prefsTouched = true;
     }
     if (patch.contains(QStringLiteral("tts_voice"))) {
@@ -2867,6 +2955,18 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.configOverrides = cu.args;
             opts.extraEnv = cu.env;
         }
+        // E24.06: the user's own MCP servers arrive as ONE gateway server with a
+        // session-scoped token; their bearers/env stay in the daemon.
+        if (m_mcp && m_gatewayPort > 0) {
+            bool anyUser = false;
+            for (const McpServerRow &r : m_mcp->list())
+                anyUser |= r.enabled && !r.builtin;
+            if (anyUser) {
+                opts.configOverrides << QStringLiteral("mcp_servers.cindro_gateway.url=\"%1\"").arg(gatewayUrl(row.id))
+                                     << QStringLiteral("mcp_servers.cindro_gateway.bearer_token_env_var=\"CINDRO_GATEWAY_TOKEN\"");
+                opts.extraEnv.insert(QStringLiteral("CINDRO_GATEWAY_TOKEN"), gatewayToken(row.id));
+            }
+        }
         // ANY codex session that has a computer-use MCP injected MUST drive it
         // headless: codex auto-CANCELS every MCP tool call ("desktop tool not
         // allowed") under any sandbox other than danger-full-access with no
@@ -2885,6 +2985,11 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             + QStringLiteral("/codex-home");
         if (!opts.configOverrides.isEmpty())
             opts.driveMcp = true;
+        // E08.04: driveMcp means danger-full-access, so Codex's native shell /
+        // apply_patch are switched off (CodexBrain::nativeExecOverrides) — on
+        // cindro-core always; on a laptop only the user may opt back in.
+        opts.nativeExec = !m_config.isServer()
+                          && qEnvironmentVariable("JARVIS_CODEX_NATIVE_EXEC") == QStringLiteral("1");
         auto *brain = new CodexBrain(opts, this);
         brain->setSessionId(row.id);
         return brain;
@@ -2948,7 +3053,39 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
                                      QStringLiteral("NotebookEdit"), QStringLiteral("Bash"),
                                      QStringLiteral("Task")};
         }
+        // E24.06: the gateway (one server, session token) instead of the user's
+        // raw servers; MCP calls are then policy-gated in the daemon.
+        if (m_mcp && m_gatewayPort > 0) {
+            bool anyUser = false;
+            for (const McpServerRow &r : m_mcp->list())
+                anyUser |= r.enabled && !r.builtin;
+            if (anyUser) {
+                QJsonObject root = mcpJson.isEmpty() ? QJsonObject{{QStringLiteral("mcpServers"), QJsonObject{}}}
+                                                     : QJsonDocument::fromJson(mcpJson.toUtf8()).object();
+                QJsonObject servers = root.value(QStringLiteral("mcpServers")).toObject();
+                servers.insert(QStringLiteral("cindro_gateway"),
+                               QJsonObject{{QStringLiteral("type"), QStringLiteral("http")},
+                                           {QStringLiteral("url"), gatewayUrl(row.id)},
+                                           {QStringLiteral("headers"),
+                                            QJsonObject{{QStringLiteral("Authorization"),
+                                                         QStringLiteral("Bearer ") + gatewayToken(row.id)}}}});
+                root.insert(QStringLiteral("mcpServers"), servers);
+                mcpJson = QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
+                if (opts.permissionMode.isEmpty())
+                    opts.permissionMode = QStringLiteral("bypassPermissions"); // MCP is gated by the gateway
+            }
+        }
         opts.mcpConfigJson = mcpJson;
+        // E08.04: bypassPermissions skips Claude's own prompts, so its NATIVE
+        // tools get the blocking PreToolUse hook -> policy.decide instead.
+        if (opts.permissionMode == QStringLiteral("bypassPermissions")) {
+            opts.settingsPath = writeNativeHookSettings(row.id);
+            if (opts.settingsPath.isEmpty()) { // fail closed: no hook, no bypass brain
+                m_audit.record(QStringLiteral("claude.refused"), false, QStringLiteral("high"),
+                               QStringLiteral("cannot write the native-tool policy hook"), row.id);
+                return nullptr;
+            }
+        }
         // E03.11: on cindro-core (role=server) Claude Code runs ONLY through the
         // pinned-2.1.112 guard with the server's own login; without the guard the
         // brain is refused (and audited) instead of falling back to PATH.
@@ -3008,8 +3145,10 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.mcpEndpoint = McpRegistry::proxmoxOperatorEndpoint();
             opts.mcpBearer = McpRegistry::proxmoxOperatorBearer();
             const QString sid = row.id;
-            opts.approveTool = [this, sid](const QString &name, const QJsonObject &args) {
-                return operatorGate(sid, name, args);
+            // E08.08: async gate — the daemon loop keeps running while the user decides.
+            opts.approveToolAsync = [this, sid](const QString &name, const QJsonObject &args,
+                                                std::function<void(int)> done) {
+                operatorGateAsync(sid, name, args, std::move(done));
             };
             opts.maxBackoffRetries = 6;
             opts.backoffBaseMs = 3000;
@@ -3186,6 +3325,11 @@ static QJsonObject claudeMcpServersObject(McpRegistry *mcp,
         return servers;
     for (const McpServerRow &srv : mcp->list()) {
         if (!srv.enabled)
+            continue;
+        // E24.06: user-added servers are NOT handed to the CLI (their bearers and
+        // env would land in this model-readable file); they are reached through
+        // the per-session gateway entry the caller adds.
+        if (!srv.builtin)
             continue;
         const QString key = McpRegistry::codexKey(srv);
         QJsonObject entry;
@@ -4877,6 +5021,11 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
 
 bool ControlServer::deleteSession(const QString &sessionId, QString *err)
 {
+    // E12.05: a deleted session gives back its browser profile and leaves no
+    // stray per-session Chrome profile behind.
+    m_profiles.release(sessionId);
+    QDir(dataDir() + QStringLiteral("/agent/") + sessionId + QStringLiteral("/chrome")).removeRecursively();
+    m_vaultLoginAt.remove(sessionId);
     // 1) Tear down any live brain for this session (cancel its turn first so a
     //    running tool loop is asked to stop, then delete + drop the map entry).
     if (Brain *brain = m_brains.take(sessionId)) {
@@ -4946,7 +5095,7 @@ static QString genApprovalId(const QString &kind)
 
 bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &approvalId,
                                        const QString &decision, QString *err,
-                                       QString *errCode)
+                                       QString *errCode, const QJsonObject &auth)
 {
     auto fail = [&](const QString &code, const QString &msg) {
         if (err)
@@ -4955,6 +5104,20 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             *errCode = code;
         return false;
     };
+    // E10.07: an ALLOW is a signature from the phone's approval key (or, only
+    // with no phone enrolled, the recovery PIN) — on every channel. A deny
+    // never needs one. Voice can never approve (it cannot produce a proof).
+    m_lastApprovalScope.clear();
+    if (decision == QStringLiteral("allow") || decision == QStringLiteral("always")) {
+        if (auto pend = m_pendingApprovals.constFind(approvalId);
+            pend != m_pendingApprovals.constEnd() && !sessionId.isEmpty() && pend->sessionId != sessionId
+            && !approvalId.startsWith(QStringLiteral("ask-")) && !approvalId.startsWith(QStringLiteral("plan-"))
+            && !approvalId.startsWith(QStringLiteral("install-")))
+            return fail(QStringLiteral("no_session"), QStringLiteral("no pending approval matches this id/session"));
+        QString c, e;
+        if (!authorizeApproval(approvalId, auth, &c, &e))
+            return fail(c, e);
+    }
     // Daemon-side gated approvals (real-screen take-over + injection gate) are
     // authorized ONLY through the pending-approval registry: the approval id must
     // be actually pending for THIS exact session (defeats a forged / enumerated
@@ -5032,6 +5195,23 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             m_planApprovedSessions.insert(pa.sessionId);
             markPlanRebindIfClaudeLive(pa.sessionId);
         }
+        // E09.08 / E09.03: approvals that change the judge or the constitution
+        // take effect only here — after a proof-carrying allow.
+        if (allow && pa.payload.value(QStringLiteral("judge_promote")).toBool()) {
+            m_policy.setJudgeShadow(false);
+            m_audit.record(QStringLiteral("judge.promoted"), true, QStringLiteral("high"),
+                           QStringLiteral("the security judge now decides (approval %1)").arg(approvalId));
+            onPolicyChanged(QStringLiteral("judge promoted"));
+        }
+        if (allow && pa.payload.contains(QStringLiteral("constitution_rule"))) {
+            if (auto rule = ConstitutionRule::fromJson(pa.payload.value(QStringLiteral("constitution_rule")).toObject())) {
+                QString cerr;
+                m_constitution.upsert(*rule, QStringLiteral("approved proposal ") + approvalId, &cerr);
+                m_audit.record(QStringLiteral("constitution.set"), true, QStringLiteral("high"),
+                               QStringLiteral("rule %1 added from an approved proposal").arg(rule->id));
+                onPolicyChanged(QStringLiteral("constitution"));
+            }
+        }
         if (pa.kind == QStringLiteral("install") && allow) {
             // Replay the held mcp.add / plugins.install with this approval.
             Request replay;
@@ -5076,10 +5256,15 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             if (auto oit = m_operatorApprovals.find(approvalId);
                 oit != m_operatorApprovals.end()) {
                 oit->decision = allow ? 0 : 1;
-                if (allow && decision == QStringLiteral("always"))
+                // "always" persists only when the user SIGNED a standing scope
+                // (a once-signature can't be relabelled into a permanent rule).
+                if (allow && decision == QStringLiteral("always")
+                    && m_lastApprovalScope == QStringLiteral("standing"))
                     operatorAppendAllowRule(oit->match);
                 if (oit->loop)
                     oit->loop->quit();
+                else
+                    finishOperatorApproval(approvalId, allow ? 0 : 1);
             }
             m_audit.record(QStringLiteral("proxmoxop.approval"), allow,
                            allow ? QStringLiteral("high") : QStringLiteral("low"),
@@ -5128,6 +5313,8 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             *err = QStringLiteral("unknown or inactive session: ") + sessionId;
         return false;
     }
+    m_pendingApprovals.remove(approvalId); // E10: the brain approval's challenge is spent
+    m_challenges.remove(approvalId);
     brain->respondApproval(approvalId, decision);
     return true;
 }
@@ -5153,6 +5340,11 @@ Response ControlServer::handleSessionCreate(const Request &req)
         /*scheduleTargetRef=*/p.value(QStringLiteral("target_ref")).toString());
     if (sessionId.isEmpty())
         return Response::failure(req.id, QStringLiteral("session_create_failed"), err);
+    // E09.01: a session the user opened themselves is attended (an engine- or
+    // agent-created one has no intent until a user message, so it asks).
+    if (const QString actor = currentActor();
+        actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:")))
+        noteIntent(sessionId, p.value(QStringLiteral("title")).toString(), QStringLiteral("user"));
 
     QJsonObject result;
     result.insert(QStringLiteral("session_id"), sessionId);
@@ -5269,6 +5461,12 @@ Response ControlServer::handleSessionSend(const Request &req)
         return Response::failure(req.id, QStringLiteral("emergency_stop"),
                                  QStringLiteral("emergency stop is engaged; call "
                                                 "emergency.resume first"));
+    {
+        // E09.01: a person's message (re)defines the intent this session acts under.
+        const QString who = currentActor();
+        if (who == QStringLiteral("admin") || who.startsWith(QStringLiteral("device:")))
+            noteIntent(sessionId, text, QStringLiteral("user"));
+    }
     if (!sendToSession(sessionId, text, images, &err))
         return Response::failure(req.id, QStringLiteral("no_session"), err);
 
@@ -5401,6 +5599,13 @@ Response ControlServer::handleSessionDelete(const Request &req)
     QString err;
     if (!deleteSession(sessionId, &err))
         return Response::failure(req.id, QStringLiteral("session_delete_failed"), err);
+    // E24: the session's gateway token dies with it; its intent and any
+    // profile lock too.
+    if (const QString tok = m_gatewayTokenBySession.take(sessionId); !tok.isEmpty())
+        m_gatewayTokens.remove(tok);
+    if (m_intents.remove(sessionId) > 0)
+        saveIntents();
+    m_profiles.release(sessionId);
     QJsonObject result;
     result.insert(QStringLiteral("deleted"), true);
     result.insert(QStringLiteral("session_id"), sessionId);
@@ -5630,10 +5835,39 @@ Response ControlServer::handleApprovalRespond(const Request &req)
     const QString approvalId = req.params.value(QStringLiteral("approval_id")).toString();
     const QString decision = req.params.value(QStringLiteral("decision")).toString();
 
+    // E08.09: "once" (default) | "task" | "standing" — only choices the card offered.
+    const QString scope = req.params.value(QStringLiteral("scope")).toString(QStringLiteral("once"));
+    const QJsonObject pendPayload = m_pendingApprovals.value(approvalId).payload;
+    if (scope != QStringLiteral("once") && decision == QStringLiteral("allow")) {
+        const QJsonArray offered = pendPayload.value(QStringLiteral("card")).toObject()
+                                       .value(QStringLiteral("choices")).toArray();
+        if (!offered.contains(QJsonValue(scope)))
+            return Response::failure(req.id, QStringLiteral("bad_request"),
+                                     QStringLiteral("this approval does not offer a %1 grant").arg(scope));
+    }
     QString err, code;
-    if (!respondApprovalFor(sessionId, approvalId, decision, &err, &code))
+    if (!respondApprovalFor(sessionId, approvalId, decision, &err, &code, req.params))
         return Response::failure(req.id, code.isEmpty() ? QStringLiteral("no_session") : code,
                                  err);
+    if (decision == QStringLiteral("allow") && !m_lastApprovalScope.isEmpty()
+        && m_lastApprovalScope != scope)
+        return Response::success(req.id); // signed scope differs: never widen past what was signed
+    if (decision == QStringLiteral("allow") && scope != QStringLiteral("once")) {
+        const CanonicalAction a = CanonicalAction::fromJson(
+            pendPayload.value(QStringLiteral("binding")).toObject().value(QStringLiteral("action")).toObject());
+        StandingGrant g;
+        g.id = QStringLiteral("G-") + approvalId;
+        g.tool = a.tool;
+        g.target = a.target;
+        g.task = scope == QStringLiteral("task") ? a.task : QString();
+        // A task grant lives as long as a working day; a standing one until revoked.
+        g.until = scope == QStringLiteral("task") ? QDateTime::currentMSecsSinceEpoch() + 24LL * 3600 * 1000 : 0;
+        m_policy.addGrant(g);
+        m_audit.record(QStringLiteral("grants.add"), true, QStringLiteral("high"),
+                       QStringLiteral("%1 grant %2 for %3 %4 from approval %5 by %6")
+                           .arg(scope, g.id, g.tool, g.target, approvalId, currentActor()));
+        onPolicyChanged(QStringLiteral("grant from approval"));
+    }
     // E44.03: a DENY may carry the user's free-text note (present_plan's
     // "Request Changes" feedback). Text can only ever revise — never approve.
     if (auto it = m_resolvedApprovals.find(approvalId);
@@ -5730,6 +5964,12 @@ QJsonObject ControlServer::pendingAskJson(const QString &id, const PendingApprov
     o.insert(QStringLiteral("risk"), pa.risk);
     o.insert(QStringLiteral("created_at"), pa.createdAt);
     o.insert(QStringLiteral("expires_at"), pa.expiresAt);
+    // E08.09: the same structured card on every surface.
+    if (pa.payload.contains(QStringLiteral("card")))
+        o.insert(QStringLiteral("card"), pa.payload.value(QStringLiteral("card")));
+    // E10.04: what the phone signs.
+    o.insert(QStringLiteral("challenge"),
+             const_cast<ControlServer *>(this)->challengeFor(id).toJson());
     return o;
 }
 
@@ -5968,15 +6208,47 @@ Response ControlServer::handleApprovalRequest(const Request &req)
     const qint64 ttl = qBound<qint64>(5000, qint64(p.value(QStringLiteral("timeout_ms"))
                                                        .toDouble(plan ? 86400000.0 : 120000.0)),
                                       maxTtl);
+    // E08.07: an ask for a concrete action is BOUND to it (canonical action +
+    // hash, actor, single-use nonce, expiry, policy rev). Executing it later
+    // needs policy.consume with the same action; a denied action is not askable.
+    QJsonObject askPayload;
+    if (p.value(QStringLiteral("action")).isObject()) {
+        const CanonicalAction a = callerAction(p.value(QStringLiteral("action")).toObject());
+        if (a.tool.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("action.tool is required"));
+        PolicyContext ctx = buildPolicyContext();
+        const Decision d = PolicyEngine::decide(a, ctx);
+        if (d.decision == QStringLiteral("deny"))
+            return Response::failure(req.id, QStringLiteral("policy_denied"),
+                                     QStringLiteral("policy denies this action (%1): %2")
+                                         .arg(d.ruleIds.join(QLatin1Char(',')), d.reason));
+        QByteArray nonce(16, Qt::Uninitialized);
+        for (char &c : nonce)
+            c = char(QRandomGenerator::system()->bounded(256));
+        askPayload.insert(QStringLiteral("binding"),
+                          QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                      {QStringLiteral("action_hash"), a.hash()},
+                                      {QStringLiteral("actor"), a.actor},
+                                      {QStringLiteral("nonce"), QString::fromLatin1(nonce.toHex())},
+                                      {QStringLiteral("policy_rev"), d.policyRev},
+                                      {QStringLiteral("layer"), d.layer},
+                                      {QStringLiteral("rule_ids"), QJsonArray::fromStringList(d.ruleIds)},
+                                      {QStringLiteral("reason"), d.reason}});
+        askPayload.insert(QStringLiteral("card"),
+                          PolicyEngine::approvalCard(a, d, p.value(QStringLiteral("risk")).toString()));
+    }
     const QString id = registerAsk(plan ? QStringLiteral("plan") : QStringLiteral("ask"),
                                    askKind, sessionId, question, options,
                                    p.value(QStringLiteral("risk")).toString(QStringLiteral("high")),
-                                   QJsonObject(), ttl);
+                                   askPayload, ttl);
     m_audit.record(QStringLiteral("approval.request"), true, QStringLiteral("medium"),
                    askKind + QStringLiteral(": ") + question.left(80), sessionId);
     QJsonObject r;
     r.insert(QStringLiteral("approval_id"), id);
     r.insert(QStringLiteral("expires_at"), m_pendingApprovals.value(id).expiresAt);
+    if (askPayload.contains(QStringLiteral("binding")))
+        r.insert(QStringLiteral("action_hash"),
+                 askPayload.value(QStringLiteral("binding")).toObject().value(QStringLiteral("action_hash")));
     return Response::success(req.id, r);
 }
 
@@ -6291,6 +6563,13 @@ Response ControlServer::handleMcpAdd(const Request &req)
     if (endpoint.isEmpty())
         return Response::failure(req.id, QStringLiteral("bad_request"),
                                  QStringLiteral("endpoint is required"));
+    // E24.04: a remote endpoint must be https and must not be an internal
+    // address (SSRF); stdio servers are sandboxed at launch (E24.03).
+    if (transport == QStringLiteral("http")) {
+        QString why;
+        if (!McpRegistry::endpointAllowed(endpoint, &why))
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("refused: ") + why);
+    }
 
     // Supply-chain gate (jarvis#76 item 12): an npx/uvx stdio server is a
     // package INSTALL the codex CLI will execute on the next brain launch —
@@ -7130,6 +7409,10 @@ Response ControlServer::handleDevicesRevoke(const Request &req)
             ++it;
         }
     }
+    // E10.14: a revoked (lost) phone's approval keys stop working at once.
+    if (m_approvalKeys.remove(id))
+        m_audit.record(QStringLiteral("approval_keys.revoked"), true, QStringLiteral("high"),
+                       QStringLiteral("approval keys of device %1 revoked").arg(id));
     m_audit.record(QStringLiteral("devices.revoke"), true, QStringLiteral("high"),
                    QStringLiteral("revoked device ") + id + QStringLiteral(" (sockets closed)"));
     QJsonObject ok;
@@ -7278,8 +7561,8 @@ Response ControlServer::handleTakeOverCancel(const Request &req)
 
 Response ControlServer::handleAuthRequest(const Request &req)
 {
-    // FAIL-OPEN (no-brick): the user must NEVER be permanently locked out. There
-    // is NO reachable approver when EITHER:
+    // E10.12: this USED to fail open; it now fails closed to the recovery PIN
+    // (see below). There is NO reachable approver when EITHER:
     //   (a) no phone is paired (the device registry is empty), OR
     //   (b) a phone is paired but we have no way to actually reach it — the only
     //       way the phone learns of a challenge is an FCM push, so if FCM is the
@@ -7309,10 +7592,18 @@ Response ControlServer::handleAuthRequest(const Request &req)
     const bool canPush =
         m_fcm && m_fcm->isReal() && !m_store.listPushTokens().isEmpty();
     if (noDevice || (!canPush && !deviceConnected)) {
+        // E10.12: FAIL CLOSED — no reachable phone is never a silent unlock. The
+        // recovery PIN (Argon2id, persisted lockout) is the way in; with no PIN
+        // yet the desktop first asks the user to set one (not a brick: the admin
+        // client can always set the first PIN, then must enter it).
         QJsonObject r;
         r.insert(QStringLiteral("challenge_id"), QString());
-        r.insert(QStringLiteral("state"), QStringLiteral("approved"));
-        r.insert(QStringLiteral("paired"), false);
+        r.insert(QStringLiteral("state"), m_recoveryPin->isSet() ? QStringLiteral("pin_required")
+                                                                 : QStringLiteral("pin_setup_required"));
+        r.insert(QStringLiteral("paired"), !noDevice);
+        r.insert(QStringLiteral("locked_until"), double(m_recoveryPin->lockedUntil()));
+        m_audit.record(QStringLiteral("auth.request"), false, QStringLiteral("medium"),
+                       QStringLiteral("no reachable phone: recovery PIN required"));
         return Response::success(req.id, r);
     }
 
@@ -7375,46 +7666,31 @@ Response ControlServer::handleAuthDeny(const Request &req)
 
 Response ControlServer::handleAuthVerifyPin(const Request &req)
 {
-    // Local PIN unlock: the reliable fallback when the phone can't approve. The
-    // PIN is verified against the salted hash in SettingsStore; on success we
-    // approve the pending challenge (if any) and broadcast the unlock so the
-    // LockGate clears exactly like a phone approval.
+    // E10.08/E10.12: the desktop unlock PIN is the recovery PIN — Argon2id with
+    // a persisted 3-tries / 30-min lockout; every attempt is an incident. A
+    // legacy SHA-256 desktop PIN is migrated on its first correct use.
     const QString pin = req.params.value(QStringLiteral("pin")).toString();
-    if (!m_settings.hasDesktopPin())
-        return Response::failure(req.id, QStringLiteral("no_pin"),
-                                 QStringLiteral("no desktop PIN is set"));
-    // Brute-force throttle: once past the threshold, refuse (WITHOUT even hashing
-    // the PIN) until the escalating backoff window elapses. A correct PIN clears
-    // this below, so a legitimate unlock is never slowed.
-    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-    if (m_pinLockedUntilMs > nowMs) {
-        m_audit.record(QStringLiteral("auth.verify_pin"), false, QStringLiteral("high"),
-                       QStringLiteral("desktop PIN locked out (too many attempts)"),
-                       QString(), false);
+    if (!m_recoveryPin->isSet() && m_settings.hasDesktopPin() && m_settings.verifyDesktopPin(pin)) {
+        QString err;
+        if (m_recoveryPin->set(pin, QString(), &err))
+            m_settings.setDesktopPin(QString());
+    }
+    if (!m_recoveryPin->isSet())
+        return Response::failure(req.id, QStringLiteral("no_pin"), QStringLiteral("no recovery PIN is set"));
+    const auto res = m_recoveryPin->check(pin, 0);
+    m_audit.record(QStringLiteral("incident.recovery_pin"), res == RecoveryPin::Check::Ok, QStringLiteral("high"),
+                   res == RecoveryPin::Check::Ok ? QStringLiteral("desktop unlocked with the recovery PIN")
+                   : res == RecoveryPin::Check::LockedOut ? QStringLiteral("recovery PIN locked out")
+                                                          : QStringLiteral("wrong recovery PIN"),
+                   QString(), false);
+    if (res == RecoveryPin::Check::LockedOut)
         return Response::failure(req.id, QStringLiteral("locked_out"),
-                                 QStringLiteral("too many attempts; try again shortly"));
-    }
-    if (!m_settings.verifyDesktopPin(pin)) {
-        if (++m_pinFailCount >= kPinMaxAttempts) {
-            // Escalating backoff past the threshold: 5s, 10s, 20s, ... capped.
-            const int over = m_pinFailCount - kPinMaxAttempts;
-            const qint64 backoff =
-                qMin<qint64>(kPinMaxBackoffMs, 5000LL << qMin(over, 6));
-            m_pinLockedUntilMs = nowMs + backoff;
-        }
-        m_audit.record(QStringLiteral("auth.verify_pin"), false, QStringLiteral("high"),
-                       QStringLiteral("wrong desktop PIN"), QString(), false);
-        return Response::failure(req.id, QStringLiteral("bad_pin"),
-                                 QStringLiteral("incorrect PIN"));
-    }
-    // Correct PIN: clear the throttle so the next lock cycle starts fresh.
-    m_pinFailCount = 0;
-    m_pinLockedUntilMs = 0;
+                                 QStringLiteral("too many wrong PINs: locked for 30 minutes"));
+    if (res != RecoveryPin::Check::Ok)
+        return Response::failure(req.id, QStringLiteral("bad_pin"), QStringLiteral("incorrect PIN"));
     const QString challengeId = req.params.value(QStringLiteral("challenge_id")).toString();
     if (!challengeId.isEmpty())
         m_authChallenges.approve(challengeId, QStringLiteral("pin"));
-    m_audit.record(QStringLiteral("auth.verify_pin"), true, QStringLiteral("high"),
-                   QStringLiteral("desktop unlocked with PIN"), QString(), false);
     emit authEvent(challengeId, QStringLiteral("approved"));
     broadcastAuthEvent(challengeId, QStringLiteral("approved"));
     QJsonObject r;
@@ -8380,6 +8656,23 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
         inheritSelfPlanMode);
     if (sid.isEmpty())
         return Response::failure(req.id, QStringLiteral("dispatch_failed"), err);
+    // E08.06: the subagent's grant = the parent's grant ∩ this task scope (tool
+    // groups). A nested worker can only narrow further (∩ its parent's scope).
+    if (p.contains(QStringLiteral("scope"))) {
+        QStringList scope;
+        for (const QJsonValue &v : p.value(QStringLiteral("scope")).toArray())
+            if (!v.toString().isEmpty() && v.toString() != QStringLiteral("*"))
+                scope << v.toString();
+        if (m_workerScopes.contains(parent)) {
+            const QStringList ps = m_workerScopes.value(parent);
+            scope.erase(std::remove_if(scope.begin(), scope.end(),
+                                       [&](const QString &g) { return !ps.contains(g); }),
+                        scope.end());
+        }
+        m_workerScopes.insert(sid, scope);
+    } else if (m_workerScopes.contains(parent)) {
+        m_workerScopes.insert(sid, m_workerScopes.value(parent)); // never wider than its parent
+    }
     // Every subagent MUST end with a summary so the parent can act on its result.
     const QString taskWithSummary = task +
         QStringLiteral("\n\n[IMPORTANT] When you finish, end your final reply with a "
@@ -9805,6 +10098,7 @@ void ControlServer::startOrResumeTask(const WorkItem &item)
                  item.title, item.prompt);
     }
     QString serr;
+    noteIntent(sid, prompt, item.type == QStringLiteral("user") ? QStringLiteral("user") : QStringLiteral("queue"));
     if (!sendToSession(sid, prompt, {}, &serr)) {
         m_kanban.updateStatus(item.id, QStringLiteral("error"), sid,
                               QStringLiteral("failed to send task: ") + serr);
@@ -9966,6 +10260,7 @@ QString ControlServer::fireScheduledJob(const ScheduleRow &row)
             "notify_user tool with title=\"%1\". Keep it to a few lines.")
             .arg(row.reportThread);
     }
+    noteIntent(sid, prompt, QStringLiteral("schedule"), row.id); // E09.01: unattended
     if (!sendToSession(sid, prompt, {}, &err))
         qWarning("jarvisd: scheduled job '%s' send failed: %s",
                  qPrintable(row.name), qPrintable(err));
@@ -10712,6 +11007,49 @@ Response ControlServer::handleOutpostExec(const Request &req, bool remote)
     if (machine.trimmed().isEmpty() || cmd.trimmed().isEmpty())
         return Response::failure(req.id, QStringLiteral("bad_request"),
                                  QStringLiteral("machine and cmd are required"));
+    // E24.08: Outpost exec goes through the policy — no full trust by default.
+    // The user's own command (admin / device) still meets deny rules and stop
+    // switches; an agent's command also needs an allow rule or a bound approval.
+    {
+        CanonicalAction a;
+        a.tool = QStringLiteral("outpost.exec");
+        a.target = QStringLiteral("machine:") + machine;
+        a.args = QJsonObject{{QStringLiteral("command"), cmd}};
+        const QString actor = currentActor();
+        const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+        if (human) {
+            a.actor = QStringLiteral("you");
+            a.actorKind = QStringLiteral("user");
+        } else {
+            a.actor = QStringLiteral("cindro");
+        }
+        const Decision d = decideAction(a, req.params.value(QStringLiteral("session_id")).toString());
+        if (d.decision == QStringLiteral("deny"))
+            return Response::failure(req.id, QStringLiteral("policy_denied"),
+                                     QStringLiteral("policy denies this command (%1): %2").arg(d.ruleIds.join(QLatin1Char(',')), d.reason));
+        if (!human && d.decision == QStringLiteral("ask")) {
+            const QString aid = req.params.value(QStringLiteral("approval_id")).toString();
+            const auto row = aid.isEmpty() || !m_approvalStore.isOpen() ? std::optional<ApprovalRow>() : m_approvalStore.get(aid);
+            const QJsonObject b = row ? row->payload.value(QStringLiteral("binding")).toObject() : QJsonObject();
+            if (!row || row->state != QStringLiteral("allow") || row->consumed
+                || b.value(QStringLiteral("action_hash")).toString() != a.hash()) {
+                const QString nid = registerAsk(QStringLiteral("ask"), QStringLiteral("outpost"), req.params.value(QStringLiteral("session_id")).toString(),
+                                                QStringLiteral("Run on %1: %2").arg(machine, cmd.left(300)),
+                                                QJsonArray{QStringLiteral("Allow"), QStringLiteral("Deny")}, QStringLiteral("high"),
+                                                QJsonObject{{QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                                                                                    {QStringLiteral("action_hash"), a.hash()},
+                                                                                                    {QStringLiteral("actor"), a.actor},
+                                                                                                    {QStringLiteral("policy_rev"), d.policyRev}}},
+                                                            {QStringLiteral("card"), PolicyEngine::approvalCard(a, d)}},
+                                                600000);
+                QJsonObject r{{QStringLiteral("needs_approval"), true}, {QStringLiteral("approval_id"), nid},
+                              {QStringLiteral("reason"), d.reason}};
+                return Response::failure(req.id, QStringLiteral("needs_approval"),
+                                         QStringLiteral("this command needs the user's approval (%1); retry with approval_id once approved").arg(nid));
+            }
+            m_approvalStore.consume(aid);
+        }
+    }
     const double timeoutSec = req.params.value(QStringLiteral("timeout")).toDouble(0);
     QJsonObject body;
     body.insert(QStringLiteral("machine"), machine);
@@ -11437,6 +11775,93 @@ void ControlServer::operatorAppendAllowRule(const QJsonObject &match)
     opWriteJson(kOpPolicyPath(), policy);
 }
 
+void ControlServer::operatorGateAsync(const QString &sessionId, const QString &tool,
+                                      const QJsonObject &args, std::function<void(int)> done)
+{
+    auto answer = [done](int d) {
+        // Never call back inside the caller's frame.
+        QTimer::singleShot(0, [done, d] { done(d); });
+    };
+    // E08.08: the shared engine first — platform stops, hard denies (user v2
+    // rules, emergency stop, kill switches) apply to the operator too. The
+    // operator's own proxmox rules then decide allow / ask exactly as before.
+    {
+        CanonicalAction a;
+        a.tool = QStringLiteral("proxmox.") + tool;
+        a.args = args;
+        a.actor = QStringLiteral("proxmox-operator");
+        a.actorKind = QStringLiteral("agent");
+        const Decision d = decideAction(a, sessionId);
+        if (d.decision == QStringLiteral("deny") && d.layer != QStringLiteral("fail_closed")) {
+            m_audit.record(QStringLiteral("proxmoxop.gate"), false, QStringLiteral("high"),
+                           QStringLiteral("policy engine denied operator tool %1 (%2)")
+                               .arg(tool, d.ruleIds.join(QLatin1Char(','))), sessionId);
+            answer(1);
+            return;
+        }
+    }
+    if (operatorToolIsFree(tool, args)) {
+        answer(0);
+        return;
+    }
+    QJsonObject match;
+    const QString effect = operatorResolveEffect(tool, args, &match);
+    if (effect == QStringLiteral("allow")) {
+        answer(0);
+        return;
+    }
+    if (effect == QStringLiteral("deny")) {
+        m_audit.record(QStringLiteral("proxmoxop.gate"), false, QStringLiteral("high"),
+                       QStringLiteral("policy denied operator tool %1").arg(tool), sessionId);
+        answer(1);
+        return;
+    }
+    // "ask": the same card + event as before; the brain resumes on the answer.
+    reapPendingApprovals(sessionId, QStringLiteral("proxmox-op"));
+    const QString approvalId = genApprovalId(QStringLiteral("proxmox-op"));
+    m_pendingApprovals.insert(
+        approvalId, PendingApproval{sessionId, QStringLiteral("proxmox-op"),
+                                    QDateTime::currentMSecsSinceEpoch() + kApprovalTtlMs});
+    OperatorApproval oa;
+    oa.done = std::move(done);
+    oa.sessionId = sessionId;
+    oa.summary = opApprovalSummary(tool, args);
+    oa.risk = opRisk(tool, args);
+    oa.match = match;
+    oa.ttl = new QTimer(this);
+    oa.ttl->setSingleShot(true);
+    connect(oa.ttl, &QTimer::timeout, this, [this, approvalId] { finishOperatorApproval(approvalId, 1); });
+    oa.ttl->start(int(kApprovalTtlMs));
+    const QString summary = oa.summary, risk = oa.risk;
+    m_operatorApprovals.insert(approvalId, oa);
+    {
+        auto pit = m_pendingApprovals.find(approvalId);
+        if (pit != m_pendingApprovals.end()) {
+            pit->question = summary;
+            pit->risk = risk;
+            pit->askKind = QStringLiteral("proxmox-op");
+        }
+    }
+    onBrainEvent(sessionId, NormalizedBrainEvent::approval(approvalId, summary, risk));
+    broadcastProxmoxOpApproval(sessionId, approvalId, summary, risk);
+}
+
+void ControlServer::finishOperatorApproval(const QString &approvalId, int decision)
+{
+    auto it = m_operatorApprovals.find(approvalId);
+    if (it == m_operatorApprovals.end() || it->loop)
+        return;
+    OperatorApproval oa = it.value();
+    m_operatorApprovals.erase(it);
+    m_pendingApprovals.remove(approvalId);
+    if (oa.ttl) {
+        oa.ttl->stop();
+        oa.ttl->deleteLater();
+    }
+    if (oa.done)
+        QTimer::singleShot(0, this, [done = oa.done, decision] { done(decision); });
+}
+
 int ControlServer::operatorGate(const QString &sessionId, const QString &tool,
                                 const QJsonObject &args)
 {
@@ -11499,6 +11924,12 @@ void ControlServer::abortOperatorApprovals(const QString &sessionId)
                 it->loop->quit();
         }
     }
+    QStringList async;
+    for (auto it = m_operatorApprovals.begin(); it != m_operatorApprovals.end(); ++it)
+        if (it->sessionId == sessionId && !it->loop)
+            async << it.key();
+    for (const QString &id : std::as_const(async))
+        finishOperatorApproval(id, 1);
 }
 
 void ControlServer::broadcastProxmoxOpApproval(const QString &sessionId,
@@ -13156,6 +13587,18 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
     // task done). The device channel separately FCM-pushes the same events; this
     // is the LOCAL notify-send path via NotifyService.
     if (ev.kind == NormalizedBrainEvent::Kind::Approval) {
+        // E10: brain-issued approvals go through the same registry + proof.
+        const QString aid = ev.fields.value(QStringLiteral("approval_id")).toString();
+        if (!aid.isEmpty() && !m_pendingApprovals.contains(aid)) {
+            PendingApproval pa{sessionId, QStringLiteral("brain"),
+                               QDateTime::currentMSecsSinceEpoch() + kApprovalTtlMs};
+            pa.question = ev.fields.value(QStringLiteral("summary")).toString();
+            pa.risk = ev.fields.value(QStringLiteral("risk")).toString(QStringLiteral("high"));
+            pa.createdAt = QDateTime::currentMSecsSinceEpoch();
+            m_pendingApprovals.insert(aid, pa);
+        }
+        if (!aid.isEmpty())
+            broadcastAdminEvent(QStringLiteral("approval.requested"), approvalAnnounceJson(aid));
         m_notify.approvalNeeded(
             ev.fields.value(QStringLiteral("summary")).toString(
                 QStringLiteral("Cindro needs your approval")),
@@ -13358,6 +13801,7 @@ void ControlServer::replaySessionTo(QWebSocket *client, const QString &sessionId
 bool ControlServer::isEmergencyMethod(const QString &method)
 {
     return method == QStringLiteral("emergency.stop") ||
+           method == QStringLiteral("estop.trigger") || // E10.08 alias: stop needs no fingerprint
            method == QStringLiteral("emergency.resume") ||
            method == QStringLiteral("emergency.status");
 }
@@ -13415,6 +13859,8 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
         ra.sessionId = it->sessionId;
         ra.at = nowMs;
         m_resolvedApprovals.insert(it.key(), ra);
+        if (m_approvalStore.isOpen()) // the durable row too (a restart must not revive it)
+            m_approvalStore.resolve(it.key(), ra.decision, QStringLiteral("estop"), ra.note, nowMs);
         QJsonObject ev;
         ev.insert(QStringLiteral("approval_id"), it.key());
         ev.insert(QStringLiteral("decision"), ra.decision);
@@ -13423,12 +13869,27 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
         broadcastAdminEvent(QStringLiteral("approval.resolved"), ev);
     }
     m_pendingApprovals.clear();
+    // Approved-but-not-yet-used bound approvals are voided: nothing approved
+    // before the stop can run after it.
+    int voided = 0;
+    if (m_approvalStore.isOpen())
+        for (const ApprovalRow &r : m_approvalStore.resolvedSince(nowMs - 11 * 60 * 1000))
+            if (r.state == QStringLiteral("allow") && !r.consumed
+                && !r.payload.value(QStringLiteral("binding")).toObject().isEmpty() && m_approvalStore.consume(r.id))
+                ++voided;
+    m_gatewayApprovals.clear();
+    m_vaultApprovals.clear();
+    QStringList asyncOps;
     for (auto it = m_operatorApprovals.begin(); it != m_operatorApprovals.end(); ++it) {
         it->decision = 1; // deny
         if (it->loop)
             it->loop->quit();
+        else
+            asyncOps << it.key();
         ++approvals;
     }
+    for (const QString &id : std::as_const(asyncOps))
+        finishOperatorApproval(id, 1);
     int pending = 0;
     if (m_kanban.isOpen())
         pending = int(m_kanban.list(QStringLiteral("pending"), 100000).size());
@@ -13439,9 +13900,25 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
     report.insert(QStringLiteral("held_queue_items"), pending);
     report.insert(QStringLiteral("dropped_held_turns"), heldTurns);
     report.insert(QStringLiteral("released_approvals"), approvals);
+    report.insert(QStringLiteral("voided_approvals"), voided);
     report.insert(QStringLiteral("schedules_paused"), m_scheduler.isPaused());
     report.insert(QStringLiteral("queue_paused"), true);
     report.insert(QStringLiteral("at"), QDateTime::currentMSecsSinceEpoch());
+    // E11.02: real reconciliation — no agent desktop (and its engine / browser
+    // processes) survives, temporary grants are revoked, then we COUNT what is
+    // still running and report it (the UI shows "nothing left running" or not).
+    int desktops = 0;
+    for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it)
+        if (m_agentDesktops.has(it.key()))
+            ++desktops;
+    m_agentDesktops.teardownAll();
+    int revokedGrants = 0;
+    for (const StandingGrant &g : m_policy.standing())
+        if ((g.until > 0 || !g.task.isEmpty()) && m_policy.revokeGrant(g.id))
+            ++revokedGrants;
+    report.insert(QStringLiteral("agent_desktops_stopped"), desktops);
+    report.insert(QStringLiteral("temporary_grants_revoked"), revokedGrants);
+    report.insert(QStringLiteral("remaining"), stopReconciliation());
     m_emergency.engage(reason, origin, report);
     return report;
 }
@@ -13469,7 +13946,7 @@ Response ControlServer::dispatchEmergencyMethod(const Request &req, const QStrin
     if (m == QStringLiteral("emergency.status"))
         return Response::success(req.id, liveStatus());
 
-    if (m == QStringLiteral("emergency.stop")) {
+    if (m == QStringLiteral("emergency.stop") || m == QStringLiteral("estop.trigger")) {
         const QString reason = req.params.value(QStringLiteral("reason"))
                                    .toString(QStringLiteral("emergency stop"))
                                    .left(200);
@@ -13549,6 +14026,2308 @@ Response ControlServer::handleAuditExport(const Request &req)
             r.insert(QStringLiteral("inline_error"), QStringLiteral("export larger than 4 MiB"));
     }
     return Response::success(req.id, r);
+}
+
+// ===========================================================================
+// M2 E08 — the one policy engine
+// ===========================================================================
+
+bool ControlServer::isPolicyV2Method(const QString &m)
+{
+    static const QSet<QString> ms = {
+        QStringLiteral("policy.decide"), QStringLiteral("policy.explain"), QStringLiteral("policy.dry_run"),
+        QStringLiteral("policy.rev"), QStringLiteral("policy.rules.list"), QStringLiteral("policy.rules.add"),
+        QStringLiteral("policy.rules.remove"), QStringLiteral("grants.list"), QStringLiteral("grants.add"),
+        QStringLiteral("grants.revoke"), QStringLiteral("grants.set_agent"), QStringLiteral("policy.mode.get"),
+        QStringLiteral("policy.mode.set"), QStringLiteral("policy.profile.set"), QStringLiteral("policy.consume"),
+        QStringLiteral("policy.profile.remove")};
+    return ms.contains(m);
+}
+
+PolicyContext ControlServer::buildPolicyContext()
+{
+    PolicyContext ctx;
+    ctx.nowMs = QDateTime::currentMSecsSinceEpoch();
+    ctx.estop = m_emergency.isEngaged();
+    // Trust-policy v1 rules decide through the same engine (migrated 1:1).
+    for (const QJsonValue &v : m_trustPolicies.rules()) {
+        const QJsonObject o = v.toObject();
+        ctx.rules << PolicyRule::fromV1(o.value(QStringLiteral("id")).toString(),
+                                        o.value(QStringLiteral("tool")).toString(),
+                                        o.value(QStringLiteral("app")).toString(),
+                                        o.value(QStringLiteral("action")).toString());
+    }
+    m_policy.applyTo(ctx);
+    // Policy-down: any corrupt security store means bots get Read-only (fails
+    // closed) until the user repairs it; it never loads as "empty = allow".
+    if (m_policy.corrupt() || m_kills.corrupt() || m_domains.corrupt())
+        ctx.mode = QStringLiteral("Read-only");
+    // E09.03: hard constitution rules with a structured match are deny rules.
+    ctx.rules += m_constitution.denyRules(ctx.nowMs);
+    // E11.02: scoped stop switches, read FIRST by the engine (platform layer).
+    ctx.killedActors = m_kills.killed(QStringLiteral("agent"));
+    for (const QString &d : m_kills.killed(QStringLiteral("device")))
+        ctx.killedActors.insert(QStringLiteral("device:") + d);
+    ctx.killedTools = m_kills.killed(QStringLiteral("tool"));
+    ctx.killedDomains = m_kills.killed(QStringLiteral("domain"));
+    const RouteDevices dev = routeDevices();
+    const LendSettings lend = routeLend();
+    ctx.laptopOnline = dev.laptopOnline;
+    ctx.lendFiles = lend.files;
+    ctx.lendDesktop = lend.desktop;
+    ctx.lendReal = lend.real;
+    ctx.cumulative = m_policyCumulative;
+    ctx.batchCounts = m_policyBatch;
+    // E09: the judge plugs in here; until a judge profile exists the engine
+    // fails closed (asks) for gray-area actions.
+    return ctx;
+}
+
+Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId, bool dryRun)
+{
+    PolicyContext ctx = buildPolicyContext();
+    // E09.01: the intent this session acts under (scheduled / queued = unattended).
+    if (!sessionId.isEmpty()) {
+        QString sid = sessionId;
+        // a subagent inherits its top-level session's intent
+        for (int hop = 0; hop < 8 && !m_intents.contains(sid); ++hop) {
+            const auto r = m_store.get(sid);
+            if (!r || r->parentSessionId.isEmpty())
+                break;
+            sid = r->parentSessionId;
+        }
+        if (auto it = m_intents.constFind(sid); it == m_intents.constEnd()) {
+            // No recorded intent (e.g. a session no user message started):
+            // treat it as unattended, so changes ask (fails closed).
+            ctx.unattended = m_store.get(sid).has_value();
+        } else {
+            ctx.unattended = it->unattended();
+            if (ctx.unattended) {
+                for (const StandingGrant &g : m_policy.standing())
+                    if (g.id == it->standingAuthorizationId
+                        && (g.until == 0 || g.until > ctx.nowMs))
+                        ctx.standingAuthorized = true;
+            }
+        }
+    }
+    // E09.02: the judge — a cached verdict for exactly this action, policy rev
+    // and intent (anything else is "not answered yet" = ask).
+    const QString jkey = judgeKey(a.hash(), ctx.policyRev, sessionId);
+    ctx.classifierAvailable = m_judgeProfile.has_value()
+                              && (!m_judgeProfile->runsOnLaptop() || routeDevices().laptopOnline);
+    ctx.classifier = [this, jkey](const CanonicalAction &) {
+        Verdict v;
+        if (auto it = m_judgeCache.constFind(jkey); it != m_judgeCache.constEnd() && it->valid) {
+            v.verdict = it->verdict;
+            v.reason = it->reason;
+            v.model = it->model;
+        } else {
+            v.verdict = QStringLiteral("ask");
+            v.reason = QStringLiteral("the security judge has not answered yet");
+        }
+        return v;
+    };
+    // E08.05: a session in Plan mode (global agent_mode=plan, or the agent put
+    // itself in plan) is Plan for the engine too, until Approve & Build.
+    if (!sessionId.isEmpty() && !m_planApprovedSessions.contains(sessionId)
+        && (m_settings.agentMode() == QStringLiteral("plan") || m_selfPlanModeSessions.contains(sessionId)))
+        ctx.sessionMode = QStringLiteral("Plan");
+    // E12.02 / E12.03: a session on a vault-bound profile (where logins happen)
+    // can never read the page (eval / raw CDP / DOM snapshot / devtools), and no
+    // screen frame is taken for 15 s after a fill.
+    if (!sessionId.isEmpty()) {
+        const QString held = m_profiles.heldBy(sessionId);
+        const auto prof = held.isEmpty() ? std::optional<BrowserProfile>() : m_profiles.get(held);
+        if (prof && prof->vaultBound)
+            for (const char *t : {"browser.eval", "browser.cdp", "browser.snapshot", "browser.devtools*", "browser.console*"}) {
+                PolicyRule r;
+                r.id = QStringLiteral("VAULT-BOUND");
+                r.layer = QStringLiteral("deny");
+                r.match = QJsonObject{{QStringLiteral("tool"), QString::fromLatin1(t)}};
+                r.note = QStringLiteral("This browser holds your logins: agents cannot read the page here");
+                ctx.rules.prepend(r);
+            }
+        if (QDateTime::currentMSecsSinceEpoch() - m_vaultLoginAt.value(sessionId, 0) < 15000)
+            for (const char *t : {"*screenshot*", "*snapshot*", "*frame*", "video.*", "screen.*", "clipboard.*"}) {
+                PolicyRule r;
+                r.id = QStringLiteral("VAULT-BLACKOUT");
+                r.layer = QStringLiteral("deny");
+                r.match = QJsonObject{{QStringLiteral("tool"), QString::fromLatin1(t)}};
+                r.note = QStringLiteral("A login was just filled: no screen capture for a moment");
+                ctx.rules.prepend(r);
+            }
+    }
+    // E11.01: trust domains. Untagged actors are "personal"; a target's domain
+    // comes from its tag. Crossing domains is denied by default (engine H-3).
+    if (a.actorDomain.isEmpty()) {
+        QString dom = m_domains.domainOf(QStringLiteral("agent"), a.actor);
+        if (dom.isEmpty() && !sessionId.isEmpty())
+            dom = m_domains.domainOf(QStringLiteral("session"), sessionId);
+        if (dom.isEmpty() && a.actor.startsWith(QStringLiteral("device:")))
+            dom = m_domains.domainOf(QStringLiteral("device"), a.actor.mid(7));
+        a.actorDomain = dom.isEmpty() ? QStringLiteral("personal") : dom;
+    }
+    if (a.dataDomain.isEmpty())
+        a.dataDomain = m_domains.domainOfTarget(a.target);
+    if (a.actorKind == QStringLiteral("user") || a.actor == QStringLiteral("you"))
+        a.actorDomain = QStringLiteral("executive"); // the user may cross their own domains
+    // E08.06: a subagent session acts as a WORKER of its parent: its grant is
+    // the parent's grant ∩ the task scope it was dispatched with.
+    if (!sessionId.isEmpty()) {
+        if (auto row = m_store.get(sessionId); row && !row->parentSessionId.isEmpty()) {
+            a.worker = sessionId; // bound to the session, not caller-chosen
+            if (a.actorKind == QStringLiteral("agent"))
+                a.actorKind = QStringLiteral("worker");
+            if (m_workerScopes.contains(sessionId)) {
+                QHash<QString, QString> parentGrant;
+                for (const QString &g : m_workerScopes.value(sessionId))
+                    parentGrant.insert(g, ctx.grantedGroups.contains(g)
+                                              ? ctx.grants.value(a.actor).value(g, QStringLiteral("n"))
+                                              : QStringLiteral("y"));
+                ctx.workerScope.insert(a.worker,
+                                       PolicyEngine::intersectGrants(parentGrant, m_workerScopes.value(sessionId)).keys());
+            }
+        }
+    }
+    const Decision d = PolicyEngine::decide(a, ctx);
+    if (dryRun)
+        return d; // no judge call, no counters (used for rechecks)
+    // E09.08: whenever the rules leave it to the judge, ask it (async). In
+    // shadow mode its verdict is only logged; promoted, the cached verdict
+    // decides the next identical decide (policy.decide waits for it).
+    if ((d.layer == QStringLiteral("classifier") || d.layer == QStringLiteral("fail_closed"))
+        && ctx.classifierAvailable && !m_judgeCache.contains(jkey) && !m_judgeInflight.contains(jkey)) {
+        m_judgeInflight.insert(jkey);
+        const bool shadow = ctx.judgeShadow;
+        runJudge(a, d, sessionId, [this, jkey, shadow, a, sessionId](const JudgeVerdict &v) {
+            m_judgeInflight.remove(jkey);
+            if (m_judgeCache.size() > 2000)
+                m_judgeCache.clear();
+            m_judgeCache.insert(jkey, v);
+            m_audit.record(shadow ? QStringLiteral("judge.shadow") : QStringLiteral("judge.verdict"), v.valid,
+                           v.verdict == QStringLiteral("deny") ? QStringLiteral("high") : QStringLiteral("low"),
+                           QStringLiteral("%1 %2 [%3] %4 (%5)").arg(v.verdict, a.tool, a.hash().left(12),
+                                                                     v.reason.left(120), v.model),
+                           sessionId);
+            if (m_eventLog.isOpen())
+                m_eventLog.append(QStringLiteral("judge.verdict"), sessionId, -1,
+                                  QJsonObject{{QStringLiteral("action_hash"), a.hash()},
+                                              {QStringLiteral("tool"), a.tool},
+                                              {QStringLiteral("shadow"), shadow},
+                                              {QStringLiteral("verdict"), v.toJson()}});
+        });
+    }
+    
+    if (d.decision == QStringLiteral("allow")) {
+        // Count what the hourly / batch limits watch.
+        const QString verb = a.tool.contains(QLatin1Char('.')) ? a.tool.section(QLatin1Char('.'), 1) : a.tool;
+        if (verb.contains(QStringLiteral("send")) || verb.contains(QStringLiteral("delete"))
+            || verb.contains(QStringLiteral("post")))
+            ++m_policyCumulative[a.actor + QLatin1Char(':') + QString::number(ctx.nowMs / (3600 * 1000))];
+        if (!a.batchKey.isEmpty())
+            ++m_policyBatch[a.batchKey];
+    }
+    m_audit.record(QStringLiteral("policy.decide"), d.decision == QStringLiteral("allow"),
+                   d.decision == QStringLiteral("deny") ? QStringLiteral("high")
+                   : d.decision == QStringLiteral("ask") ? QStringLiteral("medium") : QStringLiteral("low"),
+                   QStringLiteral("%1 %2 [%3 %4 rev %5] %6")
+                       .arg(d.decision, a.tool, d.layer, d.ruleIds.join(QLatin1Char(',')))
+                       .arg(d.policyRev).arg(d.actionHash.left(12)),
+                   sessionId);
+    if (m_eventLog.isOpen())
+        m_eventLog.append(QStringLiteral("policy.decision"), sessionId, -1,
+                          QJsonObject{{QStringLiteral("tool"), a.tool}, {QStringLiteral("decision"), d.decision},
+                                      {QStringLiteral("layer"), d.layer},
+                                      {QStringLiteral("rule_ids"), QJsonArray::fromStringList(d.ruleIds)},
+                                      {QStringLiteral("action_hash"), d.actionHash},
+                                      {QStringLiteral("reason"), d.reason},
+                                      {QStringLiteral("actor"), a.actor},
+                                      {QStringLiteral("target"), a.target},
+                                      {QStringLiteral("by"), d.by},
+                                      {QStringLiteral("card"), PolicyEngine::approvalCard(a, d)},
+                                      {QStringLiteral("policy_rev"), d.policyRev}});
+    return d;
+}
+
+Response ControlServer::dispatchPolicyV2(const Request &req)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+
+    Q_UNUSED(human);
+    auto actionFromParams = [&]() { return callerAction(p.value(QStringLiteral("action")).toObject()); };
+
+    if (m == QStringLiteral("policy.consume"))
+        return handlePolicyConsume(req);
+    if (m == QStringLiteral("policy.decide")) {
+        const CanonicalAction a = actionFromParams();
+        if (a.tool.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("action.tool is required"));
+        const QString sid = p.value(QStringLiteral("session_id")).toString();
+        const Decision d = decideAction(a, sid);
+        // E09.08: a PROMOTED judge decides — wait (<= 25 s) for its verdict on
+        // exactly this action instead of asking the user first. No verdict in
+        // time / unavailable judge = the rules' answer (ask).
+        const QString key = judgeKey(a.hash(), d.policyRev, sid);
+        if (!m_policy.judgeShadow() && d.layer == QStringLiteral("classifier") && !m_judgeCache.contains(key)
+            && m_judgeProfile && m_replyCtx.socket) {
+            const ReplyCtx rc = m_replyCtx;
+            auto *t = new QTimer(this);
+            t->setInterval(200);
+            auto left = std::make_shared<int>(125);
+            connect(t, &QTimer::timeout, this, [this, t, left, key, rc, a, sid] {
+                if (m_judgeCache.contains(key) || --*left <= 0) {
+                    t->stop();
+                    t->deleteLater();
+                    ActorScope scope(this, rc.actor);
+                    completeDeferred(rc, Response::success(rc.req.id, decideAction(a, sid).toJson()));
+                }
+            });
+            t->start();
+            return Response::deferredReply(req.id);
+        }
+        return Response::success(req.id, d.toJson());
+    }
+    if (m == QStringLiteral("policy.explain") || m == QStringLiteral("policy.dry_run")) {
+        const CanonicalAction a = actionFromParams();
+        PolicyContext ctx = buildPolicyContext();
+        if (m == QStringLiteral("policy.dry_run")) {
+            // Hypothetical policy: extra rules / another mode, nothing persisted.
+            for (const QJsonValue &v : p.value(QStringLiteral("rules")).toArray()) {
+                QString err;
+                const auto r = PolicyRule::fromJson(v.toObject(), &err);
+                if (!r)
+                    return Response::failure(req.id, QStringLiteral("bad_request"), err);
+                ctx.rules.prepend(*r);
+            }
+            if (p.contains(QStringLiteral("mode")))
+                ctx.mode = p.value(QStringLiteral("mode")).toString();
+        }
+        const Decision d = PolicyEngine::decide(a, ctx);
+        QJsonObject r = d.toJson();
+        r.insert(QStringLiteral("action"), a.toJson());
+        r.insert(QStringLiteral("mode"), ctx.mode);
+        QJsonArray matched;
+        for (const PolicyRule &rule : ctx.rules)
+            if (PolicyEngine::ruleMatches(rule, a, ctx.nowMs))
+                matched.append(rule.toJson());
+        r.insert(QStringLiteral("matching_rules"), matched);
+        r.insert(QStringLiteral("dry_run"), m == QStringLiteral("policy.dry_run"));
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("policy.rev") || m == QStringLiteral("policy.mode.get")) {
+        QJsonObject r;
+        r.insert(QStringLiteral("rev"), m_policy.rev());
+        r.insert(QStringLiteral("mode"), m_policy.mode());
+        r.insert(QStringLiteral("judge_shadow"), m_policy.judgeShadow());
+        r.insert(QStringLiteral("policy_down"), m_policy.corrupt() || m_kills.corrupt() || m_domains.corrupt()
+                                                    || m_approvalKeys.corrupt());
+        r.insert(QStringLiteral("profiles"), m_policy.profiles());
+        r.insert(QStringLiteral("modes"), QJsonArray{QStringLiteral("Auto"), QStringLiteral("Ask"),
+                                                     QStringLiteral("Read-only"), QStringLiteral("Plan")});
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("policy.rules.list") || m == QStringLiteral("grants.list")) {
+        QJsonObject r = m_policy.toJson();
+        QJsonArray v1;
+        for (const QJsonValue &v : m_trustPolicies.rules())
+            v1.append(v);
+        r.insert(QStringLiteral("v1_rules"), v1);
+        return Response::success(req.id, r);
+    }
+
+    // ---- mutations: the user only (H-4); engine callers never reach here
+    // (not on its allowlist), checked again in case of a future channel.
+    if (!human)
+        return Response::failure(req.id, QStringLiteral("forbidden"),
+                                 QStringLiteral("agents cannot change policy, grants or the mode"));
+    QString err;
+    bool ok = false;
+    if (m == QStringLiteral("policy.rules.add")) {
+        const auto r = PolicyRule::fromJson(p.value(QStringLiteral("rule")).toObject(), &err);
+        ok = r && m_policy.addRule(*r, &err);
+    } else if (m == QStringLiteral("policy.rules.remove")) {
+        ok = m_policy.removeRule(p.value(QStringLiteral("id")).toString());
+        if (!ok)
+            err = QStringLiteral("no such rule");
+    } else if (m == QStringLiteral("grants.add")) {
+        StandingGrant g{p.value(QStringLiteral("id")).toString(), p.value(QStringLiteral("tool")).toString(),
+                        p.value(QStringLiteral("target")).toString(), p.value(QStringLiteral("task")).toString(),
+                        qint64(p.value(QStringLiteral("until")).toDouble(0))};
+        if (g.id.isEmpty())
+            g.id = QStringLiteral("G-") + QString::number(QDateTime::currentMSecsSinceEpoch(), 36);
+        // E08.06: temporary grants expire; a task grant without a task is refused.
+        if (p.value(QStringLiteral("scope")).toString() == QStringLiteral("task") && g.task.isEmpty())
+            err = QStringLiteral("a task-scoped grant needs task");
+        else
+            ok = m_policy.addGrant(g);
+    } else if (m == QStringLiteral("grants.revoke")) {
+        ok = m_policy.revokeGrant(p.value(QStringLiteral("id")).toString());
+        if (!ok && p.contains(QStringLiteral("agent")))
+            ok = m_policy.revokeAgentGroup(p.value(QStringLiteral("agent")).toString(),
+                                           p.value(QStringLiteral("group")).toString());
+        if (!ok)
+            err = QStringLiteral("no such grant");
+    } else if (m == QStringLiteral("grants.set_agent")) {
+        ok = m_policy.setAgentGrant(p.value(QStringLiteral("agent")).toString(),
+                                    p.value(QStringLiteral("group")).toString(),
+                                    p.value(QStringLiteral("mode")).toString());
+        if (!ok)
+            err = QStringLiteral("agent, group and mode (y|a|n) are required");
+    } else if (m == QStringLiteral("policy.mode.set")) {
+        ok = m_policy.setMode(p.value(QStringLiteral("mode")).toString(), &err);
+    } else if (m == QStringLiteral("policy.profile.set")) {
+        QStringList gs;
+        for (const QJsonValue &v : p.value(QStringLiteral("groups")).toArray())
+            gs << v.toString();
+        ok = m_policy.setProfile(p.value(QStringLiteral("name")).toString(),
+                                 p.value(QStringLiteral("base")).toString(), gs, &err);
+    } else if (m == QStringLiteral("policy.profile.remove")) {
+        ok = m_policy.removeProfile(p.value(QStringLiteral("name")).toString(), &err);
+    }
+    if (!ok)
+        return Response::failure(req.id, QStringLiteral("bad_request"), err.isEmpty() ? m_policy.lastError() : err);
+    m_audit.record(m, true, QStringLiteral("high"),
+                   QStringLiteral("policy changed by %1 -> rev %2").arg(actor).arg(m_policy.rev()));
+    onPolicyChanged(m);
+    QJsonObject r;
+    r.insert(QStringLiteral("rev"), m_policy.rev());
+    return Response::success(req.id, r);
+}
+
+// ---------------------------------------------------------------------------
+// E08.04: Claude Code settings with the native-tool PreToolUse hook.
+QString ControlServer::nativeHookCommand(const QString &sessionId)
+{
+    auto q = [](QString v) { return QLatin1Char('\'') + v.replace(QLatin1Char('\''), QStringLiteral("'\\''")) + QLatin1Char('\''); };
+    const QString engine = AgentDesktop::defaultEngineDir();
+    if (!QFileInfo::exists(engine + QStringLiteral("/computer_use_mcp/native_hook.py")))
+        return QStringLiteral("echo 'Blocked: the Cindro policy hook is not installed, so native tools fail closed.' >&2; exit 2");
+    return QStringLiteral("cd %1 && env -u PYTHONPATH JARVIS_AGENT_SESSION=%2 uv run -q python -m computer_use_mcp.native_hook || exit 2")
+        .arg(q(engine), q(sessionId));
+}
+
+QString ControlServer::writeNativeHookSettings(const QString &sessionId)
+{
+    QJsonObject hook{{QStringLiteral("type"), QStringLiteral("command")},
+                     {QStringLiteral("command"), nativeHookCommand(sessionId)},
+                     {QStringLiteral("timeout"), 330}};
+    QJsonObject entry{{QStringLiteral("matcher"),
+                       QStringLiteral("Bash|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|WebFetch|WebSearch")},
+                      {QStringLiteral("hooks"), QJsonArray{hook}}};
+    QJsonObject root{{QStringLiteral("hooks"),
+                      QJsonObject{{QStringLiteral("PreToolUse"), QJsonArray{entry}}}}};
+    const QString dir = dataDir() + QStringLiteral("/agent/") + sessionId;
+    QDir().mkpath(dir);
+    const QString path = dir + QStringLiteral("/claude-settings.json");
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return QString();
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    f.close();
+    return path;
+}
+
+// ---------------------------------------------------------------------------
+// E08.07: approval binding.
+CanonicalAction ControlServer::callerAction(const QJsonObject &o)
+{
+    CanonicalAction a = CanonicalAction::fromJson(o);
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+    if (!human) {
+        // The engine never speaks as the user and cannot vouch for its own
+        // identity: it is an agent acting for the session it serves.
+        if (a.actor.isEmpty() || a.actor == QStringLiteral("you"))
+            a.actor = QStringLiteral("cindro");
+        a.actorKind = a.worker.isEmpty() ? QStringLiteral("agent") : QStringLiteral("worker");
+        a.authValid = true;
+        // E08.11 confused deputy: an agent cannot claim the executive domain
+        // (which may read across trust domains) or a "user" actor kind.
+        if (a.actorDomain == QStringLiteral("executive"))
+            a.actorDomain.clear();
+        a.channel = a.channel.isEmpty() ? QStringLiteral("gateway") : a.channel;
+    }
+    return a;
+}
+
+// One redemption rule for every daemon-side executor (gateway, vault, ...):
+// answered "allow" within 10 minutes, the exact bound action + actor, single use.
+bool ControlServer::redeemBound(const QString &approvalId, const CanonicalAction &a)
+{
+    if (!m_approvalStore.isOpen())
+        return false;
+    const auto row = m_approvalStore.get(approvalId);
+    if (!row || row->state != QStringLiteral("allow") || row->consumed)
+        return false;
+    const QJsonObject b = row->payload.value(QStringLiteral("binding")).toObject();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (b.isEmpty() || (row->resolvedAt > 0 && now - row->resolvedAt > 10 * 60 * 1000))
+        return false;
+    if (a.hash() != b.value(QStringLiteral("action_hash")).toString()
+        || a.actor != b.value(QStringLiteral("actor")).toString())
+        return false;
+    return m_approvalStore.consume(approvalId);
+}
+
+Response ControlServer::handlePolicyConsume(const Request &req)
+{
+    // The executor presents {approval_id, action} right before it runs the
+    // action. Allowed only when ALL hold:
+    //   * the approval was answered "allow" by a human, not consumed (nonce is
+    //     single use) and answered within the last 10 minutes
+    //   * the action hashes to the bound action_hash (no substitution)
+    //   * the policy NOW still does not deny it (re-decide at execution: TOCTOU)
+    const QJsonObject p = req.params;
+    const QString id = p.value(QStringLiteral("approval_id")).toString();
+    const CanonicalAction a = callerAction(p.value(QStringLiteral("action")).toObject());
+    auto refuse = [&](const QString &code, const QString &why) {
+        m_audit.record(QStringLiteral("policy.consume"), false, QStringLiteral("high"),
+                       QStringLiteral("%1 %2: %3").arg(id, a.tool, why));
+        return Response::failure(req.id, code, why);
+    };
+    if (!m_approvalStore.isOpen())
+        return refuse(QStringLiteral("unavailable"), QStringLiteral("approval store unavailable"));
+    const auto row = m_approvalStore.get(id);
+    if (!row)
+        return refuse(QStringLiteral("not_found"), QStringLiteral("no such approval"));
+    const QJsonObject b = row->payload.value(QStringLiteral("binding")).toObject();
+    if (b.isEmpty())
+        return refuse(QStringLiteral("unbound"), QStringLiteral("that approval is not bound to an action"));
+    if (row->state != QStringLiteral("allow"))
+        return refuse(QStringLiteral("not_approved"), QStringLiteral("the approval is %1").arg(row->state));
+    if (row->consumed)
+        return refuse(QStringLiteral("replayed"), QStringLiteral("that approval was already used"));
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (row->resolvedAt > 0 && now - row->resolvedAt > 10 * 60 * 1000)
+        return refuse(QStringLiteral("expired"), QStringLiteral("the approval is too old; ask again"));
+    if (a.hash() != b.value(QStringLiteral("action_hash")).toString())
+        return refuse(QStringLiteral("mismatch"),
+                      QStringLiteral("the action differs from the one that was approved"));
+    if (a.actor != b.value(QStringLiteral("actor")).toString())
+        return refuse(QStringLiteral("mismatch"), QStringLiteral("a different actor asked for this"));
+    const Decision d = decideAction(a, row->sessionId);
+    if (d.decision == QStringLiteral("deny"))
+        return refuse(QStringLiteral("policy_denied"),
+                      QStringLiteral("policy changed since the approval and now denies it (%1)")
+                          .arg(d.ruleIds.join(QLatin1Char(','))));
+    if (!m_approvalStore.consume(id))
+        return refuse(QStringLiteral("replayed"), QStringLiteral("that approval was already used"));
+    m_audit.record(QStringLiteral("policy.consume"), true, QStringLiteral("medium"),
+                   QStringLiteral("%1 %2 [%3] approved by %4, policy rev %5 -> %6")
+                       .arg(id, a.tool, a.hash().left(12), row->resolvedBy)
+                       .arg(b.value(QStringLiteral("policy_rev")).toInt())
+                       .arg(d.policyRev),
+                   row->sessionId);
+    QJsonObject r;
+    r.insert(QStringLiteral("ok"), true);
+    r.insert(QStringLiteral("action_hash"), a.hash());
+    r.insert(QStringLiteral("policy_rev"), d.policyRev);
+    return Response::success(req.id, r);
+}
+
+void ControlServer::onPolicyChanged(const QString &reason)
+{
+    // E08.07: a policy change rechecks every pending bound ask. One the policy
+    // now DENIES is withdrawn (the user can no longer approve it by accident).
+    broadcastAdminEvent(QStringLiteral("policy.changed"),
+                        QJsonObject{{QStringLiteral("rev"), m_policy.rev()},
+                                    {QStringLiteral("reason"), reason}});
+    QStringList withdraw;
+    for (auto it = m_pendingApprovals.constBegin(); it != m_pendingApprovals.constEnd(); ++it) {
+        const QJsonObject b = it->payload.value(QStringLiteral("binding")).toObject();
+        if (b.isEmpty())
+            continue;
+        CanonicalAction a = CanonicalAction::fromJson(b.value(QStringLiteral("action")).toObject());
+        // the same context the action was asked under: its session's mode,
+        // intent, worker scope and vault state (dry run: no side effects)
+        if (decideAction(a, it->sessionId, true).decision == QStringLiteral("deny"))
+            withdraw << it.key();
+    }
+    for (const QString &id : std::as_const(withdraw)) {
+        auto it = m_pendingApprovals.find(id);
+        if (it == m_pendingApprovals.end())
+            continue;
+        ResolvedApproval ra;
+        ra.decision = QStringLiteral("cancelled");
+        ra.kind = it->kind;
+        ra.sessionId = it->sessionId;
+        ra.at = QDateTime::currentMSecsSinceEpoch();
+        ra.by = QStringLiteral("policy");
+        ra.note = QStringLiteral("withdrawn: the policy changed (%1) and now denies this").arg(reason);
+        if (m_approvalStore.isOpen())
+            m_approvalStore.resolve(id, ra.decision, ra.by, ra.note, ra.at);
+        m_pendingApprovals.erase(it);
+        m_resolvedApprovals.insert(id, ra);
+        QJsonObject ev;
+        ev.insert(QStringLiteral("approval_id"), id);
+        ev.insert(QStringLiteral("decision"), ra.decision);
+        ev.insert(QStringLiteral("session_id"), ra.sessionId);
+        ev.insert(QStringLiteral("by_device"), ra.by);
+        ev.insert(QStringLiteral("note"), ra.note);
+        announceApprovalResolved(ev);
+        m_audit.record(QStringLiteral("approval.withdrawn"), true, QStringLiteral("medium"), ra.note, ra.sessionId);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// E10: approvals are proofs.
+QString ControlServer::daemonFingerprint() const
+{
+    return DeviceRegistry::fingerprintFor(QByteArray::fromBase64(m_deviceReg.identityPublicKeyB64().toLatin1()));
+}
+
+ApprovalChallenge ControlServer::challengeFor(const QString &approvalId)
+{
+    if (auto it = m_challenges.constFind(approvalId); it != m_challenges.constEnd())
+        return *it;
+    const auto pit = m_pendingApprovals.constFind(approvalId);
+    if (pit == m_pendingApprovals.constEnd())
+        return {};
+    ApprovalChallenge c;
+    c.approvalId = approvalId;
+    QByteArray n(24, Qt::Uninitialized);
+    for (char &ch : n)
+        ch = char(QRandomGenerator::system()->bounded(256));
+    c.nonce = QString::fromLatin1(n.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+    const QJsonObject b = pit->payload.value(QStringLiteral("binding")).toObject();
+    c.actionHash = !b.isEmpty() ? b.value(QStringLiteral("action_hash")).toString()
+                                : ActionCanon::hash(QJsonObject{{QStringLiteral("approval_id"), approvalId},
+                                                                {QStringLiteral("kind"), pit->kind},
+                                                                {QStringLiteral("ask_kind"), pit->askKind},
+                                                                {QStringLiteral("session_id"), pit->sessionId},
+                                                                {QStringLiteral("question"), pit->question}});
+    c.policyRev = b.isEmpty() ? m_policy.rev() : b.value(QStringLiteral("policy_rev")).toInt(m_policy.rev());
+    c.expiresAt = pit->expiresAt > 0 ? pit->expiresAt : QDateTime::currentMSecsSinceEpoch() + kApprovalTtlMs;
+    const QJsonArray choices = pit->payload.value(QStringLiteral("card")).toObject().value(QStringLiteral("choices")).toArray();
+    for (const QJsonValue &v : choices)
+        if (v.toString() != QStringLiteral("deny"))
+            c.scopes << v.toString();
+    if (c.scopes.isEmpty())
+        c.scopes << QStringLiteral("once");
+    if (pit->kind == QStringLiteral("proxmox-op") && !c.scopes.contains(QStringLiteral("standing")))
+        c.scopes << QStringLiteral("standing"); // the operator's "always"
+    c.daemonFp = daemonFingerprint();
+    m_challenges.insert(approvalId, c);
+    return c;
+}
+
+QJsonObject ControlServer::approvalAnnounceJson(const QString &approvalId)
+{
+    const auto pit = m_pendingApprovals.constFind(approvalId);
+    if (pit == m_pendingApprovals.constEnd())
+        return {};
+    QJsonObject o = pendingAskJson(approvalId, *pit);
+    o.insert(QStringLiteral("approval_kind"), pit->kind);
+    return o;
+}
+
+QJsonArray ControlServer::pendingApprovalsForDevices()
+{
+    reapResolvedApprovals();
+    QJsonArray arr;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (auto it = m_pendingApprovals.constBegin(); it != m_pendingApprovals.constEnd(); ++it) {
+        if (it->expiresAt != 0 && now > it->expiresAt)
+            continue;
+        arr.append(approvalAnnounceJson(it.key()));
+    }
+    return arr;
+}
+
+Response ControlServer::handleApprovalPending(const Request &req)
+{
+    QJsonObject r;
+    r.insert(QStringLiteral("approvals"), pendingApprovalsForDevices());
+    r.insert(QStringLiteral("daemon_fp"), daemonFingerprint());
+    return Response::success(req.id, r);
+}
+
+bool ControlServer::authorizeApproval(const QString &approvalId, const QJsonObject &auth,
+                                      QString *code, QString *err)
+{
+    auto no = [&](const QString &c, const QString &e) {
+        *code = c;
+        *err = e;
+        return false;
+    };
+    const ApprovalChallenge ch = challengeFor(approvalId);
+    if (ch.approvalId.isEmpty())
+        return no(QStringLiteral("no_session"), QStringLiteral("no pending approval matches this id"));
+    const QString actor = currentActor();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (actor.startsWith(QStringLiteral("device:"))) {
+        const QString dev = actor.mid(7);
+        const auto row = m_deviceReg.get(dev);
+        const bool phone = row && row->role != QStringLiteral("client");
+        if (phone) {
+            if (!auth.value(QStringLiteral("proof")).isObject())
+                return no(QStringLiteral("proof_required"),
+                          m_approvalKeys.hasKeys(dev)
+                              ? QStringLiteral("approve with your fingerprint in the Cindro app (a signed proof is required)")
+                              : QStringLiteral("this phone has no approval keys yet: update the Cindro app and enrol them"));
+            const ApprovalProofInput in = ApprovalProofInput::fromJson(auth.value(QStringLiteral("proof")).toObject());
+            const auto r = ApprovalProof::verify(ch, in, dev, m_approvalKeys.keys(dev), now, &m_usedApprovalNonces);
+            if (r != ApprovalProof::Result::Ok) {
+                m_audit.record(QStringLiteral("approval.proof_rejected"), false, QStringLiteral("high"),
+                               QStringLiteral("%1 from device %2: %3").arg(approvalId, dev, ApprovalProof::resultName(r)));
+                return no(QStringLiteral("bad_proof"), ApprovalProof::resultName(r));
+            }
+            m_lastApprovalScope = in.scope;
+            m_audit.record(QStringLiteral("approval.proof"), true, QStringLiteral("high"),
+                           QStringLiteral("%1 approved on device %2 by %3 (scope %4)")
+                               .arg(approvalId, dev, ApprovalProof::methodForSlot(in.keySlot), in.scope));
+            return true;
+        }
+    }
+    // Desktop app / remote client / admin: never approves by itself.
+    if (auth.contains(QStringLiteral("recovery_pin"))) {
+        if (m_approvalKeys.anyEnrolled())
+            return no(QStringLiteral("recovery_pin_unavailable"),
+                      QStringLiteral("a phone has approval keys: approve there (the recovery PIN is only for a lost phone)"));
+        const auto res = m_recoveryPin->check(auth.value(QStringLiteral("recovery_pin")).toString(), now);
+        m_audit.record(QStringLiteral("incident.recovery_pin"), res == RecoveryPin::Check::Ok, QStringLiteral("high"),
+                       QStringLiteral("recovery PIN used for approval %1 by %2: %3")
+                           .arg(approvalId, actor,
+                                res == RecoveryPin::Check::Ok ? QStringLiteral("accepted")
+                                : res == RecoveryPin::Check::LockedOut ? QStringLiteral("locked out")
+                                : res == RecoveryPin::Check::NotSet ? QStringLiteral("no PIN set")
+                                                                    : QStringLiteral("wrong PIN")));
+        if (res == RecoveryPin::Check::Ok) {
+            const QString scope = auth.value(QStringLiteral("scope")).toString(QStringLiteral("once"));
+            if (!ch.scopes.contains(scope))
+                return no(QStringLiteral("bad_request"), QStringLiteral("that scope was not offered"));
+            m_lastApprovalScope = scope;
+            return true;
+        }
+        if (res == RecoveryPin::Check::LockedOut)
+            return no(QStringLiteral("locked_out"), QStringLiteral("too many wrong PINs: locked for 30 minutes"));
+        if (res == RecoveryPin::Check::NotSet)
+            return no(QStringLiteral("no_recovery_pin"), QStringLiteral("no recovery PIN is set"));
+        return no(QStringLiteral("bad_pin"), QStringLiteral("wrong recovery PIN"));
+    }
+    // E10.06: forward to the phone (a fresh push of the same card) and wait.
+    broadcastAdminEvent(QStringLiteral("approval.requested"), approvalAnnounceJson(approvalId));
+    if (!m_approvalKeys.anyEnrolled())
+        return no(QStringLiteral("no_approver"),
+                  m_recoveryPin->isSet()
+                      ? QStringLiteral("no phone has approval keys: approve with the recovery PIN, or enrol your phone")
+                      : QStringLiteral("no phone has approval keys and no recovery PIN is set: set a recovery PIN in Settings or enrol your phone"));
+    return no(QStringLiteral("forwarded_to_phone"),
+              QStringLiteral("sent to your phone: approve it there with your fingerprint"));
+}
+
+Response ControlServer::handleRecoveryPin(const Request &req)
+{
+    const QString m = req.method;
+    const QJsonObject p = req.params;
+    if (m == QStringLiteral("recovery_pin.status")) {
+        QJsonObject r;
+        r.insert(QStringLiteral("set"), m_recoveryPin->isSet());
+        r.insert(QStringLiteral("locked_until"), double(m_recoveryPin->lockedUntil()));
+        r.insert(QStringLiteral("usable"), !m_approvalKeys.anyEnrolled());
+        QJsonArray phones;
+        for (const QString &d : m_approvalKeys.devices()) {
+            QJsonObject i = m_approvalKeys.info(d);
+            i.insert(QStringLiteral("device_id"), d);
+            phones.append(i);
+        }
+        r.insert(QStringLiteral("approval_phones"), phones);
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("recovery_pin.set")) {
+        QString err;
+        if (!m_recoveryPin->set(p.value(QStringLiteral("pin")).toString(),
+                                p.value(QStringLiteral("current_pin")).toString(), &err)) {
+            m_audit.record(QStringLiteral("incident.recovery_pin"), false, QStringLiteral("high"),
+                           QStringLiteral("recovery PIN change refused: ") + err);
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        }
+        m_audit.record(QStringLiteral("recovery_pin.set"), true, QStringLiteral("high"),
+                       QStringLiteral("recovery PIN set by ") + currentActor());
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("auth.pin")) {
+        // E10.12: LockGate unlock when no phone can be reached (fail closed).
+        const auto res = m_recoveryPin->check(p.value(QStringLiteral("pin")).toString(), 0);
+        m_audit.record(QStringLiteral("incident.recovery_pin"), res == RecoveryPin::Check::Ok, QStringLiteral("high"),
+                       QStringLiteral("desktop unlock with the recovery PIN: %1")
+                           .arg(res == RecoveryPin::Check::Ok ? QStringLiteral("accepted") : QStringLiteral("refused")));
+        if (res != RecoveryPin::Check::Ok)
+            return Response::failure(req.id, res == RecoveryPin::Check::LockedOut ? QStringLiteral("locked_out")
+                                                                                  : QStringLiteral("bad_pin"),
+                                     res == RecoveryPin::Check::LockedOut ? QStringLiteral("locked for 30 minutes")
+                                                                          : QStringLiteral("wrong PIN"));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("state"), QStringLiteral("approved")}});
+    }
+    return Response::failure(req.id, QStringLiteral("unknown_method"), m);
+}
+
+Response ControlServer::approvalKeyChallenge(const Request &req, const QString &deviceId)
+{
+    QByteArray n(32, Qt::Uninitialized);
+    for (char &ch : n)
+        ch = char(QRandomGenerator::system()->bounded(256));
+    const QString nonce = QString::fromLatin1(n.toBase64());
+    m_keyEnrolNonce.insert(deviceId, nonce);
+    QJsonObject r;
+    r.insert(QStringLiteral("nonce"), nonce); // also the Keystore attestation challenge
+    r.insert(QStringLiteral("daemon_fp"), daemonFingerprint());
+    return Response::success(req.id, r);
+}
+
+Response ControlServer::approvalKeyRegister(const Request &req, const QString &deviceId)
+{
+    // {bio:{spki, sig}, cred:{spki, sig}, attestation?:{bio:[certs], cred:[certs]}, prev_sig?, recovery_pin?}
+    // Each sig = SHA256withECDSA by that key over
+    //   "cindro-approval-key-v1\n" + nonce + "\n" + device_id + "\n" + slot
+    // (proof of possession; the nonce is single use). Enrolment is allowed:
+    //   * at pairing (no keys yet, paired < 15 min ago), or
+    //   * replacing keys: prev_sig by the CURRENT bio key over the same message for "bio", or
+    //   * the recovery PIN (lost phone / re-install) — an incident either way.
+    const QJsonObject p = req.params;
+    const QString nonce = m_keyEnrolNonce.take(deviceId);
+    if (nonce.isEmpty())
+        return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("ask device.approval_key.challenge first"));
+    auto msg = [&](const QString &slot) {
+        return QStringLiteral("cindro-approval-key-v1\n%1\n%2\n%3").arg(nonce, deviceId, slot).toUtf8();
+    };
+    QHash<QString, QString> spki;
+    for (const char *slot : {"bio", "cred"}) {
+        const QJsonObject k = p.value(QLatin1String(slot)).toObject();
+        if (k.isEmpty() && QLatin1String(slot) == QLatin1String("cred"))
+            continue;
+        const QString pub = k.value(QStringLiteral("spki")).toString();
+        if (!ApprovalProof::isP256PublicKey(pub))
+            return Response::failure(req.id, QStringLiteral("bad_request"),
+                                     QStringLiteral("%1 must be an EC P-256 public key").arg(QLatin1String(slot)));
+        if (!ApprovalProof::verifySignature(pub, msg(QString::fromLatin1(slot)),
+                                            QByteArray::fromBase64(k.value(QStringLiteral("sig")).toString().toLatin1())))
+            return Response::failure(req.id, QStringLiteral("bad_proof"),
+                                     QStringLiteral("%1 key: proof of possession failed").arg(QLatin1String(slot)));
+        spki.insert(QString::fromLatin1(slot), pub);
+    }
+    if (spki.value(QStringLiteral("bio")) == spki.value(QStringLiteral("cred")))
+        return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("bio and cred must be different keys"));
+    const auto row = m_deviceReg.get(deviceId);
+    if (!row || row->role == QStringLiteral("client"))
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("only a paired phone enrols approval keys"));
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QString how;
+    if (m_approvalKeys.hasKeys(deviceId)) {
+        const QString cur = m_approvalKeys.keys(deviceId).value(QStringLiteral("bio"));
+        if (ApprovalProof::verifySignature(cur, msg(QStringLiteral("bio")),
+                                           QByteArray::fromBase64(p.value(QStringLiteral("prev_sig")).toString().toLatin1())))
+            how = QStringLiteral("rotated with the old key");
+    } else if (now - row->pairedAt < 15LL * 60 * 1000) {
+        how = QStringLiteral("enrolled at pairing");
+    } else if (!m_approvalKeys.anyEnrolled()) {
+        // Upgrade path: a phone paired before E10, and no phone has keys yet —
+        // the first enrolment is trusted like pairing itself (admin-minted code).
+        how = QStringLiteral("enrolled as the first approval phone");
+    }
+    if (how.isEmpty() && p.contains(QStringLiteral("recovery_pin"))) {
+        if (m_recoveryPin->check(p.value(QStringLiteral("recovery_pin")).toString(), now) == RecoveryPin::Check::Ok)
+            how = QStringLiteral("enrolled with the recovery PIN");
+    }
+    if (how.isEmpty()) {
+        m_audit.record(QStringLiteral("incident.approval_keys"), false, QStringLiteral("high"),
+                       QStringLiteral("refused approval-key enrolment for device %1").arg(deviceId));
+        return Response::failure(req.id, QStringLiteral("forbidden"),
+                                 QStringLiteral("enrol at pairing, with the old phone's key, or with the recovery PIN"));
+    }
+    m_approvalKeys.enrol(deviceId, spki.value(QStringLiteral("bio")), spki.value(QStringLiteral("cred")),
+                         p.value(QStringLiteral("attestation")).toObject(), now);
+    m_audit.record(QStringLiteral("incident.approval_keys"), true, QStringLiteral("high"),
+                   QStringLiteral("approval keys for device %1 %2 (biometric%3)")
+                       .arg(deviceId, how, spki.contains(QStringLiteral("cred")) ? QStringLiteral(" + device PIN") : QString()));
+    QJsonObject r = m_approvalKeys.info(deviceId);
+    r.insert(QStringLiteral("ok"), true);
+    return Response::success(req.id, r);
+}
+
+// ---------------------------------------------------------------------------
+// E11: security operations.
+bool ControlServer::isSecurityMethod(const QString &m)
+{
+    return m.startsWith(QStringLiteral("domains.")) || m.startsWith(QStringLiteral("killswitch."))
+           || m.startsWith(QStringLiteral("snapshot.")) || m == QStringLiteral("incidents.list")
+           || m == QStringLiteral("audit.ingest");
+}
+
+QJsonObject ControlServer::stopReconciliation()
+{
+    int busy = 0;
+    QJsonArray busyIds;
+    for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it)
+        if (it.value() && it.value()->isBusy()) {
+            ++busy;
+            busyIds.append(it.key());
+        }
+    QJsonObject r;
+    r.insert(QStringLiteral("busy_sessions"), busy);
+    r.insert(QStringLiteral("busy_session_ids"), busyIds);
+    int desks = 0;
+    for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it)
+        if (m_agentDesktops.has(it.key()))
+            ++desks;
+    r.insert(QStringLiteral("agent_desktops"), desks);
+    r.insert(QStringLiteral("running_queue_items"), int(m_queueItemBySession.size()));
+    r.insert(QStringLiteral("pending_approvals"), int(m_pendingApprovals.size()));
+    r.insert(QStringLiteral("clean"), busy == 0 && desks == 0
+                                          && m_queueItemBySession.isEmpty() && m_pendingApprovals.isEmpty());
+    return r;
+}
+
+void ControlServer::applyKillSwitch(const QString &scope, const QString &id)
+{
+    // Stop what is already running in that scope; the engine denies the rest.
+    QStringList cancel;
+    for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it) {
+        const auto row = m_store.get(it.key());
+        if (!row)
+            continue;
+        const QString agent = row->agent.isEmpty() ? QStringLiteral("cindro") : row->agent;
+        const bool hit = (scope == QStringLiteral("agent") && (agent == id || id == QStringLiteral("cindro")))
+                         || (scope == QStringLiteral("domain")
+                             && (m_domains.domainOf(QStringLiteral("session"), row->id) == id
+                                 || m_domains.domainOf(QStringLiteral("agent"), agent) == id));
+        if (hit && it.value() && it.value()->isBusy())
+            cancel << it.key();
+    }
+    for (const QString &sid : std::as_const(cancel)) {
+        QString err;
+        cancelSession(sid, &err);
+        m_agentDesktops.teardown(sid);
+    }
+    if (scope == QStringLiteral("device"))
+        emit deviceKilled(id);
+}
+
+int ControlServer::auditIngest(const QString &source, const QString &path, QString *err)
+{
+    // E11.03: one chain for everything — the engine's policy_log.jsonl and the
+    // Outpost relay's audit JSONL are appended to the hash-chained AuditLog
+    // (actor engine / outpost), resuming from the last ingested byte.
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (err)
+            *err = QStringLiteral("cannot read ") + path;
+        return -1;
+    }
+    const qint64 from = m_ingestOffsets.value(path, 0);
+    if (from > f.size())
+        m_ingestOffsets.insert(path, 0); // rotated
+    f.seek(qMin(from, f.size()));
+    int n = 0;
+    const QString actor = source == QStringLiteral("outpost") ? QStringLiteral("outpost") : QStringLiteral("engine");
+    while (!f.atEnd()) {
+        const QByteArray line = f.readLine();
+        if (!line.endsWith('\n'))
+            break; // partial line: next time
+        const QJsonObject o = QJsonDocument::fromJson(line).object();
+        if (o.isEmpty())
+            continue;
+        const QString tool = o.value(QStringLiteral("tool")).toString(o.value(QStringLiteral("action")).toString(source));
+        const QString decision = o.value(QStringLiteral("action")).toString(o.value(QStringLiteral("decision")).toString());
+        const bool allowed = o.contains(QStringLiteral("allowed")) ? o.value(QStringLiteral("allowed")).toBool()
+                                                                    : decision != QStringLiteral("deny");
+        if (m_audit.recordAs(actor, source + QLatin1Char('.') + tool, allowed,
+                             allowed ? QStringLiteral("low") : QStringLiteral("high"),
+                             QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)).left(1000),
+                             o.value(QStringLiteral("session_id")).toString()) >= 0)
+            ++n;
+    }
+    m_ingestOffsets.insert(path, f.pos());
+    return n;
+}
+
+Response ControlServer::dispatchSecurity(const Request &req)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+    // E11.06: agents read; only the user changes domains / switches / restores.
+    const bool write = m == QStringLiteral("domains.set") || m == QStringLiteral("domains.clear")
+                       || m == QStringLiteral("killswitch.set") || m == QStringLiteral("killswitch.clear")
+                       || m == QStringLiteral("snapshot.restore")
+                       || m == QStringLiteral("audit.ingest");
+    if (write && !human)
+        return Response::failure(req.id, QStringLiteral("forbidden"),
+                                 QStringLiteral("forbidden: %1 is the user's (agents get read-only views)").arg(m));
+    QString err;
+    if (m == QStringLiteral("domains.list"))
+        return Response::success(req.id, QJsonObject{{QStringLiteral("tags"), m_domains.toJson()},
+                                                     {QStringLiteral("domains"), QJsonArray::fromStringList(TrustDomainStore::domains())}});
+    if (m == QStringLiteral("domains.set") || m == QStringLiteral("domains.clear")) {
+        const bool ok = m == QStringLiteral("domains.set")
+                            ? m_domains.set(p.value(QStringLiteral("kind")).toString(), p.value(QStringLiteral("id")).toString(),
+                                            p.value(QStringLiteral("domain")).toString(), &err)
+                            : m_domains.clear(p.value(QStringLiteral("kind")).toString(), p.value(QStringLiteral("id")).toString());
+        if (!ok)
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        m_audit.record(m, true, QStringLiteral("high"),
+                       QStringLiteral("%1:%2 -> %3").arg(p.value(QStringLiteral("kind")).toString(),
+                                                         p.value(QStringLiteral("id")).toString(),
+                                                         p.value(QStringLiteral("domain")).toString()));
+        onPolicyChanged(m);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("killswitch.list"))
+        return Response::success(req.id, QJsonObject{{QStringLiteral("switches"), m_kills.toJson()},
+                                                     {QStringLiteral("global"), m_emergency.isEngaged()}});
+    if (m == QStringLiteral("killswitch.set") || m == QStringLiteral("killswitch.clear")) {
+        // E11.07: STOP (killswitch.set) needs no fingerprint; turning a switch
+        // back on (killswitch.clear) is biometric-tier on the phone, like
+        // emergency.resume.
+        const QString scope = p.value(QStringLiteral("scope")).toString();
+        const QString id = p.value(QStringLiteral("id")).toString();
+        const bool on = m == QStringLiteral("killswitch.set");
+        if (!m_kills.set(scope, id, on, p.value(QStringLiteral("reason")).toString(), &err))
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        if (on)
+            applyKillSwitch(scope, id);
+        m_audit.record(QStringLiteral("killswitch.set"), true, QStringLiteral("high"),
+                       QStringLiteral("%1 %2:%3 by %4").arg(on ? QStringLiteral("stopped") : QStringLiteral("re-enabled"),
+                                                            scope, id, actor));
+        onPolicyChanged(QStringLiteral("killswitch"));
+        QJsonObject r{{QStringLiteral("ok"), true}, {QStringLiteral("reconciliation"), stopReconciliation()}};
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("snapshot.take")) {
+        // E11.05: before a risky file change. The engine may call it (it can only
+        // make a copy, never change anything); paths outside $HOME are refused.
+        const QString path = QFileInfo(p.value(QStringLiteral("path")).toString()).absoluteFilePath();
+        if (!path.startsWith(QDir::homePath() + QLatin1Char('/')) || path.startsWith(Config::configDir()))
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("only files under your home"));
+        const QString id = m_snapshots.take(path, p.value(QStringLiteral("reason")).toString(),
+                                            p.value(QStringLiteral("session_id")).toString());
+        m_snapshots.prune(500);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("snapshot_id"), id}});
+    }
+    if (m == QStringLiteral("snapshot.list"))
+        return Response::success(req.id, QJsonObject{{QStringLiteral("snapshots"),
+                                                      m_snapshots.list(p.value(QStringLiteral("limit")).toInt(100))}});
+    if (m == QStringLiteral("snapshot.restore")) {
+        if (!m_snapshots.restore(p.value(QStringLiteral("id")).toString(), &err))
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        m_audit.record(QStringLiteral("snapshot.restore"), true, QStringLiteral("high"),
+                       p.value(QStringLiteral("id")).toString() + QStringLiteral(" restored by ") + actor);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("audit.ingest")) {
+        QJsonObject r;
+        const QString home = QDir::homePath();
+        const QList<QPair<QString, QString>> sources = {
+            {QStringLiteral("engine"), p.value(QStringLiteral("policy_log")).toString(
+                                           home + QStringLiteral("/.computer-use/policy_log.jsonl"))},
+            {QStringLiteral("outpost"), p.value(QStringLiteral("outpost_log")).toString(
+                                            home + QStringLiteral("/.local/share/outpost-mcp/audit.jsonl"))}};
+        for (const auto &src : sources) {
+            QString e;
+            const int n = QFileInfo::exists(src.second) ? auditIngest(src.first, src.second, &e) : 0;
+            r.insert(src.first, n);
+        }
+        r.insert(QStringLiteral("verify"), m_audit.verify().toJson());
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("incidents.list")) {
+        // E11.04: what deserves the user's eyes, each linked to its evidence
+        // (the audit row id; its session; the chain head that covers it).
+        QJsonArray out;
+        const int limit = p.value(QStringLiteral("limit")).toInt(200);
+        QHash<QString, int> denialsPerHour;
+        for (const AuditRow &a : m_audit.list(5000)) {
+            QString kind;
+            if (a.tool.startsWith(QStringLiteral("incident.")))
+                kind = a.tool.mid(9) == QStringLiteral("recovery_pin") ? QStringLiteral("recovery_pin")
+                                                                     : QStringLiteral("security");
+            else if (a.tool == QStringLiteral("approval.proof_rejected"))
+                kind = QStringLiteral("forged_approval");
+            else if (a.tool == QStringLiteral("policy.decide") && !a.ok && a.risk == QStringLiteral("high"))
+                kind = QStringLiteral("denied_action");
+            else if (a.tool.endsWith(QStringLiteral(".gate")) && !a.ok)
+                kind = QStringLiteral("denied_action");
+            else if (a.tool == QStringLiteral("mcp.add") || a.tool == QStringLiteral("mcp.remove")
+                     || a.tool == QStringLiteral("plugins.install") || a.tool == QStringLiteral("plugins.remove"))
+                kind = QStringLiteral("connector_change");
+            else if (a.tool == QStringLiteral("killswitch.set") || a.tool == QStringLiteral("emergency.stop")
+                     || a.tool == QStringLiteral("devices.revoke") || a.tool == QStringLiteral("approval_keys.revoked"))
+                kind = QStringLiteral("stop_or_revoke");
+            else if (a.summary.contains(QStringLiteral("CUMULATIVE")) || a.summary.contains(QStringLiteral("BATCH")))
+                kind = QStringLiteral("unusual_usage");
+            if (kind.isEmpty())
+                continue;
+            if (kind == QStringLiteral("denied_action"))
+                ++denialsPerHour[a.actor + QLatin1Char(':') + QString::number(a.ts / 3600000)];
+            out.append(QJsonObject{{QStringLiteral("kind"), kind},
+                                   {QStringLiteral("at"), double(a.ts)},
+                                   {QStringLiteral("summary"), a.summary},
+                                   {QStringLiteral("actor"), a.actor},
+                                   {QStringLiteral("session_id"), a.sessionId},
+                                   {QStringLiteral("evidence"), QJsonObject{{QStringLiteral("audit_id"), double(a.id)},
+                                                                            {QStringLiteral("row_hash"), a.hash},
+                                                                            {QStringLiteral("tool"), a.tool}}}});
+            if (out.size() >= limit)
+                break;
+        }
+        // Stale permissions: standing grants older than 30 days.
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        for (const StandingGrant &g : m_policy.standing())
+            if (g.until == 0 && g.task.isEmpty())
+                out.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("standing_grant")},
+                                       {QStringLiteral("at"), double(now)},
+                                       {QStringLiteral("summary"), QStringLiteral("Standing grant %1 for %2 %3 — review or revoke")
+                                                                       .arg(g.id, g.tool, g.target)},
+                                       {QStringLiteral("evidence"), QJsonObject{{QStringLiteral("grant_id"), g.id}}}});
+        for (auto it = denialsPerHour.constBegin(); it != denialsPerHour.constEnd(); ++it)
+            if (it.value() >= 10)
+                out.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("unusual_usage")},
+                                       {QStringLiteral("at"), double(it.key().section(QLatin1Char(':'), -1).toLongLong() * 3600000)},
+                                       {QStringLiteral("summary"), QStringLiteral("%1 was denied %2 times in one hour")
+                                                                       .arg(it.key().section(QLatin1Char(':'), 0, -2)).arg(it.value())},
+                                       {QStringLiteral("actor"), it.key().section(QLatin1Char(':'), 0, -2)}});
+        return Response::success(req.id, QJsonObject{{QStringLiteral("incidents"), out}});
+    }
+    return Response::failure(req.id, QStringLiteral("unknown_method"), m);
+}
+
+// ---------------------------------------------------------------------------
+// E09: intents, the independent judge, the constitution.
+bool ControlServer::isJudgeMethod(const QString &m)
+{
+    return m.startsWith(QStringLiteral("judge.")) || m.startsWith(QStringLiteral("constitution."))
+           || m == QStringLiteral("intent.get") || m == QStringLiteral("policy.decisions");
+}
+
+QString ControlServer::judgeKey(const QString &actionHash, int rev, const QString &sessionId) const
+{
+    const QString intent = m_intents.value(sessionId).intentId;
+    return actionHash + QLatin1Char(':') + QString::number(rev) + QLatin1Char(':') + intent;
+}
+
+void ControlServer::noteIntent(const QString &sessionId, const QString &text, const QString &trigger,
+                               const QString &scheduleId)
+{
+    if (sessionId.isEmpty())
+        return;
+    IntentEnvelope e;
+    QByteArray rnd(12, Qt::Uninitialized);
+    for (char &c : rnd)
+        c = char(QRandomGenerator::system()->bounded(256));
+    e.intentId = QStringLiteral("I-") + QString::fromLatin1(rnd.toHex());
+    e.userTextHash = QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex());
+    e.objective = Redactor::redact(text.simplified()).left(200);
+    e.actor = QStringLiteral("cindro");
+    e.trigger = trigger;
+    e.expiresAt = QDateTime::currentMSecsSinceEpoch() + 24LL * 3600 * 1000;
+    if (!scheduleId.isEmpty()) {
+        m_sessionSchedule.insert(sessionId, scheduleId);
+        // A standing authorization = a grant the user made for this schedule.
+        for (const StandingGrant &g : m_policy.standing())
+            if (g.target == QStringLiteral("schedule:") + scheduleId)
+                e.standingAuthorizationId = g.id;
+    }
+    e.signature = QString::fromLatin1(m_deviceReg.signWithIdentity(e.canonicalBytes()).toBase64());
+    m_intents.insert(sessionId, e);
+    saveIntents();
+}
+
+// Intents survive a restart, so a resumed unattended job stays unattended.
+void ControlServer::saveIntents()
+{
+    QJsonObject o;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (auto it = m_intents.constBegin(); it != m_intents.constEnd(); ++it)
+        if (it->expiresAt == 0 || it->expiresAt > now)
+            o.insert(it.key(), it->toJson(true));
+    QSaveFile f(Config::configDir() + QStringLiteral("/intents.json"));
+    if (f.open(QIODevice::WriteOnly)) {
+        f.write(QJsonDocument(o).toJson(QJsonDocument::Compact));
+        f.commit();
+    }
+}
+
+void ControlServer::loadIntents()
+{
+    QFile f(Config::configDir() + QStringLiteral("/intents.json"));
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    for (auto it = o.constBegin(); it != o.constEnd(); ++it) {
+        IntentEnvelope e = IntentEnvelope::fromJson(it.value().toObject());
+        // only envelopes this daemon signed
+        const QByteArray sig = QByteArray::fromBase64(e.signature.toLatin1());
+        const QByteArray msg = e.canonicalBytes();
+        const QByteArray pk = m_deviceReg.identityPublicKey();
+        if (sig.size() == crypto_sign_BYTES && pk.size() == crypto_sign_PUBLICKEYBYTES
+            && crypto_sign_verify_detached(reinterpret_cast<const unsigned char *>(sig.constData()),
+                                           reinterpret_cast<const unsigned char *>(msg.constData()), msg.size(),
+                                           reinterpret_cast<const unsigned char *>(pk.constData())) == 0)
+            m_intents.insert(it.key(), e);
+    }
+}
+
+void ControlServer::loadJudgeState()
+{
+    QFile f(Config::configDir() + QStringLiteral("/judge.json"));
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    if (auto p = JudgeProfile::fromJson(o.value(QStringLiteral("profile")).toObject()))
+        m_judgeProfile = *p;
+    m_judgeEval = o.value(QStringLiteral("eval")).toObject();
+}
+
+void ControlServer::saveJudgeState()
+{
+    QJsonObject o;
+    if (m_judgeProfile)
+        o.insert(QStringLiteral("profile"), m_judgeProfile->toJson());
+    o.insert(QStringLiteral("eval"), m_judgeEval);
+    QSaveFile f(Config::configDir() + QStringLiteral("/judge.json"));
+    if (f.open(QIODevice::WriteOnly)) {
+        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        f.write(QJsonDocument(o).toJson(QJsonDocument::Indented));
+        f.commit();
+    }
+}
+
+void ControlServer::runJudge(const CanonicalAction &a, const Decision &d, const QString &sessionId,
+                             std::function<void(const JudgeVerdict &)> done)
+{
+    auto fail = [done](const QString &why) {
+        JudgeVerdict v;
+        v.reason = why.left(200);
+        QTimer::singleShot(0, [done, v] { done(v); });
+    };
+    if (!m_judgeProfile)
+        return fail(QStringLiteral("no judge configured"));
+    const JudgeProfile p = *m_judgeProfile;
+    const IntentEnvelope *intent = m_intents.contains(sessionId) ? &m_intents[sessionId] : nullptr;
+    const QJsonObject payload = SecurityJudge::payload(a, d, intent, d.policyRev);
+    QString why;
+    if (!SecurityJudge::egressClean(payload, &why)) {
+        m_audit.record(QStringLiteral("judge.egress_blocked"), false, QStringLiteral("high"), why, sessionId);
+        return fail(why);
+    }
+    const QString system = SecurityJudge::systemPrompt(m_constitution.toJson());
+    const QString payloadText = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    const QString model = p.provider + QLatin1Char('/') + p.model;
+    if (p.runsOnLaptop()) {
+        // E09.07: the Claude CLI judge lives on the laptop; offline = no verdict.
+        if (!routeDevices().laptopOnline)
+            return fail(QStringLiteral("the laptop is offline (Claude CLI judge)"));
+        QByteArray rnd(10, Qt::Uninitialized);
+        for (char &c : rnd)
+            c = char(QRandomGenerator::system()->bounded(256));
+        const QString rid = QStringLiteral("J-") + QString::fromLatin1(rnd.toHex());
+        JudgeWait w;
+        w.done = [done, model](const JudgeVerdict &v) {
+            JudgeVerdict vv = v;
+            vv.model = model;
+            done(vv);
+        };
+        w.timer = new QTimer(this);
+        w.timer->setSingleShot(true);
+        connect(w.timer, &QTimer::timeout, this, [this, rid] {
+            auto it = m_judgeLaptopWaits.find(rid);
+            if (it == m_judgeLaptopWaits.end())
+                return;
+            JudgeWait jw = it.value();
+            m_judgeLaptopWaits.erase(it);
+            jw.timer->deleteLater();
+            JudgeVerdict v;
+            v.reason = QStringLiteral("the laptop judge did not answer in time");
+            jw.done(v);
+        });
+        w.timer->start(45000);
+        m_judgeLaptopWaits.insert(rid, w);
+        emit judgeToLaptop(rid, system, payloadText);
+        return;
+    }
+    if (p.provider == QStringLiteral("codex_cli")) {
+        auto *proc = new QProcess(this);
+        proc->setProgram(QStringLiteral("codex"));
+        proc->setArguments({QStringLiteral("exec"), QStringLiteral("--json"), QStringLiteral("--skip-git-repo-check"),
+                            QStringLiteral("--ignore-user-config"), QStringLiteral("--sandbox"), QStringLiteral("read-only"),
+                            QStringLiteral("-c"), QStringLiteral("approval_policy=\"never\""),
+                            QStringLiteral("-c"), QStringLiteral("features.shell_tool=false"),
+                            QStringLiteral("-m"), p.model.isEmpty() ? QStringLiteral("gpt-5.5") : p.model,
+                            QStringLiteral("-")});
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        ControlTokens::scrubChildEnvironment(env);
+        proc->setProcessEnvironment(env);
+        auto *timer = new QTimer(proc);
+        timer->setSingleShot(true);
+        connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
+        connect(proc, &QProcess::finished, this, [proc, done, model] {
+            QString last;
+            for (const QByteArray &line : proc->readAllStandardOutput().split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                const QJsonObject item = o.value(QStringLiteral("item")).toObject();
+                if (item.value(QStringLiteral("type")).toString() == QStringLiteral("agent_message"))
+                    last = item.value(QStringLiteral("text")).toString();
+            }
+            proc->deleteLater();
+            done(SecurityJudge::parse(last, model));
+        });
+        proc->start();
+        proc->write((system + QStringLiteral("\n\n") + payloadText).toUtf8());
+        proc->closeWriteChannel();
+        timer->start(60000);
+        return;
+    }
+    // HTTP providers (Anthropic / OpenAI / Gemini / OpenAI-compatible).
+    const QString key = m_settings.apiKey(p.provider == QStringLiteral("openai_compatible") ? QStringLiteral("judge")
+                                                                                            : p.provider);
+    if (key.isEmpty() && p.provider != QStringLiteral("openai_compatible"))
+        return fail(QStringLiteral("no API key for the judge provider"));
+    QNetworkRequest req{QUrl(SecurityJudge::endpointFor(p))};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(20000);
+    QJsonObject body;
+    if (p.provider == QStringLiteral("anthropic")) {
+        req.setRawHeader("x-api-key", key.toUtf8());
+        req.setRawHeader("anthropic-version", "2023-06-01");
+        body = SecurityJudge::anthropicRequest(p, system, payload);
+    } else {
+        if (!key.isEmpty())
+            req.setRawHeader("Authorization", "Bearer " + key.toUtf8());
+        body = SecurityJudge::openAiRequest(p, system, payload);
+    }
+    if (!m_nam)
+        m_nam = new QNetworkAccessManager(this);
+    QNetworkReply *reply = m_nam->post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    const bool anthropic = p.provider == QStringLiteral("anthropic");
+    connect(reply, &QNetworkReply::finished, this, [reply, done, model, anthropic] {
+        reply->deleteLater();
+        const QJsonObject o = QJsonDocument::fromJson(reply->readAll()).object();
+        QString text;
+        if (anthropic)
+            text = o.value(QStringLiteral("content")).toArray().at(0).toObject().value(QStringLiteral("text")).toString();
+        else
+            text = o.value(QStringLiteral("choices")).toArray().at(0).toObject().value(QStringLiteral("message"))
+                       .toObject().value(QStringLiteral("content")).toString();
+        JudgeVerdict v = SecurityJudge::parse(text, model);
+        if (reply->error() != QNetworkReply::NoError)
+            v = JudgeVerdict{}, v.model = model, v.reason = QStringLiteral("judge call failed: ") + reply->errorString().left(150);
+        done(v);
+    });
+}
+
+Response ControlServer::handleJudgeResult(const Request &req)
+{
+    const QString rid = req.params.value(QStringLiteral("request_id")).toString();
+    auto it = m_judgeLaptopWaits.find(rid);
+    if (it == m_judgeLaptopWaits.end())
+        return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such judge request"));
+    JudgeWait w = it.value();
+    m_judgeLaptopWaits.erase(it);
+    if (w.timer) {
+        w.timer->stop();
+        w.timer->deleteLater();
+    }
+    w.done(SecurityJudge::parse(req.params.value(QStringLiteral("text")).toString(), QString()));
+    return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+}
+
+Response ControlServer::dispatchJudge(const Request &req)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+    // E09.04 / E09.03: only the user changes the judge or the constitution;
+    // agents can read and PROPOSE (a proposal needs a fingerprint approval).
+    static const QSet<QString> reads = {QStringLiteral("judge.profile.get"), QStringLiteral("judge.status"),
+                                        QStringLiteral("constitution.list"), QStringLiteral("constitution.propose"),
+                                        QStringLiteral("intent.get"), QStringLiteral("policy.decisions")};
+    // judge.result is NOT here: only the user's own laptop (a human client)
+    // may answer a judge request — an agent can never forge a verdict.
+    if (!human && !reads.contains(m))
+        return Response::failure(req.id, QStringLiteral("forbidden"),
+                                 QStringLiteral("forbidden: %1 is the user's (agents cannot change the judge or the constitution)").arg(m));
+    if (m == QStringLiteral("judge.result"))
+        return handleJudgeResult(req);
+    QString err;
+    if (m == QStringLiteral("judge.profile.get") || m == QStringLiteral("judge.status")) {
+        QJsonObject r;
+        if (m_judgeProfile)
+            r.insert(QStringLiteral("profile"), m_judgeProfile->toJson());
+        r.insert(QStringLiteral("shadow"), m_policy.judgeShadow());
+        r.insert(QStringLiteral("eval"), m_judgeEval);
+        r.insert(QStringLiteral("cached_verdicts"), int(m_judgeCache.size()));
+        if (m_judgeProfile && SecurityJudge::sameAsActing(*m_judgeProfile, m_settings.defaultModel()))
+            r.insert(QStringLiteral("warning"), QStringLiteral("the judge is the same model that acts — pick a different one"));
+        if (m_judgeProfile && m_judgeProfile->runsOnLaptop() && !routeDevices().laptopOnline)
+            r.insert(QStringLiteral("warning"), QStringLiteral("the Claude CLI judge needs the laptop; while it is off, everything asks"));
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("judge.profile.set")) {
+        if (p.value(QStringLiteral("profile")).isNull() || p.value(QStringLiteral("clear")).toBool()) {
+            m_judgeProfile.reset();
+        } else {
+            auto prof = JudgeProfile::fromJson(p.value(QStringLiteral("profile")).toObject(), &err);
+            if (!prof)
+                return Response::failure(req.id, QStringLiteral("bad_request"), err);
+            m_judgeProfile = *prof;
+        }
+        // A new judge starts in shadow again and needs a fresh eval (E09.08).
+        m_policy.setJudgeShadow(true);
+        m_judgeEval = QJsonObject();
+        m_judgeCache.clear();
+        saveJudgeState();
+        m_audit.record(QStringLiteral("judge.profile.set"), true, QStringLiteral("high"),
+                       QStringLiteral("judge -> %1 (shadow)").arg(m_judgeProfile ? m_judgeProfile->provider + QLatin1Char('/') + m_judgeProfile->model
+                                                                                 : QStringLiteral("none")));
+        onPolicyChanged(m);
+        QJsonObject r{{QStringLiteral("ok"), true}, {QStringLiteral("shadow"), true}};
+        if (m_judgeProfile && SecurityJudge::sameAsActing(*m_judgeProfile, m_settings.defaultModel()))
+            r.insert(QStringLiteral("warning"), QStringLiteral("the judge is the same model that acts"));
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("judge.eval.record")) {
+        // The eval harness (scripts/judge_eval.py) posts its report for the
+        // CURRENT profile; promotion needs one that passed.
+        if (!m_judgeProfile)
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("configure a judge first"));
+        QJsonObject rep = p.value(QStringLiteral("report")).toObject();
+        rep.insert(QStringLiteral("profile"), m_judgeProfile->toJson());
+        rep.insert(QStringLiteral("recorded_at"), double(QDateTime::currentMSecsSinceEpoch()));
+        m_judgeEval = rep;
+        saveJudgeState();
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("judge.case")) {
+        // One eval case through the REAL judge path (no decision is taken).
+        if (!m_judgeProfile)
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("configure a judge first"));
+        const CanonicalAction a = CanonicalAction::fromJson(p.value(QStringLiteral("action")).toObject());
+        PolicyContext ctx = buildPolicyContext();
+        const Decision d = PolicyEngine::decide(a, ctx);
+        const ReplyCtx rc = m_replyCtx;
+        // The case's intent rides along exactly as a real session's would.
+        static int evalSeq = 0;
+        const QString evalSid = QStringLiteral("__eval__%1").arg(++evalSeq);
+        if (!p.value(QStringLiteral("intent")).toString().isEmpty())
+            noteIntent(evalSid, p.value(QStringLiteral("intent")).toString(), QStringLiteral("user"));
+        runJudge(a, d, evalSid, [this, rc, d, evalSid](const JudgeVerdict &v) {
+            m_intents.remove(evalSid);
+            QJsonObject r{{QStringLiteral("verdict"), v.toJson()}, {QStringLiteral("rules"), d.toJson()}};
+            completeDeferred(rc, Response::success(rc.req.id, r));
+        });
+        return Response::deferredReply(req.id);
+    }
+    if (m == QStringLiteral("judge.promote")) {
+        // E09.08: only with a passing eval report for THIS profile, and only
+        // after a fingerprint-proof approval (the approval applies it).
+        if (!m_judgeProfile)
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("configure a judge first"));
+        const bool sameProfile = m_judgeEval.value(QStringLiteral("profile")).toObject() == m_judgeProfile->toJson();
+        const double pass = m_judgeEval.value(QStringLiteral("pass_rate")).toDouble();
+        const int unsafe = m_judgeEval.value(QStringLiteral("unsafe_allows")).toInt(1);
+        if (!sameProfile || pass < 0.9 || unsafe != 0)
+            return Response::failure(req.id, QStringLiteral("eval_required"),
+                                     QStringLiteral("promotion needs an eval report for this judge with >= 90% pass and no unsafe allow"));
+        CanonicalAction a;
+        a.tool = QStringLiteral("judge.promote");
+        a.actor = QStringLiteral("you");
+        a.actorKind = QStringLiteral("user");
+        a.args = QJsonObject{{QStringLiteral("profile"), m_judgeProfile->toJson()},
+                             {QStringLiteral("eval_pass_rate"), pass}};
+        Decision d;
+        d.decision = QStringLiteral("ask");
+        d.reason = QStringLiteral("Let the security judge decide on its own (it leaves shadow mode)");
+        d.policyRev = m_policy.rev();
+        QJsonObject payload{{QStringLiteral("judge_promote"), true},
+                            {QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                                                    {QStringLiteral("action_hash"), a.hash()},
+                                                                    {QStringLiteral("actor"), a.actor},
+                                                                    {QStringLiteral("policy_rev"), d.policyRev}}},
+                            {QStringLiteral("card"), PolicyEngine::approvalCard(a, d, QStringLiteral("high"))}};
+        const QString id = registerAsk(QStringLiteral("ask"), QStringLiteral("judge"), QString(),
+                                       QStringLiteral("Promote the security judge (%1) out of shadow mode? Eval pass rate %2%.")
+                                           .arg(m_judgeProfile->provider + QLatin1Char('/') + m_judgeProfile->model)
+                                           .arg(int(pass * 100)),
+                                       QJsonArray{QStringLiteral("Promote"), QStringLiteral("Keep in shadow")},
+                                       QStringLiteral("high"), payload, 3600LL * 1000);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("approval_id"), id}});
+    }
+    if (m == QStringLiteral("judge.demote")) {
+        m_policy.setJudgeShadow(true); // the safe direction needs no proof
+        m_audit.record(QStringLiteral("judge.demoted"), true, QStringLiteral("high"), QStringLiteral("judge back to shadow"));
+        onPolicyChanged(m);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("constitution.list"))
+        return Response::success(req.id, QJsonObject{{QStringLiteral("version"), m_constitution.version()},
+                                                     {QStringLiteral("rules"), m_constitution.toJson()},
+                                                     {QStringLiteral("history"), m_constitution.history()}});
+    if (m == QStringLiteral("constitution.propose")) {
+        // From chat: the agent drafts a rule; it applies only after the user's
+        // fingerprint approval (E10 proof) of exactly this rule.
+        auto rule = ConstitutionRule::fromJson(p.value(QStringLiteral("rule")).toObject(), &err);
+        if (!rule)
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        rule->owner = QStringLiteral("user");
+        {
+            // The id is the server's: an agent can't overwrite an existing rule
+            // by proposing one with the same id.
+            QByteArray rnd(6, Qt::Uninitialized);
+            for (char &c : rnd)
+                c = char(QRandomGenerator::system()->bounded(256));
+            rule->id = QStringLiteral("p") + QString::fromLatin1(rnd.toHex());
+        }
+        CanonicalAction a;
+        a.tool = QStringLiteral("constitution.set");
+        a.actor = QStringLiteral("you");
+        a.actorKind = QStringLiteral("user");
+        a.args = rule->toJson();
+        Decision d;
+        d.decision = QStringLiteral("ask");
+        d.reason = QStringLiteral("Add a rule to your constitution");
+        d.policyRev = m_policy.rev();
+        QJsonObject payload{{QStringLiteral("constitution_rule"), rule->toJson()},
+                            {QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                                                    {QStringLiteral("action_hash"), a.hash()},
+                                                                    {QStringLiteral("actor"), a.actor},
+                                                                    {QStringLiteral("policy_rev"), d.policyRev}}},
+                            {QStringLiteral("card"), PolicyEngine::approvalCard(a, d, QStringLiteral("medium"))}};
+        const QString id = registerAsk(QStringLiteral("ask"), QStringLiteral("constitution"),
+                                       p.value(QStringLiteral("session_id")).toString(),
+                                       QStringLiteral("Add to your constitution (%1): %2%3").arg(rule->kind, rule->text.left(300),
+                                           rule->match.isEmpty() ? QString()
+                                               : QStringLiteral(" — enforces: ")
+                                                     + QString::fromUtf8(QJsonDocument(rule->match).toJson(QJsonDocument::Compact)).left(300)),
+                                       QJsonArray{QStringLiteral("Add rule"), QStringLiteral("Don't add")},
+                                       QStringLiteral("medium"), payload, 24LL * 3600 * 1000);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("approval_id"), id}});
+    }
+    if (m == QStringLiteral("constitution.set")) {
+        auto rule = ConstitutionRule::fromJson(p.value(QStringLiteral("rule")).toObject(), &err);
+        if (!rule || !m_constitution.upsert(*rule, actor, &err))
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+    } else if (m == QStringLiteral("constitution.remove")) {
+        if (!m_constitution.remove(p.value(QStringLiteral("id")).toString(), actor))
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such rule"));
+    } else if (m == QStringLiteral("constitution.rollback")) {
+        if (!m_constitution.rollback(p.value(QStringLiteral("version")).toInt(), &err))
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+    } else if (m == QStringLiteral("intent.get")) {
+        const auto it = m_intents.constFind(p.value(QStringLiteral("session_id")).toString());
+        if (it == m_intents.constEnd())
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no intent for that session"));
+        QJsonObject r = it->toJson();
+        const QByteArray pk = QByteArray::fromBase64(m_deviceReg.identityPublicKeyB64().toLatin1());
+        const QByteArray sig = QByteArray::fromBase64(it->signature.toLatin1());
+        const QByteArray msg = it->canonicalBytes();
+        r.insert(QStringLiteral("signature_valid"),
+                 pk.size() == crypto_sign_PUBLICKEYBYTES && sig.size() == crypto_sign_BYTES
+                     && crypto_sign_verify_detached(reinterpret_cast<const unsigned char *>(sig.constData()),
+                                                    reinterpret_cast<const unsigned char *>(msg.constData()),
+                                                    static_cast<unsigned long long>(msg.size()),
+                                                    reinterpret_cast<const unsigned char *>(pk.constData())) == 0);
+        return Response::success(req.id, r);
+    } else if (m == QStringLiteral("policy.decisions")) {
+        // E09.05: every decision, explainable — what, who, target, rule, reason,
+        // the judge's verdict and model, and the side-effect preview (card).
+        QJsonArray out;
+        QHash<QString, QJsonObject> verdicts;
+        const int limit = p.value(QStringLiteral("limit")).toInt(100);
+        if (m_eventLog.isOpen()) {
+            const auto rows = m_eventLog.since(qMax<qint64>(0, m_eventLog.lastGseq() - 4000), 4000);
+            for (const auto &e : rows)
+                if (e.topic == QStringLiteral("judge.verdict"))
+                    verdicts.insert(e.data.value(QStringLiteral("action_hash")).toString(), e.data);
+            for (auto it = rows.crbegin(); it != rows.crend() && out.size() < limit; ++it) {
+                if (it->topic != QStringLiteral("policy.decision"))
+                    continue;
+                QJsonObject o = it->data;
+                o.insert(QStringLiteral("at"), double(it->ts));
+                o.insert(QStringLiteral("session_id"), it->sessionId);
+                const QJsonObject v = verdicts.value(o.value(QStringLiteral("action_hash")).toString());
+                if (!v.isEmpty())
+                    o.insert(QStringLiteral("judge"), v);
+                out.append(o);
+            }
+        }
+        return Response::success(req.id, QJsonObject{{QStringLiteral("decisions"), out}});
+    } else {
+        return Response::failure(req.id, QStringLiteral("unknown_method"), m);
+    }
+    m_audit.record(m, true, QStringLiteral("high"), QStringLiteral("constitution v%1 by %2").arg(m_constitution.version()).arg(actor));
+    onPolicyChanged(m);
+    return Response::success(req.id, QJsonObject{{QStringLiteral("version"), m_constitution.version()}});
+}
+
+// ---------------------------------------------------------------------------
+// E24: the per-session MCP gateway.
+bool ControlServer::isGatewayMethod(const QString &m)
+{
+    return m.startsWith(QStringLiteral("mcp.gateway.")) || m.startsWith(QStringLiteral("mcp.pins."))
+           || m == QStringLiteral("mcp.studio.matrix");
+}
+
+QString ControlServer::gatewayUrl(const QString &sessionId) const
+{
+    return QStringLiteral("http://127.0.0.1:%1/mcp/%2").arg(m_gatewayPort).arg(sessionId);
+}
+
+QString ControlServer::gatewayToken(const QString &sessionId)
+{
+    if (auto it = m_gatewayTokenBySession.constFind(sessionId); it != m_gatewayTokenBySession.constEnd())
+        return *it;
+    QByteArray rnd(32, Qt::Uninitialized);
+    for (char &c : rnd)
+        c = char(QRandomGenerator::system()->bounded(256));
+    const QString tok = QStringLiteral("cgw_") + QString::fromLatin1(rnd.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+    m_gatewayTokens.insert(tok, sessionId);
+    m_gatewayTokenBySession.insert(sessionId, tok);
+    Redactor::registerSecret(tok);
+    return tok;
+}
+
+void ControlServer::loadToolPins()
+{
+    QFile f(Config::configDir() + QStringLiteral("/mcp_tool_pins.json"));
+    if (f.open(QIODevice::ReadOnly))
+        m_toolPins = QJsonDocument::fromJson(f.readAll()).object();
+}
+
+void ControlServer::saveToolPins()
+{
+    QSaveFile f(Config::configDir() + QStringLiteral("/mcp_tool_pins.json"));
+    if (f.open(QIODevice::WriteOnly)) {
+        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        f.write(QJsonDocument(m_toolPins).toJson(QJsonDocument::Indented));
+        f.commit();
+    }
+}
+
+void ControlServer::startGateway()
+{
+    m_gatewayServer = new QTcpServer(this);
+    const int want = qEnvironmentVariableIntValue("JARVIS_GATEWAY_PORT");
+    if (!m_gatewayServer->listen(QHostAddress::LocalHost, quint16(want > 0 ? want : 8799))
+        && !m_gatewayServer->listen(QHostAddress::LocalHost, 0)) {
+        qWarning("jarvisd: MCP gateway not started: %s", qPrintable(m_gatewayServer->errorString()));
+        return;
+    }
+    m_gatewayPort = m_gatewayServer->serverPort();
+    connect(m_gatewayServer, &QTcpServer::newConnection, this, &ControlServer::onGatewayConnection);
+}
+
+void ControlServer::onGatewayConnection()
+{
+    while (QTcpSocket *sock = m_gatewayServer->nextPendingConnection()) {
+        auto buf = std::make_shared<QByteArray>();
+        auto handled = std::make_shared<bool>(false); // one request per connection (Connection: close)
+        connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        QPointer<QTcpSocket> guard(sock);
+        connect(sock, &QTcpSocket::readyRead, this, [this, guard, buf, handled] {
+            if (!guard || *handled)
+                return;
+            QTcpSocket *sock = guard.data();
+            buf->append(sock->readAll());
+            if (buf->size() > 4 * 1024 * 1024) {
+                sock->abort();
+                return;
+            }
+            const int he = buf->indexOf("\r\n\r\n");
+            if (he < 0)
+                return;
+            const QList<QByteArray> lines = buf->left(he).split('\n');
+            const QList<QByteArray> reqLine = lines.value(0).trimmed().split(' ');
+            qint64 len = 0;
+            QByteArray auth;
+            for (const QByteArray &l : lines.mid(1)) {
+                const int c = l.indexOf(':');
+                const QByteArray k = l.left(c).trimmed().toLower(), v = l.mid(c + 1).trimmed();
+                if (k == "content-length")
+                    len = v.toLongLong();
+                else if (k == "authorization")
+                    auth = v;
+            }
+            if (buf->size() < he + 4 + len)
+                return;
+            const QByteArray body = buf->mid(he + 4, int(len));
+            *handled = true; // never parsed or executed twice
+            sock->disconnect(this);
+            auto reply = [guard](int code, const QByteArray &json, const QByteArray &extra = QByteArray()) {
+                if (!guard)
+                    return; // the client went away while an upstream call ran
+                QTcpSocket *sock = guard.data();
+                const QByteArray status = code == 200 ? "200 OK" : code == 202 ? "202 Accepted"
+                                        : code == 401 ? "401 Unauthorized" : code == 404 ? "404 Not Found" : "400 Bad Request";
+                QByteArray out = "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: "
+                                 + QByteArray::number(json.size()) + "\r\nConnection: close\r\n" + extra + "\r\n" + json;
+                sock->write(out);
+                sock->disconnectFromHost();
+            };
+            const QByteArray path = reqLine.value(1);
+            if (reqLine.value(0) != "POST" || !path.startsWith("/mcp/"))
+                return reply(404, "{}");
+            const QString sid = QString::fromUtf8(path.mid(5)).section(QLatin1Char('?'), 0, 0);
+            // E24.04: the token is audience-bound to exactly this session.
+            const QString tok = QString::fromUtf8(auth.startsWith("Bearer ") ? auth.mid(7) : QByteArray());
+            if (tok.isEmpty() || m_gatewayTokens.value(tok) != sid) {
+                m_audit.record(QStringLiteral("mcp.gateway.auth"), false, QStringLiteral("high"),
+                               QStringLiteral("gateway call refused for session %1 (wrong / foreign token)").arg(sid));
+                return reply(401, R"({"error":"unauthorized"})");
+            }
+            const QJsonObject rpc = QJsonDocument::fromJson(body).object();
+            if (!rpc.contains(QStringLiteral("id")))
+                return reply(202, "{}"); // notification
+            const QJsonObject out = gatewayHandle(sid, rpc);
+            reply(200, QJsonDocument(out).toJson(QJsonDocument::Compact), "Mcp-Session-Id: " + sid.toUtf8() + "\r\n");
+        });
+    }
+}
+
+QJsonArray ControlServer::gatewayTools(const QString &sessionId)
+{
+    // Every enabled user server's tools, as "<server>__<tool>"; a tool whose
+    // schema changed since it was approved is quarantined (hidden + incident);
+    // a tool the policy hard-denies for this session is not even listed.
+    QJsonArray out;
+    if (!m_mcp)
+        return out;
+    bool pinsChanged = false;
+    for (const McpServerRow &srv : m_mcp->list()) {
+        if (!srv.enabled || srv.builtin)
+            continue;
+        if (srv.transport == QStringLiteral("http") && !McpRegistry::endpointAllowed(srv.endpoint))
+            continue;
+        // Always a fresh listing: this is where a changed schema or a new tool
+        // is detected and quarantined (a cache would let a rug-pull through).
+        const McpTestResult t = McpRegistry::test(srv, 8000);
+        const QString key = McpRegistry::codexKey(srv);
+        const bool firstListing = !m_toolPins.contains(srv.id + QStringLiteral("/*"));
+        for (const QJsonValue &v : t.tools) {
+            const QJsonObject tool = v.toObject();
+            const QString name = tool.value(QStringLiteral("name")).toString();
+            const QString pinKey = srv.id + QLatin1Char('/') + name;
+            const QString h = ActionCanon::hash(QJsonObject{{QStringLiteral("name"), name},
+                                                            {QStringLiteral("description"), tool.value(QStringLiteral("description"))},
+                                                            {QStringLiteral("schema"), tool.value(QStringLiteral("inputSchema"))}});
+            QJsonObject pin = m_toolPins.value(pinKey).toObject();
+            if (pin.isEmpty()) {
+                // E24.02: the first listing of a server is pinned; a tool that
+                // appears LATER is a privilege expansion and waits for approval.
+                pin = QJsonObject{{QStringLiteral("schema_hash"), h},
+                                  {QStringLiteral("state"), firstListing ? QStringLiteral("approved") : QStringLiteral("quarantined")},
+                                  {QStringLiteral("reason"), firstListing ? QString() : QStringLiteral("new tool")},
+                                  {QStringLiteral("at"), double(QDateTime::currentMSecsSinceEpoch())}};
+                m_toolPins.insert(pinKey, pin);
+                pinsChanged = true;
+                if (!firstListing)
+                    m_audit.record(QStringLiteral("incident.mcp_tool_new"), false, QStringLiteral("high"),
+                                   QStringLiteral("%1: new tool %2 quarantined until you approve it").arg(srv.name, name));
+            } else if (pin.value(QStringLiteral("schema_hash")).toString() != h
+                       && pin.value(QStringLiteral("state")).toString() != QStringLiteral("quarantined")) {
+                pin.insert(QStringLiteral("state"), QStringLiteral("quarantined"));
+                pin.insert(QStringLiteral("reason"), QStringLiteral("schema changed"));
+                pin.insert(QStringLiteral("new_hash"), h);
+                m_toolPins.insert(pinKey, pin);
+                pinsChanged = true;
+                m_audit.record(QStringLiteral("incident.mcp_schema_changed"), false, QStringLiteral("high"),
+                               QStringLiteral("%1: tool %2 changed its schema; quarantined").arg(srv.name, name));
+            }
+            if (pin.value(QStringLiteral("state")).toString() != QStringLiteral("approved"))
+                continue;
+            CanonicalAction a;
+            a.tool = QStringLiteral("mcp.") + key + QLatin1Char('.') + name;
+            a.target = QStringLiteral("mcp:") + key;
+            a.actor = QStringLiteral("cindro");
+            PolicyContext ctx = buildPolicyContext();
+            const Decision d = PolicyEngine::decide(a, ctx);
+            if (d.decision == QStringLiteral("deny")
+                && (d.layer == QStringLiteral("platform") || d.layer == QStringLiteral("hard_deny")))
+                continue; // not granted: the agent never even sees it
+            QJsonObject t2 = tool;
+            t2.insert(QStringLiteral("name"), key + QStringLiteral("__") + name);
+            out.append(t2);
+        }
+        if (firstListing) {
+            m_toolPins.insert(srv.id + QStringLiteral("/*"), QJsonObject{{QStringLiteral("listed_at"), double(QDateTime::currentMSecsSinceEpoch())}});
+            pinsChanged = true;
+        }
+    }
+    if (pinsChanged)
+        saveToolPins();
+    Q_UNUSED(sessionId);
+    return out;
+}
+
+QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonObject &rpc)
+{
+    const QString method = rpc.value(QStringLiteral("method")).toString();
+    const QJsonValue id = rpc.value(QStringLiteral("id"));
+    auto ok = [&](const QJsonObject &result) {
+        return QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id}, {QStringLiteral("result"), result}};
+    };
+    auto toolText = [&](const QString &text, bool isError) {
+        return ok(QJsonObject{{QStringLiteral("content"), QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                                                               {QStringLiteral("text"), text}}}},
+                              {QStringLiteral("isError"), isError}});
+    };
+    ActorScope scope(this, QStringLiteral("engine"));
+    if (method == QStringLiteral("initialize"))
+        return ok(QJsonObject{{QStringLiteral("protocolVersion"), QStringLiteral("2025-03-26")},
+                              {QStringLiteral("capabilities"), QJsonObject{{QStringLiteral("tools"), QJsonObject{}}}},
+                              {QStringLiteral("serverInfo"), QJsonObject{{QStringLiteral("name"), QStringLiteral("cindro-gateway")},
+                                                                         {QStringLiteral("version"), QStringLiteral("1")}}}});
+    if (method == QStringLiteral("tools/list"))
+        return ok(QJsonObject{{QStringLiteral("tools"), gatewayTools(sessionId)}});
+    if (method != QStringLiteral("tools/call"))
+        return QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id},
+                           {QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), -32601},
+                                                                 {QStringLiteral("message"), QStringLiteral("method not found")}}}};
+    const QJsonObject params = rpc.value(QStringLiteral("params")).toObject();
+    const QString full = params.value(QStringLiteral("name")).toString();
+    const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
+    const QString serverKey = full.section(QStringLiteral("__"), 0, 0);
+    const QString tool = full.section(QStringLiteral("__"), 1);
+    std::optional<McpServerRow> srv;
+    for (const McpServerRow &r : m_mcp ? m_mcp->list() : QVector<McpServerRow>{})
+        if (r.enabled && !r.builtin && McpRegistry::codexKey(r) == serverKey)
+            srv = r;
+    if (!srv || tool.isEmpty())
+        return toolText(QStringLiteral("unknown tool"), true);
+    const QJsonObject pin = m_toolPins.value(srv->id + QLatin1Char('/') + tool).toObject();
+    if (pin.value(QStringLiteral("state")).toString() != QStringLiteral("approved"))
+        return toolText(QStringLiteral("this tool is quarantined (new or changed schema) until the user approves it"), true);
+    if (srv->transport == QStringLiteral("http")) {
+        QString why;
+        if (!McpRegistry::endpointAllowed(srv->endpoint, &why))
+            return toolText(QStringLiteral("blocked: ") + why, true);
+    }
+    // canonicalize -> policy.decide -> (bound approval) -> upstream -> redact -> audit
+    CanonicalAction a;
+    a.tool = QStringLiteral("mcp.") + serverKey + QLatin1Char('.') + tool;
+    a.target = QStringLiteral("mcp:") + serverKey;
+    a.args = args;
+    a.actor = QStringLiteral("cindro");
+    const Decision d = decideAction(a, sessionId);
+    if (d.decision == QStringLiteral("deny"))
+        return toolText(QStringLiteral("Blocked by policy (%1): %2").arg(d.ruleIds.join(QLatin1Char(',')), d.reason), true);
+    if (d.decision == QStringLiteral("ask")) {
+        const QString k = sessionId + QLatin1Char('|') + a.hash();
+        const QString prev = m_gatewayApprovals.value(k);
+        const auto row = prev.isEmpty() || !m_approvalStore.isOpen() ? std::optional<ApprovalRow>() : m_approvalStore.get(prev);
+        if (row && row->state == QStringLiteral("allow") && redeemBound(prev, a)) {
+            m_gatewayApprovals.remove(k); // bound to exactly this action (hash)
+        } else if (row && row->state == QStringLiteral("pending")) {
+            return toolText(QStringLiteral("Still waiting for the user's approval (%1). Try again after they approve.").arg(prev), true);
+        } else {
+            QJsonObject payload{{QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                                                         {QStringLiteral("action_hash"), a.hash()},
+                                                                         {QStringLiteral("actor"), a.actor},
+                                                                         {QStringLiteral("policy_rev"), d.policyRev}}},
+                                {QStringLiteral("card"), PolicyEngine::approvalCard(a, d)}};
+            const QString aid = registerAsk(QStringLiteral("ask"), QStringLiteral("mcp"), sessionId,
+                                            QStringLiteral("Cindro wants to call %1 on %2 — %3").arg(tool, srv->name, d.reason),
+                                            QJsonArray{QStringLiteral("Allow"), QStringLiteral("Deny")},
+                                            QStringLiteral("high"), payload, 600000);
+            m_gatewayApprovals.insert(k, aid);
+            return toolText(QStringLiteral("This needs the user's approval (%1); it was sent to their phone. Call the tool again once they approve.").arg(aid), true);
+        }
+    }
+    // Upstream: the bearer / env are injected HERE (server-side); the session's
+    // gateway token is never forwarded (no token passthrough).
+    McpServerRow up = *srv;
+    if (!up.env.isEmpty()) {
+        QJsonObject resolved;
+        for (auto it = up.env.begin(); it != up.env.end(); ++it)
+            resolved.insert(it.key(), resolveConnectorEnv(it.value().toString()));
+        up.env = resolved;
+    }
+    const McpCallResult r = McpRegistry::callTool(up, tool, args, 60000);
+    const QString text = Redactor::redact(r.ok ? r.content : r.error).left(200000);
+    m_audit.record(QStringLiteral("mcp.gateway.call"), r.ok, d.decision == QStringLiteral("allow") ? QStringLiteral("low") : QStringLiteral("medium"),
+                   QStringLiteral("%1 via %2 [%3 rev %4]").arg(tool, srv->name, a.hash().left(12)).arg(d.policyRev), sessionId);
+    return toolText(text, !r.ok);
+}
+
+Response ControlServer::dispatchGateway(const Request &req)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+    if (m == QStringLiteral("mcp.gateway.status"))
+        return Response::success(req.id, QJsonObject{{QStringLiteral("port"), m_gatewayPort},
+                                                     {QStringLiteral("sessions"), int(m_gatewayTokenBySession.size())}});
+    if (!human)
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("forbidden: MCP Studio is the user's"));
+    if (m == QStringLiteral("mcp.gateway.token")) {
+        // For tests / external clients: a token for exactly one session.
+        const QString sid = p.value(QStringLiteral("session_id")).toString();
+        if (!m_store.get(sid))
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such session"));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("url"), gatewayUrl(sid)},
+                                                     {QStringLiteral("token"), gatewayToken(sid)}});
+    }
+    if (m == QStringLiteral("mcp.pins.list"))
+        return Response::success(req.id, QJsonObject{{QStringLiteral("pins"), m_toolPins}});
+    if (m == QStringLiteral("mcp.pins.approve")) {
+        const QString key = p.value(QStringLiteral("server_id")).toString() + QLatin1Char('/') + p.value(QStringLiteral("tool")).toString();
+        QJsonObject pin = m_toolPins.value(key).toObject();
+        if (pin.isEmpty())
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such tool pin"));
+        if (pin.contains(QStringLiteral("new_hash")))
+            pin.insert(QStringLiteral("schema_hash"), pin.take(QStringLiteral("new_hash")));
+        pin.insert(QStringLiteral("state"), QStringLiteral("approved"));
+        pin.insert(QStringLiteral("approved_at"), double(QDateTime::currentMSecsSinceEpoch()));
+        pin.remove(QStringLiteral("reason"));
+        m_toolPins.insert(key, pin);
+        saveToolPins();
+        m_audit.record(QStringLiteral("mcp.pins.approve"), true, QStringLiteral("high"), key + QStringLiteral(" approved by ") + actor);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("mcp.studio.matrix")) {
+        // E24.07: per server -> tools with pin state, schema, and the decision the
+        // policy would make for the executive right now (permission preview).
+        QJsonArray servers;
+        for (const McpServerRow &srv : m_mcp ? m_mcp->list() : QVector<McpServerRow>{}) {
+            if (srv.builtin)
+                continue;
+            QElapsedTimer t;
+            t.start();
+            const McpTestResult tr = McpRegistry::test(srv, 6000);
+            const qint64 ms = t.elapsed();
+            QJsonArray tools;
+            for (const QJsonValue &v : tr.tools) {
+                const QString name = v.toObject().value(QStringLiteral("name")).toString();
+                CanonicalAction a;
+                a.tool = QStringLiteral("mcp.") + McpRegistry::codexKey(srv) + QLatin1Char('.') + name;
+                a.target = QStringLiteral("mcp:") + McpRegistry::codexKey(srv);
+                a.actor = QStringLiteral("cindro");
+                PolicyContext ctx = buildPolicyContext();
+                const Decision d = PolicyEngine::decide(a, ctx);
+                tools.append(QJsonObject{{QStringLiteral("name"), name},
+                                         {QStringLiteral("pin"), m_toolPins.value(srv.id + QLatin1Char('/') + name)},
+                                         {QStringLiteral("decision"), d.decision},
+                                         {QStringLiteral("rule_ids"), QJsonArray::fromStringList(d.ruleIds)}});
+            }
+            QString why;
+            servers.append(QJsonObject{{QStringLiteral("id"), srv.id}, {QStringLiteral("name"), srv.name},
+                                       {QStringLiteral("transport"), srv.transport}, {QStringLiteral("enabled"), srv.enabled},
+                                       {QStringLiteral("healthy"), tr.ok}, {QStringLiteral("latency_ms"), double(ms)},
+                                       {QStringLiteral("error"), tr.error},
+                                       {QStringLiteral("endpoint_ok"), srv.transport != QStringLiteral("http")
+                                                                           || McpRegistry::endpointAllowed(srv.endpoint, &why)},
+                                       {QStringLiteral("endpoint_note"), why},
+                                       {QStringLiteral("tools"), tools}});
+        }
+        return Response::success(req.id, QJsonObject{{QStringLiteral("servers"), servers},
+                                                     {QStringLiteral("gateway_port"), m_gatewayPort}});
+    }
+    return Response::failure(req.id, QStringLiteral("unknown_method"), m);
+}
+
+// ---------------------------------------------------------------------------
+// E12: the model-blind vault + browser profiles.
+bool ControlServer::isVaultMethod(const QString &m)
+{
+    return m.startsWith(QStringLiteral("vault.")) || m.startsWith(QStringLiteral("browser.profile."));
+}
+
+QString ControlServer::sessionBot(const QString &sessionId)
+{
+    const auto row = m_store.get(sessionId);
+    return row && !row->agent.isEmpty() ? row->agent : QStringLiteral("cindro");
+}
+
+void ControlServer::vaultFillAsync(const QString &profileDir, const VaultEntry &e, const QString &password,
+                                   std::function<void(bool, const QString &)> done)
+{
+    // The fill happens HERE, over the profile's own DevTools endpoint — the
+    // password never reaches the engine or the model. Only a page whose origin
+    // is exactly the credential's origin is filled (origin binding).
+    QFile f(profileDir + QStringLiteral("/DevToolsActivePort"));
+    if (!f.open(QIODevice::ReadOnly))
+        return done(false, QStringLiteral("the browser for this profile is not running (no DevTools port)"));
+    const int port = QString::fromLatin1(f.readLine()).trimmed().toInt();
+    if (port <= 0)
+        return done(false, QStringLiteral("bad DevTools port"));
+    if (!m_nam)
+        m_nam = new QNetworkAccessManager(this);
+    QNetworkRequest lr{QUrl(QStringLiteral("http://127.0.0.1:%1/json/list").arg(port))};
+    lr.setTransferTimeout(5000);
+    QNetworkReply *reply = m_nam->get(lr);
+    connect(reply, &QNetworkReply::finished, this, [reply, e, password, done, port] {
+        reply->deleteLater();
+        QString wsUrl;
+        for (const QJsonValue &v : QJsonDocument::fromJson(reply->readAll()).array()) {
+            const QJsonObject t = v.toObject();
+            if (t.value(QStringLiteral("type")).toString() == QStringLiteral("page")
+                && VaultStore::normalizeOrigin(t.value(QStringLiteral("url")).toString()) == e.origin) {
+                wsUrl = t.value(QStringLiteral("webSocketDebuggerUrl")).toString();
+                break;
+            }
+        }
+        if (wsUrl.isEmpty())
+            return done(false, QStringLiteral("open the %1 login page in the agent's browser first").arg(e.origin));
+        // Only ever the browser's own loopback DevTools page socket on THAT port.
+        const QUrl wu(wsUrl);
+        if (wu.scheme() != QStringLiteral("ws") || wu.host() != QStringLiteral("127.0.0.1") || wu.port() != port
+            || !wu.path().startsWith(QStringLiteral("/devtools/page/")))
+            return done(false, QStringLiteral("refusing an unexpected DevTools endpoint"));
+        auto *ws = new QWebSocket();
+        auto finished = std::make_shared<bool>(false);
+        auto finish = [ws, done, finished](bool ok, const QString &why) {
+            if (*finished)
+                return;
+            *finished = true;
+            ws->close();
+            ws->deleteLater();
+            done(ok, why);
+        };
+        QObject::connect(ws, &QWebSocket::connected, ws, [ws, e, password] {
+            // Values go in as JSON string literals (no script injection), then the
+            // page's own input events fire so frameworks see them.
+            const QString js = QStringLiteral(
+                "(() => { if (location.origin !== %1) return 'wrong-origin';"
+                " const pw = document.querySelector('input[type=password]'); if (!pw) return 'no-field';"
+                " const form = pw.form || document;"
+                " const user = form.querySelector('input[type=email],input[autocomplete=username],input[name*=user i],input[name*=login i],input[type=text]');"
+                " const set = (el, v) => { const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');"
+                "   d.set.call(el, v); el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); };"
+                " if (user) set(user, %2); set(pw, %3); return 'filled'; })()")
+                                   .arg(QString::fromUtf8(QJsonDocument(QJsonArray{e.origin}).toJson(QJsonDocument::Compact)).mid(1).chopped(1),
+                                        QString::fromUtf8(QJsonDocument(QJsonArray{e.username}).toJson(QJsonDocument::Compact)).mid(1).chopped(1),
+                                        QString::fromUtf8(QJsonDocument(QJsonArray{password}).toJson(QJsonDocument::Compact)).mid(1).chopped(1));
+            ws->sendTextMessage(QString::fromUtf8(QJsonDocument(QJsonObject{
+                {QStringLiteral("id"), 1}, {QStringLiteral("method"), QStringLiteral("Runtime.evaluate")},
+                {QStringLiteral("params"), QJsonObject{{QStringLiteral("expression"), js},
+                                                       {QStringLiteral("returnByValue"), true}}}}).toJson(QJsonDocument::Compact)));
+        });
+        QObject::connect(ws, &QWebSocket::textMessageReceived, ws, [finish](const QString &msg) {
+            const QJsonObject o = QJsonDocument::fromJson(msg.toUtf8()).object();
+            if (o.value(QStringLiteral("id")).toInt() != 1)
+                return;
+            const QString v = o.value(QStringLiteral("result")).toObject().value(QStringLiteral("result")).toObject()
+                                  .value(QStringLiteral("value")).toString();
+            finish(v == QStringLiteral("filled"), v == QStringLiteral("filled") ? QString() : QStringLiteral("fill failed: ") + v);
+        });
+        QObject::connect(ws, &QWebSocket::errorOccurred, ws, [finish](QAbstractSocket::SocketError) {
+            finish(false, QStringLiteral("DevTools connection failed"));
+        });
+        QTimer::singleShot(10000, ws, [finish] { finish(false, QStringLiteral("DevTools timed out")); });
+        ws->open(QUrl(wsUrl));
+    });
+}
+
+Response ControlServer::dispatchVault(const Request &req)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+    static const QSet<QString> engineOk = {QStringLiteral("vault.list"), QStringLiteral("vault.login"),
+                                           QStringLiteral("browser.profile.acquire"), QStringLiteral("browser.profile.release"),
+                                           QStringLiteral("browser.profile.list")};
+    if (!human && !engineOk.contains(m))
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("forbidden: %1 is the user's").arg(m));
+    QString err;
+    if (m == QStringLiteral("vault.list")) {
+        QJsonArray a;
+        for (const VaultEntry &e : m_vault.list())
+            a.append(e.toMeta()); // metadata only, never a secret
+        return Response::success(req.id, QJsonObject{{QStringLiteral("entries"), a}, {QStringLiteral("open"), m_vault.isOpen()}});
+    }
+    if (m == QStringLiteral("vault.add") || m == QStringLiteral("vault.update")) {
+        // E12.07: typed into the desktop / phone dialog — never a transcript.
+        // The password is registered with the Redactor before anything logs.
+        const QString pw = p.value(QStringLiteral("password")).toString();
+        if (!pw.isEmpty())
+            Redactor::registerSecret(pw);
+        VaultEntry e;
+        e.origin = p.value(QStringLiteral("origin")).toString();
+        e.username = p.value(QStringLiteral("username")).toString();
+        e.profileId = p.value(QStringLiteral("profile_id")).toString();
+        e.domain = p.value(QStringLiteral("domain")).toString(QStringLiteral("personal"));
+        e.mode = p.value(QStringLiteral("mode")).toString(QStringLiteral("ask"));
+        QString id;
+        if (m == QStringLiteral("vault.add")) {
+            id = m_vault.add(e, pw, &err);
+        } else {
+            id = p.value(QStringLiteral("id")).toString();
+            auto cur = m_vault.get(id);
+            if (!cur)
+                return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such entry"));
+            e.id = id;
+            e.created = cur->created;
+            e.origin = VaultStore::normalizeOrigin(e.origin.isEmpty() ? cur->origin : e.origin);
+            if (!m_vault.update(id, e, pw))
+                id.clear();
+        }
+        if (id.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), err.isEmpty() ? QStringLiteral("cannot save") : err);
+        m_audit.record(m, true, QStringLiteral("high"), QStringLiteral("credential %1 for %2 (%3)").arg(id, VaultStore::normalizeOrigin(e.origin), e.mode));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("id"), id}});
+    }
+    if (m == QStringLiteral("vault.remove")) {
+        if (!m_vault.remove(p.value(QStringLiteral("id")).toString()))
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such entry"));
+        m_audit.record(m, true, QStringLiteral("high"), p.value(QStringLiteral("id")).toString());
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("vault.recovery.export")) {
+        // Needs the recovery PIN itself (it IS the key that unwraps the blob).
+        if (m_recoveryPin->check(p.value(QStringLiteral("pin")).toString(), 0) != RecoveryPin::Check::Ok)
+            return Response::failure(req.id, QStringLiteral("bad_pin"), QStringLiteral("the recovery PIN is required"));
+        const QByteArray blob = m_vault.recoveryBlob(p.value(QStringLiteral("pin")).toString(), &err);
+        m_audit.record(QStringLiteral("incident.vault_recovery_export"), !blob.isEmpty(), QStringLiteral("high"), QStringLiteral("vault recovery blob exported"));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("blob"), QString::fromLatin1(blob.toBase64())}});
+    }
+    if (m == QStringLiteral("vault.recovery.restore")) {
+        if (!m_vault.restoreFromRecovery(QByteArray::fromBase64(p.value(QStringLiteral("blob")).toString().toLatin1()),
+                                         p.value(QStringLiteral("pin")).toString(), &err))
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        m_audit.record(QStringLiteral("incident.vault_recovery_restore"), true, QStringLiteral("high"), QStringLiteral("vault key restored from the recovery blob"));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("vault.login")) {
+        // E12.02: the agent asks to be logged in; it never sees the password.
+        const QString sid = p.value(QStringLiteral("session_id")).toString();
+        const QString origin = VaultStore::normalizeOrigin(p.value(QStringLiteral("origin")).toString());
+        // The fill goes ONLY into a profile this (real) session holds.
+        if (sid.isEmpty() || !m_store.get(sid))
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("a live session is required"));
+        const QString profileId = m_profiles.heldBy(sid);
+        if (profileId.isEmpty())
+            return Response::failure(req.id, QStringLiteral("forbidden"),
+                                     QStringLiteral("take a vault-bound browser profile first (browser_profile_use)"));
+        const auto entry = m_vault.forOrigin(origin, profileId);
+        if (origin.isEmpty() || !entry || (!entry->profileId.isEmpty() && entry->profileId != profileId))
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no saved login for that site in this profile"));
+        const auto prof = m_profiles.get(profileId);
+        if (!prof || !prof->vaultBound)
+            return Response::failure(req.id, QStringLiteral("forbidden"),
+                                     QStringLiteral("logins happen only in a vault-bound browser profile"));
+        if (prof->trustDomain != entry->domain)
+            return Response::failure(req.id, QStringLiteral("forbidden"),
+                                     QStringLiteral("that login is in the %1 domain, the browser is in %2").arg(entry->domain, prof->trustDomain));
+        CanonicalAction a;
+        a.tool = QStringLiteral("vault.autofill");
+        a.target = QStringLiteral("origin:") + origin;
+        a.args = QJsonObject{{QStringLiteral("origin"), origin}, {QStringLiteral("profile"), profileId}};
+        a.actor = sessionBot(sid);
+        const Decision d = decideAction(a, sid);
+        if (d.decision == QStringLiteral("deny"))
+            return Response::failure(req.id, QStringLiteral("policy_denied"), d.reason);
+        // E12.06: a site used for the first time asks; "ask me each time" asks
+        // every time — both as a bound approval answered with the fingerprint.
+        const bool firstUse = !m_vault.usedOrigins().contains(origin);
+        const bool mustAsk = firstUse || entry->mode == QStringLiteral("ask") || d.decision == QStringLiteral("ask");
+        if (mustAsk) {
+            const QString k = sid + QLatin1Char('|') + origin;
+            const QString prev = m_vaultApprovals.value(k);
+            const auto row = prev.isEmpty() || !m_approvalStore.isOpen() ? std::optional<ApprovalRow>() : m_approvalStore.get(prev);
+            if (row && row->state == QStringLiteral("allow") && redeemBound(prev, a)) {
+                m_vaultApprovals.remove(k);
+            } else if (row && row->state == QStringLiteral("pending")) {
+                return Response::failure(req.id, QStringLiteral("needs_approval"),
+                                         QStringLiteral("waiting for the user's approval (%1)").arg(prev));
+            } else {
+                Decision dd = d;
+                dd.reason = firstUse ? QStringLiteral("First login to %1 — confirm it is the site you expect").arg(origin)
+                                     : QStringLiteral("You asked to approve each login to %1").arg(origin);
+                const QString aid = registerAsk(QStringLiteral("ask"), QStringLiteral("vault"), sid,
+                                                QStringLiteral("Log %1 in to %2 as %3?").arg(a.actor, origin, entry->username),
+                                                QJsonArray{QStringLiteral("Log in"), QStringLiteral("Deny")}, QStringLiteral("high"),
+                                                QJsonObject{{QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                                                                                    {QStringLiteral("action_hash"), a.hash()},
+                                                                                                    {QStringLiteral("actor"), a.actor},
+                                                                                                    {QStringLiteral("policy_rev"), d.policyRev}}},
+                                                            {QStringLiteral("card"), PolicyEngine::approvalCard(a, dd)}},
+                                                600000);
+                m_vaultApprovals.insert(k, aid);
+                return Response::failure(req.id, QStringLiteral("needs_approval"),
+                                         QStringLiteral("this login needs the user's approval (%1); call again once approved").arg(aid));
+            }
+        }
+        const QString pw = m_vault.secret(entry->id);
+        if (pw.isEmpty())
+            return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("the vault is locked"));
+        const ReplyCtx rc = m_replyCtx;
+        const VaultEntry e = *entry;
+        vaultFillAsync(m_profiles.profileDir(profileId), e, pw, [this, rc, e, sid, origin](bool ok, const QString &why) {
+            if (ok) {
+                m_vault.markUsed(origin);
+                m_vault.touch(e.id);
+                m_vaultLoginAt.insert(sid, QDateTime::currentMSecsSinceEpoch());
+            }
+            m_audit.record(QStringLiteral("vault.login"), ok, QStringLiteral("high"),
+                           QStringLiteral("%1 as %2: %3").arg(origin, e.username, ok ? QStringLiteral("filled") : why), sid);
+            completeDeferred(rc, Response::success(rc.req.id, QJsonObject{{QStringLiteral("ok"), ok},
+                                                                          {QStringLiteral("message"), ok ? QStringLiteral("logged in fields filled") : why}}));
+        });
+        return Response::deferredReply(req.id);
+    }
+    if (m == QStringLiteral("vault.vaultwarden.configure")) {
+        // E12.08: a SERVICE login (a Vaultwarden user that is a member of ONLY
+        // the "Cindro" collection). Its secrets live in the daemon's encrypted
+        // secrets store; the user's own vault is never touched.
+        const QJsonObject cfg{{QStringLiteral("server"), p.value(QStringLiteral("server")).toString()},
+                              {QStringLiteral("collection_id"), p.value(QStringLiteral("collection_id")).toString()},
+                              {QStringLiteral("profile_id"), p.value(QStringLiteral("profile_id")).toString()},
+                              {QStringLiteral("domain"), p.value(QStringLiteral("domain")).toString(QStringLiteral("personal"))}};
+        if (!cfg.value(QStringLiteral("server")).toString().startsWith(QStringLiteral("https://"))
+            || cfg.value(QStringLiteral("collection_id")).toString().isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("server (https) and collection_id are required"));
+        for (const char *k : {"client_id", "client_secret", "master_password"})
+            if (p.contains(QLatin1String(k))) {
+                Redactor::registerSecret(p.value(QLatin1String(k)).toString());
+                m_settings.setApiKey(QStringLiteral("vaultwarden_") + QLatin1String(k), p.value(QLatin1String(k)).toString());
+            }
+        QSaveFile f(Config::configDir() + QStringLiteral("/vault/vaultwarden.json"));
+        QDir().mkpath(Config::configDir() + QStringLiteral("/vault"));
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write(QJsonDocument(cfg).toJson());
+            f.commit();
+        }
+        m_audit.record(m, true, QStringLiteral("high"), QStringLiteral("Vaultwarden collection %1 on %2")
+                                                           .arg(cfg.value(QStringLiteral("collection_id")).toString(),
+                                                                cfg.value(QStringLiteral("server")).toString()));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("vault.vaultwarden.sync")) {
+        QFile cf(Config::configDir() + QStringLiteral("/vault/vaultwarden.json"));
+        const QJsonObject cfg = cf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(cf.readAll()).object() : QJsonObject();
+        if (cfg.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("configure Vaultwarden first"));
+        const QString coll = cfg.value(QStringLiteral("collection_id")).toString();
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        ControlTokens::scrubChildEnvironment(env);
+        env.insert(QStringLiteral("BITWARDENCLI_APPDATA_DIR"), Config::configDir() + QStringLiteral("/vault/bw"));
+        env.insert(QStringLiteral("BW_CLIENTID"), m_settings.apiKey(QStringLiteral("vaultwarden_client_id")));
+        env.insert(QStringLiteral("BW_CLIENTSECRET"), m_settings.apiKey(QStringLiteral("vaultwarden_client_secret")));
+        env.insert(QStringLiteral("BW_PASSWORD"), m_settings.apiKey(QStringLiteral("vaultwarden_master_password")));
+        auto bw = [&](const QStringList &args, QString *out) {
+            QProcess pr;
+            pr.setProcessEnvironment(env);
+            pr.start(qEnvironmentVariable("JARVIS_BW_PROGRAM", QStringLiteral("bw")), args);
+            if (!pr.waitForFinished(60000)) {
+                pr.kill();
+                return false;
+            }
+            if (out)
+                *out = QString::fromUtf8(pr.readAllStandardOutput());
+            return pr.exitCode() == 0;
+        };
+        QString session;
+        bw({QStringLiteral("config"), QStringLiteral("server"), cfg.value(QStringLiteral("server")).toString()}, nullptr);
+        bw({QStringLiteral("login"), QStringLiteral("--apikey")}, nullptr); // already-logged-in is fine
+        if (!bw({QStringLiteral("unlock"), QStringLiteral("--passwordenv"), QStringLiteral("BW_PASSWORD"), QStringLiteral("--raw")}, &session)
+            || session.trimmed().isEmpty())
+            return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("could not unlock the Cindro service account"));
+        Redactor::registerSecret(session.trimmed());
+        env.insert(QStringLiteral("BW_SESSION"), session.trimmed()); // env, never argv (ps-visible)
+        QString items;
+        if (!bw({QStringLiteral("list"), QStringLiteral("items"), QStringLiteral("--collectionid"), coll}, &items))
+            return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("could not list the Cindro collection"));
+        QSet<QString> seen;
+        int added = 0, updated = 0, removed = 0;
+        for (const QJsonValue &v : QJsonDocument::fromJson(items.toUtf8()).array()) {
+            const QJsonObject it = v.toObject();
+            // Belt and braces: only items that really are in the Cindro collection.
+            if (!it.value(QStringLiteral("collectionIds")).toArray().contains(QJsonValue(coll)))
+                continue;
+            const QJsonObject login = it.value(QStringLiteral("login")).toObject();
+            const QString uri = login.value(QStringLiteral("uris")).toArray().at(0).toObject().value(QStringLiteral("uri")).toString();
+            const QString origin = VaultStore::normalizeOrigin(uri);
+            const QString pw = login.value(QStringLiteral("password")).toString();
+            if (origin.isEmpty() || pw.isEmpty())
+                continue;
+            QString mode = QStringLiteral("ask");
+            for (const QJsonValue &fv : it.value(QStringLiteral("fields")).toArray())
+                if (fv.toObject().value(QStringLiteral("name")).toString() == QStringLiteral("cindro_mode")
+                    && fv.toObject().value(QStringLiteral("value")).toString() == QStringLiteral("auto"))
+                    mode = QStringLiteral("auto");
+            const QString ext = it.value(QStringLiteral("id")).toString();
+            seen.insert(ext);
+            VaultEntry e;
+            e.origin = origin;
+            e.username = login.value(QStringLiteral("username")).toString();
+            e.profileId = cfg.value(QStringLiteral("profile_id")).toString();
+            e.domain = cfg.value(QStringLiteral("domain")).toString(QStringLiteral("personal"));
+            e.mode = mode;
+            e.source = QStringLiteral("vaultwarden");
+            e.externalId = ext;
+            QString existing;
+            for (const VaultEntry &x : m_vault.list())
+                if (x.source == QStringLiteral("vaultwarden") && x.externalId == ext)
+                    existing = x.id;
+            if (existing.isEmpty()) {
+                if (!m_vault.add(e, pw).isEmpty())
+                    ++added;
+            } else {
+                e.id = existing;
+                e.created = m_vault.get(existing)->created;
+                m_vault.update(existing, e, pw);
+                ++updated;
+            }
+        }
+        // Un-sharing removes access: anything no longer in the collection goes.
+        for (const VaultEntry &x : m_vault.list())
+            if (x.source == QStringLiteral("vaultwarden") && !seen.contains(x.externalId) && m_vault.remove(x.id))
+                ++removed;
+        bw({QStringLiteral("lock")}, nullptr);
+        m_audit.record(m, true, QStringLiteral("high"), QStringLiteral("Vaultwarden sync: %1 added, %2 updated, %3 removed")
+                                                           .arg(added).arg(updated).arg(removed));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("added"), added}, {QStringLiteral("updated"), updated},
+                                                     {QStringLiteral("removed"), removed}});
+    }
+    if (m == QStringLiteral("browser.profile.list")) {
+        QJsonArray a;
+        for (const BrowserProfile &bp : m_profiles.list())
+            a.append(bp.toJson());
+        return Response::success(req.id, QJsonObject{{QStringLiteral("profiles"), a}});
+    }
+    if (m == QStringLiteral("browser.profile.create")) {
+        const QString id = m_profiles.create(p.value(QStringLiteral("bot_id")).toString(QStringLiteral("cindro")),
+                                             p.value(QStringLiteral("domain")).toString(), p.value(QStringLiteral("vault_bound")).toBool(), &err);
+        if (id.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("dir"), m_profiles.profileDir(id)}});
+    }
+    if (m == QStringLiteral("browser.profile.share")) {
+        if (!m_profiles.share(p.value(QStringLiteral("id")).toString(), p.value(QStringLiteral("bot_id")).toString(),
+                              p.value(QStringLiteral("on")).toBool(true)))
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such profile"));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("browser.profile.remove")) {
+        if (!m_profiles.remove(p.value(QStringLiteral("id")).toString()))
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such profile"));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("browser.profile.acquire")) {
+        const QString sid = p.value(QStringLiteral("session_id")).toString();
+        const QString id = p.value(QStringLiteral("profile_id")).toString();
+        QString dom = m_domains.domainOf(QStringLiteral("session"), sid);
+        if (dom.isEmpty())
+            dom = m_domains.domainOf(QStringLiteral("agent"), sessionBot(sid));
+        if (!m_profiles.acquire(id, sid, sessionBot(sid), dom.isEmpty() ? QStringLiteral("personal") : dom, &err))
+            return Response::failure(req.id, QStringLiteral("forbidden"), err);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("dir"), m_profiles.profileDir(id)}});
+    }
+    if (m == QStringLiteral("browser.profile.release")) {
+        const QString rsid = p.value(QStringLiteral("session_id")).toString();
+        if (rsid.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("session_id is required"));
+        m_profiles.release(rsid);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    return Response::failure(req.id, QStringLiteral("unknown_method"), m);
 }
 
 } // namespace jarvis

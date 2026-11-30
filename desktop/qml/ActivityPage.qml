@@ -73,6 +73,36 @@ Item {
             }
         }
 
+        // ---- E11.04 incidents: what deserves a look, linked to its evidence ----
+        ColumnLayout {
+            id: incidentsBox
+            Layout.fillWidth: true
+            spacing: 4
+            property var items: []
+            visible: incidentsBox.items.length > 0
+            Component.onCompleted: if (bridge.connected) bridge.loadSecurity()
+            Connections {
+                target: bridge
+                function onSecurityLoaded(switches, incidents, globalStop) { incidentsBox.items = incidents.slice(0, 8) }
+            }
+            Text { text: "INCIDENTS"; color: Theme.danger; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
+            Repeater {
+                model: incidentsBox.items
+                delegate: Text {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    text: "• " + ({ denied_action: "Denied", forged_approval: "Forged approval", recovery_pin: "Recovery PIN",
+                                    connector_change: "Connector changed", stop_or_revoke: "Stop / revoke",
+                                    unusual_usage: "Unusual usage", standing_grant: "Standing grant",
+                                    security: "Security" })[modelData.kind]
+                          + " — " + ("" + modelData.summary).slice(0, 140)
+                          + (modelData.evidence && modelData.evidence.audit_id ? "   [audit #" + modelData.evidence.audit_id + "]" : "")
+                    color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12
+                }
+            }
+        }
+
         // ---- controls: risk filter + notifications toggle ------------------
         RowLayout {
             Layout.fillWidth: true

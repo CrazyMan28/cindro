@@ -15,6 +15,7 @@
 #include <QStandardPaths>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QRegularExpression>
 #include <QNetworkAccessManager>
@@ -930,7 +931,8 @@ void Bridge::respondApproval(const QString &approvalId, const QString &decision)
     params.insert(QStringLiteral("session_id"), m_sessionId);
     params.insert(QStringLiteral("approval_id"), approvalId);
     params.insert(QStringLiteral("decision"), decision);
-    request(QStringLiteral("approval.respond"), params);
+    // E10.06: an allow is forwarded to the phone (approvalForwarded), never executed here.
+    request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + approvalId);
 }
 
 void Bridge::listModels(const QString &brain)
@@ -1356,6 +1358,81 @@ void Bridge::verifyPin(const QString &challengeId, const QString &pin)
     params.insert(QStringLiteral("challenge_id"), challengeId);
     params.insert(QStringLiteral("pin"), pin);
     request(QStringLiteral("auth.verify_pin"), params, QStringLiteral("__pin__"));
+}
+
+void Bridge::approveWithRecoveryPin(const QString &approvalId, const QString &pin)
+{
+    const auto it = m_daemonAsks.constFind(approvalId);
+    QVariantMap params;
+    params.insert(QStringLiteral("session_id"), it != m_daemonAsks.constEnd() ? it->sessionId : m_sessionId);
+    params.insert(QStringLiteral("approval_id"), approvalId);
+    params.insert(QStringLiteral("decision"), QStringLiteral("allow"));
+    params.insert(QStringLiteral("recovery_pin"), pin);
+    request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + approvalId);
+}
+
+void Bridge::emergencyStop(const QString &reason)
+{
+    request(QStringLiteral("emergency.stop"), QVariantMap{{QStringLiteral("reason"), reason}});
+}
+
+void Bridge::emergencyResume()
+{
+    request(QStringLiteral("emergency.resume"), {});
+}
+
+void Bridge::killSwitch(const QString &scope, const QString &id, bool stop)
+{
+    request(stop ? QStringLiteral("killswitch.set") : QStringLiteral("killswitch.clear"),
+            QVariantMap{{QStringLiteral("scope"), scope}, {QStringLiteral("id"), id},
+                        {QStringLiteral("reason"), QStringLiteral("from Policy Studio")}});
+}
+
+void Bridge::vaultList()
+{
+    request(QStringLiteral("vault.list"), {});
+    request(QStringLiteral("browser.profile.list"), {});
+}
+
+void Bridge::vaultAdd(const QString &origin, const QString &username, const QString &password,
+                      const QString &profileId, const QString &mode)
+{
+    // Straight to the daemon (never the offline outbox, never a chat event).
+    request(QStringLiteral("vault.add"),
+            QVariantMap{{QStringLiteral("origin"), origin}, {QStringLiteral("username"), username},
+                        {QStringLiteral("password"), password}, {QStringLiteral("profile_id"), profileId},
+                        {QStringLiteral("mode"), mode}});
+}
+
+void Bridge::vaultRemove(const QString &id)
+{
+    request(QStringLiteral("vault.remove"), QVariantMap{{QStringLiteral("id"), id}});
+}
+
+void Bridge::loadSecurity()
+{
+    request(QStringLiteral("killswitch.list"), {});
+    request(QStringLiteral("incidents.list"), QVariantMap{{QStringLiteral("limit"), 100}});
+}
+
+void Bridge::loadRecoveryPinStatus()
+{
+    request(QStringLiteral("recovery_pin.status"), {});
+}
+
+void Bridge::setRecoveryPin(const QString &pin, const QString &currentPin)
+{
+    request(QStringLiteral("recovery_pin.set"),
+            QVariantMap{{QStringLiteral("pin"), pin}, {QStringLiteral("current_pin"), currentPin}});
+}
+
+void Bridge::setupRecoveryPin(const QString &challengeId, const QString &pin)
+{
+    m_pinSetupChallenge = challengeId;
+    m_pinSetupPin = pin;
+    QVariantMap patch{{QStringLiteral("desktop_pin"), pin}};
+    request(QStringLiteral("settings.set"), QVariantMap{{QStringLiteral("patch"), patch}},
+            QStringLiteral("__pinsetup__"));
 }
 
 // ---- Memory (Contract A v3) ------------------------------------------------
@@ -1876,6 +1953,29 @@ void Bridge::auditList(int limit)
 void Bridge::taskList()
 {
     request(QStringLiteral("task.list"), QVariantMap{{QStringLiteral("limit"), 200}});
+}
+
+void Bridge::policyCall(const QString &method, const QVariantMap &params)
+{
+    static const QStringList allowed = {
+        QStringLiteral("policy.rules.list"), QStringLiteral("policy.rules.add"),
+        QStringLiteral("policy.rules.remove"), QStringLiteral("policy.explain"),
+        QStringLiteral("policy.dry_run"), QStringLiteral("policy.mode.get"),
+        QStringLiteral("policy.mode.set"), QStringLiteral("policy.profile.set"),
+        QStringLiteral("policy.profile.remove"), QStringLiteral("policy.rev"),
+        QStringLiteral("grants.list"), QStringLiteral("grants.add"),
+        QStringLiteral("grants.revoke"), QStringLiteral("grants.set_agent"),
+        // E09
+        QStringLiteral("policy.decisions"), QStringLiteral("judge.status"), QStringLiteral("judge.profile.set"),
+        QStringLiteral("judge.promote"), QStringLiteral("judge.demote"), QStringLiteral("constitution.list"),
+        QStringLiteral("constitution.set"), QStringLiteral("constitution.remove"), QStringLiteral("constitution.rollback"),
+        // E24.07 MCP Studio
+        QStringLiteral("mcp.studio.matrix"), QStringLiteral("mcp.pins.approve"), QStringLiteral("mcp.pins.list")};
+    if (!allowed.contains(method)) {
+        emit policyResult(method, {}, QStringLiteral("not a policy method"));
+        return;
+    }
+    request(method, params);
 }
 
 void Bridge::taskAction(const QString &action, const QString &id)
@@ -3590,8 +3690,27 @@ void Bridge::surfaceDaemonAsk(const QJsonObject &data)
     if (options.size() < 2)
         options = {QStringLiteral("Allow"), QStringLiteral("Deny")};
     const QString kind = data.value(QStringLiteral("kind")).toString();
-    m_daemonAsks.insert(id, DaemonAsk{data.value(QStringLiteral("session_id")).toString(),
-                                      options.value(0), options.value(1), kind});
+    DaemonAsk ask{data.value(QStringLiteral("session_id")).toString(),
+                  options.value(0), options.value(1), kind, {}, {}};
+    // E08.09: a bound policy ask carries the ONE card every surface renders;
+    // its choices become the buttons (same labels on Android).
+    const QJsonObject card = data.value(QStringLiteral("card")).toObject();
+    if (!card.isEmpty()) {
+        ask.card = card.toVariantMap();
+        options.clear();
+        for (const QJsonValue &c : card.value(QStringLiteral("choices")).toArray()) {
+            const QString scope = c.toString();
+            const QString label = scope == QStringLiteral("once") ? QStringLiteral("Allow once")
+                                  : scope == QStringLiteral("task") ? QStringLiteral("Allow for this task")
+                                  : scope == QStringLiteral("standing") ? QStringLiteral("Always allow")
+                                                                         : QStringLiteral("Deny");
+            options << label;
+            ask.labelScope.insert(label, scope);
+        }
+        ask.allowLabel = QStringLiteral("Allow once");
+        ask.denyLabel = QStringLiteral("Deny");
+    }
+    m_daemonAsks.insert(id, ask);
     // "plan" keeps the plan card (Markdown + Request Changes note); every other
     // registry ask is an "approval" card (tap Allow/Deny; no free-text approve).
     emit agentQuestion(id, data.value(QStringLiteral("question")).toString(), options,
@@ -3608,16 +3727,22 @@ void Bridge::answerQuestion(const QString &id, const QString &answer)
     // the decline button or typed text — is a deny (typed text travels as the
     // note, e.g. present_plan's revision feedback).
     if (const auto it = m_daemonAsks.constFind(id); it != m_daemonAsks.constEnd()) {
-        const bool allow = (answer == it->allowLabel);
+        const QString scope = it->labelScope.value(answer);
+        const bool allow = scope.isEmpty() ? (answer == it->allowLabel) : scope != QStringLiteral("deny");
         QVariantMap params;
+        if (allow && !scope.isEmpty() && scope != QStringLiteral("once"))
+            params.insert(QStringLiteral("scope"), scope);
         params.insert(QStringLiteral("session_id"), it->sessionId);
         params.insert(QStringLiteral("approval_id"), id);
         params.insert(QStringLiteral("decision"),
                       allow ? QStringLiteral("allow") : QStringLiteral("deny"));
         if (!allow && answer != it->denyLabel)
             params.insert(QStringLiteral("note"), answer);
-        m_daemonAsks.remove(id);
-        request(QStringLiteral("approval.respond"), params);
+        // E10.06: an allow is FORWARDED to the phone by the daemon; keep the ask
+        // so the card can wait / resend / take the recovery PIN.
+        if (!allow)
+            m_daemonAsks.remove(id);
+        request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + id);
         return;
     }
     QDir d(questionsDir());
@@ -4250,6 +4375,43 @@ void Bridge::onTextMessageReceived(const QString &message)
     // E44.03: a security ask from the daemon approval registry (trust-policy
     // ask, phone permission, command scanner, TUI log path, present_plan,
     // install approval). Rendered with the same card as ask_user.
+    // E09.07: cindro-core asks this laptop's Claude CLI to judge one action
+    // (tool-less, one shot). The answer goes back as judge.result; any failure
+    // simply never answers (the server times out and fails closed -> ask).
+    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("judge.request")) {
+        const QJsonObject d = obj.value(QStringLiteral("data")).toObject();
+        const QString rid = d.value(QStringLiteral("request_id")).toString();
+        auto *proc = new QProcess(this);
+        proc->setProgram(QStringLiteral("claude"));
+        // Tool-less and context-free: no built-in tools (--tools ""), every tool
+        // also explicitly disallowed (belt and braces for older CLIs), no MCP
+        // servers, and an empty throw-away cwd so no project CLAUDE.md / files load.
+        proc->setArguments({QStringLiteral("-p"), QStringLiteral("--output-format"), QStringLiteral("text"),
+                            QStringLiteral("--tools"), QString(),
+                            QStringLiteral("--strict-mcp-config"), QStringLiteral("--disallowedTools"),
+                            QStringLiteral("Bash,Write,Edit,MultiEdit,NotebookEdit,Task,Agent,WebFetch,WebSearch,"
+                                           "Read,Glob,Grep,LS,TodoWrite")});
+        auto *cwd = new QTemporaryDir();
+        if (cwd->isValid())
+            proc->setWorkingDirectory(cwd->path());
+        connect(proc, &QObject::destroyed, proc, [cwd] { delete cwd; });
+        auto *timer = new QTimer(proc);
+        timer->setSingleShot(true);
+        connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
+        connect(proc, &QProcess::finished, this, [this, proc, rid](int code, QProcess::ExitStatus st) {
+            const QString out = QString::fromUtf8(proc->readAllStandardOutput());
+            proc->deleteLater();
+            if (st == QProcess::NormalExit && code == 0 && !out.trimmed().isEmpty())
+                request(QStringLiteral("judge.result"),
+                        QVariantMap{{QStringLiteral("request_id"), rid}, {QStringLiteral("text"), out.left(4000)}});
+        });
+        proc->start();
+        proc->write((d.value(QStringLiteral("system")).toString() + QStringLiteral("\n\n")
+                     + d.value(QStringLiteral("payload")).toString()).toUtf8());
+        proc->closeWriteChannel();
+        timer->start(40000);
+        return;
+    }
     if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("approval.requested")) {
         surfaceDaemonAsk(obj.value(QStringLiteral("data")).toObject());
         return;
@@ -4370,6 +4532,15 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     if (!ok) {
         const QString msg = error.value(QStringLiteral("message")).toString();
         const QString code = error.value(QStringLiteral("code")).toString();
+        // E08.10: Policy Studio errors show on the page, never as a chat toast.
+        if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
+            || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
+            || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))) {
+            emit policyResult(method, {}, code == QStringLiteral("unknown_method")
+                                              ? QStringLiteral("This server has no policy engine yet.")
+                                              : msg);
+            return;
+        }
         // E06.10: a refused task action (bad_state, an older daemon) shows on the
         // Tasks page and the list re-syncs; never a chat error toast.
         if (method.startsWith(QStringLiteral("task."))) {
@@ -4410,7 +4581,25 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         }
         // Wrong PIN → tell the LockGate to shake/clear the field (no error toast).
         if (method == QStringLiteral("auth.verify_pin")) {
-            emit pinRejected();
+            emit pinRejected(code == QStringLiteral("locked_out") ? msg : QString());
+            return;
+        }
+        if (method.startsWith(QStringLiteral("vault.")) || method.startsWith(QStringLiteral("browser.profile."))) {
+            emit vaultListed(m_vaultEntries, m_vaultProfiles, msg);
+            return;
+        }
+        if (method == QStringLiteral("recovery_pin.set") || method == QStringLiteral("recovery_pin.status")) {
+            emit recoveryPinResult(false, msg);
+            return;
+        }
+        // E10.06: Approve from the desktop goes to the phone — not an error toast.
+        if (method == QStringLiteral("approval.respond") && ctx.startsWith(QStringLiteral("__approve__:"))) {
+            emit approvalForwarded(ctx.mid(12), code, msg);
+            return;
+        }
+        if (method == QStringLiteral("settings.set") && ctx == QStringLiteral("__pinsetup__")) {
+            m_pinSetupPin.clear();
+            emit pinRejected(msg);
             return;
         }
         // mcp.test failures surface through mcpTested, not a generic error toast.
@@ -4776,6 +4965,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             }
         }
         emit settingsLoaded(result);
+    } else if (method == QStringLiteral("settings.set") && ctx == QStringLiteral("__pinsetup__")) {
+        const QString pin = m_pinSetupPin;
+        m_pinSetupPin.clear();
+        if (!pin.isEmpty())
+            verifyPin(m_pinSetupChallenge, pin); // unlock with the PIN just set
     } else if (method == QStringLiteral("settings.set")) {
         emit settingsSaved();
     } else if (method == QStringLiteral("update.check")) {
@@ -5059,8 +5253,39 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit proxmoxPingedRemoveResult(ctx, true, QString());
     } else if (method == QStringLiteral("audit.list")) {
         emit auditListed(result.value(QStringLiteral("entries")).toList());
+    } else if (method == QStringLiteral("emergency.stop") || method == QStringLiteral("emergency.resume")) {
+        QVariantMap rep = result.value(QStringLiteral("report")).toMap();
+        if (rep.isEmpty())
+            rep = result.value(QStringLiteral("last_report")).toMap();
+        emit emergencyReport(rep, result.value(QStringLiteral("engaged")).toBool());
+    } else if (method == QStringLiteral("vault.list")) {
+        m_vaultEntries = result.value(QStringLiteral("entries")).toList();
+        emit vaultListed(m_vaultEntries, m_vaultProfiles, QString());
+    } else if (method == QStringLiteral("browser.profile.list")) {
+        m_vaultProfiles = result.value(QStringLiteral("profiles")).toList();
+        emit vaultListed(m_vaultEntries, m_vaultProfiles, QString());
+    } else if (method == QStringLiteral("vault.add") || method == QStringLiteral("vault.remove")) {
+        vaultList();
+    } else if (method == QStringLiteral("killswitch.list")) {
+        m_lastSwitches = result.value(QStringLiteral("switches")).toList();
+        m_lastGlobalStop = result.value(QStringLiteral("global")).toBool();
+        emit securityLoaded(m_lastSwitches, m_lastIncidents, m_lastGlobalStop);
+    } else if (method == QStringLiteral("incidents.list")) {
+        m_lastIncidents = result.value(QStringLiteral("incidents")).toList();
+        emit securityLoaded(m_lastSwitches, m_lastIncidents, m_lastGlobalStop);
+    } else if (method == QStringLiteral("killswitch.set") || method == QStringLiteral("killswitch.clear")) {
+        loadSecurity();
+    } else if (method == QStringLiteral("recovery_pin.status")) {
+        emit recoveryPinStatus(result);
+    } else if (method == QStringLiteral("recovery_pin.set")) {
+        emit recoveryPinResult(true, QStringLiteral("Recovery PIN saved"));
+        loadRecoveryPinStatus();
     } else if (method == QStringLiteral("task.list")) {
         emit tasksListed(result.value(QStringLiteral("tasks")).toList());
+    } else if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
+               || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
+               || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))) {
+        emit policyResult(method, result, QString());
     } else if (method == QStringLiteral("devices.overview")) {
         emit devicesOverviewLoaded(result);
     } else if (method == QStringLiteral("devices.lend.set")) {

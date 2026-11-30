@@ -73,6 +73,10 @@ private:
     mutable QString m_lastError;
 
     static int specificity(const QJsonObject &rule);
+
+public:
+    // fnmatch-compatible glob (shared vectors: core/tests/fixtures/
+    // trust_policy_vectors.json). Also the PolicyEngine's glob (E08.01).
     static bool globMatch(const QString &pattern, const QString &value,
                           Qt::CaseSensitivity cs);
 };

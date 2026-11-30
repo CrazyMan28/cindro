@@ -26,6 +26,12 @@
 #include "jarvis/Protocol.h"
 #include "jarvis/KanbanStore.h"
 #include "jarvis/ApprovalStore.h"
+#include "jarvis/ApprovalKeyStore.h"
+#include "jarvis/ApprovalProof.h"
+#include "jarvis/RecoveryPin.h"
+#include "jarvis/SecurityStores.h"
+#include "jarvis/Judge.h"
+#include "jarvis/VaultStore.h"
 #include <optional>
 #include <functional>
 #include <QPointer>
@@ -35,6 +41,7 @@
 #include "jarvis/LendPolicyStore.h"
 #include "jarvis/TaskRouter.h"
 #include "jarvis/WorktreeManager.h"
+#include "jarvis/PolicyStore.h"
 #include "jarvis/Scheduler.h"
 #include "jarvis/SessionStore.h"
 #include "jarvis/SettingsStore.h"
@@ -294,7 +301,16 @@ public:
     bool deleteSession(const QString &sessionId, QString *err);
     bool respondApprovalFor(const QString &sessionId, const QString &approvalId,
                             const QString &decision, QString *err,
-                            QString *errCode = nullptr);
+                            QString *errCode = nullptr, const QJsonObject &auth = {});
+    // E10: what an approver needs to sign (and to show) for a pending approval.
+    ApprovalChallenge challengeFor(const QString &approvalId);
+    QJsonObject approvalAnnounceJson(const QString &approvalId);
+    QJsonArray pendingApprovalsForDevices();
+    // E10.01 device-channel enrolment (DeviceServer routes these here).
+    Response approvalKeyChallenge(const Request &req, const QString &deviceId);
+    Response approvalKeyRegister(const Request &req, const QString &deviceId);
+    ApprovalKeyStore &approvalKeys() { return m_approvalKeys; }
+    QString daemonFingerprint() const;
 
     // E05.02 request idempotency, shared by the control and device channels: a
     // request carrying params.request_id runs at most once per (actor, method,
@@ -305,6 +321,15 @@ public:
     KanbanStore &kanban() { return m_kanban; }
     Response eventsSinceResponse(const Request &req);
     Response lendResponse(const Request &req);
+    // ---- M2 E08: the ONE policy engine -----------------------------------------
+    // policy.decide / explain / dry_run / rev, policy.rules.*, grants.*, policy.mode.*
+    static bool isPolicyV2Method(const QString &method);
+    Response dispatchPolicyV2(const Request &req);
+    // Decide an action now (also used in-process by operatorGate, the gateway, ...).
+    bool redeemBound(const QString &approvalId, const CanonicalAction &a);
+    Decision decideAction(CanonicalAction a, const QString &sessionId = QString(), bool dryRun = false);
+    PolicyContext buildPolicyContext();
+    PolicyStore &policy() { return m_policy; }
     // E04.01/E04.07: server + laptop + phone + Outpost machines in one view,
     // with lent tools, state and work waiting for each.
     Response devicesOverviewResponse(const Request &req);
@@ -331,6 +356,9 @@ public:
     void replaySessionTo(QWebSocket *client, const QString &sessionId, int sinceSeq);
 
 signals:
+    void deviceKilled(const QString &deviceId); // E11.02: close its sockets (not a revoke)
+    // E09.07: ask the laptop (a client device) to run the Claude CLI judge.
+    void judgeToLaptop(const QString &requestId, const QString &system, const QString &payload);
     // E05.03: an approval was resolved (first-valid-wins) — the device channel
     // fans {approval_id, decision, session_id, by_device} to every authed device.
     void approvalResolved(const QJsonObject &ev);
@@ -780,6 +808,10 @@ private:
     // allow, 1 to deny. Free tools return immediately; "ask" blocks in a nested
     // event loop until approval.respond resolves it (mirrors the synchronous MCP
     // client). Mirrors proxmox_mcp/operator_store.py's resolver — keep in sync.
+    // E08.08: async — answers via done(0 allow | 1 deny); never blocks the loop.
+    void operatorGateAsync(const QString &sessionId, const QString &tool, const QJsonObject &args,
+                           std::function<void(int)> done);
+    void finishOperatorApproval(const QString &approvalId, int decision);
     int operatorGate(const QString &sessionId, const QString &tool,
                      const QJsonObject &args);
     // Resolve a mutating tool's effect ("allow"|"ask"|"deny") from the policy
@@ -1082,10 +1114,76 @@ private:
     // E05.03: persisted approvals (first-valid-wins); E05.02: global event log +
     // request_id idempotency.
     ApprovalStore m_approvalStore;
+    // E10: approval keys, the recovery PIN, per-approval challenges + used nonces.
+    ApprovalKeyStore m_approvalKeys;
+    // E11: trust domains, scoped kill switches, pre-change snapshots.
+    TrustDomainStore m_domains;
+    KillSwitchStore m_kills;
+    SnapshotStore m_snapshots;
+    Response dispatchSecurity(const Request &req);
+    void applyKillSwitch(const QString &scope, const QString &id);
+    QJsonObject stopReconciliation();
+    int auditIngest(const QString &source, const QString &path, QString *err);
+    QHash<QString, qint64> m_ingestOffsets; // source path -> bytes already ingested
+    // E09: intents, the judge, the constitution.
+    ConstitutionStore m_constitution;
+    std::optional<JudgeProfile> m_judgeProfile;
+    QHash<QString, JudgeVerdict> m_judgeCache;          // hash:rev:intent -> verdict
+    QSet<QString> m_judgeInflight;
+    void saveIntents();
+    void loadIntents();
+    QHash<QString, IntentEnvelope> m_intents;           // session -> envelope
+    QHash<QString, QString> m_sessionSchedule;          // session -> schedule id (unattended)
+    struct JudgeWait { std::function<void(const JudgeVerdict &)> done; QTimer *timer = nullptr; };
+    QHash<QString, JudgeWait> m_judgeLaptopWaits;       // request id -> waiter
+    QJsonObject m_judgeEval;                            // last eval report
+    // E24 gateway state.
+    class QTcpServer *m_gatewayServer = nullptr;
+    int m_gatewayPort = 0;
+    QHash<QString, QString> m_gatewayTokens;            // token -> session id (audience)
+    QHash<QString, QString> m_gatewayTokenBySession;
+    QJsonObject m_toolPins;                             // "server/tool" -> {schema_hash, approved_at, state}
+    QHash<QString, QString> m_gatewayApprovals;         // session|action hash -> approval id
+    void startGateway();
+    void onGatewayConnection();
+    QJsonObject gatewayHandle(const QString &sessionId, const QJsonObject &rpc);
+    QJsonArray gatewayTools(const QString &sessionId);
+    void loadToolPins();
+    void saveToolPins();
+    Response dispatchGateway(const Request &req);
+    // E12: the model-blind vault + browser profiles.
+    VaultStore m_vault;
+    BrowserProfileStore m_profiles;
+    QHash<QString, qint64> m_vaultLoginAt;              // session -> last fill (frame blackout)
+    QHash<QString, QString> m_vaultApprovals;           // session|origin -> approval id
+    Response dispatchVault(const Request &req);
+    void vaultFillAsync(const QString &profileDir, const VaultEntry &e, const QString &password,
+                        std::function<void(bool, const QString &)> done);
+    QString sessionBot(const QString &sessionId);
+    QString judgeKey(const QString &actionHash, int rev, const QString &sessionId) const;
+    void runJudge(const CanonicalAction &a, const Decision &d, const QString &sessionId,
+                  std::function<void(const JudgeVerdict &)> done);
+    void noteIntent(const QString &sessionId, const QString &text, const QString &trigger,
+                    const QString &scheduleId = QString());
+    Response dispatchJudge(const Request &req);
+    void loadJudgeState();
+    void saveJudgeState();
+    std::unique_ptr<RecoveryPin> m_recoveryPin;
+    QHash<QString, ApprovalChallenge> m_challenges;
+    QSet<QString> m_usedApprovalNonces;
+    QHash<QString, QString> m_keyEnrolNonce; // device id -> enrolment nonce
+    QString m_lastApprovalScope;             // scope the last authorized allow carried
+    bool authorizeApproval(const QString &approvalId, const QJsonObject &auth,
+                           QString *code, QString *err);
+    Response handleRecoveryPin(const Request &req);
+    Response handleApprovalPending(const Request &req);
     // E04.04 per-device lend settings; E04.02 live device state (filled by the
     // device channel's hello/heartbeat; read by the TaskRouter).
     LendPolicyStore m_lend;
     WorktreeManager m_worktrees; // E06.05
+    PolicyStore m_policy;        // E08
+    QHash<QString, int> m_policyCumulative; // "actor:hourBucket" -> sends/deletes allowed
+    QHash<QString, int> m_policyBatch;      // batchKey -> actions
 public:
     struct DeviceLive {
         QString kind;      // phone | laptop | pc | vm | server
@@ -1108,7 +1206,25 @@ public:
     LendSettings routeLend() const;
     // Re-route waiting tasks (a device came online / lend changed).
     void rerouteWaitingTasks();
+public:
+    // E08.04 (public for tests/smokes)
+    static QString nativeHookCommand(const QString &sessionId);
+    static bool isSecurityMethod(const QString &m);
+    static bool isJudgeMethod(const QString &m);
+    // E24: the per-session MCP gateway.
+    static bool isGatewayMethod(const QString &m);
+    static bool isVaultMethod(const QString &m);
+    QString gatewayUrl(const QString &sessionId) const;
+    QString gatewayToken(const QString &sessionId);
+    int gatewayPort() const { return m_gatewayPort; }
+    // E09.07: a verdict from the laptop's Claude CLI (client device RPC).
+    Response handleJudgeResult(const Request &req);
+    CanonicalAction callerAction(const QJsonObject &o);   // E08.07
+    Response handlePolicyConsume(const Request &req);
+    void onPolicyChanged(const QString &reason);
+    QString writeNativeHookSettings(const QString &sessionId);
 private:
+    QHash<QString, QStringList> m_workerScopes; // E08.06: subagent session -> task scope (tool groups)
     QHash<QString, DeviceLive> m_deviceLive;
     QJsonArray m_outpostMachinesCache; // last /api/machines answer (E04.01 overview)
     QJsonArray lentTools(const QString &deviceId, const DeviceLive &live) const;
@@ -1257,7 +1373,9 @@ private:
     // user answers via approval.respond. Keyed by the same random approval id
     // that's registered in m_pendingApprovals (kind "proxmox-op").
     struct OperatorApproval {
-        QEventLoop *loop = nullptr; // quit on resolve; owned by operatorGate's frame
+        QEventLoop *loop = nullptr; // legacy sync gate only: quit on resolve
+        std::function<void(int)> done; // E08.08 async gate: called once with the decision
+        QTimer *ttl = nullptr;      // async gate TTL (deny on expiry)
         int decision = 1;           // 0 allow, 1 deny (default deny on TTL/cancel)
         QString sessionId;
         QString summary;

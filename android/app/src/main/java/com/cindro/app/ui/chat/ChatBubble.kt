@@ -630,6 +630,7 @@ private fun DiffBubble(item: ChatItem.Diff) {
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval, String) -> Unit) {
     val riskColor = when (item.risk.lowercase()) {
@@ -648,9 +649,57 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                 )
             }
             Spacer(Modifier.height(6.dp))
-            Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+            val card = item.card
+            if (card != null && card.what.isNotBlank()) {
+                // E08.09: the same structured card as the desktop.
+                Text(card.title, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
+                if (card.why.isNotBlank()) {
+                    Text("Why: ${card.why}", color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+                Text(
+                    "What: ${card.what}" + if (card.target.isNotBlank()) "  →  ${card.target}" else "",
+                    color = JarvisPalette.TextSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                card.detailText?.takeIf { it.isNotBlank() }?.let {
+                    Spacer(Modifier.height(6.dp))
+                    if (card.detailKind == "diff") DiffBlock(it) else MonoBlock(it.take(4000))
+                }
+                if (card.destinations.isNotEmpty()) {
+                    Text("Goes to: ${card.destinations.joinToString(", ")}", color = JarvisPalette.TextSecondary,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (card.safer.isNotEmpty()) {
+                    Text("Safer: ${card.safer.joinToString(" · ")}", color = JarvisPalette.TextSecondary,
+                        style = MaterialTheme.typography.labelSmall)
+                }
+                Text("action ${card.actionHash.take(12)} · policy rev ${card.policyRev}",
+                    color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall)
+            } else {
+                Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+            }
             Spacer(Modifier.height(12.dp))
-            if (item.resolved != null) {
+            if (item.resolved == null && card != null) {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    card.choices.forEach { choice ->
+                        val label = com.cindro.app.protocol.ApprovalCardEvent.label(choice)
+                        if (choice == "deny") {
+                            HapticOutlinedButton(onClick = { onApprove(item, "deny") }) { Text(label) }
+                        } else if (choice == "once") {
+                            HapticButton(
+                                onClick = { onApprove(item, "once") },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = JarvisPalette.Accent, contentColor = JarvisPalette.OnAccent,
+                                ),
+                            ) { Text(label) }
+                        } else {
+                            HapticOutlinedButton(onClick = { onApprove(item, choice) }) { Text(label) }
+                        }
+                    }
+                }
+            } else if (item.resolved != null) {
                 Text(
                     "Responded: ${item.resolved.uppercase()}",
                     color = JarvisPalette.TextSecondary,

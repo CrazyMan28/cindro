@@ -67,6 +67,9 @@ else()
     set(SODIUM_TARGET jarvis_sodium)
 endif()
 
+# E10.03: OpenSSL (vcpkg openssl) for ECDSA P-256 approval proofs.
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+
 find_path(QRENCODE_INCLUDE_DIR qrencode.h REQUIRED)
 find_library(QRENCODE_LIBRARY NAMES qrencode libqrencode REQUIRED)
 add_library(jarvis_qrencode INTERFACE)
@@ -159,6 +162,15 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/TaskRouter.cpp   # M1 E06 (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/LendPolicyStore.cpp   # M1 E04 (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/WorktreeManager.cpp   # M1 E06 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/ActionCanon.cpp   # M2 E08 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/PolicyEngine.cpp   # M2 E08 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/ApprovalProof.cpp  # M2 E10 (OpenSSL P-256)
+    ${CORE_DIR}/src/RecoveryPin.cpp    # M2 E10 (Argon2id via libsodium)
+    ${CORE_DIR}/src/ApprovalKeyStore.cpp # M2 E10
+    ${CORE_DIR}/src/SecurityStores.cpp # M2 E11
+    ${CORE_DIR}/src/Judge.cpp          # M2 E09
+    ${CORE_DIR}/src/VaultStore.cpp     # M2 E12
+    ${CORE_DIR}/src/PolicyStore.cpp   # M2 E08 (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/ClientOutbox.cpp   # M1 E05 (must match core/CMakeLists.txt)
     # Headers (AUTOMOC) — same set as core/CMakeLists.txt.
     ${CORE_DIR}/include/jarvis/Protocol.h
@@ -208,7 +220,7 @@ target_link_libraries(jarvis-core
     PUBLIC  Qt6::Core Qt6::Sql Qt6::WebSockets Qt6::Network
     # Crypt32: DPAPI (CryptProtectData/CryptUnprotectData) for SecretCipher —
     # ships with every Windows SDK install, no vcpkg package needed.
-    PRIVATE ${SODIUM_TARGET} jarvis_qrencode Crypt32)
+    PRIVATE ${SODIUM_TARGET} jarvis_qrencode Crypt32 OpenSSL::Crypto)
 target_compile_features(jarvis-core PUBLIC cxx_std_20)
 target_compile_options(jarvis-core PRIVATE ${FORCE_INCLUDE_FLAGS})
 

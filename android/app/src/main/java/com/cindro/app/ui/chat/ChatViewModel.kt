@@ -193,6 +193,23 @@ class ChatViewModel(
                     )
                 }
         }
+        // E08.09: bound policy asks (registry) for this session, as the shared card.
+        viewModelScope.launch {
+            repo.approvalCards
+                .filter { it.sessionId == null || it.sessionId == _uiState.value.sessionId }
+                .collect { c ->
+                    if (_uiState.value.items.any { it is ChatItem.Approval && it.approvalId == c.approvalId }) return@collect
+                    appendItem(
+                        ChatItem.Approval(
+                            id = nextId(),
+                            approvalId = c.approvalId,
+                            summary = c.question.ifBlank { c.title },
+                            risk = c.risk,
+                            card = c,
+                        ),
+                    )
+                }
+        }
         // Canvases/widgets the model renders (widget.render). Same id replaces in
         // place (live updates); remove/clear drop one/all. Scoped to this session.
         viewModelScope.launch {
@@ -334,12 +351,50 @@ class ChatViewModel(
         }
     }
 
-    /** Caller MUST have cleared the BiometricPrompt before invoking this. */
+    /**
+     * E10: allow = a Keystore signature over the server's challenge (fingerprint,
+     * or the device-PIN key only after the fingerprint failed). Deny needs neither.
+     * [choice]: once | task | standing | allow | always | deny.
+     */
+    fun decideApproval(activity: androidx.fragment.app.FragmentActivity, approval: ChatItem.Approval, choice: String) {
+        if (choice == "deny") {
+            respondApproval(approval.approvalId, "deny")
+            return
+        }
+        val scope = when (choice) {
+            "task", "standing" -> choice
+            "always" -> "standing"
+            else -> "once"
+        }
+        viewModelScope.launch {
+            val out = com.cindro.app.approvals.ApprovalFlow.approve(
+                activity, repo, _uiState.value.sessionId, approval.approvalId,
+                approval.card?.challenge, scope, approval.summary,
+            )
+            when (out) {
+                is com.cindro.app.approvals.ApprovalFlow.Outcome.Approved -> _uiState.update { st ->
+                    st.copy(items = st.items.map {
+                        if (it is ChatItem.Approval && it.approvalId == approval.approvalId) it.copy(resolved = choice) else it
+                    })
+                }
+                is com.cindro.app.approvals.ApprovalFlow.Outcome.Failed -> _uiState.update { it.copy(error = out.message) }
+                else -> Unit
+            }
+        }
+    }
+
+    /** Deny path (no proof needed); an allow here is refused by the daemon without a proof. */
     fun respondApproval(approvalId: String, decision: String) {
+        // E08.09 card choices arrive as once|task|standing|deny.
+        val scope = decision.takeIf { it == "task" || it == "standing" }
+        val wire = when (decision) {
+            "once", "task", "standing" -> "allow"
+            else -> decision
+        }
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    repo.respondApproval(_uiState.value.sessionId, approvalId, decision)
+                    repo.respondApproval(_uiState.value.sessionId, approvalId, wire, scope)
                 }
             }.onSuccess {
                 _uiState.update { st ->

@@ -85,4 +85,78 @@ object Biometric {
             }
         }
     }
+
+    // ---- E10.02: approvals sign with a Keystore key (CryptoObject), STRONG only ----
+
+    sealed interface SignResult {
+        data class Signed(val signature: ByteArray) : SignResult
+        /** The biometric can't be used right now (lockout, no fingerprint, hardware) — the
+         *  device-PIN key may be offered (E10.15). */
+        data class Unavailable(val code: Int, val message: String) : SignResult
+        data object Cancelled : SignResult
+    }
+
+    /** Is a class-3 (STRONG) biometric enrolled and usable? Approvals never fall back silently. */
+    fun strongAvailable(activity: FragmentActivity): Int =
+        BiometricManager.from(activity).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+
+    /**
+     * Sign [message] with [signature] (a Keystore key that requires user auth per use).
+     * [deviceCredential] = the device-PIN key path (DEVICE_CREDENTIAL authenticator).
+     * Never fails open: no auth -> no signature.
+     */
+    suspend fun sign(
+        activity: FragmentActivity,
+        signature: java.security.Signature,
+        message: ByteArray,
+        title: String,
+        subtitle: String,
+        deviceCredential: Boolean = false,
+    ): SignResult = suspendCancellableCoroutine { cont ->
+        val executor = ContextCompat.getMainExecutor(activity)
+        val prompt = BiometricPrompt(
+            activity,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    val sig = result.cryptoObject?.signature
+                    val out = runCatching { sig!!.update(message); sig.sign() }.getOrNull()
+                    if (cont.isActive) {
+                        cont.resume(if (out != null) SignResult.Signed(out) else SignResult.Unavailable(-1, "signing failed"))
+                    }
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    if (!cont.isActive) return
+                    val unavailable = errorCode == BiometricPrompt.ERROR_LOCKOUT ||
+                        errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT ||
+                        errorCode == BiometricPrompt.ERROR_NO_BIOMETRICS ||
+                        errorCode == BiometricPrompt.ERROR_HW_UNAVAILABLE ||
+                        errorCode == BiometricPrompt.ERROR_HW_NOT_PRESENT
+                    cont.resume(if (unavailable) SignResult.Unavailable(errorCode, errString.toString()) else SignResult.Cancelled)
+                }
+
+                override fun onAuthenticationFailed() { /* keep the prompt open */ }
+            },
+        )
+        cont.invokeOnCancellation { runCatching { prompt.cancelAuthentication() } }
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setConfirmationRequired(true)
+            .apply {
+                if (deviceCredential) {
+                    setAllowedAuthenticators(BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                } else {
+                    setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                    setNegativeButtonText("Cancel")
+                }
+            }
+            .build()
+        try {
+            prompt.authenticate(info, BiometricPrompt.CryptoObject(signature))
+        } catch (e: Exception) {
+            if (cont.isActive) cont.resume(SignResult.Unavailable(-2, e.message ?: "prompt failed"))
+        }
+    }
 }

@@ -22,10 +22,10 @@ android {
 
     defaultConfig {
         applicationId = "com.cindro.app"
-        minSdk = 26
+        minSdk = 30 // E10.09: Keystore user-auth keys for approvals (no degraded path)
         targetSdk = 36
-        versionCode = 58
-        versionName = "0.18.0"
+        versionCode = 60
+        versionName = "0.20.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }

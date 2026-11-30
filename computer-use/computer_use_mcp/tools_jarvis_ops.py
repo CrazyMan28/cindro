@@ -266,6 +266,48 @@ def proxmox_pinged_remove(machine: str, rule_id: str) -> str:
 
 
 def register(mcp: FastMCP) -> None:
+    # ---- E12: LOG IN WITHOUT EVER SEEING THE PASSWORD ----------------------
+    @mcp.tool()
+    def vault_login(origin: str) -> str:
+        """Log in to a website with a password the user saved in Cindro's vault.
+        Open the site's login page in your browser first (in the profile from
+        browser_profile_use), then call this with the site, e.g.
+        "https://github.com". Cindro fills the username + password itself; YOU
+        never see the password (the result is only ok / not ok). The first login
+        to a site, and sites the user marked "ask me each time", need the user's
+        fingerprint: if the result says so, wait for them and call again. Never
+        try to read password fields, and never ask the user to type a password
+        into the chat."""
+        try:
+            sid = os.environ.get("JARVIS_AGENT_SESSION", "")
+            r = daemon_client.call("vault.login", {"origin": origin, "session_id": sid}, timeout=30)
+            return json.dumps({"ok": bool(r.get("ok")), "message": r.get("message", "")})
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"ok": False, "message": str(exc)})
+
+    @mcp.tool()
+    def browser_profile_use(profile_id: str) -> str:
+        """Use one of the user's browser profiles (see vault_list for which
+        profile holds which login) for the browsers you open from now on. A
+        profile belongs to one bot + trust domain; someone else's profile is
+        refused unless it was shared with you."""
+        try:
+            sid = os.environ.get("JARVIS_AGENT_SESSION", "")
+            r = daemon_client.call("browser.profile.acquire", {"profile_id": profile_id, "session_id": sid})
+            os.environ["JARVIS_BROWSER_PROFILE_DIR"] = r.get("dir", "")
+            return json.dumps({"ok": True})
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def vault_list() -> str:
+        """Which sites have a saved login (origin, username, profile) — never a
+        password."""
+        try:
+            return json.dumps(daemon_client.call("vault.list", {}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
     # ---- SEND A FILE TO THE USER -------------------------------------------
     @mcp.tool()
     def send_file(path: str = "", b64: str = "", name: str = "") -> str:
@@ -610,7 +652,7 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def agent_start(name: str, task: str, brain: str = "", model: str = "",
-                    system_prompt: str = "") -> str:
+                    system_prompt: str = "", scope: list[str] | None = None) -> str:
         """DISPATCH a sub-task to a SUBAGENT — spawns a child session that runs the
         `task` on its own and reports back (shows under this session in the
         sub-agent tree). Returns {session_id} — pass it to agent_stop to cancel.
@@ -632,7 +674,11 @@ def register(mcp: FastMCP) -> None:
         and `model` it runs on, and give it a one-off `system_prompt` (its
         role/instructions for the task). Don't just narrate that you delegated;
         call this tool. A stored agent's def fills any of these
-        you leave blank."""
+        you leave blank.
+
+        `scope` (optional) narrows what the subagent may touch to these tool
+        groups, e.g. ["github", "files"]. Its permissions are then YOUR grant
+        intersected with that scope — it can never do more than you can."""
         try:
             params = {"agent": name, "task": task}
             if brain:
@@ -641,6 +687,8 @@ def register(mcp: FastMCP) -> None:
                 params["model"] = model
             if system_prompt:
                 params["system_prompt"] = system_prompt
+            if scope is not None:
+                params["scope"] = [str(g) for g in scope]
             parent = os.environ.get("JARVIS_AGENT_SESSION")
             if parent:
                 params["parent_session_id"] = parent

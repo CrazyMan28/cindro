@@ -236,14 +236,9 @@ fun ChatScreen(
                         ChatBubble(
                             item = item,
                             onApprove = { approval, decision ->
-                                scope.launch {
-                                    val ok = Biometric.authenticate(
-                                        activity,
-                                        title = "Confirm action",
-                                        subtitle = approval.summary,
-                                    )
-                                    if (ok) viewModel.respondApproval(approval.approvalId, decision)
-                                }
+                                // E10: Deny is immediate; any allow is signed with the
+                                // approval key behind the fingerprint (no fallbacks).
+                                viewModel.decideApproval(activity, approval, decision)
                             },
                             selecting = state.selecting,
                             selected = item.id in state.selected,
