@@ -673,60 +673,10 @@ class JarvisRepository(
         client.request(method, params).orThrow()
 
     // ---- E14 brains ---------------------------------------------------------------
-    private suspend fun rpcOrEmpty(m: String, p: com.google.gson.JsonObject = com.google.gson.JsonObject()): com.google.gson.JsonObject =
-        try { client.request(m, p).orThrow() }
-        catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (e: Exception) { com.google.gson.JsonObject() }
+    val modelEvents get() = client.modelEvents
 
-    suspend fun brains(): com.cindro.app.ui.brains.BrainsData {
-        fun com.google.gson.JsonObject.s(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-        // Each call on its own: an older server missing one method still shows the rest.
-        fun com.google.gson.JsonObject.l(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
-        val auth = rpcOrEmpty("auth.health")
-        val usage = rpcOrEmpty("usage.summary", Params.of("by" to "provider", "hours" to 24))
-        val adm = rpcOrEmpty("admission.queue")
-        val prof = rpcOrEmpty("profile.list")
-        val caps = rpcOrEmpty("models.capabilities")
-        val bots = runCatching { listBots(false) }.getOrDefault(emptyList())
-        val authRows = auth.entrySet().filter { !it.key.startsWith("_") && it.value.isJsonObject }.map { (k, v) ->
-            val o = v.asJsonObject
-            Triple(k, o.get("ok")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true, o.s("detail"))
-        }
-        val usageRows = usage.getAsJsonArray("rows")?.map { it.asJsonObject }?.map { r ->
-            val tok = r.l("in_tokens") + r.l("out_tokens")
-            "${r.s("provider")}: $tok tokens · ${r.s("turns")} turns · reported ${r.s("reported")} / estimated ${r.s("estimated")}"
-        }.orEmpty()
-        val limits = usage.getAsJsonObject("rate_limits")?.entrySet()?.map { (k, v) ->
-            "$k reported a ${(v as? com.google.gson.JsonObject)?.s("type").orEmpty()} limit"
-        }.orEmpty()
-        val deferred = adm.getAsJsonArray("deferred")?.take(8)?.map { it.asJsonObject.let { o -> "${o.s("title")} — ${o.s("reason")}" } }.orEmpty()
-        val providers = prof.getAsJsonArray("providers")?.mapNotNull { it.takeIf { e -> e.isJsonPrimitive }?.asString }.orEmpty()
-        val efforts = prof.getAsJsonObject("efforts")?.entrySet()?.associate { (k, v) ->
-            k to ((v as? com.google.gson.JsonArray)?.mapNotNull { it.takeIf { e -> e.isJsonPrimitive }?.asString }.orEmpty())
-        }.orEmpty()
-        val models = caps.getAsJsonArray("models")?.map { it.asJsonObject.let { o -> o.s("provider") to o.s("id") } }.orEmpty()
-        val profiles = prof.getAsJsonArray("profiles")?.map { it.asJsonObject }?.associateBy { it.s("role_key") }.orEmpty()
-        val roleKeys = prof.getAsJsonArray("roles")?.mapNotNull { it.takeIf { e -> e.isJsonPrimitive }?.asString }.orEmpty() + bots.map { "agent:${it.id}" }
-        val cards = roleKeys.map { rk ->
-            val p = profiles[rk]
-            com.cindro.app.ui.brains.ProfileCardData(
-                roleKey = rk,
-                title = if (rk.startsWith("agent:")) bots.firstOrNull { "agent:${it.id}" == rk }?.name ?: rk else rk,
-                provider = p?.s("provider").orEmpty(), model = p?.s("model").orEmpty(), effort = p?.s("effort").orEmpty(),
-                unsupported = p?.s("unsupported")?.takeIf { it.isNotBlank() },
-            )
-        }
-        return com.cindro.app.ui.brains.BrainsData(authRows, usageRows, limits, deferred, providers, efforts, models, cards)
-    }
-
-    suspend fun setProfile(roleKey: String, provider: String, model: String, effort: String): String {
-        val p = com.google.gson.JsonObject().apply {
-            addProperty("role_key", roleKey); addProperty("provider", provider)
-            addProperty("model", model); addProperty("effort", effort)
-        }
-        val r = client.request("profile.set", Params.of("profile" to p)).orThrow()
-        return if (r.get("state")?.asString == "needs_approval") "Approve the change with your fingerprint" else "Saved"
-    }
+    suspend fun modelsOverview(refresh: Boolean = false): JsonObject =
+        client.request("models.overview", Params.of("refresh" to refresh)).orThrow()
 
     suspend fun authProblems(): List<String> {
         val a = client.request("auth.health").orThrow()
@@ -939,6 +889,7 @@ class JarvisRepository(
             "session.list", "session.history", "task.list",
             "settings.get", "model.list", "mcp.list", "mcp.cli_list",
             "plugins.catalog", "plugins.list",
+            "models.overview", "auth.chatgpt.status", "auth.chatgpt.limits",
             "memory.list", "memory.search",
             "memory.get", "memory.revisions", "memory.timeline", "memory.usage", "memory.compactions",
             "memory.expand", "memory.life", "memory.bots", "context.budget", "history.expand",
@@ -954,6 +905,8 @@ class JarvisRepository(
 
             // Biometric: anything that changes config/secrets or seizes the screen.
             "approval.respond", "settings.set", "mcp.add",
+            "profile.set", "profile.remove", "capacity.set",
+            "auth.chatgpt.login", "auth.chatgpt.cancel", "auth.chatgpt.logout",
             "take_over.request", "file.push",
             "mirror.start", "mirror.stop" -> Tier.BIOMETRIC
 

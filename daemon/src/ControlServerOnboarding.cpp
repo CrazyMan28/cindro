@@ -293,7 +293,8 @@ QJsonArray ControlServer::onboardingProviders() const
         };
         for (const ModelCapability &cap : m_caps.forProvider(provider))
             if (cap.status == QStringLiteral("verified"))
-                addModel(cap.id, provider.startsWith(QStringLiteral("api:")) ? QStringList() : cap.efforts);
+                addModel(cap.id, !provider.startsWith(QStringLiteral("api:")) || provider == QStringLiteral("api:openai")
+                    ? cap.efforts : QStringList());
         if (provider.startsWith(QStringLiteral("api:")))
             for (const ModelProfile &profile : m_modelProfiles.all())
                 if (profile.provider == provider && m_caps.unsupportedReason(profile).isEmpty())
@@ -313,7 +314,7 @@ QJsonArray ControlServer::onboardingProviders() const
             status = QStringLiteral("Claude Code sign-in has not been verified.");
         }
         if (status.isEmpty() && models.isEmpty())
-            status = QStringLiteral("Configure or verify a model in Model Profiles.");
+            status = QStringLiteral("Configure or verify a model in Models settings.");
         add(provider, provider == claude ? QStringLiteral("Claude Code") : provider.mid(4), status, models);
     }
     return providers;
@@ -345,7 +346,9 @@ std::optional<ModelProfile> ControlServer::onboardingProfile(const QJsonObject &
             profile.provider = provider;
             profile.model = model;
             profile.effort = effort;
-            profile.chatOnly = true;
+            const auto capability = m_caps.find(provider, model);
+            profile.chatOnly = (capability && !capability->tools)
+                || provider == QStringLiteral("api:anthropic") || provider == QStringLiteral("api:gemini");
             return profile;
         }
     }
@@ -602,29 +605,19 @@ Response ControlServer::applyOnboardingCard(const Request &req, const QJsonObjec
                 return fail(error);
             profile->roleKey = QStringLiteral("agent:") + bot->id;
             const QString standing = m_store.standingSession(bot->id);
-            const auto current = standing.isEmpty() ? std::optional<SessionRow>() : m_store.get(standing);
             if (const auto *brain = m_brains.value(standing); brain && brain->isBusy())
                 return Response::failure(req.id, QStringLiteral("busy"), QStringLiteral("Wait for the specialist's turn to finish."));
+            const auto previous = m_modelProfiles.get(profile->roleKey);
             if (!m_modelProfiles.set(*profile, &error))
                 return fail(error);
-            if (current) {
-                const Response switched = dispatchMemoryV2(call(QStringLiteral("session.switch_brain"),
-                    {{QStringLiteral("session_id"), standing}, {QStringLiteral("brain"), profile->brainName()},
-                     {QStringLiteral("model"), profile->model}}));
-                if (!switched.ok)
-                    return switched;
-                // A reasoning-effort change can leave the provider and model
-                // identical. Rebind the idle brain so it uses that new effort.
-                if (Brain *brain = m_brains.take(standing)) {
-                    brain->disconnect(this);
-                    brain->deleteLater();
-                }
-                m_sessionProfile.insert(standing, *profile);
-                QJsonObject bindings = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
-                bindings.insert(standing, profile->roleKey);
-                m_memSettings.insert(QStringLiteral("session_profiles"), bindings);
-                saveMemorySettings();
+            if (!standing.isEmpty() && !syncStandingModel(standing, &error)) {
+                if (previous)
+                    m_modelProfiles.set(*previous);
+                else
+                    m_modelProfiles.remove(profile->roleKey);
+                return fail(error);
             }
+            broadcastAdminEvent(QStringLiteral("profile.changed"), {{QStringLiteral("role_key"), profile->roleKey}});
             patch.insert(QStringLiteral("profile_ref"), profile->roleKey);
         }
         return dispatchTeam(call(QStringLiteral("bots.identity.set"), patch));
@@ -839,13 +832,17 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
             return result;
         m_sessionProfile.insert(sessionId, *profile);
         m_ctxMeter.remove(sessionId);
-        ModelProfile executiveProfile = m_modelProfiles.get(QStringLiteral("executive")).value_or(ModelProfile{});
-        executiveProfile.roleKey = QStringLiteral("executive");
+        ModelProfile executiveProfile = m_modelProfiles.resolve(QStringLiteral("exec"), QStringLiteral("executive"))
+            .value_or(ModelProfile{});
+        if (executiveProfile.roleKey.isEmpty())
+            executiveProfile.roleKey = QStringLiteral("executive");
         executiveProfile.provider = profile->provider;
         executiveProfile.model = profile->model;
         executiveProfile.effort = profile->effort;
         executiveProfile.chatOnly = profile->chatOnly;
-        if (!m_modelProfiles.set(executiveProfile, &error))
+        if (m_modelProfiles.set(executiveProfile, &error))
+            broadcastAdminEvent(QStringLiteral("profile.changed"), {{QStringLiteral("role_key"), executiveProfile.roleKey}});
+        else
             qWarning("jarvisd: could not update the executive model profile");
         m_audit.record(method, true, QStringLiteral("low"), profile->provider + QLatin1Char('/') + profile->model, sessionId);
         if (start && !sendToSession(sessionId, {}, {}, &error, {}, {}, true)) {

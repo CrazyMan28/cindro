@@ -184,7 +184,9 @@ QString ControlServer::compileTurnContext(const QString &sid, const QString &tex
     const QString brain = row ? row->brain : m_config.defaultBrain;
     const QString model = row ? row->model : QString();
     const int window = TokenEstimator::contextWindow(brain, model);
-    const ContextBudget budget = ContextBudget::forWindow(window);
+    ContextBudget budget = ContextBudget::forWindow(window);
+    if (auto profile = m_sessionProfile.constFind(sid); profile != m_sessionProfile.constEnd() && profile->ctxBudget > 0)
+        budget.memoryTokens = qMin(budget.memoryTokens, profile->ctxBudget);
     LayerQuery q;
     q.sessionId = sid;
     q.query = text;
@@ -825,52 +827,70 @@ Response ControlServer::dispatchMemoryV2(const Request &req, const QString &newM
                                   {QStringLiteral("model"), model}});
         if (Brain *b = m_brains.value(sid, nullptr); b && b->isBusy())
             return fail(QStringLiteral("busy"), QStringLiteral("wait for the current turn to finish (or stop it)"));
-        const QJsonArray transcript = sessionTranscript(sid, 0);
-        QJsonArray asMsgs;
-        for (const QJsonValue &v : transcript)
-            asMsgs.append(QJsonObject{{QStringLiteral("role"), v.toObject().value(QStringLiteral("role"))},
-                                      {QStringLiteral("content"), v.toObject().value(QStringLiteral("text"))}});
-        HandoffInputs in;
-        in.fromBrain = row->brain + (row->model.isEmpty() ? QString() : QStringLiteral(" (") + row->model + QStringLiteral(")"));
-        in.toBrain = to + (model.isEmpty() ? QString() : QStringLiteral(" (") + model + QStringLiteral(")"));
-        in.goal = row->goals;
-        in.compacted = Compactor::compact(asMsgs);
-        QJsonArray recent;
-        for (int i = qMax(0, int(transcript.size()) - 12); i < transcript.size(); ++i)
-            recent.append(transcript.at(i));
-        in.recentMessages = recent;
-        const int window = TokenEstimator::contextWindow(to, model);
-        const QString pkg = buildHandoff(in, qBound(800, window / 20, 8000));
-        if (!m_store.updateBrain(sid, to, model))
+        if (!switchSessionModel(*row, to, model))
             return fail(QStringLiteral("store_error"), m_store.lastError());
-        if (Brain *b = m_brains.take(sid)) {
-            b->cancel();
-            b->deleteLater();
+        // A deliberate per-conversation switch stays in effect until the user
+        // changes the bot's configured profile again.
+        QJsonObject sessions = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
+        if (const auto bot = m_team.bot(row->standingBotId)) {
+            const auto profile = profileForBot(*bot);
+            sessions.insert(sid, QJsonObject{{QStringLiteral("manual"), profile ? profile->toJson() : QJsonObject()}});
+        } else {
+            sessions.remove(sid);
         }
-        m_policyGuided.remove(sid); // the new brain gets the rules again
-        m_coworkGuided.remove(sid);
-        m_agentGuided.remove(sid);
         m_sessionProfile.remove(sid);
-        QJsonObject profiles = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
-        profiles.remove(sid);
-        m_memSettings.insert(QStringLiteral("session_profiles"), profiles);
-        QJsonObject epochs = m_memSettings.value(QStringLiteral("epochs")).toObject();
-        epochs.insert(sid, epochs.value(sid).toInt() + 1);
-        m_memSettings.insert(QStringLiteral("epochs"), epochs);
+        m_memSettings.insert(QStringLiteral("session_profiles"), sessions);
         saveMemorySettings();
-        m_ctxMeter.remove(sid);
-        m_handoff.insert(sid, pkg);
-        MemoryEpisode e;
-        e.sessionId = sid;
-        e.bot = botOf(sid);
-        e.kind = QStringLiteral("handoff");
-        e.title = QStringLiteral("Switched %1 → %2").arg(in.fromBrain, in.toBrain);
-        e.summary = in.goal;
-        m_memory.addEpisode(e);
-        return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("brain"), to}, {QStringLiteral("model"), model}, {QStringLiteral("handoff"), pkg},
+        const QString pkg = m_handoff.value(sid);
+        return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("brain"), to},
+                              {QStringLiteral("model"), model}, {QStringLiteral("handoff"), pkg},
                               {QStringLiteral("handoff_tokens"), TokenEstimator::estimate(pkg)}});
     }
     return fail(QStringLiteral("unknown_method"), QStringLiteral("unknown method: ") + m);
+}
+
+bool ControlServer::switchSessionModel(const SessionRow &row, const QString &to, const QString &model)
+{
+    const QString sid = row.id;
+    const QJsonArray transcript = sessionTranscript(sid, 0);
+    QJsonArray asMsgs;
+    for (const QJsonValue &v : transcript)
+        asMsgs.append(QJsonObject{{QStringLiteral("role"), v.toObject().value(QStringLiteral("role"))},
+                                  {QStringLiteral("content"), v.toObject().value(QStringLiteral("text"))}});
+    HandoffInputs in;
+    in.fromBrain = row.brain + (row.model.isEmpty() ? QString() : QStringLiteral(" (") + row.model + QStringLiteral(")"));
+    in.toBrain = to + (model.isEmpty() ? QString() : QStringLiteral(" (") + model + QStringLiteral(")"));
+    in.goal = row.goals;
+    in.compacted = Compactor::compact(asMsgs);
+    QJsonArray recent;
+    for (int i = qMax(0, int(transcript.size()) - 12); i < transcript.size(); ++i)
+        recent.append(transcript.at(i));
+    in.recentMessages = recent;
+    const int window = TokenEstimator::contextWindow(to, model);
+    const QString pkg = buildHandoff(in, qBound(800, window / 20, 8000));
+    if (!m_store.updateBrain(sid, to, model))
+        return false;
+    if (Brain *b = m_brains.take(sid)) {
+        b->cancel();
+        b->deleteLater();
+    }
+    m_policyGuided.remove(sid); // the new brain gets the rules again
+    m_coworkGuided.remove(sid);
+    m_agentGuided.remove(sid);
+    QJsonObject epochs = m_memSettings.value(QStringLiteral("epochs")).toObject();
+    epochs.insert(sid, epochs.value(sid).toInt() + 1);
+    m_memSettings.insert(QStringLiteral("epochs"), epochs);
+    saveMemorySettings();
+    m_ctxMeter.remove(sid);
+    m_handoff.insert(sid, pkg);
+    MemoryEpisode e;
+    e.sessionId = sid;
+    e.bot = botOf(sid);
+    e.kind = QStringLiteral("handoff");
+    e.title = QStringLiteral("Switched %1 → %2").arg(in.fromBrain, in.toBrain);
+    e.summary = in.goal;
+    m_memory.addEpisode(e);
+    return true;
 }
 
 } // namespace jarvis

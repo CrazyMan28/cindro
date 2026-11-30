@@ -126,6 +126,9 @@ class DeviceClient(
     private val _notifyEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 64)
     val notifyEvents: SharedFlow<JsonObject> = _notifyEvents.asSharedFlow()
 
+    private val _modelEvents = MutableSharedFlow<Pair<String, JsonObject>>(extraBufferCapacity = 24)
+    val modelEvents = _modelEvents.asSharedFlow()
+
     private val _devicesChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val devicesChanged: SharedFlow<Unit> = _devicesChanged.asSharedFlow()
 
@@ -354,6 +357,13 @@ class DeviceClient(
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "phone.event") {
                 obj.getAsJsonObject("data")?.let { _phoneEvents.tryEmit(it) }
                 return
+            }
+            when (val event = obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString) {
+                "profile.changed", "profile.test.result", "models.changed", "bots.changed",
+                "auth.health", "auth.chatgpt.login", "usage.chatgpt.limits" -> {
+                    _modelEvents.tryEmit(event to (obj.getAsJsonObject("data") ?: JsonObject()))
+                    return
+                }
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "devices.changed") {
                 _devicesChanged.tryEmit(Unit)

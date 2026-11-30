@@ -348,7 +348,7 @@ Item {
     Component { id: tasksComp; TasksPage {} }
     Component { id: outpostComp;  OutpostPage {} }
     Component { id: policyComp;   PolicyPage {} }
-    Component { id: brainsComp;   IntelligencePage {} }
+    Component { id: brainsComp;   IntelligencePage { onOpenSecurity: shell.go("policy") } }
     Component { id: memoryComp;   MemoryPage {} }
     Component { id: memGraphComp; MemoryGraphPage {} }
     Component { id: replayComp;   ReplayPage { Component.onCompleted: shell.replayPanel = this } }

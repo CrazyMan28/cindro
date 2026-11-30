@@ -44,6 +44,7 @@ public:
         QStringList configOverrides;           // -c key=value (MCP servers etc.)
         QMap<QString, QString> extraEnv;
         QString codexHome;
+        bool forceChatGptLogin = true;
         bool requireResume = false;
         int turnTimeoutMs = 0;
     };
@@ -71,6 +72,7 @@ signals:
 
 private:
     void ensureStarted();
+    void processStopped(const QString &error);
     qint64 request(const QString &method, const QJsonObject &params);
     void notify(const QString &method, const QJsonObject &params);
     void onStdout();

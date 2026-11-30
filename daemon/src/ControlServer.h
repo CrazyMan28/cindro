@@ -1595,6 +1595,11 @@ private:
     Response dispatchIntel(const Request &req);
     void saveCapabilities();
     void seedCapabilities();
+    QJsonObject botModelSettings(const BotRow &bot);
+    std::optional<ModelProfile> profileForBot(const BotRow &bot) const;
+    QString modelForProfile(const ModelProfile &profile) const;
+    bool syncStandingModel(const QString &sid, QString *error);
+    bool switchSessionModel(const SessionRow &row, const QString &brain, const QString &model);
     QString providerOf(const QString &sid);
     std::optional<ModelProfile> profileForNewSession(const QString &agentName, const QString &parentSid,
                                                       const QString &standingBotId);
@@ -1603,6 +1608,7 @@ private:
     AdmissionDecision admitWork(const QString &cls, const QString &bot, const QString &title,
                                 std::optional<ModelProfile> *fallback = nullptr);
     void refreshAuthHealth();
+    QJsonObject authProblems() const;
     void runProfileTest(const QString &provider, const QString &model);
 
     // ---- E15 proactive (ControlServerProactive.cpp) ---------------------------------

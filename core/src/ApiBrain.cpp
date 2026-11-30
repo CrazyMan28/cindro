@@ -742,6 +742,8 @@ void ApiBrain::startOpenAi(const QString &text)
 
     QJsonObject body;
     body.insert(QStringLiteral("model"), m_opts.model);
+    if (m_provider == QStringLiteral("openai") && !m_opts.effort.isEmpty())
+        body.insert(QStringLiteral("reasoning_effort"), m_opts.effort);
     body.insert(QStringLiteral("messages"), messages);
     body.insert(QStringLiteral("stream"), true);
     // Advertise the computer-use tool catalog so the model can call it. Fetched +

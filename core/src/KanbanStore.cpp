@@ -400,6 +400,14 @@ QVector<WorkItem> KanbanStore::list(const QString &status, int limit)
     return out;
 }
 
+int KanbanStore::pendingCount()
+{
+    QSqlQuery q(m_db);
+    if (!q.exec(QStringLiteral("SELECT COUNT(*) FROM work_queue WHERE status='pending'")) || !q.next())
+        return 0;
+    return q.value(0).toInt();
+}
+
 bool KanbanStore::updateStatus(const QString &id, const QString &status,
                                const QString &sessionId, const QString &result)
 {

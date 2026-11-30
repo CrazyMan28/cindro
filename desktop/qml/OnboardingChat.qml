@@ -318,7 +318,7 @@ Rectangle {
                             }
                         }
                         Btn { text: qsTr("Sign in to Codex"); onClicked: bridge.intelCall("auth.chatgpt.login", {device: true}) }
-                        Btn { text: qsTr("Provider settings"); onClicked: setup.openSettings("server") }
+                        Btn { text: qsTr("Provider settings"); onClicked: setup.openSettings("models") }
                         Btn { text: qsTr("Refresh"); onClicked: setup.call("get") }
                     }
                     Copy { visible: !!setup.login.userCode; text: qsTr("Enter this device code in your browser: %1").arg(setup.login.userCode || "") }

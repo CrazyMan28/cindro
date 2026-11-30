@@ -1414,8 +1414,11 @@ void ControlServer::storeLiveModelCatalog(const QString &brain, const QJsonArray
     entry.fetchInFlight = false;
     entry.fetchedAtMs = QDateTime::currentMSecsSinceEpoch();
     entry.lastFetchFailed = !ok;
-    if (ok)
+    if (ok && entry.models != models) {
         entry.models = models; // a failed refresh keeps the last known-good list
+        seedCapabilities();
+        broadcastAdminEvent(QStringLiteral("models.changed"), QJsonObject());
+    }
 }
 
 // `codex debug models --bundled` dumps the CLI's real bundled model catalog as
@@ -1918,8 +1921,13 @@ Response ControlServer::handleSettingsSet(const Request &req)
         const QJsonObject keys = patch.value(QStringLiteral("api_keys")).toObject();
         for (auto it = keys.begin(); it != keys.end(); ++it)
             m_settings.setApiKey(it.key(), it.value().toString()); // empty clears
-        m_settings.saveSecrets();
+        if (!m_settings.saveSecrets())
+            return Response::failure(req.id, QStringLiteral("save_failed"), m_settings.lastError());
+        refreshAuthHealth();
     }
+
+    if (patch.contains(QStringLiteral("default_brain")) || patch.contains(QStringLiteral("default_model")))
+        broadcastAdminEvent(QStringLiteral("models.changed"), QJsonObject());
 
     QJsonObject ok;
     ok.insert(QStringLiteral("ok"), true);
@@ -3008,10 +3016,10 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
     }
     // E14: a session's model profile survives a daemon restart.
     if (!m_sessionProfile.contains(row.id)) {
-        const QString rk = m_memSettings.value(QStringLiteral("session_profiles")).toObject().value(row.id).toString();
-        if (!rk.isEmpty())
-            if (auto pr = m_modelProfiles.get(rk); pr && row.brain == pr->brainName())
-                m_sessionProfile.insert(row.id, *pr);
+        const QJsonValue stored = m_memSettings.value(QStringLiteral("session_profiles")).toObject().value(row.id);
+        const auto profile = stored.isObject() ? ModelProfile::fromJson(stored.toObject()) : m_modelProfiles.get(stored.toString());
+        if (profile && row.brain == profile->brainName())
+            m_sessionProfile.insert(row.id, *profile);
     }
     // V1 TAKE-OVER FALLBACK (Windows without the v2 opt-in): the platform can
     // never provision a nested desktop, so the auto-computer path degrades with
@@ -3094,8 +3102,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         options.resumeThreadId = row.threadId;
         options.requireResume = true;
         options.turnTimeoutMs = 120000;
-        options.codexHome = CodexBrain::prepareIsolatedHome(
-            dataDir() + QStringLiteral("/agent/") + row.id + QStringLiteral("/codex-home"), false);
+        options.codexHome = dataDir() + QStringLiteral("/agent/") + row.id + QStringLiteral("/codex-home");
+        options.forceChatGptLogin = m_sessionProfile.value(row.id).provider == QStringLiteral("chatgpt");
         options.configOverrides = {QStringLiteral("features.shell_tool=false"),
             QStringLiteral("features.unified_exec=false"), QStringLiteral("web_search=\"disabled\""),
             QStringLiteral("include_apply_patch_tool=false")};
@@ -3103,10 +3111,12 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         brain->setSessionId(row.id);
         return brain;
     }
+    const auto profile = m_sessionProfile.constFind(row.id);
+    const bool hasModelProfile = profile != m_sessionProfile.constEnd();
     if (row.brain == QStringLiteral("codex")) {
         CodexBrain::Options opts;
         opts.cwd = cwdOverride.isEmpty() ? m_config.effectiveCwd() : cwdOverride;
-        opts.model = coerceModelForBrain(row.brain, row.model);
+        opts.model = hasModelProfile ? row.model : coerceModelForBrain(row.brain, row.model);
         opts.profile = row.profile;
         if (auto pit = m_sessionProfile.constFind(row.id); pit != m_sessionProfile.constEnd() && !pit->effort.isEmpty())
             opts.effort = pit->effort; // E14.01 (default stays "high")
@@ -3196,7 +3206,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             ao.resumeThreadId = opts.resumeThreadId;
             ao.configOverrides = opts.configOverrides;
             ao.extraEnv = opts.extraEnv;
-            ao.codexHome = CodexBrain::prepareIsolatedHome(opts.codexHome);
+            ao.codexHome = opts.codexHome;
             auto *ab = new CodexAppServerBrain(ao, this);
             ab->setSessionId(row.id);
             return ab;
@@ -3207,9 +3217,13 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
     }
 
     if (row.brain == QStringLiteral("claude")) {
+        if (hasModelProfile && profile->provider == QStringLiteral("claude") && m_config.isServer())
+            return nullptr; // laptop inference requires a laptop daemon
+        if (hasModelProfile && profile->provider == QStringLiteral("server_claude") && !m_config.isServer())
+            return nullptr; // never substitute local Claude Code for the server guard
         ClaudeBrain::Options opts;
         opts.cwd = cwdOverride.isEmpty() ? m_config.effectiveCwd() : cwdOverride;
-        opts.model = onboarding ? row.model : coerceModelForBrain(row.brain, row.model);
+        opts.model = hasModelProfile ? row.model : coerceModelForBrain(row.brain, row.model);
         opts.profile = row.profile;
         opts.conversationOnly = onboarding;
         if (onboarding)
@@ -3325,10 +3339,12 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
     if (row.brain == QStringLiteral("api")) {
         ApiBrain::Options opts;
         opts.model = row.model;
+        if (hasModelProfile && profile->provider.startsWith(QStringLiteral("api:"))) {
+            opts.provider = profile->provider.mid(4);
+            opts.effort = profile->effort;
+        }
+        const bool toolsAllowed = !onboarding && (!hasModelProfile || !profile->chatOnly);
         opts.systemPrompt = memorySystemBlock();
-        const QString profileProvider = m_sessionProfile.value(row.id).provider;
-        if (profileProvider.startsWith(QStringLiteral("api:")))
-            opts.provider = profileProvider.mid(4);
         opts.streamTextDeltas = onboarding;
         // Resolve a key (or pool of keys — jarvis#76 item 5) for the model's
         // provider from secrets.json. Ollama needs none; every other provider
@@ -3357,7 +3373,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         // engine at all — it drives the co-located proxmox-mcp tool server
         // instead, and gets a generous 429 backoff since it's an unattended
         // agent that must not just die on a transient Mistral rate limit.
-        if (row.targetRef.startsWith(QStringLiteral("proxmox-op-")) &&
+        if (toolsAllowed && row.targetRef.startsWith(QStringLiteral("proxmox-op-")) &&
             provider != QStringLiteral("anthropic")) {
             // Cindro dashboard's INTERACTIVE operator: the FULL-power catalog
             // (:8800), with every mutating tool gated by the user's permission
@@ -3374,14 +3390,14 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.maxBackoffRetries = 6;
             opts.backoffBaseMs = 3000;
             opts.backoffMaxMs = 120000;
-        } else if (row.targetRef.startsWith(QStringLiteral("proxmox-")) &&
+        } else if (toolsAllowed && row.targetRef.startsWith(QStringLiteral("proxmox-")) &&
             provider != QStringLiteral("anthropic")) {
             opts.mcpEndpoint = McpRegistry::proxmoxAgentEndpoint();
             opts.mcpBearer = McpRegistry::proxmoxAgentBearer();
             opts.maxBackoffRetries = 6;
             opts.backoffBaseMs = 3000;
             opts.backoffMaxMs = 120000;
-        } else if (provider != QStringLiteral("anthropic")) {
+        } else if (toolsAllowed && provider != QStringLiteral("anthropic")) {
             const AgentDesktopInfo desk = m_agentDesktops.info(row.id);
             if (desk.up) {
                 opts.mcpEndpoint = desk.mcpUrl;
@@ -4028,7 +4044,7 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
         if (effBrain.isEmpty() || (botProfile && brainName.isEmpty()))
             effBrain = mprof->brainName();
         if ((effModel.isEmpty() || (botProfile && model.isEmpty())) && effBrain == mprof->brainName())
-            effModel = mprof->model;
+            effModel = modelForProfile(*mprof);
     }
     SessionRow row;
     row.id = genSessionId();
@@ -4036,7 +4052,7 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
         m_sessionProfile.insert(row.id, *mprof);
         // survives a restart (a ChatGPT-profile session must resume on the app-server)
         QJsonObject sp = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
-        sp.insert(row.id, mprof->roleKey);
+        sp.insert(row.id, mprof->toJson());
         m_memSettings.insert(QStringLiteral("session_profiles"), sp);
         saveMemorySettings();
     }
@@ -4737,6 +4753,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     }
     // Any new send (user, phone, scheduler, subagent) re-arms the session after a Stop.
     m_userStopped.remove(sessionId);
+    if (canonical && !syncStandingModel(sessionId, err))
+        return false;
     Brain *brain = m_brains.value(sessionId, nullptr);
     if (!brain) {
         // No LIVE brain (the daemon restarted, or this is an OLD session the user
@@ -4763,10 +4781,13 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                  row->targetRef.isEmpty());
             if (wantsComputerUseResume)
                 resumeOverrides = provisionAutoComputerDesktop(*row);
-            QString cwd;
+            if (resumeOverrides.args.isEmpty() && m_agentDesktops.has(sessionId))
+                resumeOverrides = agentMcpOverridesFor(m_agentDesktops.info(sessionId));
+            QString cwd = m_sessionCwd.value(sessionId);
             if (!row->standingBotId.isEmpty()) {
                 if (const auto bot = m_team.bot(row->standingBotId)) {
-                    cwd = bot->workspaceRoot;
+                    if (cwd.isEmpty())
+                        cwd = bot->workspaceRoot;
                     if (!row->agent.isEmpty() && !m_sessionAgentPrompt.contains(sessionId))
                         if (const auto agent = m_agents.get(bot->slug))
                             m_sessionAgentPrompt.insert(sessionId, agent->systemPrompt);
@@ -4774,6 +4795,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             }
             brain = makeBrain(*row, cwd, resumeOverrides);
             if (brain) {
+                if (!cwd.isEmpty())
+                    m_sessionCwd.insert(sessionId, cwd);
                 connect(brain, &Brain::event, this, &ControlServer::onBrainEvent);
                 connect(brain, &Brain::turnFinished, this, &ControlServer::onTurnFinished);
                 m_brains.insert(sessionId, brain);
@@ -5728,9 +5751,18 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         if (allow && pa.payload.contains(QStringLiteral("profile_set"))) {
             QString perr;
             if (auto pr = ModelProfile::fromJson(pa.payload.value(QStringLiteral("profile_set")).toObject(), &perr);
-                pr && m_modelProfiles.set(*pr, &perr))
+                pr && m_caps.unsupportedReason(*pr).isEmpty() && m_modelProfiles.set(*pr, &perr)) {
                 m_audit.record(QStringLiteral("profile.set"), true, QStringLiteral("high"),
                                QStringLiteral("%1 -> %2 %3 (approval %4)").arg(pr->roleKey, pr->provider, pr->model, approvalId));
+                broadcastAdminEvent(QStringLiteral("profile.changed"), QJsonObject{{QStringLiteral("role_key"), pr->roleKey}});
+            }
+        }
+        if (allow && pa.payload.contains(QStringLiteral("profile_remove"))) {
+            const QString key = pa.payload.value(QStringLiteral("profile_remove")).toObject().value(QStringLiteral("role_key")).toString();
+            if ((key == QStringLiteral("classifier") || key == QStringLiteral("escalation")) && m_modelProfiles.remove(key)) {
+                m_audit.record(QStringLiteral("profile.remove"), true, QStringLiteral("high"), key);
+                broadcastAdminEvent(QStringLiteral("profile.changed"), QJsonObject{{QStringLiteral("role_key"), key}});
+            }
         }
         if (allow && pa.payload.contains(QStringLiteral("team_action")))
             applyTeamApproval(pa.payload.value(QStringLiteral("team_action")).toObject(), approvalId);

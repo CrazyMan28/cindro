@@ -25,7 +25,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from smoke_lib import admin_allow, control, ok, run_main  # noqa: E402
+from smoke_lib import control, ok, pair_device, run_main, wait_for  # noqa: E402
 
 FAKE_APP_SERVER = r"""
 import json, os, sys
@@ -39,6 +39,8 @@ for line in sys.stdin:
     meth, mid = m.get("method"), m.get("id")
     if meth == "initialize":
         out({"jsonrpc": "2.0", "id": mid, "result": {"userAgent": "fake"}})
+    elif meth == "account/read":
+        out({"jsonrpc": "2.0", "id": mid, "result": {"account": {"type": "apiKey"}}})
     elif meth in ("thread/start", "thread/resume"):
         out({"jsonrpc": "2.0", "id": mid, "result": {"thread": {"id": thread}, "model": "gpt-5.5"}})
     elif meth == "turn/start":
@@ -85,6 +87,13 @@ async def smoke(d):
         fh.write(FAKE_APP_SERVER)
     adm = await control(d)
     eng = await control(d, d.engine_token())
+    os.makedirs(os.path.join(d.home, ".codex"), exist_ok=True)
+    with open(os.path.join(d.home, ".codex", "auth.json"), "w") as fh:
+        fh.write('{"OPENAI_API_KEY":"test-placeholder"}')
+    health = await adm.call("auth.health", {"refresh": True})
+    overview = await adm.call("models.overview", {})
+    ok(health.get("api:gemini") is None and overview["auth"]["api:gemini"]["ok"] is False,
+       "an unused provider appears in Models without raising a sign-in alert elsewhere")
 
     # ---- 1) validation + authority ------------------------------------------------
     r = await adm.call("profile.set", {"profile": {"role_key": "executive", "provider": "codex", "effort": "xhigh"}})
@@ -127,6 +136,48 @@ async def smoke(d):
     ok(len(replies) == 2 and all("app-server reply" in r for r in replies) and "effort=medium" in replies[0],
        "a ChatGPT-subscription bot answers through app-server (its effort per turn)", replies)
     ok(starts == 1, "one long-lived app-server for both messages (no codex exec per message)", starts)
+
+    # The Models screen distinguishes a live ChatGPT subscription from API auth.
+    account = await adm.call("auth.chatgpt.status", {})
+    ok(account.get("signed_in") is False and account.get("type") == "apiKey",
+       "an app-server API-key account is not a ChatGPT connection", account)
+    snapshot = await adm.call("models.overview", {})
+    models = {b["id"]: b["brain_settings"] for b in snapshot["bots"]}
+    ok(models[gpt]["provider"] == "chatgpt" and models[gpt]["source"] == f"agent:{gpt}",
+       "the overview returns effective provider and override origin", models[gpt])
+    ok({"mistral-large-latest", "mistral-small-latest"} <=
+       {m["id"] for m in snapshot["models"] if m["provider"] == "api:mistral"}, "direct API models populate")
+    await adm.call("profile.set", {"profile": {"role_key": "fallback.default", "provider": "codex", "model": "gpt-5.5"}})
+    await adm.call("profile.set", {"profile": {"role_key": f"agent:{gpt}", "provider": "codex",
+                                             "model": "gpt-5.5", "effort": "low", "fallback": ["fallback.default"]}})
+    await adm.call("session.send", {"session_id": gs, "text": "same conversation after switching"})
+    await asyncio.sleep(1.0)
+    h = await adm.call("session.history", {"session_id": gs, "since_seq": -1})
+    replies = [e["ev"].get("text") for e in h.get("events", []) if e["ev"].get("kind") == "message"
+               and e["ev"].get("role") == "assistant"]
+    ok(len(replies) == 3 and replies[2].startswith("reply "),
+       "a saved model changes the next turn in the same standing conversation", replies)
+    await adm.call("session.switch_brain", {"session_id": gs, "brain": "codex", "model": "gpt-5-codex"})
+    await adm.call("session.send", {"session_id": gs, "text": "use my conversation override"})
+    await asyncio.sleep(1.0)
+    with open(os.path.join(d.home, ".codex_args")) as fh:
+        args = fh.read().splitlines()[-1]
+    ok("-m gpt-5-codex" in args, "an explicit conversation override still works for a standing chat", args)
+    saved = await adm.call("profile.get", {"role_key": f"agent:{gpt}"})
+    ok(saved.get("fallback") == ["fallback.default"], "fallback choice persists", saved.get("fallback"))
+    phone, _, _, _ = await pair_device(d, adm, "Models test phone")
+    await adm.call("profile.remove", {"role_key": f"agent:{gpt}"})
+    seen = await wait_for(lambda: any(e["event"] == "profile.changed" and
+                          e.get("data", {}).get("role_key") == f"agent:{gpt}" for e in phone.events), 3)
+    ok(seen, "a paired phone is notified when desktop profile settings change")
+    snapshot = await phone.call("models.overview", {})
+    restored = next(b["brain_settings"] for b in snapshot["bots"] if b["id"] == gpt)
+    ok(restored["source"] != f"agent:{gpt}", "reset restores inheritance", restored)
+    bad_proposal = await eng.call("profile.propose", {"session_id": sid, "profile": {"role_key": f"agent:{fid}", "provider": "codex"}})
+    ok(err(bad_proposal) == "forbidden", "a specialist cannot propose its own model change", bad_proposal)
+    esid = (await adm.call("bots.standing", {"id": "exec"}))["session_id"]
+    proposed = await eng.call("profile.propose", {"session_id": esid, "profile": {"role_key": f"agent:{fid}", "provider": "codex"}})
+    ok(proposed.get("state") == "needs_approval", "an executive proposal needs user approval", proposed)
 
     # ---- 3) unsupported combinations ----------------------------------------------
     r = await adm.call("profile.set", {"profile": {"role_key": "review", "provider": "api:anthropic"}})

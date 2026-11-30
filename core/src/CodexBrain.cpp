@@ -23,7 +23,6 @@ QString CodexBrain::prepareIsolatedHome(const QString &home, bool copyConfig)
         return QString();
 
     QDir().mkpath(home);
-
     const QString realCodex = qEnvironmentVariable("CODEX_HOME", QDir::homePath() + QStringLiteral("/.codex"));
 
     // Mirror auth so the logged-in account still works. POSIX: a symlink, so

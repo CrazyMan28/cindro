@@ -61,6 +61,7 @@ public:
         QString provider;
         QString model;
         bool streamTextDeltas = false;
+        QString effort;
         QString apiKey;      // bearer / x-api-key (empty for ollama)
         // Credential pool (jarvis#76 item 5): when non-empty, requests use
         // pool[m_keyIndex] and an HTTP 429 rotates to the next key before the
