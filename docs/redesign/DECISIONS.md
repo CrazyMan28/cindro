@@ -141,3 +141,14 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
 - **Phone lend categories.** These are notifications, location, calendar, messages, calls, camera and files. Each is off, ask or on, and each starts at "ask".
 - **Pair stage.** When the server's first-run chat is waiting at "pair", finishing phone setup answers that stage, so the desktop chat moves on.
 - **Default assistant.** This step waits for E34.
+
+## E21.03 Connector cards in the first-run chat
+
+- **A new stage.** The first-run chat has a seventh server stage, `connect`, between `life` and `pair`. That is the prototype's order: life, connect, pair, team, briefing.
+- **Signing in.** It uses the E45 broker, so it is always your own account:
+  - **Google:** the provider's consent screen in your browser, with the loopback on this computer and the refresh token kept only on the server.
+  - **GitHub and Canvas:** a token you paste.
+- **Scope review.** You tick the scopes before allowing. Read scopes start on; write scopes ("asks first") start off.
+- **What `connect` grants.** Answering it grants the reviewed scopes to the main bot (`exec`), and only for providers that are really connected. Anything else is refused with `not_connected`.
+- **Specialists.** Hired specialists get their scopes one at a time later, in Settings › Connections.
+- **Optional.** "Skip for now" answers with no grants.

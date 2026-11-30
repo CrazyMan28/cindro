@@ -29,6 +29,27 @@ Rectangle {
     // brief: team first (proposals from life), then the times
     property bool teamDecided: false
     property string qrSvg: ""
+    // E21.03 connector cards: what's connected (connector.list), which provider's
+    // consent is open, and the scopes the user reviewed for the main bot.
+    property var conns: []
+    property string consent: ""
+    property var reviewed: ["calendar.read", "github.read", "canvas.read"]
+    property string connMsg: ""
+    property bool needGoogleClient: false
+    readonly property var providers: [
+        { id: "google", name: "Google", logo: "G", colour: "#4285f4",
+          scopes: [["calendar.read", "Calendar (read)"], ["calendar.write", "Calendar events (asks before changes)"],
+                   ["gmail.read", "Gmail (read)"], ["drive.read", "Drive files you pick"]] },
+        { id: "github", name: "GitHub", logo: "GH", colour: "#ededef",
+          scopes: [["github.read", "Repos, Actions logs and pull requests"], ["github.write", "Comment and merge (asks first)"]] },
+        { id: "canvas", name: "Canvas", logo: "C", colour: "#e4572e",
+          scopes: [["canvas.read", "Courses, assignments & due dates"]] }]
+    function connOf(id) { for (var i = 0; i < conns.length; ++i) if (conns[i].id === id && conns[i].status === "connected") return conns[i]; return null }
+    function toggleScope(sc) { var r = reviewed.slice(), i = r.indexOf(sc); if (i >= 0) r.splice(i, 1); else r.push(sc); reviewed = r }
+    function connectedGrants() {
+        return reviewed.filter(function (sc) { var pv = sc.split(".")[0]; if (pv === "calendar" || pv === "gmail" || pv === "drive") pv = "google"; return connOf(pv) !== null })
+    }
+    function loadConns() { if (!demo) bridge.intelCall("connector.list", {}) }
 
     readonly property var shapes: ["blob", "cloud", "star", "clover", "flower", "drop", "circle"]
     readonly property var colours: ["#f4f4f5", "#ff9f1c", "#3b82f6", "#a855f7", "#22c55e", "#2dd4bf", "#c0763a", "#ef4444", "#facc15", "#f472b6"]
@@ -39,6 +60,7 @@ Rectangle {
         names: "Love it. What should I call myself?",
         personality: "Nice to meet you. Pick my personality. It changes how I talk and how I move.",
         life: "What’s on your plate right now? Pick everything that applies.",
+        connect: "Got it. Connect the accounts I should look at. You sign in with your own account and choose exactly what I can see.",
         pair: "Your server is running. Let’s pair your phone so I can reach you and you can approve things with your fingerprint.",
         brief: "Last thing: when should I brief you each morning? I’ll send it to your phone even if the laptop is off.",
         done: "All set. I’ll keep an eye on everything. Say hi anytime."
@@ -49,31 +71,54 @@ Rectangle {
         if (stage === "names") return (a.bot_name || "") + " · " + (a.user_name || "")
         if (stage === "personality") return a.vibe || ""
         if (stage === "life") return (a.areas || []).join(", ")
+        if (stage === "connect") return (a.grants || []).length ? "Done connecting · " + a.grants.length + " scopes" : "Later."
         if (stage === "pair") return "Paired."
         if (stage === "brief") return a.time || ""
         return ""
     }
     function answer(stage, a) { err = ""; if (demo) { demoAdvance(stage, a); return } bridge.onboarding("onboarding.answer", { "stage": stage, "answer": a }) }
     function demoAdvance(stage, a) {
-        var order = ["look", "names", "personality", "life", "pair", "brief"], i = order.indexOf(stage)
+        var order = ["look", "names", "personality", "life", "connect", "pair", "brief"], i = order.indexOf(stage)
         var ans = Object.assign({}, answers); ans[stage] = a
         var ex2 = Object.assign({}, ex)
         if (stage === "look") ex2.face = { body: a.body, colour: a.colour }
         if (stage === "names") ex2.name = a.bot_name
-        st = Object.assign({}, st, { answers: ans, executive: ex2, stage: order[Math.min(i + 1, 5)], done: i === 5,
+        st = Object.assign({}, st, { answers: ans, executive: ex2, stage: order[Math.min(i + 1, 6)], done: i === 6,
                                      team_proposals: stage === "life" ? [{ identity: { name: "Scholar", body: "flower", colour: "#8AB4F8", personality: "Patient tutor" } },
                                                                           { identity: { name: "Forge", body: "cloud", colour: "#ff9f1c", personality: "Builds and ships code" } }] : st.team_proposals })
     }
     Component.onCompleted: {
-        if (demo) { st = { stage: "look", answers: {}, executive: { name: "Cindro", face: { body: "blob", colour: "#f4f4f5" } } }; return }
+        if (demo) {
+            var args = Qt.application.arguments, k = args.indexOf("--onb-stage")
+            var at = k >= 0 && k + 1 < args.length ? args[k + 1] : "look"
+            var order = ["look", "names", "personality", "life", "connect", "pair", "brief"], ans = {}
+            var seed = { look: {}, names: { bot_name: "Cindro", user_name: "Sam" }, personality: { vibe: "Calm & direct" },
+                         life: { areas: ["College classes", "Coding projects"] }, connect: { grants: [] }, pair: {} }
+            for (var i = 0; i < order.indexOf(at); ++i) ans[order[i]] = seed[order[i]]
+            st = { stage: at, answers: ans, executive: { name: "Cindro", face: { body: "blob", colour: "#f4f4f5" } } }
+            return
+        }
         bridge.onboarding("onboarding.get")
     }
     Connections {
         target: bridge
         function onOnboardingState(s, e) { if (e) onb.err = e; else if (s && s.stage !== undefined) onb.st = s }
         function onPairingStarted(svg, code, payload, exp) { onb.qrSvg = svg }
+        function onIntelResult(method, result, error) {
+            if (method.indexOf("connector.") !== 0 || onb.stage !== "connect") return
+            if (method === "connector.list") { if (!error) onb.conns = result.connections || []; return }
+            if (error) {
+                onb.connMsg = error
+                if (method === "connector.google.oauth.begin" && error.indexOf("client") >= 0) onb.needGoogleClient = true
+                return
+            }
+            if (method === "connector.google.oauth.begin" && result.auth_url) { Qt.openUrlExternally(result.auth_url); onb.connMsg = "Finish signing in in your browser…"; return }
+            onb.connMsg = method === "connector.google.oauth.finish" ? "Google connected: " + (result.account || "") : ""
+            onb.consent = ""
+            onb.loadConns()
+        }
     }
-    onStageChanged: { botName = ""; if (stage === "pair" && !demo) bridge.devicesPairStart() }
+    onStageChanged: { botName = ""; if (stage === "pair" && !demo) bridge.devicesPairStart(); if (stage === "connect") loadConns() }
 
     ColumnLayout {
         anchors.fill: parent
@@ -127,7 +172,7 @@ Rectangle {
 
                 // answered stages: the bot's line, then you
                 Repeater {
-                    model: ["look", "names", "personality", "life", "pair", "brief"].filter(function (s) { return onb.answers[s] !== undefined && s !== onb.stage })
+                    model: ["look", "names", "personality", "life", "connect", "pair", "brief"].filter(function (s) { return onb.answers[s] !== undefined && s !== onb.stage })
                     delegate: ColumnLayout {
                         required property string modelData
                         Layout.fillWidth: true
@@ -156,7 +201,7 @@ Rectangle {
                     Loader {
                         id: cardLoader
                         width: parent.width
-                        sourceComponent: ({ look: lookCard, personality: vibeCard, life: lifeCard, pair: pairCard, brief: briefCard, done: doneCard })[onb.stage] || null
+                        sourceComponent: ({ look: lookCard, personality: vibeCard, life: lifeCard, connect: connectCard, pair: pairCard, brief: briefCard, done: doneCard })[onb.stage] || null
                     }
                 }
                 Text { visible: onb.err.length > 0; text: onb.err; color: Tokens.red; font.family: Theme.fontSans; font.pixelSize: 12; Layout.leftMargin: 42 }
@@ -284,6 +329,107 @@ Rectangle {
                 }
             }
             Btn { small: true; text: "That’s everything"; enabled: onb.life.length > 0; onClicked: onb.answer("life", { "areas": onb.life }) }
+        }
+    }
+    Component {
+        id: connectCard
+        ColumnLayout {
+            spacing: 8
+            Repeater {
+                model: onb.providers
+                delegate: Rectangle {
+                    id: pv
+                    required property var modelData
+                    readonly property var conn: onb.connOf(modelData.id)
+                    readonly property bool open: onb.consent === modelData.id
+                    Layout.fillWidth: true; Layout.maximumWidth: 560
+                    implicitHeight: pvCol.implicitHeight + 20
+                    radius: 14; color: Tokens.s1; border.width: 1; border.color: open ? Tokens.line2 : Tokens.line
+                    Behavior on implicitHeight { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                    clip: true
+                    ColumnLayout {
+                        id: pvCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                        spacing: 8
+                        RowLayout {
+                            spacing: 10
+                            Rectangle { width: 34; height: 34; radius: 9; color: Qt.alpha(pv.modelData.colour, 0.14)
+                                Text { anchors.centerIn: parent; text: pv.modelData.logo; color: pv.modelData.colour; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Bold } }
+                            ColumnLayout { Layout.fillWidth: true; spacing: 1
+                                Text { text: pv.modelData.name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold }
+                                Text { Layout.fillWidth: true; elide: Text.ElideRight; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12
+                                       text: pv.conn ? "Connected · " + (pv.conn.account || "your account")
+                                                     : pv.modelData.scopes.slice(0, 2).map(function (x) { return x[1] }).join(" · ") } }
+                            Chip { visible: pv.conn !== null; text: "connected"; kind: "ok" }
+                            Btn { visible: pv.conn === null && !pv.open; small: true; text: "Connect"; onClicked: { onb.connMsg = ""; onb.consent = pv.modelData.id } }
+                        }
+                        // the consent: your own sign-in + exactly what the main bot may use
+                        ColumnLayout {
+                            visible: pv.open || pv.conn !== null
+                            Layout.fillWidth: true; spacing: 4
+                            Text { visible: pv.open; text: pv.modelData.name + " · sign in with your own account"; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            Text { visible: pv.open; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12
+                                   text: pv.modelData.id === "google" ? "Google’s own consent screen opens in your browser. Cindro never sees your password; the server keeps the token."
+                                                                      : "Paste a token you created. It stays on the server; bots only get the data." }
+                            Repeater {
+                                model: pv.modelData.scopes
+                                delegate: RowLayout {
+                                    required property var modelData
+                                    readonly property bool on: onb.reviewed.indexOf(modelData[0]) >= 0
+                                    spacing: 8
+                                    Rectangle { width: 16; height: 16; radius: 4; color: parent.on ? Tokens.fg : "transparent"; border.width: 1; border.color: parent.on ? Tokens.fg : Tokens.line2
+                                        Text { anchors.centerIn: parent; visible: parent.parent.on; text: "✓"; color: "#000"; font.pixelSize: 11; font.weight: Font.Bold }
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: onb.toggleScope(parent.parent.modelData[0]) } }
+                                    Text { text: modelData[1]; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
+                                           MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: onb.toggleScope(parent.parent.modelData[0]) } }
+                                }
+                            }
+                            RowLayout {
+                                visible: pv.open && (pv.modelData.id !== "google" || onb.needGoogleClient)
+                                spacing: 6
+                                TextField { id: f1; Layout.fillWidth: true; color: Tokens.fg; font.pixelSize: 12
+                                    placeholderText: pv.modelData.id === "google" ? "Google OAuth client id (first time)" : pv.modelData.id === "canvas" ? "https://your-school.instructure.com" : "GitHub token"
+                                    echoMode: pv.modelData.id === "github" ? TextInput.Password : TextInput.Normal
+                                    background: Rectangle { radius: 8; color: Tokens.s2; border.width: 1; border.color: Tokens.line } }
+                                TextField { id: f2; visible: pv.modelData.id !== "github"; Layout.preferredWidth: 170; color: Tokens.fg; font.pixelSize: 12; echoMode: TextInput.Password
+                                    placeholderText: pv.modelData.id === "google" ? "client secret" : "Canvas token"
+                                    background: Rectangle { radius: 8; color: Tokens.s2; border.width: 1; border.color: Tokens.line } }
+                            }
+                            RowLayout {
+                                visible: pv.open
+                                spacing: 6
+                                Btn { variant: "pri"; small: true
+                                      text: pv.modelData.id === "google" ? "Sign in with Google" : "Allow"
+                                      onClicked: {
+                                          onb.connMsg = ""
+                                          if (onb.demo) { onb.conns = onb.conns.concat([{ id: pv.modelData.id, status: "connected", account: "you" }]); onb.consent = ""; return }
+                                          if (pv.modelData.id === "google") {
+                                              var sv = []
+                                              if (onb.reviewed.indexOf("calendar.read") >= 0 || onb.reviewed.indexOf("calendar.write") >= 0) sv.push("calendar")
+                                              if (onb.reviewed.indexOf("gmail.read") >= 0) sv.push("gmail")
+                                              if (onb.reviewed.indexOf("drive.read") >= 0) sv.push("drive")
+                                              bridge.connectGoogle(sv, onb.needGoogleClient ? f1.text : "", onb.needGoogleClient ? f2.text : "")
+                                          } else if (pv.modelData.id === "github") {
+                                              if (f1.text.length) bridge.intelCall("connector.github.token.set", { "token": f1.text })
+                                          } else if (f1.text.length && f2.text.length) {
+                                              bridge.intelCall("connector.canvas.set", { "base_url": f1.text, "token": f2.text })
+                                          }
+                                          f1.text = ""; f2.text = ""
+                                      } }
+                                Btn { small: true; variant: "ghost"; text: "Cancel"; onClicked: onb.consent = "" }
+                            }
+                        }
+                    }
+                }
+            }
+            Text { visible: onb.connMsg.length > 0; text: onb.connMsg; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap }
+            RowLayout {
+                spacing: 6
+                Btn { small: true; variant: onb.connectedGrants().length ? "pri" : ""; text: "Done connecting"
+                      enabled: onb.conns.some(function (c) { return c.status === "connected" })
+                      onClicked: onb.answer("connect", { "grants": onb.connectedGrants() }) }
+                Btn { small: true; variant: "ghost"; text: "Skip for now"; onClicked: onb.answer("connect", { "grants": [] }) }
+            }
         }
     }
     Component {

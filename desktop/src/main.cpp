@@ -72,6 +72,11 @@ int main(int argc, char **argv)
                                   QStringLiteral("Open the command palette with a query (design preview)."),
                                   QStringLiteral("query"));
     parser.addOption(paletteOpt);
+    // Design QA: start the --demo first-run chat at a stage (read via Qt.application.arguments).
+    QCommandLineOption onbStageOpt(QStringLiteral("onb-stage"),
+                                   QStringLiteral("Start the demo first-run chat at a stage (design preview)."),
+                                   QStringLiteral("stage"));
+    parser.addOption(onbStageOpt);
     // Live smokes: pages print one "uistate:" line when their data lands.
     QCommandLineOption logUiOpt(QStringLiteral("log-ui"),
                                 QStringLiteral("Print uistate lines for live smokes."));

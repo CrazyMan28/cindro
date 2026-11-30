@@ -6,11 +6,13 @@
 //                                     broadcasts onboarding.changed {state, card}
 //   onboarding.reset               -> start the first-run chat again (idempotent)
 //
-// Six stages, in the prototype's order (Onboarding()):
+// Seven stages, in the prototype's order (Onboarding()):
 //   look         {body, colour}           the executive's face           (bots.identity)
 //   names        {bot_name, user_name}    its name + what to call you    (identity + settings.user_name)
 //   personality  {vibe}                   how it talks and moves         (identity.personality)
 //   life         {areas: [...]}           what's on your plate -> a proposed team (bots.propose)
+//   connect      {grants: [scope...]}     E21.03: your own accounts (connector.* sign-in happens
+//                                         client side); the reviewed scopes go to the main bot
 //   pair         {}                       phone paired (the QR is devices.pair_start, client side)
 //   brief        {time: "HH:MM"}          the morning briefing — creates the schedule
 // then "done". Every stage's effect is idempotent, so re-answering after a
@@ -32,7 +34,8 @@ using namespace jarvis;
 
 namespace {
 const QStringList kStages = {QStringLiteral("look"), QStringLiteral("names"), QStringLiteral("personality"),
-                             QStringLiteral("life"), QStringLiteral("pair"), QStringLiteral("brief")};
+                             QStringLiteral("life"), QStringLiteral("connect"), QStringLiteral("pair"),
+                             QStringLiteral("brief")};
 
 QJsonObject cardFor(const QString &stage, const QString &botName, const QString &userName)
 {
@@ -47,6 +50,9 @@ QJsonObject cardFor(const QString &stage, const QString &botName, const QString 
                    .arg(userName.isEmpty() ? QString() : QStringLiteral(", ") + userName);
     else if (stage == QStringLiteral("life"))
         text = QStringLiteral("What’s on your plate right now? Pick everything that applies.");
+    else if (stage == QStringLiteral("connect"))
+        text = QStringLiteral("Want me to see your calendar, mail and code? Sign in with your own accounts. "
+                              "The tokens stay on the server; I only ever get the data you allow.");
     else if (stage == QStringLiteral("pair"))
         text = QStringLiteral("Your server is running. Let’s pair your phone so I can reach you and you can approve things with your fingerprint.");
     else if (stage == QStringLiteral("brief"))
@@ -160,6 +166,28 @@ Response ControlServer::dispatchOnboarding(const Request &req)
         if (areas.isEmpty())
             return fail(QStringLiteral("bad_request"), QStringLiteral("pick at least one thing"));
         m_onboarding.insert(QStringLiteral("team_proposals"), proposeSpecialists(areas.join(QStringLiteral(", "))));
+    } else if (stage == QStringLiteral("connect")) {
+        // The sign-in itself is connector.google.oauth.* / connector.github.* from the
+        // client; here the user's scope review lands: each reviewed scope whose
+        // provider is actually connected is granted to the main bot. Specialists get
+        // theirs one by one later (Settings › Connections). Skippable.
+        QStringList connected;
+        for (const Connection &c : m_broker.connections())
+            if (c.status == QStringLiteral("connected"))
+                connected << c.provider;
+        QJsonArray granted;
+        for (const QJsonValue &v : a.value(QStringLiteral("grants")).toArray()) {
+            const QString scope = v.toString();
+            if (!ConnectorBroker::knownScopes().contains(scope))
+                return fail(QStringLiteral("bad_request"), QStringLiteral("unknown scope: ") + scope);
+            if (!connected.contains(ConnectorBroker::providerOfScope(scope)))
+                return fail(QStringLiteral("not_connected"), QStringLiteral("connect %1 first").arg(ConnectorBroker::providerOfScope(scope)));
+            if (m_broker.grant(QStringLiteral("exec"), scope))
+                granted.append(scope);
+        }
+        if (!granted.isEmpty())
+            m_audit.record(QStringLiteral("connector.grant"), true, QStringLiteral("medium"),
+                           QStringLiteral("first-run chat: exec <- ") + QJsonDocument(granted).toJson(QJsonDocument::Compact));
     } else if (stage == QStringLiteral("pair")) {
         // The QR / pairing itself is devices.pair_start on the client; this just
         // records the step (skippable: pairing later from Settings › Devices).
