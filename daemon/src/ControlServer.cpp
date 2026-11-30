@@ -6866,7 +6866,7 @@ Response ControlServer::handleMcpTest(const Request &req)
         srv->token = desk.bearer;
     }
     // Real MCP initialize + tools/list over http or stdio with a 5s timeout.
-    const McpTestResult tr = McpRegistry::test(*srv, /*timeoutMs=*/5000);
+    const McpTestResult tr = McpRegistry::test(resolveMcpUpstream(*srv), /*timeoutMs=*/5000);
     if (!probeId.isEmpty())
         m_agentDesktops.releaseSession(probeId);
 
@@ -16272,6 +16272,13 @@ void ControlServer::onGatewayConnection()
     }
 }
 
+McpServerRow ControlServer::resolveMcpUpstream(McpServerRow server) const
+{
+    for (auto it = server.env.begin(); it != server.env.end(); ++it)
+        it.value() = resolveConnectorEnv(it.value().toString());
+    return server;
+}
+
 std::optional<McpServerRow> ControlServer::gatewayDesktop(const QString &sessionId, const QString &key)
 {
     auto source = m_mcp ? m_mcp->get(McpRegistry::builtinId()) : std::nullopt;
@@ -16369,7 +16376,7 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             continue;
         // Always a fresh listing: this is where a changed schema or a new tool
         // is detected and quarantined (a cache would let a rug-pull through).
-        const McpTestResult t = McpRegistry::test(srv, 8000);
+        const McpTestResult t = McpRegistry::test(resolveMcpUpstream(srv), 8000);
         const QString key = McpRegistry::codexKey(srv);
         if (key == QStringLiteral("team") || key == QStringLiteral("computer_use") || key == QStringLiteral("real_screen"))
             continue;
@@ -16409,12 +16416,11 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             CanonicalAction a;
             a.tool = QStringLiteral("mcp.") + key + QLatin1Char('.') + name;
             a.target = QStringLiteral("mcp:") + key;
-            a.actor = QStringLiteral("cindro");
-            PolicyContext ctx = buildPolicyContext();
-            const Decision d = PolicyEngine::decide(a, ctx);
+            a.actor = sessionBot(sessionId);
+            const Decision d = decideAction(a, sessionId, /*dryRun=*/true);
             if (d.decision == QStringLiteral("deny")
                 && (d.layer == QStringLiteral("platform") || d.layer == QStringLiteral("hard_deny")))
-                continue; // not granted: the agent never even sees it
+                continue;
             QJsonObject t2 = tool;
             t2.insert(QStringLiteral("name"), key + QStringLiteral("__") + name);
             out.append(t2);
@@ -16513,7 +16519,7 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     a.tool = QStringLiteral("mcp.") + serverKey + QLatin1Char('.') + tool;
     a.target = QStringLiteral("mcp:") + serverKey;
     a.args = args;
-    a.actor = QStringLiteral("cindro");
+    a.actor = sessionBot(sessionId);
     const Decision d = decideAction(a, sessionId);
     if (d.decision == QStringLiteral("deny"))
         return toolText(QStringLiteral("Blocked by policy (%1): %2").arg(d.ruleIds.join(QLatin1Char(',')), d.reason), true);
@@ -16541,14 +16547,7 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     }
     // Upstream: the bearer / env are injected HERE (server-side); the session's
     // gateway token is never forwarded (no token passthrough).
-    McpServerRow up = *srv;
-    if (!up.env.isEmpty()) {
-        QJsonObject resolved;
-        for (auto it = up.env.begin(); it != up.env.end(); ++it)
-            resolved.insert(it.key(), resolveConnectorEnv(it.value().toString()));
-        up.env = resolved;
-    }
-    const McpCallResult r = McpRegistry::callTool(up, tool, args, 60000);
+    const McpCallResult r = McpRegistry::callTool(resolveMcpUpstream(*srv), tool, args, 60000);
     const QString text = Redactor::redact(r.ok ? r.content : r.error).left(200000);
     m_audit.record(QStringLiteral("mcp.gateway.call"), r.ok, d.decision == QStringLiteral("allow") ? QStringLiteral("low") : QStringLiteral("medium"),
                    QStringLiteral("%1 via %2 [%3 rev %4]").arg(tool, srv->name, a.hash().left(12)).arg(d.policyRev), sessionId);

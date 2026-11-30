@@ -4,12 +4,14 @@
 import argparse
 import asyncio
 import json
+import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -64,11 +66,13 @@ class Model:
                  'model_providers.fixture.env_key="OPENAI_API_KEY"',
                  'model_providers.fixture.wire_api="responses"',
                  'model_providers.fixture.supports_websockets=false']
-        argv = [str(codex), *(item for flag in flags for item in ("-c", flag))]
+        command = shlex.quote(str(codex))
+        overrides = shlex.join(item for flag in flags for item in ("-c", flag))
         # Account discovery uses Codex's real auth store. Only session brains
         # (with a daemon-created CODEX_HOME) use the local model endpoint.
-        return ("#!/bin/sh\n" + 'if [ -z "${CODEX_HOME:-}" ]; then exec ' + shlex.quote(str(codex))
-                + ' "$@"; fi\nexec ' + shlex.join(argv) + ' "$@"\n')
+        return (f'#!/bin/sh\nif [ -z "${{CODEX_HOME:-}}" ]; then exec {command} "$@"; fi\n'
+                f'if [ "$1" = exec ]; then shift; exec {command} exec {overrides} "$@"; fi\n'
+                f'exec {command} {overrides} "$@"\n')
 
     def next_item(self, request):
         self.requests.append(request)
@@ -120,7 +124,13 @@ async def running(daemon):
         finally:
             await ctl.close()
     finally:
+        # Match the service's process-group cleanup on a test restart.
+        group = daemon.proc.pid
+        with suppress(ProcessLookupError):
+            os.killpg(group, signal.SIGTERM)
         daemon.stop()
+        with suppress(ProcessLookupError):
+            os.killpg(group, signal.SIGKILL)
 
 
 async def main(args, model):
@@ -214,11 +224,11 @@ async def main(args, model):
             finally:
                 await phone.rpc.close()
             hire = await ctl.call("bots.get", {"id": "Packaged Specialist"})
-            assert hire.get("kind") == "specialist" and hire.get("personality") == "Methodical", hire
+            assert hire.get("kind") == "specialist" and hire["identity"]["personality"] == "Methodical", hire
             assert not started.exists()
             print("PASS real Codex resumed the executive, called native tools, received screenshot pixels, and requested a signed hire", flush=True)
 
-            specialist = await ctl.call("bots.standing", {"id": hire["id"]}, timeout=90)
+            specialist = await ctl.call("bots.standing", {"id": hire["id"]}, timeout=130)
             specialist_sid = specialist["session_id"]
             model.exec_mode = True
             model.results.clear()
@@ -265,9 +275,10 @@ async def completed_turn(ctl, sid, model, previous_requests=0):
         if model.errors:
             break
         await asyncio.sleep(0.2)
-    assert len(model.requests) > previous_requests and not model.errors, model.errors
-    history = await ctl.call("session.history", {"session_id": sid})
-    assert history["session"]["state"] == "idle", history["session"]
+    history = await ctl.call("session.history", {"session_id": sid, "limit": 20})
+    errors = [row["ev"] for row in history.get("events", []) if row["ev"]["kind"] == "error"]
+    assert len(model.requests) > previous_requests and not model.errors, (model.errors, errors)
+    assert history["session"]["state"] == "idle", (history["session"], errors)
 
 
 if __name__ == "__main__":

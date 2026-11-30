@@ -1170,6 +1170,7 @@ private:
     void startGateway();
     void onGatewayConnection();
     QJsonObject gatewayHandle(const QString &sessionId, const QJsonObject &rpc);
+    McpServerRow resolveMcpUpstream(McpServerRow server) const;
     std::optional<McpServerRow> gatewayDesktop(const QString &sessionId, const QString &key);
     bool gatewayTeamAllowed(const SessionRow &row);
     Response dispatchBrainTeam(const QString &sessionId, const QString &tool, const QJsonObject &args);
