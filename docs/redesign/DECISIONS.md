@@ -217,3 +217,16 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
 - **Unpaired client.** It opens the connect setup (E21.06).
 - **Standalone.** Unticked, the PC still runs the full standalone stack as before.
 - **Windows only.** All of this lives under `windows/`.
+
+## E22.02 What the PC lends, and routing to it
+
+- **Who it is.** The Windows PC (the Victus booted into Windows) is a `pc` client with platform `windows`, set in `RemoteServer::hello`. The router treats it as the laptop in its Windows identity.
+  - Claude Code, Windows-only apps (in the isolated desktop) and laptop files go there.
+  - A task that needs Linux waits for the Linux boot.
+  - A lend that's off is never used.
+  - When the PC is offline, work queues.
+- **Where you set what it lends:**
+  - the installer page (E21.06)
+  - the connect setup's lend step
+  - **Settings › This computer**, a persistent page shared by the laptop and the PC that reads and writes the device's own `devices.lend.*`
+- **The lend agent.** On Windows it is the existing Outpost agent, which runs at the Limited run level (E04.04).

@@ -145,6 +145,7 @@ public:
     bool everConnected() const { return m_everConnected; }
     Q_INVOKABLE void discoverServers();
     Q_INVOKABLE void setThisLend(const QVariantMap &patch);
+    Q_INVOKABLE void loadThisLend();   // -> thisLendLoaded(lend) (E22.02 Settings › This computer)
     Q_INVOKABLE QVariantMap lendDefaults() const;
     bool historyHasMore() const { return m_historyHasMore; }
     bool historyLoadingOlder() const { return m_historyLoadingOlder; }
@@ -856,6 +857,7 @@ signals:
     void botFoldersChanged();
     void serversFound(const QVariantList &servers, const QString &error);
     void lendSaved(bool ok, const QString &error);
+    void thisLendLoaded(const QVariantMap &lend);
     void syncStatusChanged();
     void onboardingState(const QVariantMap &state, const QString &error);
     void uiVerbResult(const QString &tag, const QString &verb, const QVariantMap &result, const QString &error);
