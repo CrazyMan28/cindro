@@ -821,6 +821,10 @@ Item {
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap
                 }
+                SpeechSetupCard {
+                    Layout.fillWidth: true
+                    onConfigured: { bridge.loadSettings(); bridge.listVoices() }
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 14

@@ -57,12 +57,12 @@ class VoiceController(
     }
 
     /** Synthesize [text] via voice.tts and play it back. No-op on empty/failure. */
-    suspend fun speak(text: String, voice: String?) {
+    suspend fun speak(text: String, fallbackVoice: String?, sessionId: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         _phase.value = Phase.SPEAKING
         try {
-            val out = repo.voiceTts(trimmed.take(2_000), voice?.ifBlank { null })
+            val out = repo.voiceTts(trimmed.take(2_000), fallbackVoice?.ifBlank { null }, sessionId = sessionId)
             if (out != null) {
                 val (b64, mime) = out
                 withContext(Dispatchers.Main) { player.play(b64, mime) }

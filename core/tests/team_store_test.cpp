@@ -35,6 +35,7 @@ int main(int argc, char **argv)
         s.name = "Scout";
         s.slug = "scout";
         s.parentId = "exec";
+        s.voiceId = "en_paul_neutral";
         check(t.upsertBot(s), "specialist saved");
         const auto sc = t.bot("scout");
         check(sc && sc->id.startsWith("b_") && sc->stage == "supervised", "new bots are supervised, id is stable");
@@ -45,6 +46,7 @@ int main(int argc, char **argv)
         renamed.name = "Ranger";
         t.upsertBot(renamed);
         check(t.bot(sc->id)->name == "Ranger" && t.botForSession("sess_a") == sc->id, "rename keeps history linked");
+        check(t.bot(sc->id)->voiceId == "en_paul_neutral", "renaming preserves the bot’s voice");
         check(t.standingSession(sc->id) == "sess_a", "one standing session");
 
         BotRow w;
@@ -91,6 +93,8 @@ int main(int argc, char **argv)
         check(t.open(db, "team-2"), "reopen");
         check(t.held("pending_turn").size() == 1, "held turns survive a restart");
         check(t.queued().size() == 1, "queued inbox message survives a restart");
+        check(t.bot("scout")->voiceId == "en_paul_neutral" && t.ensureExecutive().voiceId.isEmpty(),
+              "the specialist’s voice survives restart independently of the executive");
     }
 
     // ToolLabeler: every built-in tool maps; unknown falls back to the name.
