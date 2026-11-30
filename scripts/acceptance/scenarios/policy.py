@@ -29,7 +29,7 @@ SCENARIO = scenario(
         pending("Ask mode asked", "E08"),
         pending("Auto allowed the routine edit", "E08"),
         pending("Broken policy service failed closed", "E08"),
-        pending("Forged identity denied", "E44"),
+        live("Forged identity denied", probes.forged_identity_denied, epic="E44"),
         pending("Worker scope is parent grant ∩ task scope", "E13"),
         pending("Spawn cap held (3 max)", "E13"),
         pending("Per-bot stop hit Rack only", "E11"),

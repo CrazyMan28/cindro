@@ -1,6 +1,9 @@
 #include "jarvis/HookStore.h"
 
 #include "jarvis/Config.h"
+#include "jarvis/ControlTokens.h"
+#include "jarvis/DataPaths.h"
+#include "jarvis/PluginSandbox.h"
 
 #include <QDir>
 #include <QFile>
@@ -8,10 +11,17 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSaveFile>
 
 namespace jarvis {
+
+HookStore::HookStore()
+    : m_allowUnsandboxed(qEnvironmentVariable("JARVIS_HOOKS_ALLOW_UNSANDBOXED") ==
+                         QStringLiteral("1"))
+{
+}
 
 QString HookStore::configPath()
 {
@@ -78,24 +88,77 @@ HookOutcome HookStore::run(const QString &event, const QJsonObject &input,
             if (h.value(QStringLiteral("type")).toString(QStringLiteral("command"))
                 != QStringLiteral("command"))
                 continue;
-            const QString command = h.value(QStringLiteral("command")).toString();
-            if (command.isEmpty())
+            if (h.value(QStringLiteral("command")).toString().isEmpty())
                 continue;
-            const int timeout = h.value(QStringLiteral("timeout")).toInt(60);
-            runOne(command, timeout, stdinJson, out, event);
+            runOne(h, stdinJson, out, event);
         }
     }
     return out;
 }
 
-void HookStore::runOne(const QString &command, int timeoutSec,
-                       const QByteArray &stdinJson, HookOutcome &out,
-                       const QString &label) const
+QString HookStore::workDir()
 {
+    return dataDir() + QStringLiteral("/hooks/work");
+}
+
+void HookStore::runOne(const QJsonObject &hook, const QByteArray &stdinJson,
+                       HookOutcome &out, const QString &label) const
+{
+    const QString command = hook.value(QStringLiteral("command")).toString();
+    int timeoutSec = hook.value(QStringLiteral("timeout")).toInt(60);
     if (timeoutSec <= 0)
         timeoutSec = 60;
+
+    // E44.05: confine the hook. Writable = its work dir + its own allow_write.
+    const QString wd = workDir();
+    QDir().mkpath(wd);
+    CommandSandboxOptions so;
+    so.readWritePaths << wd;
+    for (const QJsonValue &v : hook.value(QStringLiteral("allow_write")).toArray()) {
+        const QString path = v.toString();
+        if (QFileInfo(path).isAbsolute())
+            so.readWritePaths << path;
+    }
+    so.network = hook.value(QStringLiteral("network")).toBool(false);
+    so.maskPaths = m_maskPaths;
+    so.maskPaths << ControlTokens::adminDir();
+    so.workDir = wd;
+    QProcessEnvironment base = QProcessEnvironment::systemEnvironment();
+    ControlTokens::scrubChildEnvironment(base);
+    SandboxBackend backend = SandboxBackend::Auto;
+    const QString forced = qEnvironmentVariable("JARVIS_HOOK_SANDBOX");
+    if (forced == QStringLiteral("none"))
+        backend = SandboxBackend::None;
+    else if (forced == QStringLiteral("bwrap"))
+        backend = SandboxBackend::Bwrap;
+    else if (forced == QStringLiteral("systemd-run"))
+        backend = SandboxBackend::SystemdRun;
+    const SandboxPlan plan = PluginSandbox::commandPlan(command, so, base, backend);
+
     QProcess proc;
-    proc.start(QStringLiteral("sh"), {QStringLiteral("-c"), command});
+    if (!plan.program.isEmpty()) {
+        QProcessEnvironment env;
+        for (const QString &k : {QStringLiteral("PATH"), QStringLiteral("XDG_RUNTIME_DIR"),
+                                 QStringLiteral("DBUS_SESSION_BUS_ADDRESS"),
+                                 QStringLiteral("HOME")}) {
+            if (base.contains(k))
+                env.insert(k, base.value(k));
+        }
+        proc.setProcessEnvironment(env);
+        proc.start(plan.program, plan.arguments);
+    } else if (m_allowUnsandboxed) {
+        // Recovery path the user opted into: no sandbox backend on this box.
+        // Still never hand the hook an admin credential through the env.
+        out.notes << (label + QStringLiteral(": running UNSANDBOXED "
+                                             "(hooks_allow_unsandboxed=on)"));
+        proc.setProcessEnvironment(base);
+        proc.start(QStringLiteral("sh"), {QStringLiteral("-c"), command});
+    } else {
+        out.notes << (label + QStringLiteral(": skipped - no hook sandbox available "
+                                             "(install bubblewrap, or enable "
+                                             "hooks_allow_unsandboxed)"));
+        return;
+    }
     if (!proc.waitForStarted(3000)) {
         out.notes << (label + QStringLiteral(": failed to start hook"));
         return;
@@ -171,6 +234,13 @@ void HookStore::runOne(const QString &command, int timeoutSec,
 bool HookStore::addHook(const QString &event, const QString &matcher,
                         const QString &command, int timeoutSec)
 {
+    return addHook(event, matcher, command, timeoutSec, {}, false);
+}
+
+bool HookStore::addHook(const QString &event, const QString &matcher,
+                        const QString &command, int timeoutSec,
+                        const QStringList &allowWrite, bool network)
+{
     if (!isEvent(event) || command.trimmed().isEmpty()) {
         m_lastError = QStringLiteral("bad event or empty command");
         return false;
@@ -183,6 +253,18 @@ bool HookStore::addHook(const QString &event, const QString &matcher,
     cmd.insert(QStringLiteral("command"), command);
     if (timeoutSec > 0)
         cmd.insert(QStringLiteral("timeout"), timeoutSec);
+    QJsonArray writes;
+    for (const QString &p : allowWrite) {
+        if (!QFileInfo(p).isAbsolute()) {
+            m_lastError = QStringLiteral("allow_write paths must be absolute: ") + p;
+            return false;
+        }
+        writes.append(p);
+    }
+    if (!writes.isEmpty())
+        cmd.insert(QStringLiteral("allow_write"), writes);
+    if (network)
+        cmd.insert(QStringLiteral("network"), true);
     QJsonArray cmds;
     cmds.append(cmd);
 

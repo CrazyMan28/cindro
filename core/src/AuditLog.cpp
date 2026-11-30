@@ -74,10 +74,14 @@ AuditRow rowFromQuery(const QSqlQuery &q)
     r.remote = q.value(7).toInt() != 0;
     r.prevHash = q.value(8).toString();
     r.hash = q.value(9).toString();
+    r.actor = q.value(10).toString();
+    if (r.actor.isEmpty())
+        r.actor = QStringLiteral("daemon");
     return r;
 }
 
-const char *kSelectCols = "SELECT id,ts,tool,ok,risk,summary,session_id,remote,prev_hash,hash FROM audit";
+const char *kSelectCols =
+    "SELECT id,ts,tool,ok,risk,summary,session_id,remote,prev_hash,hash,actor FROM audit";
 
 } // namespace
 
@@ -93,6 +97,7 @@ QJsonObject AuditRow::toJson() const
     if (!sessionId.isEmpty())
         o.insert(QStringLiteral("session_id"), sessionId);
     o.insert(QStringLiteral("remote"), remote);
+    o.insert(QStringLiteral("actor"), actor.isEmpty() ? QStringLiteral("daemon") : actor);
     if (!hash.isEmpty()) {
         o.insert(QStringLiteral("prev_hash"), prevHash);
         o.insert(QStringLiteral("hash"), hash);
@@ -111,6 +116,7 @@ AuditRow AuditRow::fromJson(const QJsonObject &o)
     r.summary = o.value(QStringLiteral("summary")).toString();
     r.sessionId = o.value(QStringLiteral("session_id")).toString();
     r.remote = o.value(QStringLiteral("remote")).toBool();
+    r.actor = o.value(QStringLiteral("actor")).toString(QStringLiteral("daemon"));
     r.prevHash = o.value(QStringLiteral("prev_hash")).toString();
     r.hash = o.value(QStringLiteral("hash")).toString();
     return r;
@@ -139,8 +145,9 @@ QString AuditLog::rowHash(const AuditRow &r)
 {
     // Length-prefixed fields, so no separator or escaping ambiguity and the
     // encoding is trivial to reproduce elsewhere (packaging/cindro-backup does
-    // it in Python):  "cindro-audit-v1\n" + for each field: "<len>:<utf8>\n".
-    QByteArray buf("cindro-audit-v1\n");
+    // it in Python):  "cindro-audit-v2\n" + for each field: "<len>:<utf8>\n".
+    // v2 = v1 + the actor (E44.02), so who-did-it cannot be edited undetected.
+    QByteArray buf("cindro-audit-v2\n");
     auto field = [&buf](const QByteArray &v) {
         buf += QByteArray::number(v.size());
         buf += ':';
@@ -155,6 +162,7 @@ QString AuditLog::rowHash(const AuditRow &r)
     field(r.summary.toUtf8());
     field(r.sessionId.toUtf8());
     field(r.remote ? "1" : "0");
+    field((r.actor.isEmpty() ? QStringLiteral("daemon") : r.actor).toUtf8());
     field(r.prevHash.toUtf8());
     return QString::fromLatin1(QCryptographicHash::hash(buf, QCryptographicHash::Sha256).toHex());
 }
@@ -238,12 +246,54 @@ bool AuditLog::migrate()
         " summary TEXT,"
         " session_id TEXT,"
         " remote INTEGER NOT NULL DEFAULT 0)")});
-    // E07.01: hash chain. Rows written before this step are redacted and then
-    // chained in id order, so the whole history verifies from here on.
-    mig.addStep(2, QStringLiteral("hash chain (prev_hash, hash) + redact and chain existing rows"),
+    // E07.01: hash-chain columns. Rows written before the chain may hold
+    // secrets in their summaries, so they are redacted here (risk NULL -> low);
+    // they are chained by step 3 once the actor column exists too.
+    mig.addStep(2, QStringLiteral("hash chain columns (prev_hash, hash) + redact existing rows"),
                 [](QSqlDatabase &db, QString *err) {
-        if (!SchemaMigrator::exec(db, QStringLiteral("ALTER TABLE audit ADD COLUMN prev_hash TEXT"), err) ||
-            !SchemaMigrator::exec(db, QStringLiteral("ALTER TABLE audit ADD COLUMN hash TEXT"), err))
+        if (!SchemaMigrator::addColumnIfMissing(db, QStringLiteral("audit"), QStringLiteral("prev_hash"),
+                                                QStringLiteral("TEXT"), err) ||
+            !SchemaMigrator::addColumnIfMissing(db, QStringLiteral("audit"), QStringLiteral("hash"),
+                                                QStringLiteral("TEXT"), err))
+            return false;
+        struct Legacy { qint64 id; QString summary; };
+        QVector<Legacy> rows;
+        {
+            QSqlQuery q(db);
+            if (!q.exec(QStringLiteral("SELECT id, summary FROM audit ORDER BY id ASC"))) {
+                if (err)
+                    *err = q.lastError().text();
+                return false;
+            }
+            while (q.next())
+                rows.push_back({q.value(0).toLongLong(), q.value(1).toString()});
+        }
+        for (const Legacy &l : std::as_const(rows)) {
+            const QString red = Redactor::redact(l.summary);
+            if (red == l.summary)
+                continue;
+            QSqlQuery u(db);
+            u.prepare(QStringLiteral("UPDATE audit SET summary=? WHERE id=?"));
+            u.addBindValue(red);
+            u.addBindValue(l.id);
+            if (!u.exec()) {
+                if (err)
+                    *err = u.lastError().text();
+                return false;
+            }
+        }
+        return SchemaMigrator::exec(db, QStringLiteral(
+                   "UPDATE audit SET risk='low' WHERE risk IS NULL OR risk=''"), err);
+    });
+    // E44.02: the actor column (a DB from the E44 branch may already have it),
+    // normalised to "daemon" where unknown, then the WHOLE chain is (re)built
+    // with the actor-covering v2 encoding. From here on record() extends it.
+    mig.addStep(3, QStringLiteral("actor column (E44.02) + chain every row over the actor"),
+                [](QSqlDatabase &db, QString *err) {
+        if (!SchemaMigrator::addColumnIfMissing(db, QStringLiteral("audit"), QStringLiteral("actor"),
+                                                QStringLiteral("TEXT"), err) ||
+            !SchemaMigrator::exec(db, QStringLiteral(
+                "UPDATE audit SET actor='daemon' WHERE actor IS NULL OR actor=''"), err))
             return false;
         QVector<AuditRow> rows;
         {
@@ -258,16 +308,10 @@ bool AuditLog::migrate()
         }
         QString prev = AuditLog::genesisHash();
         for (AuditRow &r : rows) {
-            r.summary = Redactor::redact(r.summary);
-            if (r.risk.isEmpty())
-                r.risk = QStringLiteral("low");
             r.prevHash = prev;
             r.hash = AuditLog::rowHash(r);
             QSqlQuery u(db);
-            u.prepare(QStringLiteral(
-                "UPDATE audit SET summary=?, risk=?, prev_hash=?, hash=? WHERE id=?"));
-            u.addBindValue(r.summary);
-            u.addBindValue(r.risk);
+            u.prepare(QStringLiteral("UPDATE audit SET prev_hash=?, hash=? WHERE id=?"));
             u.addBindValue(r.prevHash);
             u.addBindValue(r.hash);
             u.addBindValue(r.id);
@@ -289,9 +333,18 @@ bool AuditLog::migrate()
 qint64 AuditLog::record(const QString &tool, bool ok, const QString &risk,
                         const QString &summary, const QString &sessionId, bool remote)
 {
+    return recordAs(m_actorProvider ? m_actorProvider() : QString(), tool, ok, risk,
+                    summary, sessionId, remote);
+}
+
+qint64 AuditLog::recordAs(const QString &actor, const QString &tool, bool ok,
+                          const QString &risk, const QString &summary,
+                          const QString &sessionId, bool remote)
+{
     if (!isOpen())
         return -1;
     AuditRow r;
+    r.actor = actor.isEmpty() ? QStringLiteral("daemon") : actor;
     r.ts = QDateTime::currentMSecsSinceEpoch();
     r.tool = tool;
     r.ok = ok;
@@ -320,8 +373,8 @@ qint64 AuditLog::record(const QString &tool, bool ok, const QString &risk,
     {
         QSqlQuery q(m_db);
         q.prepare(QStringLiteral(
-            "INSERT INTO audit (ts,tool,ok,risk,summary,session_id,remote,prev_hash)"
-            " VALUES (?,?,?,?,?,?,?,?)"));
+            "INSERT INTO audit (ts,tool,ok,risk,summary,session_id,remote,prev_hash,actor)"
+            " VALUES (?,?,?,?,?,?,?,?,?)"));
         q.addBindValue(r.ts);
         q.addBindValue(r.tool);
         q.addBindValue(r.ok ? 1 : 0);
@@ -330,6 +383,7 @@ qint64 AuditLog::record(const QString &tool, bool ok, const QString &risk,
         q.addBindValue(r.sessionId);
         q.addBindValue(r.remote ? 1 : 0);
         q.addBindValue(r.prevHash);
+        q.addBindValue(r.actor);
         if (!q.exec())
             return rollback(q.lastError().text());
         r.id = q.lastInsertId().toLongLong();

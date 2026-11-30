@@ -99,6 +99,30 @@ bool PluginSandbox::systemdRunAvailable()
     return false;
 }
 
+// Mirror of the core E44.05 methods (link parity). Windows has no confinement
+// backend for one-shot commands, so commandPlan() is always the EMPTY plan
+// (backend "") and the caller (HookStore) applies its fail-closed rule.
+bool PluginSandbox::bwrapAvailable()
+{
+    return false;
+}
+
+SandboxPlan PluginSandbox::commandPlan(const QString &shellCommand,
+                                       const CommandSandboxOptions &opts,
+                                       const QProcessEnvironment &baseEnv,
+                                       SandboxBackend backend)
+{
+    Q_UNUSED(shellCommand);
+    Q_UNUSED(backend);
+    SandboxPlan p;
+    p.networkAllowed = opts.network;
+    for (const QString &k : opts.passEnv) {
+        if (baseEnv.contains(k))
+            p.allowedEnv << (k + QLatin1Char('=') + baseEnv.value(k));
+    }
+    return p;
+}
+
 QString PluginSandbox::unitNameFor(const QString &id)
 {
     // Unused on Windows (kept for header-interface parity + the shared tests).

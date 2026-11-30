@@ -2,6 +2,7 @@
 
 #include "jarvis/CliResolve.h"
 #include "jarvis/ClaudeParser.h"
+#include "jarvis/ControlTokens.h"
 
 #include <QDir>
 #include <QFile>
@@ -328,6 +329,8 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
     // never accidentally uses the Max account from the ambient environment.
     {
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        // E44.01: a brain never inherits an admin control credential.
+        ControlTokens::scrubChildEnvironment(env);
         env.insert(QStringLiteral("CLAUDE_CONFIG_DIR"), m_opts.configDir);
         m_proc->setProcessEnvironment(env);
     }

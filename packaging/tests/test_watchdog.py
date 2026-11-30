@@ -191,7 +191,7 @@ def test_emergency_stop_fallback_when_daemon_is_down(jarvisd):
     r = run(home, "emergency-stop", "--reason", "wedged daemon", env_extra=env)
     assert r.returncode == 0 and '"via": "latch file + restart"' in r.stdout, r.stdout + r.stderr
     jarvisd.wait_listening()
-    token = (home / ".config" / "jarvis" / "control_token").read_text().strip()
+    token = (home / ".config" / "jarvis" / "control_token").read_text().strip()  # engine: read-only ok
     url = f"ws://127.0.0.1:{jarvisd.port}/control/ws?token={token}"
     deadline = time.time() + 20
     while True:
@@ -203,6 +203,10 @@ def test_emergency_stop_fallback_when_daemon_is_down(jarvisd):
                 raise
             time.sleep(0.5)
     assert st["engaged"] is True and st["origin"] == "watchdog" and st["schedules_paused"] is True
-    # and over RPC while it is up
+    # the ENGINE token may not stop everything (E44 role gate) ...
+    r = wd.ws_rpc(url, "emergency.stop", {"reason": "engine"}, timeout=5)
+    assert r.get("ok") is False and r["error"]["code"] == "forbidden"
+    # ... the watchdog uses the ADMIN token for it, over RPC while jarvisd is up
     r = run(home, "emergency-stop", "--reason", "again", env_extra=env)
     assert r.returncode == 0 and json.loads(r.stdout)["engaged"] is True
+    assert json.loads(r.stdout)["reason"] == "again"

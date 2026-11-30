@@ -105,8 +105,10 @@ def register(mcp: FastMCP) -> list[str]:
     async def jarvis_approval_respond(session_id: str, approval_id: str,
                                       decision: str) -> dict[str, Any]:
         """Answer an approval the brain raised (decision: "allow"|"deny"|"always").
-        Also flips take-over (approval_id "takeover-*") and injection gates
-        ("inject-*")."""
+        E44.01: cindro-mcp connects with the restricted ENGINE token
+        (~/.config/jarvis/control_token), so jarvisd refuses this with
+        "forbidden" — an external agent must not approve Cindro's own asks. The
+        user answers approvals in the Cindro app (desktop / phone)."""
         return await _call("approval.respond",
                            {"session_id": session_id,
                             "approval_id": approval_id, "decision": decision})

@@ -12,11 +12,16 @@
 // E07.01 — tamper evidence, redaction, export:
 //  * Hash chain: every row stores prev_hash (the previous row's hash, or 64
 //    zeros for the first row) and hash = SHA-256 over a length-prefixed
-//    encoding of (id, ts, tool, ok, risk, summary, session_id, remote,
-//    prev_hash) -- see rowHash(). Editing, deleting or reordering any row breaks
-//    the chain at that row; verify() reports the first bad id. Truncating the
-//    tail is caught by passing a previously recorded head (id + hash) as the
-//    anchor (the backup manifest records one).
+//    encoding of (id, ts, tool, ok, risk, summary, session_id, remote, actor,
+//    prev_hash) -- see rowHash(). Editing any field (including WHO did it),
+//    deleting or reordering any row breaks the chain at that row; verify()
+//    reports the first bad id. Truncating the tail is caught by passing a
+//    previously recorded head (id + hash) as the anchor (the backup manifest
+//    records one).
+//  * Actor (E44.02): "admin" (admin-token client), "engine" (engine-token
+//    holder), "device:<id>" (paired phone) or "daemon" (internal). Stamped from
+//    the actor provider the daemon installs, or passed to recordAs(). Never
+//    empty on disk: a row without one is stored/normalised as "daemon".
 //  * Redaction: summaries pass through Redactor before they are stored, so a
 //    token or password that ends up in an action summary never reaches disk.
 //    Rows that predate the chain are redacted when the chain is backfilled
@@ -33,6 +38,8 @@
 #include <QString>
 #include <QVector>
 
+#include <functional>
+
 class QIODevice;
 
 namespace jarvis {
@@ -48,6 +55,9 @@ struct AuditRow {
     QString summary;     // short description (already redacted)
     QString sessionId;   // originating session (may be empty)
     bool remote = false; // initiated from a paired device (phone) vs the desktop
+    // WHO caused it (E44.02): "admin", "engine", "device:<id>" or "daemon".
+    // Covered by the chain hash. Empty is normalised to "daemon".
+    QString actor;
     QString prevHash;    // hash of the previous row (genesis: 64 zeros)
     QString hash;        // this row's chain hash
 
@@ -87,10 +97,20 @@ public:
     QString lastError() const { return m_lastError; }
 
     // Append an entry; returns its rowid (or -1 on error). `ts` is stamped now.
-    // The summary is redacted and the row is linked into the hash chain.
+    // The summary is redacted and the row is linked into the hash chain. The
+    // actor comes from the actor provider (see setActorProvider), so every call
+    // site gets one without passing it.
     qint64 record(const QString &tool, bool ok, const QString &risk,
                   const QString &summary, const QString &sessionId = QString(),
                   bool remote = false);
+    // Same, with an explicit actor (overrides the provider).
+    qint64 recordAs(const QString &actor, const QString &tool, bool ok,
+                    const QString &risk, const QString &summary,
+                    const QString &sessionId = QString(), bool remote = false);
+
+    // Who is acting right now (the daemon sets this to its per-request actor).
+    // Unset or returning "" => "daemon".
+    void setActorProvider(std::function<QString()> provider) { m_actorProvider = std::move(provider); }
 
     // Newest-first list of the most recent `limit` entries (default ~100, the
     // HERMES_FEATURES retention target). limit<=0 => the default cap.
@@ -120,6 +140,7 @@ private:
     QSqlDatabase m_db;
     QString m_connectionName;
     QString m_lastError;
+    std::function<QString()> m_actorProvider;
 };
 
 } // namespace jarvis

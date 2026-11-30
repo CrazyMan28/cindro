@@ -37,9 +37,21 @@ Do not invent alternative protocols, ports, or paths.
 
 ### Contract A — Control protocol (sidebar <-> jarvisd)
 
-Loopback WebSocket: `ws://127.0.0.1:8795/control/ws?token=<control_token>`.
-The token lives at `~/.config/jarvis/control_token` (mode 0600, auto-generated
-on first daemon start). Every message is a single JSON object.
+Loopback WebSocket: `ws://127.0.0.1:8795/control/ws?token=<token>`.
+Two tokens (E44.01, auto-generated on first daemon start, 0600):
+
+- the **admin** token `~/.config/jarvis/admin/admin_token` (dir 0700) — the desktop app and other
+  human-facing clients; full Contract A;
+- the **engine** token `~/.config/jarvis/control_token` (the legacy path) — the computer-use engine
+  and anything a model can reach; a fail-closed allowlist (`ControlServer::engineMayCall`). Admin
+  methods return `{"ok":false,"error":{"code":"forbidden",...}}`.
+
+Every authority mutation is audited with its actor (`audit.list` rows carry `actor`). Security asks
+use the approval registry: `approval.request{session_id,kind,question,options,timeout_ms}` →
+`{approval_id}`; `approval.status{approval_id}` → `{state: pending|allow|deny|cancelled|expired|unknown,
+note?}`; `approval.cancel`; admin-only `approval.list`; answered by
+`approval.respond{session_id,approval_id,decision: allow|always|deny, note?}`; admin clients get
+`approval.requested` / `approval.resolved` events. Every message is a single JSON object.
 
 - Request:  `{"v":1,"id":<int>,"method":"<m>","params":{...}}`
 - Response: `{"v":1,"id":<int>,"ok":true,"result":{...}}`
@@ -107,7 +119,8 @@ video). Reuse the design in
 
 - `~/.config/jarvis/config.toml` — brains, `default_brain=codex`,
   `default_model`, `ports{control:8795, device:8796}`, cwd defaults.
-- `~/.config/jarvis/control_token` — control-WS bearer (0600, auto-generated).
+- `~/.config/jarvis/admin/admin_token` — admin control-WS bearer (0600 in a 0700 dir, auto-generated).
+- `~/.config/jarvis/control_token` — engine (restricted) control-WS bearer (0600, auto-generated).
 - `~/.config/jarvis/devices.json` — paired devices (Wave 3+).
 - `~/.local/share/jarvis/jarvis.db` — SQLite: sessions, threads, events, queue,
   schedules, memories, skills, ssh_allow, plugins, devices, audit.

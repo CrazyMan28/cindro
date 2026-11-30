@@ -113,30 +113,33 @@ def test_ask_exempt_tools_skip_ask_but_not_deny(tmp_path, monkeypatch):
 
 
 def test_ask_flow_allow_and_deny(tmp_path, monkeypatch):
+    """E44.03: an 'ask' rule goes through the DAEMON approval registry
+    (approval.request -> poll approval.status); only a structured "allow"
+    passes, a "deny" raises."""
+    from computer_use_mcp import ask_bus, daemon_client
+
     write_rules(tmp_path, monkeypatch, [
         {"id": "ask-shell", "tool": "mouse_*", "app": "*", "action": "ask",
          "note": "clicks are risky"}])
-    monkeypatch.setenv("JARVIS_QUESTIONS_DIR", str(tmp_path / "q"))
+    monkeypatch.setattr(ask_bus, "_POLL_INTERVAL", 0.01)
+    state = {"decision": "allow", "requests": []}
 
-    def answer(with_text):
-        qdir = tmp_path / "q"
-        deadline = time.time() + 5
-        while time.time() < deadline:
-            pending = [p for p in qdir.glob("*.json")] if qdir.exists() else []
-            if pending:
-                qid = pending[0].stem
-                (qdir / f"{qid}.answer").write_text(json.dumps({"answer": with_text}))
-                return
-            time.sleep(0.02)
+    def fake_call(method, params=None, timeout=15.0):
+        if method == "approval.request":
+            state["requests"].append(params)
+            return {"approval_id": "ask-" + "b" * 32}
+        if method == "approval.status":
+            return {"state": state["decision"]}
+        return {"restricted": False, "source": ""}
 
-    t = threading.Thread(target=answer, args=("Allow",)); t.start()
+    monkeypatch.setattr(daemon_client, "call", fake_call)
     policy.gate("mouse_click")  # approved -> no raise
-    t.join()
+    assert state["requests"][0]["kind"] == "tool"
+    assert "clicks are risky" in state["requests"][0]["question"]
 
-    t = threading.Thread(target=answer, args=("Deny",)); t.start()
+    state["decision"] = "deny"
     with pytest.raises(PermissionError):
         policy.gate("mouse_move")
-    t.join()
 
 
 def test_decisions_are_logged(tmp_path, monkeypatch):
@@ -195,25 +198,25 @@ def test_cmd_scanner_gates_free_form_commands(tmp_path, monkeypatch):
         risky=True, reason="fork bomb", cues=["fork bomb"], severity="high"))
 
     # Deny -> PermissionError from the scanner (the detached runner never spawns).
-    monkeypatch.setattr(ask_bus, "ask", lambda *a, **k: {"answer": "Deny"})
+    monkeypatch.setattr(ask_bus, "request_approval", lambda *a, **k: {"approved": False, "decision": "deny"})
     with pytest.raises(PermissionError) as e:
         asyncio.run(call("bg_start", {"command": fork}))
     assert "blocked by scanner" in str(e.value)
 
     # Allow -> proceeds to the real tool.
-    monkeypatch.setattr(ask_bus, "ask", lambda *a, **k: {"answer": "Allow"})
+    monkeypatch.setattr(ask_bus, "request_approval", lambda *a, **k: {"approved": True, "decision": "allow"})
     assert asyncio.run(call("monitor", {"command": fork})) == "ran:monitor"
 
     # A timeout / no-answer is treated as deny.
-    monkeypatch.setattr(ask_bus, "ask", lambda *a, **k: {"answer": ""})
+    monkeypatch.setattr(ask_bus, "request_approval", lambda *a, **k: {"approved": False, "decision": "timeout"})
     with pytest.raises(PermissionError):
         asyncio.run(call("watch", {"command": fork}))
 
     # Escape hatch: JARVIS_CMD_SCAN=0 skips scanning (ask must NOT be consulted).
     def _boom(*a, **k):
-        raise AssertionError("ask_bus.ask called while scanning disabled")
+        raise AssertionError("approval requested while scanning disabled")
 
-    monkeypatch.setattr(ask_bus, "ask", _boom)
+    monkeypatch.setattr(ask_bus, "request_approval", _boom)
     monkeypatch.setenv("JARVIS_CMD_SCAN", "0")
     assert asyncio.run(call("bg_start", {"command": fork})) == "ran:bg_start"
 
@@ -441,8 +444,9 @@ def test_plan_mode_gate_runs_before_trust_policy(tmp_path, monkeypatch):
                          {"restricted": True, "source": "self"})
 
     def _boom(*a, **k):
-        raise AssertionError("ask_bus.ask called -- trust-policy gate ran before the plan gate")
+        raise AssertionError("approval requested -- trust-policy gate ran before the plan gate")
 
+    monkeypatch.setattr(ask_bus, "request_approval", _boom)
     monkeypatch.setattr(ask_bus, "ask", _boom)
 
     class Mgr:

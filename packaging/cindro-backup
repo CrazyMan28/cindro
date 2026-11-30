@@ -23,7 +23,8 @@ the PUBLIC recipient, so it can write backups it cannot read; the recovery key i
 age identity, itself encrypted with their recovery passphrase. Nothing needed to decrypt a
 backup is ever stored with it.
 
-Secrets never enter the archive: secrets.json, control_token, identity.key, *_token, *.key,
+Secrets never enter the archive: secrets.json, control_token (E44 engine token), the whole
+admin/ dir (E44 admin_token), identity.key, *_token, *.key,
 phone.env, plugin_keys.json, fcm-service-account.json, API-key files ... are excluded by name;
 token columns in the database snapshot are blanked (mcp_servers.token, push_tokens,
 schedules.webhook_token and any column named like a credential); every known secret VALUE is
@@ -74,6 +75,8 @@ SECRET_NAME_PATTERNS = [
     "phone.env", "plugin_keys.json", "fcm-service-account.json", "*service-account*.json",
     "*credentials*", "id_ed25519*", "id_rsa*", "*.age", "backup_identity*",
 ]
+# Excluded from the CONFIG tree as whole directories: E44's admin/ (admin_token, 0700).
+CONFIG_DIR_EXCLUDE = ["admin"]
 # Excluded from the DATA tree: the db (snapshotted separately), the backups themselves,
 # reproducible installs, ephemeral runtime state.
 DATA_EXCLUDE_PATTERNS = [
@@ -292,10 +295,11 @@ def snapshot_db(src: str, dst: str, secrets: set) -> tuple[dict, set]:
 # --- audit chain (same encoding as core/src/AuditLog.cpp rowHash) ------------------------------
 
 def audit_row_hash(r: dict) -> str:
+    """v2 encoding: v1 + the actor (E44.02), so who-did-it is under the hash too."""
     fields = [str(r["id"]), str(r["ts"]), r.get("tool") or "", "1" if r.get("ok") else "0",
               r.get("risk") or "", r.get("summary") or "", r.get("session_id") or "",
-              "1" if r.get("remote") else "0", r.get("prev_hash") or ""]
-    buf = b"cindro-audit-v1\n" + b"".join(
+              "1" if r.get("remote") else "0", r.get("actor") or "daemon", r.get("prev_hash") or ""]
+    buf = b"cindro-audit-v2\n" + b"".join(
         str(len(f.encode())).encode() + b":" + f.encode() + b"\n" for f in fields)
     return hashlib.sha256(buf).hexdigest()
 
@@ -330,11 +334,13 @@ def export_audit(con: sqlite3.Connection, out_path: str | None) -> dict:
         cols = []
     if "hash" not in cols:
         return {"present": False}
+    actor_col = "actor" if "actor" in cols else "'daemon'"
     rows = []
-    for row in con.execute("SELECT id,ts,tool,ok,risk,summary,session_id,remote,prev_hash,hash "
-                           "FROM audit ORDER BY id ASC"):
+    for row in con.execute("SELECT id,ts,tool,ok,risk,summary,session_id,remote,prev_hash,hash,"
+                           f"{actor_col} FROM audit ORDER BY id ASC"):
         rows.append(dict(zip(("id", "ts", "tool", "ok", "risk", "summary", "session_id", "remote",
-                              "prev_hash", "hash"), row)))
+                              "prev_hash", "hash", "actor"), row)))
+        rows[-1]["actor"] = rows[-1]["actor"] or "daemon"
         rows[-1]["ok"] = bool(rows[-1]["ok"])
         rows[-1]["remote"] = bool(rows[-1]["remote"])
         rows[-1]["session_id"] = rows[-1]["session_id"] or ""
@@ -503,7 +509,8 @@ def cmd_run(args) -> int:
             con.close()
         skipped: list = []
         stage_tree(dd, os.path.join(staging, "data"), DATA_EXCLUDE_PATTERNS, skipped, "data")
-        stage_tree(cfg, os.path.join(staging, "config"), SECRET_NAME_PATTERNS, skipped, "config")
+        stage_tree(cfg, os.path.join(staging, "config"), SECRET_NAME_PATTERNS + CONFIG_DIR_EXCLUDE,
+                   skipped, "config")
 
         # Fail closed: no staged byte may contain a known secret value.
         hits = scan_for_secrets(staging, texts, blobs)

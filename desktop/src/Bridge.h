@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QHash>
+#include <QJsonObject>
 #include <QSet>
 #include <QString>
 #include <QVariantMap>
@@ -1206,6 +1207,19 @@ private:
     // ask_user question files watcher (+ ids already surfaced, to dedupe).
     QFileSystemWatcher *m_questionWatcher = nullptr;
     QSet<QString> m_seenQuestions;
+    // E44.03: SECURITY asks (trust-policy/phone/command-scan/plan/install
+    // approvals) come from the DAEMON approval registry (approval.requested /
+    // approval.list), not the file bus. They render through the same
+    // agentQuestion card; answerQuestion() turns the tapped option into a
+    // structured approval.respond allow/deny — free text can only ever deny.
+    struct DaemonAsk {
+        QString sessionId;
+        QString allowLabel; // options[0]
+        QString denyLabel;  // options[1]
+        QString kind;
+    };
+    QHash<QString, DaemonAsk> m_daemonAsks;
+    void surfaceDaemonAsk(const QJsonObject &data);
 
     // render_widget file-bus poller (widgets.jsonl) + last byte offset.
     QTimer *m_widgetTimer = nullptr;

@@ -42,6 +42,7 @@
 #include "jarvis/CommandStore.h"
 
 #include <QHash>
+#include <QJsonArray>
 #include <QObject>
 #include <QSet>
 #include <QString>
@@ -63,8 +64,52 @@ class Brain;
 class ControlServer : public QObject {
     Q_OBJECT
 public:
+    // `controlToken` is the ADMIN token (E44.01: <configDir>/admin/admin_token).
     ControlServer(Config config, QString controlToken, QObject *parent = nullptr);
     ~ControlServer() override;
+
+    // E44.01: the restricted ENGINE token (<configDir>/control_token). A control
+    // client that authenticates with it gets engine scope (engineMayCall()).
+    void setEngineToken(const QString &token) { m_engineToken = token; }
+
+    // E44.01: what an engine-token client may call. Fail-closed allowlist:
+    // everything not listed (policy.* mutations, settings.set beyond video_*
+    // keys, hooks.*, plan.approve, approval.respond/list, phone.policy.set/reset,
+    // mcp.*, plugins.*, connectors.*, devices.*, auth.*, take_over.*, update.*,
+    // outpost.*/proxmoxop.*/diff.*, ...) is forbidden. Pure; unit-testable.
+    static bool engineMayCall(const QString &method, const QJsonObject &params,
+                              QString *why = nullptr);
+    // E44.02: methods that grant or change authority/configuration. Every call
+    // of one (from any channel, allowed or refused) is audited with its actor.
+    static bool isAuthorityMutation(const QString &method);
+    // Record one audit row for a mutation RPC: tool=<method>, ok=<resp.ok>,
+    // actor=<actor>, summary = the param KEYS (never values: they can carry
+    // secrets). Shared with the DeviceServer.
+    void auditRpc(const Request &req, const Response &resp, const QString &actor);
+
+    // E44.02: who is acting for the request being handled right now
+    // ("admin", "engine", "device:<id>", or "daemon" outside any request).
+    QString currentActor() const
+    {
+        return m_currentActor.isEmpty() ? QStringLiteral("daemon") : m_currentActor;
+    }
+    // RAII: set the current actor for the duration of one request. Nested event
+    // loops reenter LIFO, so save/restore keeps the actor right for each frame.
+    class ActorScope {
+    public:
+        ActorScope(ControlServer *s, const QString &actor)
+            : m_s(s), m_prev(s->m_currentActor)
+        {
+            s->m_currentActor = actor;
+        }
+        ~ActorScope() { m_s->m_currentActor = m_prev; }
+        ActorScope(const ActorScope &) = delete;
+        ActorScope &operator=(const ActorScope &) = delete;
+
+    private:
+        ControlServer *m_s;
+        QString m_prev;
+    };
 
     // Open the SQLite store and start listening on 127.0.0.1:<control_port>.
     // Returns false on failure (see lastError()).
@@ -411,6 +456,14 @@ private:
     // co-work session's transcript from leaking into the desktop.
     Response handleSessionSubscribe(QWebSocket *client, const Request &req);
     Response handleApprovalRespond(const Request &req);
+    // E44.03 daemon approval registry for SECURITY asks (trust-policy ask,
+    // phone-permission ask, command scanner, TUI log path, present_plan). The
+    // engine requests, the user answers with approval.respond (admin/device
+    // only, structured allow/deny), the engine polls approval.status.
+    Response handleApprovalRequest(const Request &req);
+    Response handleApprovalStatus(const Request &req);
+    Response handleApprovalCancel(const Request &req);
+    Response handleApprovalList(const Request &req);
     // The desktop tells the daemon which live-widget scope it is currently viewing
     // (a chat session, the Canvas tab = "all", or a popped-out "widget:<id>"), so an
     // unwatched live widget can idle to save battery. Keyed by the socket so the
@@ -787,7 +840,12 @@ private:
     QString resolveConnectorEnv(const QString &valueOrRef) const;
 
     Config m_config;
-    QString m_controlToken;
+    QString m_controlToken;   // ADMIN token
+    QString m_engineToken;    // E44.01 engine (restricted) token
+    // Control clients authenticated with the ENGINE token. Anything not in
+    // m_adminClients is treated as engine scope (fail closed).
+    QSet<QWebSocket *> m_adminClients;
+    QString m_currentActor;   // E44.02, see ActorScope
     QString m_lastError;
 
     QWebSocketServer *m_wsServer = nullptr;
@@ -1010,10 +1068,55 @@ private:
     static constexpr qint64 kApprovalTtlMs = 10 * 60 * 1000; // 10 min
     struct PendingApproval {
         QString sessionId;
-        QString kind;         // "takeover" | "inject" | "proxmox-op"
+        QString kind;         // "takeover" | "inject" | "proxmox-op" | "ask" | "plan" | "install"
         qint64 expiresAt = 0; // epoch ms
+        // E44.03/E44.06 registry asks only:
+        QString askKind;      // caller's tag: tool|phone|cmd_scan|tui_log|plan|mcp.add|plugins.install
+        QString question;
+        QJsonArray options;
+        QString risk;
+        QJsonObject payload;  // install: the request to replay once allowed
+        qint64 createdAt = 0;
     };
     QHash<QString, PendingApproval> m_pendingApprovals;
+    // Resolved registry asks, kept briefly so the engine's approval.status poll
+    // can read the decision (single read is not required; entries expire).
+    struct ResolvedApproval {
+        QString decision;     // "allow" | "deny" | "cancelled"
+        QString note;         // plan revision feedback (can only ever DENY)
+        QString kind;
+        QString sessionId;
+        QString subject;      // install: what was approved
+        bool consumed = false;
+        qint64 at = 0;
+    };
+    QHash<QString, ResolvedApproval> m_resolvedApprovals;
+    QString registerAsk(const QString &kind, const QString &askKind,
+                        const QString &sessionId, const QString &question,
+                        const QJsonArray &options, const QString &risk,
+                        const QJsonObject &payload, qint64 ttlMs);
+    void reapResolvedApprovals();
+    void broadcastAdminEvent(const QString &event, const QJsonObject &data);
+    QJsonObject pendingAskJson(const QString &id, const PendingApproval &pa) const;
+    // E44.06: true (and marks it consumed) iff `approvalId` is a registry
+    // install approval the user ALLOWED for exactly `subject`.
+    bool consumeInstallApproval(const QString &approvalId, const QString &subject);
+    Response needsInstallApproval(const Request &req, const QString &subject,
+                                  const QString &summary, QJsonObject result);
+
+    // E44.04: real-screen (global :8794 engine) injection needs an ACTIVE,
+    // user-approved take-over. Sessions that would have got the global engine
+    // but have no approval yet are tracked here; their brain is built WITHOUT
+    // it, a take-over approval is requested, and the brain is rebuilt (on the
+    // next idle turn) once setTakeOverActive() flips.
+    bool realScreenApproved(const QString &sessionId) const
+    {
+        return m_takeOverActive.contains(sessionId);
+    }
+    QSet<QString> m_realScreenWanted;   // wanted the global engine, not approved
+    QSet<QString> m_realScreenInjected; // brain currently has the global engine
+    QSet<QString> m_realScreenAsked;    // a take-over approval was auto-requested
+    QSet<QString> m_pendingTakeOverRebind;
     // Interactive Proxmox-operator tool-approval gates ("ask" effect): the
     // operator ApiBrain blocks in a nested event loop per approval id until the
     // user answers via approval.respond. Keyed by the same random approval id

@@ -57,8 +57,11 @@ journalctl --user -u jarvisd -f           # follow its logs
 ```
 
 The daemon serves the Contract A control WebSocket on
-`ws://127.0.0.1:8795/control/ws` and auto-generates its `0600` control token at
-`~/.config/jarvis/control_token` on first start. It runs under
+`ws://127.0.0.1:8795/control/ws` and auto-generates two `0600` tokens on first start
+(E44.01): the admin token `~/.config/jarvis/admin/admin_token` (desktop and other
+user clients) and the restricted engine token `~/.config/jarvis/control_token`
+(computer-use engine, cindro-mcp). The first start after upgrading from a single-token
+build rotates the old token — re-pair the Chrome extension. It runs under
 `QT_QPA_PLATFORM=offscreen` (no GUI).
 
 ## KDE — pin Cindro to the taskbar

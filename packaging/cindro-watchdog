@@ -34,7 +34,9 @@ Commands:  check (default) | status | reset | alert --reason TEXT [--title T]
 
 Configuration (environment, or ~/.config/jarvis/watchdog.env via the unit's EnvironmentFile):
   CINDRO_WATCHDOG_URL            ws://127.0.0.1:<control_port>/control/ws
-  CINDRO_WATCHDOG_TOKEN_FILE     ~/.config/jarvis/control_token
+  CINDRO_WATCHDOG_TOKEN_FILE     ~/.config/jarvis/control_token  (E44 ENGINE token: liveness ping)
+  CINDRO_WATCHDOG_ADMIN_TOKEN_FILE ~/.config/jarvis/admin/admin_token (E44 ADMIN token:
+                                 emergency-stop; the engine token is forbidden from it)
   CINDRO_WATCHDOG_TIMEOUT        5            seconds for the ping
   CINDRO_WATCHDOG_FAILS_BEFORE_RESTART 2
   CINDRO_WATCHDOG_MAX_RESTARTS   3
@@ -242,11 +244,18 @@ def _read_frame(sock, pending: bytes):
     return (fin, op, payload), pending
 
 
-def control_url() -> str:
+def token_path(role: str) -> str:
+    """E44.01 split: the ENGINE token (legacy control_token path) is enough for read-only
+    liveness; ADMIN actions (emergency.stop) need <config>/admin/admin_token."""
+    if role == "admin":
+        return env("CINDRO_WATCHDOG_ADMIN_TOKEN_FILE", os.path.join(config_dir(), "admin", "admin_token"))
+    return env("CINDRO_WATCHDOG_TOKEN_FILE", os.path.join(config_dir(), "control_token"))
+
+
+def control_url(role: str = "engine") -> str:
     base = env("CINDRO_WATCHDOG_URL", f"ws://127.0.0.1:{control_port()}/control/ws")
-    token_file = env("CINDRO_WATCHDOG_TOKEN_FILE", os.path.join(config_dir(), "control_token"))
     try:
-        with open(token_file, encoding="utf-8") as fh:
+        with open(token_path(role), encoding="utf-8") as fh:
             token = fh.read().strip()
     except OSError:
         token = ""
@@ -628,7 +637,7 @@ def cmd_alert(args) -> int:
 
 def cmd_emergency_stop(args) -> int:
     try:
-        r = ws_rpc(control_url(), "emergency.stop", {"reason": args.reason},
+        r = ws_rpc(control_url("admin"), "emergency.stop", {"reason": args.reason},
                    timeout=float(env_int("CINDRO_WATCHDOG_TIMEOUT", 5)))
         if r.get("ok"):
             print(json.dumps(r.get("result", {}), indent=1))

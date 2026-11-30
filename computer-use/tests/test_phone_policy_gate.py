@@ -60,10 +60,10 @@ def test_ask_flow_allow_and_deny(tmp_path, monkeypatch):
     monkeypatch.setattr(policy, "_LOG_FILE", tmp_path / "log.jsonl")
     write_phone_policy(tmp_path, monkeypatch, {"send_sms": "ask"})
 
-    monkeypatch.setattr(ask_bus, "ask", lambda *a, **k: {"answer": "Allow"})
+    monkeypatch.setattr(ask_bus, "request_approval", lambda *a, **k: {"approved": True, "decision": "allow"})
     policy._phone_gate("device_sms", {})  # approved -> no raise
 
-    monkeypatch.setattr(ask_bus, "ask", lambda *a, **k: {"answer": "Deny"})
+    monkeypatch.setattr(ask_bus, "request_approval", lambda *a, **k: {"approved": False, "decision": "deny"})
     with pytest.raises(PermissionError):
         policy._phone_gate("device_sms", {})
 

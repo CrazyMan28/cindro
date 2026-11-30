@@ -3,7 +3,7 @@
 // Responsibilities (Workflow #1):
 //   - ensure ~/.config/jarvis exists,
 //   - load config.toml (or defaults),
-//   - ensure a 0600 control_token (32 random bytes hex via libsodium),
+//   - ensure the admin + engine control tokens (E44.01, ControlTokens),
 //   - serve the Contract A control WebSocket on 127.0.0.1:<control_port>,
 //   - tell systemd READY=1 and ping WATCHDOG=1 from the event loop (E07.02).
 //
@@ -16,6 +16,7 @@
 
 #include "jarvis/AuditLog.h"
 #include "jarvis/Config.h"
+#include "jarvis/ControlTokens.h"
 #include "jarvis/Redactor.h"
 #include "jarvis/SdNotify.h"
 
@@ -32,45 +33,28 @@
 
 namespace {
 
-// Read an existing control token, or generate + persist a fresh one (0600).
-// Returns the token, or an empty string on unrecoverable I/O error.
-QString ensureControlToken()
+// E44.01: two control credentials (see core ControlTokens.h): the ADMIN token
+// (<configDir>/admin/admin_token, dir 0700) for the desktop and other human
+// clients, and the restricted ENGINE token at the legacy control_token path
+// for the computer-use engine / anything a model can reach. The first start
+// after the split ROTATES the old single token (it may have been read by a
+// model shell). Recovery: the desktop app reads the new admin token by itself;
+// the Chrome extension re-pairs (Settings -> Extension -> pair code); scripts
+// read admin/admin_token (or JARVIS_CONTROL_TOKEN) for admin calls.
+bool ensureControlTokens(jarvis::ControlTokens *out)
 {
-    const QString path = jarvis::Config::controlTokenPath();
-    const QFileInfo fi(path);
-
-    // Make sure ~/.config/jarvis exists.
-    QDir dir = fi.absoluteDir();
-    if (!dir.exists())
-        dir.mkpath(QStringLiteral("."));
-
-    // Reuse an existing non-empty token.
-    if (QFile::exists(path)) {
-        QFile f(path);
-        if (f.open(QIODevice::ReadOnly)) {
-            const QByteArray existing = f.readAll().trimmed();
-            f.close();
-            if (!existing.isEmpty())
-                return QString::fromLatin1(existing);
-        }
+    QString err;
+    if (!jarvis::ControlTokens::ensure(out, &err)) {
+        std::fprintf(stderr, "jarvisd: control tokens: %s\n", qPrintable(err));
+        return false;
     }
-
-    // Generate 32 random bytes, hex-encode.
-    unsigned char buf[32];
-    randombytes_buf(buf, sizeof(buf));
-    const QByteArray token = QByteArray(reinterpret_cast<const char *>(buf), sizeof(buf)).toHex();
-
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        std::fprintf(stderr, "jarvisd: cannot write control token to %s\n", qPrintable(path));
-        return QString();
-    }
-    f.write(token);
-    f.close();
-    // Restrict to owner read/write (0600).
-    QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-
-    return QString::fromLatin1(token);
+    if (out->rotatedLegacy)
+        std::fprintf(stderr,
+                     "jarvisd: E44 token split: the old single control_token was rotated. "
+                     "Admin clients now use %s; control_token is the restricted engine "
+                     "token.\n",
+                     qPrintable(jarvis::ControlTokens::adminTokenPath()));
+    return true;
 }
 
 QString argValue(const QStringList &args, const QString &flag)
@@ -126,16 +110,18 @@ int main(int argc, char **argv)
     QDir().mkpath(jarvis::Config::configDir());
     const jarvis::Config config = jarvis::Config::load();
 
-    const QString token = ensureControlToken();
-    if (token.isEmpty()) {
-        std::fprintf(stderr, "jarvisd: failed to obtain control token\n");
+    jarvis::ControlTokens tokens;
+    if (!ensureControlTokens(&tokens)) {
+        std::fprintf(stderr, "jarvisd: failed to obtain control tokens\n");
         return 1;
     }
 
-    // E07.01: the control token must never reach the audit log verbatim.
-    jarvis::Redactor::registerSecret(token);
+    // E07.01: neither control token may ever reach the audit log verbatim.
+    jarvis::Redactor::registerSecret(tokens.admin);
+    jarvis::Redactor::registerSecret(tokens.engine);
 
-    auto *server = new jarvis::ControlServer(config, token, &app);
+    auto *server = new jarvis::ControlServer(config, tokens.admin, &app);
+    server->setEngineToken(tokens.engine);
     if (!server->start()) {
         std::fprintf(stderr, "jarvisd: %s\n", qPrintable(server->lastError()));
         return 1;

@@ -39,14 +39,21 @@ DEFAULT_CONTROL_WS = "ws://127.0.0.1:8795/control/ws"
 
 def control_token() -> str:
     """The jarvisd control token. Env ``JARVIS_CONTROL_TOKEN`` wins (tests / mock
-    daemons); otherwise read ``~/.config/jarvis/control_token`` (0600)."""
+    daemons); otherwise the ADMIN token ``~/.config/jarvis/admin/admin_token``
+    (E44.01 — the editor is a human-facing client that answers approvals), then
+    the legacy ``control_token`` (now the restricted engine token; pre-E44
+    daemons still keep the single full token there)."""
     env = os.environ.get("JARVIS_CONTROL_TOKEN")
     if env:
         return env.strip()
-    try:
-        return CONTROL_TOKEN_FILE.read_text().strip()
-    except OSError:
-        return ""
+    for path in (JARVIS_CONFIG_DIR / "admin" / "admin_token", CONTROL_TOKEN_FILE):
+        try:
+            tok = path.read_text().strip()
+        except OSError:
+            continue
+        if tok:
+            return tok
+    return ""
 
 
 def control_ws_url() -> str:

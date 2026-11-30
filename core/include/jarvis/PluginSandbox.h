@@ -42,7 +42,26 @@ struct SandboxPlan {
     bool usesSystemdRun = false;
     bool networkAllowed = false;
     QStringList readWritePaths;
+    // Which confinement backend the plan uses: "bwrap", "systemd-run", or ""
+    // (no sandbox — the caller must decide whether running unconfined is OK).
+    QString backend;
 };
+
+// E44.05 — confinement for a one-shot shell command (lifecycle hooks). The
+// command sees the whole filesystem READ-ONLY except `readWritePaths`, a
+// private /tmp, no network unless `network`, `maskPaths` hidden behind an
+// empty tmpfs (the admin-token dir), and a scrubbed environment.
+struct CommandSandboxOptions {
+    QStringList readWritePaths; // the ONLY host paths the command may write
+    bool network = false;
+    QStringList maskPaths;      // dirs replaced by an empty tmpfs inside the sandbox
+    QString workDir;            // cwd inside the sandbox ("" = leave as is)
+    QStringList passEnv = {QStringLiteral("PATH"), QStringLiteral("HOME"),
+                           QStringLiteral("LANG"), QStringLiteral("LC_ALL"),
+                           QStringLiteral("TZ")};
+};
+
+enum class SandboxBackend { Auto, Bwrap, SystemdRun, None };
 
 // A running sandboxed plugin process. Owns the QProcess; teardown() kills it by
 // PID (terminate, then kill after a grace period) — scoped to THIS process only.
@@ -64,6 +83,20 @@ public:
 
     // True iff `systemd-run --user` is usable (binary on PATH + a user manager).
     static bool systemdRunAvailable();
+    // True iff bubblewrap (`bwrap`) is on PATH AND can actually create a sandbox
+    // here (probed once with a trivial confined run, then cached).
+    static bool bwrapAvailable();
+
+    // Resolve (without spawning) the confinement plan for a one-shot shell
+    // command (`sh -c <shellCommand>`), run synchronously with stdin/stdout
+    // piped. Auto prefers bwrap (no user manager needed), then a transient
+    // `systemd-run --user --pipe --wait` service. When no backend is usable
+    // the plan has an EMPTY program and backend "" — callers fail closed.
+    // Windows: always the empty plan (no sandbox backend there).
+    static SandboxPlan commandPlan(const QString &shellCommand,
+                                   const CommandSandboxOptions &opts,
+                                   const QProcessEnvironment &baseEnv,
+                                   SandboxBackend backend = SandboxBackend::Auto);
 
     // Resolve (without spawning) the sandbox plan for a plugin manifest given a
     // base environment. `permissions` is the GRANTED set (filesystem:<p> /

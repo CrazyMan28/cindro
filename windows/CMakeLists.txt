@@ -90,6 +90,7 @@ endif()
 add_library(jarvis-core STATIC
     ${CORE_DIR}/src/Protocol.cpp
     ${CORE_DIR}/src/Config.cpp
+    ${CORE_DIR}/src/ControlTokens.cpp      # E44.01 admin/engine tokens (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/SessionStore.cpp
     ${CORE_DIR}/src/SettingsStore.cpp
     ${CORE_DIR}/src/McpRegistry.cpp
@@ -156,6 +157,7 @@ add_library(jarvis-core STATIC
     # Headers (AUTOMOC) — same set as core/CMakeLists.txt.
     ${CORE_DIR}/include/jarvis/Protocol.h
     ${CORE_DIR}/include/jarvis/Config.h
+    ${CORE_DIR}/include/jarvis/ControlTokens.h
     ${CORE_DIR}/include/jarvis/DataPaths.h
     ${CORE_DIR}/include/jarvis/SessionStore.h
     ${CORE_DIR}/include/jarvis/SettingsStore.h

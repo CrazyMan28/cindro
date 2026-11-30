@@ -117,7 +117,7 @@ claude JSONL) is parsed into one **normalized event stream** (`thinking`, `messa
 
 | Port | Channel | Bind | Auth |
 |---|---|---|---|
-| `8795` | control WS (desktop ↔ daemon) | loopback | shared token (`~/.config/jarvis/control_token`) |
+| `8795` | control WS (desktop ↔ daemon) | loopback | admin token (`~/.config/jarvis/admin/admin_token`); restricted engine token (`~/.config/jarvis/control_token`) |
 | `8796` | device WS (phone ↔ daemon) | tailnet | ed25519 pairing handshake |
 | `8794` | computer-use engine (MCP) | loopback | bearer token (per-session engines on `8810+`) |
 

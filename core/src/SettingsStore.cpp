@@ -238,6 +238,7 @@ void SettingsStore::load()
     // explicit `false`/`0`, matching let_jarvis_use_computer. tts_voice
     // round-trips as `tts_voice = "..."` (empty when absent).
     m_letJarvisUseComputer = true;
+    m_hooksAllowUnsandboxed = false;
     m_authLockEnabled = true;
     m_permissionLevel = QStringLiteral("medium");
     m_agentMode = QStringLiteral("coworker");
@@ -271,6 +272,16 @@ void SettingsStore::load()
                         const QString v = line.mid(eq + 1).trimmed().toLower();
                         m_letJarvisUseComputer =
                             !(v == QStringLiteral("false") || v == QStringLiteral("0"));
+                    }
+                    continue;
+                }
+                if (line.startsWith(QStringLiteral("hooks_allow_unsandboxed"))) {
+                    const int eq = line.indexOf(QLatin1Char('='));
+                    if (eq >= 0) {
+                        const QString v = line.mid(eq + 1).trimmed().toLower();
+                        // Default OFF; only an explicit true/1 opts in.
+                        m_hooksAllowUnsandboxed =
+                            (v == QStringLiteral("true") || v == QStringLiteral("1"));
                     }
                     continue;
                 }
@@ -634,6 +645,7 @@ bool SettingsStore::saveConfig()
                     t.startsWith(QStringLiteral("default_model")) ||
                     t.startsWith(QStringLiteral("claude_account")) ||
                     t.startsWith(QStringLiteral("let_jarvis_use_computer")) ||
+                    t.startsWith(QStringLiteral("hooks_allow_unsandboxed")) ||
                     t.startsWith(QStringLiteral("auth_lock_enabled")) ||
                     t.startsWith(QStringLiteral("permission_level")) ||
                     t.startsWith(QStringLiteral("agent_mode")) ||
@@ -665,6 +677,8 @@ bool SettingsStore::saveConfig()
     ts << "claude_account = \"" << m_claudeAccount << "\"\n";
     ts << "let_jarvis_use_computer = " << (m_letJarvisUseComputer ? "true" : "false") << "\n";
     ts << "auth_lock_enabled = " << (m_authLockEnabled ? "true" : "false") << "\n";
+    if (m_hooksAllowUnsandboxed)
+        ts << "hooks_allow_unsandboxed = true\n";
     ts << "permission_level = \"" << m_permissionLevel << "\"\n";
     ts << "agent_mode = \"" << m_agentMode << "\"\n";
     ts << "wake_notify = \"" << m_wakeNotify << "\"\n";

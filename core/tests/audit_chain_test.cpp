@@ -86,7 +86,7 @@ int main(int argc, char **argv)
         r.sessionId = QString(); r.remote = false; r.prevHash = AuditLog::genesisHash();
         const QString h = AuditLog::rowHash(r);
         std::fprintf(stderr, "known-answer hash: %s\n", qPrintable(h));
-        check(h == QStringLiteral("4896738b8dc6b5f29b1893a98fccdb64f6a14bd6de024e9800cecafffc4c912e"),
+        check(h == QStringLiteral("6701971548491eea9ecf4647e05b84dbcd64d55805c31670c03b04b246feb468"),
               "known-answer hash matches the Python reimplementation");
     }
 
@@ -119,6 +119,29 @@ int main(int argc, char **argv)
         const auto v = log.verify();
         check(!v.ok && v.firstBadId == 4, "TAMPER DETECTED: re-hashed row breaks the link of row 4");
     }
+    // --- tamper: rewrite WHO did it (E44.02 actor is under the hash) ---------------------
+    {
+        AuditLog log;
+        const QString path = tmp.filePath(QStringLiteral("actor.db"));
+        log.open(path, QStringLiteral("audit-actor"));
+        log.recordAs(QStringLiteral("admin"), QStringLiteral("policy.set_default"), true,
+                     QStringLiteral("high"), QStringLiteral("default -> allow"));
+        log.recordAs(QStringLiteral("engine"), QStringLiteral("policy.set_default"), false,
+                     QStringLiteral("high"), QStringLiteral("refused: engine token"));
+        log.setActorProvider([] { return QStringLiteral("device:phone-1"); });
+        log.record(QStringLiteral("emergency.stop"), true, QStringLiteral("high"), QStringLiteral("stop"));
+        log.setActorProvider({});
+        log.record(QStringLiteral("schedule.fire"), true, QStringLiteral("low"), QStringLiteral("tick"));
+        const auto rows = log.list(10);
+        check(rows[0].actor == QStringLiteral("daemon") && rows[1].actor == QStringLiteral("device:phone-1") &&
+                  rows[2].actor == QStringLiteral("engine") && rows[3].actor == QStringLiteral("admin"),
+              "actor recorded (explicit, provider, default daemon)");
+        check(log.verify().ok, "actor rows verify");
+        tamper(path, QStringLiteral("UPDATE audit SET actor='admin' WHERE id=2"));
+        const auto v = log.verify();
+        check(!v.ok && v.firstBadId == 2, "TAMPER DETECTED: rewritten actor caught at row 2");
+    }
+
     // --- tamper: delete a middle row -------------------------------------------------
     {
         AuditLog log;

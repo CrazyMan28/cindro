@@ -46,6 +46,10 @@ static jarvis::HookStore freshStore()
 
 int main()
 {
+    // E44.05: hooks fail closed when the box has no sandbox backend (bwrap /
+    // systemd --user). This test exercises the hook PROTOCOL, so let it run
+    // unconfined there; hook_sandbox_test covers the confinement itself.
+    qputenv("JARVIS_HOOKS_ALLOW_UNSANDBOXED", "1");
     QTemporaryDir home;
     if (!home.isValid()) {
         std::fprintf(stderr, "FATAL: cannot create temp HOME\n");

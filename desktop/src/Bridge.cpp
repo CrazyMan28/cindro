@@ -350,13 +350,22 @@ QString Bridge::readControlToken()
     //   * Windows: QStandardPaths::ConfigLocation == %APPDATA%\... which is a DIFFERENT
     //     directory than $HOME/.config → "control_token not found", the whole HUD stays
     //     offline, and setup re-runs every launch. Reading $HOME/.config fixes it.
-    const QString path = jarvisConfigDir() + QStringLiteral("/control_token");
-
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
-        return QString();
-    QString tok = QString::fromUtf8(f.readAll()).trimmed();
-    return tok;
+    //
+    // E44.01: the desktop is an ADMIN client. jarvisd keeps the admin token in
+    // <config>/admin/admin_token (dir 0700); <config>/control_token now holds
+    // the restricted ENGINE token (computer-use / anything a model can reach).
+    // Fall back to control_token only for a pre-E44 daemon that has no admin
+    // dir yet (there it is still the single full-power token).
+    for (const QString &path : {jarvisConfigDir() + QStringLiteral("/admin/admin_token"),
+                                jarvisConfigDir() + QStringLiteral("/control_token")}) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+            continue;
+        const QString tok = QString::fromUtf8(f.readAll()).trimmed();
+        if (!tok.isEmpty())
+            return tok;
+    }
+    return QString();
 }
 
 QString Bridge::computeUseBearer()
@@ -425,7 +434,8 @@ void Bridge::connectToDaemon()
     const QString tok = readControlToken();
     if (tok.isEmpty()) {
         setStatus(QStringLiteral("no token"));
-        emit errorOccurred(QStringLiteral("control_token not found at ~/.config/jarvis/control_token"));
+        emit errorOccurred(QStringLiteral("admin token not found at ~/.config/jarvis/admin/admin_token "
+                                          "(is jarvisd running?)"));
         // Still attempt connect; daemon may reject, which surfaces a clear error.
     }
     setStatus(QStringLiteral("connecting"));
@@ -443,6 +453,8 @@ void Bridge::onConnected()
     // call_message frames push to the overlay instead of it polling.
     request(QStringLiteral("phone.event.subscribe"),
             QVariantMap{{QStringLiteral("on"), true}});
+    // E44.03: security asks raised while we were away (approval registry).
+    request(QStringLiteral("approval.list"), {});
     // Declare our (currently empty) session view so the daemon scopes event delivery
     // to us from the start — a foreign session's events are never sent here.
     syncSubscriptions();
@@ -3273,10 +3285,47 @@ void Bridge::scanQuestions()
     }
 }
 
+void Bridge::surfaceDaemonAsk(const QJsonObject &data)
+{
+    const QString id = data.value(QStringLiteral("approval_id")).toString();
+    if (id.isEmpty() || m_daemonAsks.contains(id))
+        return;
+    QStringList options;
+    for (const QJsonValue &v : data.value(QStringLiteral("options")).toArray())
+        options << v.toString();
+    if (options.size() < 2)
+        options = {QStringLiteral("Allow"), QStringLiteral("Deny")};
+    const QString kind = data.value(QStringLiteral("kind")).toString();
+    m_daemonAsks.insert(id, DaemonAsk{data.value(QStringLiteral("session_id")).toString(),
+                                      options.value(0), options.value(1), kind});
+    // "plan" keeps the plan card (Markdown + Request Changes note); every other
+    // registry ask is an "approval" card (tap Allow/Deny; no free-text approve).
+    emit agentQuestion(id, data.value(QStringLiteral("question")).toString(), options,
+                       kind == QStringLiteral("plan") ? QStringLiteral("plan")
+                                                      : QStringLiteral("approval"));
+}
+
 void Bridge::answerQuestion(const QString &id, const QString &answer)
 {
     if (id.isEmpty())
         return;
+    // E44.03: a daemon registry ask is answered with a STRUCTURED decision. Only
+    // the exact approve button label (options[0]) allows; anything else —
+    // the decline button or typed text — is a deny (typed text travels as the
+    // note, e.g. present_plan's revision feedback).
+    if (const auto it = m_daemonAsks.constFind(id); it != m_daemonAsks.constEnd()) {
+        const bool allow = (answer == it->allowLabel);
+        QVariantMap params;
+        params.insert(QStringLiteral("session_id"), it->sessionId);
+        params.insert(QStringLiteral("approval_id"), id);
+        params.insert(QStringLiteral("decision"),
+                      allow ? QStringLiteral("allow") : QStringLiteral("deny"));
+        if (!allow && answer != it->denyLabel)
+            params.insert(QStringLiteral("note"), answer);
+        m_daemonAsks.remove(id);
+        request(QStringLiteral("approval.respond"), params);
+        return;
+    }
     QDir d(questionsDir());
     QFile f(d.filePath(id + QStringLiteral(".answer")));
     if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -3900,6 +3949,21 @@ void Bridge::onTextMessageReceived(const QString &message)
         return;
     }
 
+    // E44.03: a security ask from the daemon approval registry (trust-policy
+    // ask, phone permission, command scanner, TUI log path, present_plan,
+    // install approval). Rendered with the same card as ask_user.
+    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("approval.requested")) {
+        surfaceDaemonAsk(obj.value(QStringLiteral("data")).toObject());
+        return;
+    }
+    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("approval.resolved")) {
+        // Answered elsewhere (phone, another window) or withdrawn: forget it so
+        // a late tap here is a no-op instead of an error toast.
+        m_daemonAsks.remove(obj.value(QStringLiteral("data")).toObject()
+                                .value(QStringLiteral("approval_id")).toString());
+        return;
+    }
+
     // Unsolicited "a session was opened" event: the daemon fanned out a session.create
     // from SOME surface (this desktop, the phone, Chrome co-work, MCP, scheduler).
     //
@@ -3996,6 +4060,10 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         // swallow unknown_method. We keep the existing client-side session filter, so
         // delivery is just unscoped (the pre-fix behavior) rather than an error toast.
         if (method == QStringLiteral("session.subscribe"))
+            return;
+        // approval.list against a pre-E44 daemon (no registry): nothing to replay.
+        if (method == QStringLiteral("approval.list") &&
+            code == QStringLiteral("unknown_method"))
             return;
         // agent_desktop.info "no_agent_desktop" just means this session isn't
         // driving a nested desktop — clear the flag quietly (no error toast) and
@@ -4438,6 +4506,10 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     } else if (method == QStringLiteral("connectors.add")) {
         emit connectorsChanged();
         connectorsList(); // refresh the list after a mutation
+    } else if (method == QStringLiteral("approval.list")) {
+        // E44.03: re-surface pending registry asks after a (re)connect.
+        for (const QVariant &v : result.value(QStringLiteral("approvals")).toList())
+            surfaceDaemonAsk(QJsonObject::fromVariantMap(v.toMap()));
     } else if (method == QStringLiteral("plugins.catalog")) {
         emit pluginsListed(result.value(QStringLiteral("plugins")).toList());
     } else if (method == QStringLiteral("plugins.install")

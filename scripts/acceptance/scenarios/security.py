@@ -37,7 +37,10 @@ SCENARIO = scenario(
         pending("Revoke took effect and re-checked the pending restart", "E25"),
         pending("Judge outage failed closed", "E09"),
         pending("Your new rule took effect after your fingerprint; agents can’t add rules", "E10"),
-        pending("Direct CLI / app / device calls are blocked at the boundary", "E44"),
+        live("Direct CLI / app / device calls are blocked at the boundary",
+             probes.direct_calls_blocked_at_boundary, epic="E44",
+             note="E44 part: the control boundary refuses engine-scope callers; per-tool gateway "
+                  "coverage for CLIs/apps/devices lands with E08/E24"),
     ],
     baseline=[
         live("Today: the daemon evaluates tool calls against stored trust rules (policy.test)", probes.policy_decides, epic="E08"),

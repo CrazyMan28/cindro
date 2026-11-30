@@ -740,6 +740,11 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
     QPointer<QWebSocket> clientGuard(client);
     const QString &m = req.method;
     Response resp;
+    // E44.02: every action on this channel is attributed to the paired device
+    // (audit actor "device:<id>"); captured now because `c` must not be read
+    // after a (possibly loop-spinning) dispatch below.
+    const QString actor = QStringLiteral("device:") + c.deviceId;
+    ControlServer::ActorScope actorScope(m_control, actor);
 
     if (m == QStringLiteral("ping")) {
         QJsonObject r;
@@ -916,6 +921,9 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = Response::failure(req.id, QStringLiteral("unknown_method"),
                                  QStringLiteral("unknown method: ") + m);
     }
+    // E44.02: audit every authority/config mutation from the phone, with actor.
+    if (ControlServer::isAuthorityMutation(m))
+        m_control->auditRpc(req, resp, actor);
     // clientGuard is nullptr if a nested-event-loop handler above let this
     // socket's disconnect free it; sendResponse() no-ops on nullptr.
     sendResponse(clientGuard, resp);
