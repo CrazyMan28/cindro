@@ -326,6 +326,7 @@ QJsonObject ControlServer::botPanel(const BotRow &b)
                                                                      QDir::Time).mid(0, 30))
             files.append(QJsonObject{{QStringLiteral("name"), fi.fileName()}, {QStringLiteral("dir"), fi.isDir()}});
     lib.insert(QStringLiteral("files"), files);
+    lib.insert(QStringLiteral("root"), b.workspaceRoot); // E18.13 Files page
     int mems = 0;
     for (const MemoryRow &mr : m_memory.list(5000))
         if ((mr.scope == QStringLiteral("agent") && mr.entityRef == b.id) || mr.tags.contains(b.memoryScope))

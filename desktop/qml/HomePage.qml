@@ -189,7 +189,13 @@ Item {
                     id: needCol
                     width: parent.width
                     spacing: 10
-                    Text { text: "NEEDS YOU"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium; font.letterSpacing: 0.84 }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { text: "NEEDS YOU"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium; font.letterSpacing: 0.84 }
+                        Item { Layout.fillWidth: true }
+                        Text { text: "Open Inbox"; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12
+                               MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: home.go("inbox") } }
+                    }
                     GridLayout {
                         Layout.fillWidth: true
                         columns: 2

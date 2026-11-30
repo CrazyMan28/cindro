@@ -46,6 +46,9 @@ Item {
         if (i >= 0) currentIndex = i
     }
     function openPalette() { cmdPalette.show() }
+    // open a bot's standing chat (the Bots page listens)
+    signal botRequested(string id)
+    function openBotChat(id) { if (id && id.length) botRequested(id) }
     property int needsYouCount: 0
     // The NavRail/switch index of the Voice page (used by the --voice CLI flag in
     // Main.qml to boot straight onto it). Keep in sync with the page order in the
@@ -97,6 +100,10 @@ Item {
             shell.currentIndex = startPage
         if (typeof startPageName !== "undefined" && startPageName === "faces")
             shell.currentIndex = shell.faceGalleryIndex
+        else if (typeof startPageName !== "undefined" && startPageName.length && indexOfKey(startPageName) >= 0)
+            shell.currentIndex = indexOfKey(startPageName)
+        var pa = Qt.application.arguments.indexOf("--palette")
+        if (pa >= 0) Qt.callLater(function () { cmdPalette.show(); cmdPalette.query(Qt.application.arguments[pa + 1] || "") })
         updateWidgetViewing()
     }
 
@@ -228,6 +235,8 @@ Item {
                             case 21: return phoneComp
                             case 22: return settingsComp
                             case 23: return inboxComp
+                            case 24: return plansComp
+                            case 25: return filesComp
                             }
                             return pageWrap.index === shell.faceGalleryIndex ? faceGalleryComp : null
                         }
@@ -257,6 +266,9 @@ Item {
         pages: shell.palettePages()
         onNavigate: function(idx) { shell.currentIndex = idx }
         onOpenSession: function(sid) { bridge.openSession(sid); shell.currentIndex = 1 }
+        // E18.13: the palette asks too — the question lands in Cindro's chat
+        onAsk: function (text) { shell.go("bots"); shell.openBotChat("exec"); if (shell.chatPanel) shell.chatPanel.injectUser(text) }
+        onOpenBot: function (id) { shell.go("bots"); shell.openBotChat(id) }
     }
 
     // ---- page components ---------------------------------------------------
@@ -296,6 +308,8 @@ Item {
             onRequestVoice: shell.currentIndex = 2
             onRequestAgents: shell.currentIndex = 11
             onRequestSkills: shell.currentIndex = 10
+            // Inbox / Files / palette: open a bot's standing chat
+            Connections { target: shell; function onBotRequested(id) { botsPage.pick(id) } }
         }
     }
     Component { id: voiceComp;    VoiceMode {} }
@@ -372,22 +386,19 @@ Item {
     Component { id: faceGalleryComp; FaceGallery {} }
     // E18.11: Grok-style Settings (17 panels; the old SettingsPage is "Server setup")
     Component { id: settingsComp; SettingsShell {} }
-    // E18.16 honest state until the Inbox page lands (E18.13)
+    // E18.13: Inbox, Plans, Files
     Component {
         id: inboxComp
-        Item {
-            ColumnLayout {
-                anchors.centerIn: parent
-                spacing: 10
-                width: Math.min(parent.width - 48, 440)
-                Icon { Layout.alignment: Qt.AlignHCenter; name: "inbox"; size: 28; color: Tokens.faint }
-                Text { Layout.alignment: Qt.AlignHCenter; text: "Inbox"; color: Tokens.fg; font.pixelSize: 20; font.weight: Font.DemiBold; font.family: Theme.fontSans }
-                Text {
-                    Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
-                    text: "Capture — photos, PDFs, links and voice notes the bots file for you — arrives in a later update. Nothing is hidden here yet; messages from bots appear in their chats."
-                    color: Tokens.mut; font.pixelSize: 13; font.family: Theme.fontSans; lineHeight: 1.3
-                }
-            }
+        InboxPage {
+            onOpenBot: function (id) { shell.go("bots"); if (shell.chatPanel) Qt.callLater(function () { shell.openBotChat(id) }) }
+            onGo: function (key) { shell.go(key) }
+        }
+    }
+    Component { id: plansComp; PlansPage {} }
+    Component {
+        id: filesComp
+        FilesPage {
+            onAsk: function (botId, text) { shell.go("bots"); shell.openBotChat(botId); if (shell.chatPanel) shell.chatPanel.injectUser(text) }
         }
     }
     Component { id: mcpComp;      McpPage {} }

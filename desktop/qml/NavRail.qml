@@ -53,8 +53,10 @@ Item {
         { key: "brains",    label: "BRAINS",    section: "SYSTEM" },
         { key: "phone",     label: "PHONE",     section: "SYSTEM" },
         { key: "settings",  label: "SETTINGS",  section: "SYSTEM" },
-        // M4 / E18.05: the rail's Inbox (honest placeholder until E18.13)
-        { key: "inbox",     label: "INBOX",     section: "WORKSPACE" }
+        // M4: the rail's Inbox, and Plans / Files (reached from Home and the palette)
+        { key: "inbox",     label: "INBOX",     section: "WORKSPACE" },
+        { key: "plans",     label: "PLANS",     section: "WORKSPACE" },
+        { key: "files",     label: "FILES",     section: "WORKSPACE" }
     ]
 
     // ---- rail background ----------------------------------------------------
