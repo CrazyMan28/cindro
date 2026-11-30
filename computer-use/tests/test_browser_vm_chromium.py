@@ -7,7 +7,10 @@ coordinates). See browser_lab.py. Skipped when no Chromium binary is available
 (set CINDRO_TEST_CHROMIUM to point at one).
 """
 
+import base64
 import json
+import urllib.error
+import urllib.request
 import os
 import time
 
@@ -449,3 +452,45 @@ def test_html5_drag_is_cancelled_not_dropped_by_input_release(lab):
     # and plain clicks work again afterwards (interception switched off)
     lab.call("browser_click_xy", x=140, y=140, **vp)
     lab.call("browser_tab_close", tab_id=tab)
+
+
+def test_browser_page_http_uses_the_live_extension(lab, monkeypatch):
+    from computer_use_mcp import policy
+
+    # This lab isolates the real extension and bridge from the daemon. HTTP auth
+    # and the actual policy gate are tested separately in test_browser_http.py.
+    monkeypatch.setattr(policy, "authorize_tool_call", lambda *_, **__: None)
+    tab_id = lab.open("form.html")
+    base = f"http://127.0.0.1:{lab.ws_port}/browser"
+
+    def post(action, params=None, *, expected_status=200):
+        request = urllib.request.Request(f"{base}/{action}", json.dumps(params or {}).encode(),
+                                         headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                assert response.status == expected_status
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            if exc.code != expected_status:
+                pytest.fail(f"{action}: {exc.code} {exc.read().decode()}")
+            return json.load(exc)
+
+    assert post("status")["title"] == "form"
+    assert post("navigate", {"url": lab.origin_a + "/novnc.html"})["can_back"]
+    assert post("back")["title"] == "form"
+    assert post("forward")["url"].endswith("/novnc.html")
+    assert post("back")["title"] == "form"
+    assert post("reload")["title"] == "form"
+    lab.eval("document.body.insertAdjacentHTML('beforeend', '<input type=password value=HiddenBrowserValue>')", tab_id)
+    nodes = post("snapshot")["nodes"]
+    assert "HiddenBrowserValue" not in json.dumps(nodes)
+    go = next(node for node in nodes if node["name"] == "Go")
+    other_tab = lab.open("form.html")
+    other_go = next(node for node in post("snapshot")["nodes"] if node["name"] == "Go")
+    assert other_go["ref"] != go["ref"]
+    assert "stale" in post("click", {"ref": go["ref"]}, expected_status=502)["detail"]
+    assert post("status")["title"] == "form"
+    lab.call("browser_tab_close", tab_id=other_tab)
+    assert post("click", {"ref": go["ref"]})["title"] == "clicked:"
+    assert base64.b64decode(post("screenshot")["image_b64"]).startswith(b"\x89PNG\r\n\x1a\n")
+    lab.call("browser_tab_close", tab_id=tab_id)

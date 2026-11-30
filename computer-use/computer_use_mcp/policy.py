@@ -676,7 +676,7 @@ def is_read_tool(tool: str) -> bool:
     return bool(_READ_TOOL.search(tool))
 
 
-def _decide_gate(tool: str, arguments: Any) -> bool:
+def _decide_gate(tool: str, arguments: Any, *, allow_prompt: bool = True) -> bool:
     """Returns True when the daemon decided (so the legacy v1 gate is skipped)."""
     args = arguments if isinstance(arguments, dict) else {}
     action = {"tool": policy_tool_name(tool), "args": {k: v for k, v in args.items()
@@ -719,6 +719,8 @@ def _decide_gate(tool: str, arguments: Any) -> bool:
     # the engine never falls back to the permissive legacy default.
     if tool in _ASK_EXEMPT:
         return True
+    if not allow_prompt:
+        raise PermissionError(f"Browser access needs approval: {d.get('reason', '')}")
     q = (f"Cindro wants to run '{tool}' — {d.get('reason', 'needs your approval')} "
          f"[action {str(d.get('action_hash', ''))[:12]}, policy rev {d.get('policy_rev')}]. Allow it?")
     res = _approve(q, "tool", action)
@@ -747,6 +749,20 @@ def _plan_mode_gate(tool: str, arguments: Any) -> None:
     )
 
 
+
+def authorize_tool_call(name: str, arguments: dict, *, require_decision: bool = False,
+                        allow_prompt: bool = True) -> None:
+    """Apply the engine's tool policy to every transport for the same action."""
+    _plan_mode_gate(name, arguments)
+    decided = _decide_gate(name, arguments) if allow_prompt else _decide_gate(name, arguments, allow_prompt=False)
+    if not decided:
+        if require_decision:
+            raise PermissionError("Cindro could not verify the browser policy")
+        gate(name)
+    _phone_gate(name, arguments)
+    _scan_command(name, arguments)
+    _scan_tui_layout(name, arguments)
+
 def install(mcp) -> None:
     """Wrap FastMCP's ToolManager.call_tool so EVERY tool passes the gate."""
     mgr = mcp._tool_manager
@@ -755,12 +771,7 @@ def install(mcp) -> None:
     orig = mgr.call_tool
 
     async def gated_call_tool(name: str, arguments: dict, *args, **kwargs):
-        _plan_mode_gate(name, arguments)  # PLAN mode: hard deny, no ask-bus escalation
-        if not _decide_gate(name, arguments):  # E08.03: the daemon's one engine decides
-            gate(name)  # legacy trust policy (pre-E08 daemon / unreachable + read tool)
-        _phone_gate(name, arguments)  # phone permissions: deny + interactive ask
-        _scan_command(name, arguments)  # command scanner: raises to reject
-        _scan_tui_layout(name, arguments)  # tui log-page path approval: raises to reject
+        authorize_tool_call(name, arguments)
         return _redact_result(await orig(name, arguments, *args, **kwargs))  # E12.03
 
     mgr.call_tool = gated_call_tool

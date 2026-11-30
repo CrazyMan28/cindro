@@ -14,7 +14,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
 from computer_use_mcp import (
-    __version__, agent_bus, auth, live_widgets, policy, screen, session,
+    __version__, agent_bus, auth, browser_http, live_widgets, policy, screen, session,
     tools_bg, tools_browser, tools_commands, tools_desktop, tools_jarvis_ops,
     tools_lsp, tools_phone, tools_plan, tools_todo, tools_tui_ops, tools_video,
     tools_widgets, tools_workflows,
@@ -86,6 +86,14 @@ app.add_middleware(
 # Webhook ingestion for trigger="webhook" Workflows. Authenticates with the
 # per-workflow token (see is_webhook_path exemption above), NOT the global bearer.
 tools_workflows.register_webhook_route(app)
+# A host bearer must never reach these isolated-desktop operations on the
+# user's real browser. AgentDesktop sets the private runtime when spawning.
+def install_agent_browser_routes(target: FastAPI):
+    if os.environ.get("JARVIS_AGENT_RUNTIME_DIR") and os.environ.get("JARVIS_AGENT_SESSION"):
+        target.include_router(browser_http.router)
+
+
+install_agent_browser_routes(app)
 
 
 @app.middleware("http")
