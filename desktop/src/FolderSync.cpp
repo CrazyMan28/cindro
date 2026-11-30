@@ -3,7 +3,6 @@
 
 #include <QCryptographicHash>
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -86,6 +85,14 @@ void FolderSync::sync(const QString &bot, const QString &localDir, Done done)
             done(false, QStringLiteral("busy"));
         return;
     }
+    const QString canonical = QFileInfo(localDir).canonicalFilePath();
+    if (jarvis::workspaceSyncRootExcluded(canonical.isEmpty() ? localDir : canonical)) {
+        const QString error = QStringLiteral("Credential and browser locations cannot sync");
+        emit status(bot, error, false);
+        if (done)
+            done(false, error);
+        return;
+    }
     QDir().mkpath(localDir);
     QDir().mkpath(m_stateDir);
     auto r = std::make_shared<Run>();
@@ -108,13 +115,13 @@ void FolderSync::sync(const QString &bot, const QString &localDir, Done done)
 
     // Scan this side (hash only what changed since the last scan).
     QJsonObject cache;
-    QDirIterator it(r->dir, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        const QString abs = it.next();
-        const QFileInfo fi(abs);
-        const QString rel = QDir(r->dir).relativeFilePath(abs);
-        if (jarvis::workspaceSyncExcluded(rel))
+    jarvis::WorkspaceSyncEntries entries(r->dir);
+    while (entries.next()) {
+        const QFileInfo &fi = entries.info;
+        const QString &rel = entries.path;
+        if (entries.excluded)
             continue;
+        const QString abs = fi.absoluteFilePath();
         if (fi.isSymLink() || fi.size() > kMaxFile) {
             r->skipped.insert(rel); // present here: never read as "deleted here"
             continue;
@@ -137,7 +144,8 @@ void FolderSync::sync(const QString &bot, const QString &localDir, Done done)
     }
     r->cache = cache;
 
-    m_rpc(QStringLiteral("workspace.manifest"), QVariantMap{{QStringLiteral("bot"), bot}},
+    m_rpc(QStringLiteral("workspace.manifest"), QVariantMap{{QStringLiteral("bot"), bot},
+                                                           {QStringLiteral("exclusion_policy"), 1}},
           [this, r](bool ok, const QVariantMap &res, const QString &err) {
               if (!ok)
                   return finish(r, false, err);

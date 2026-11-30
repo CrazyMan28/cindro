@@ -23,7 +23,6 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -58,7 +57,7 @@ QString selectableRoot(const QString &path)
     const QFileInfo info(path);
     const QString canonical = info.canonicalFilePath();
     if (!info.isAbsolute() || !info.isDir() || info.isSymLink() || canonical.isEmpty() ||
-        QDir(canonical).isRoot())
+        QDir(canonical).isRoot() || workspaceSyncRootExcluded(canonical))
         return {};
     // Daemon and engine state must never become a workspace. Block either
     // containment direction, including a home directory that contains config.
@@ -187,7 +186,8 @@ bool ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QStr
             const QString device = action.value(QStringLiteral("device_id")).toString();
             const QString path = action.value(QStringLiteral("path")).toString();
             if (root && root->owner == owner && m_deviceReg.get(device) &&
-                root->devicePaths.value(device) == action.value(QStringLiteral("prior_path")).toString())
+                root->devicePaths.value(device) == action.value(QStringLiteral("prior_path")).toString() &&
+                (path.isEmpty() || !workspaceSyncRootExcluded(path)))
                 applied = m_workspaces.setDevicePath(rootId, device, path, &error);
             else
                 error = QStringLiteral("the workspace or device mapping changed before approval");
@@ -277,7 +277,7 @@ Response ControlServer::dispatchWorkspace(const Request &req)
             const QString path = p.value(QStringLiteral("path")).toString();
             const auto device = m_deviceReg.get(deviceId);
             if (!root || root->owner != owner->id || !device ||
-                (!path.isEmpty() && !WorkspaceRegistry::validDevicePath(path)))
+                (!path.isEmpty() && (!WorkspaceRegistry::validDevicePath(path) || workspaceSyncRootExcluded(path))))
                 return fail(QStringLiteral("bad_mapping"), QStringLiteral("choose an owned root, a paired device and an absolute path"));
             action.insert(QStringLiteral("op"), QStringLiteral("map"));
             action.insert(QStringLiteral("root_id"), rootId);
@@ -334,12 +334,16 @@ Response ControlServer::dispatchWorkspace(const Request &req)
     }
     if (QFileInfo(root).canonicalFilePath() != root)
         return fail(QStringLiteral("unavailable"), QStringLiteral("workspace directory changed or is offline"));
+    if (workspaceSyncRootExcluded(root))
+        return fail(QStringLiteral("bad_path"), QStringLiteral("credential and browser locations cannot sync"));
     if (method == QStringLiteral("workspace.folder.set")) {
         const QString host = p.value(QStringLiteral("host")).toString().trimmed().left(80);
         const QString os = p.value(QStringLiteral("os")).toString().trimmed().left(40);
         const QString path = p.value(QStringLiteral("path")).toString().trimmed();
         if (!rootId.isEmpty() || host.isEmpty() || os.isEmpty())
             return fail(QStringLiteral("bad_request"), QStringLiteral("use the bot’s primary folder, with host and OS"));
+        if (!path.isEmpty() && workspaceSyncRootExcluded(path))
+            return fail(QStringLiteral("bad_mapping"), QStringLiteral("credential and browser locations cannot sync"));
         if (!m_workspaces.setDevicePath(record->id, host + QLatin1Char(':') + os, path, &error))
             return fail(QStringLiteral("bad_mapping"), error);
         broadcastAdminEvent(QStringLiteral("workspace.folders.changed"), {{QStringLiteral("bot"), bot}});
@@ -350,20 +354,30 @@ Response ControlServer::dispatchWorkspace(const Request &req)
 
     if (req.method == QStringLiteral("workspace.manifest")) {
         QJsonArray files, skipped;
-        QDirIterator it(root, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        WorkspaceSyncEntries entries(root);
+        const bool knowsExclusions = p.value(QStringLiteral("exclusion_policy")).toInt() == 1;
         bool truncated = false;
-        while (it.hasNext()) {
-            const QString abs = it.next();
-            const QFileInfo fi(abs);
-            const QString rel = QDir(root).relativeFilePath(abs);
-            if (files.size() + skipped.size() >= kMaxFiles) {
+        while (entries.next()) {
+            const QFileInfo &fi = entries.info;
+            const QString &rel = entries.path;
+            if (entries.excluded || fi.isSymLink() || fi.size() > kMaxFile) {
+                // Older clients could read an omitted descendant as a
+                // server delete. The current client excludes it locally.
+                if (!knowsExclusions && fi.isDir())
+                    truncated = true;
+                if (entries.excluded && knowsExclusions)
+                    continue;
+                if (skipped.size() < kMaxFiles)
+                    skipped.append(rel);
+                else
+                    truncated = true;
+                continue;
+            }
+            if (files.size() >= kMaxFiles) {
                 truncated = true;
                 break;
             }
-            if (fi.isSymLink() || fi.size() > kMaxFile || workspaceSyncExcluded(rel)) {
-                skipped.append(rel); // never let an excluded path look like a deletion
-                continue;
-            }
+            const QString abs = fi.absoluteFilePath();
             files.append(QJsonObject{{QStringLiteral("path"), rel}, {QStringLiteral("size"), double(fi.size())},
                                      {QStringLiteral("mtime"), double(fi.lastModified().toMSecsSinceEpoch())},
                                      {QStringLiteral("sha256"), cachedSha(abs, fi)}});

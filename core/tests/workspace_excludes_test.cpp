@@ -16,6 +16,8 @@ int main()
         "project/cindro-state/messages.jsonl", "project/service-account-prod.json",
         "project/id_ed25519", "project/credentials.yml", "Chrome/Default/Preferences",
         "chromium/Profile 2/History", "vault. /notes.txt", "project/private.pem. ",
+        "backup/vault.json", "dev/application_default_credentials.json",
+        "cli-auth/config.toml", "profile/logins.json", "gh/hosts.yml",
     };
     const QStringList allowed{"README.md", "src/test_auth.cpp", "notes/key-management.md",
                                "photos/school.jpg", "docs/secrets-guide.md", "keys/example.pub"};
@@ -30,6 +32,14 @@ int main()
             std::fprintf(stderr, "FAIL: expected sync to include %s\n", qPrintable(path));
             return 1;
         }
+    }
+    if (!jarvis::workspaceSyncRootExcluded("C:/Users/A/AppData/Local/Google/Chrome/User Data/Default") ||
+        !jarvis::workspaceSyncRootExcluded("/home/a/.config/chromium/Profile 2") ||
+        !jarvis::workspaceSyncRootExcluded("/home/a/.mozilla/firefox/k4cc.default") ||
+        jarvis::workspaceSyncRootExcluded("/tmp/local-project") ||
+        jarvis::workspaceSyncRootExcluded("/home/a/.local/share/project")) {
+        std::fprintf(stderr, "FAIL: sync root layout exclusions\n");
+        return 1;
     }
     return 0;
 }

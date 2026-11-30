@@ -19,6 +19,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -411,6 +412,70 @@ int main(int argc, char **argv)
             {{QStringLiteral("bot"), QStringLiteral("exec")}, {QStringLiteral("root_id"), notes.value(QStringLiteral("id"))},
              {QStringLiteral("path"), QStringLiteral("note.txt")}, {QStringLiteral("data_b64"), QStringLiteral("YQ==")}});
         check(isForbidden(write), "a read-only workspace rejects a write", write);
+    }
+
+    std::fprintf(stderr, "[E26.05 credential sync exclusions]\n");
+    {
+        const QJsonObject params{{QStringLiteral("bot"), QStringLiteral("exec")}};
+        const QString manifestMethod = QStringLiteral("workspace.manifest");
+        const QString root = adm.call(manifestMethod, params).value(QStringLiteral("result"))
+                                     .toObject().value(QStringLiteral("root")).toString();
+        check(!root.isEmpty(), "the workspace has a manifest root");
+        if (!root.isEmpty()) {
+            for (const QString &path : {QStringLiteral(".env"), QStringLiteral("Credentials.JSON"),
+                                        QStringLiteral("Chrome/Default/Preferences"), QStringLiteral("team.key")}) {
+                const QString absolute = QDir(root).filePath(path);
+                check(QDir().mkpath(QFileInfo(absolute).absolutePath()), "seed the local fixture directory");
+                QFile file(absolute);
+                check(file.open(QIODevice::WriteOnly) && file.write("private fixture") == 15,
+                      "seed an excluded file");
+                file.close();
+
+                QJsonObject entry = params;
+                entry.insert(QStringLiteral("path"), path);
+                entry.insert(QStringLiteral("data_b64"), QStringLiteral("YQ=="));
+                for (const QString &method : {QStringLiteral("workspace.read"), QStringLiteral("workspace.write"),
+                                              QStringLiteral("workspace.remove")}) {
+                    const auto reply = adm.call(method, entry);
+                    check(reply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString()
+                              == QStringLiteral("bad_path"), "credential transfer and deletion are rejected", reply);
+                }
+                check(file.open(QIODevice::ReadOnly) && file.readAll() == "private fixture",
+                      "rejected sync leaves the excluded file untouched");
+            }
+            const QString cache = QDir(root).filePath(QStringLiteral("node_modules"));
+            check(QDir().mkpath(cache), "seed an excluded cache");
+            int generated = 0;
+            for (int i = 0; i < 5100; ++i) {
+                QFile entry(QDir(cache).filePath(QStringLiteral("module-%1.js").arg(i)));
+                if (entry.open(QIODevice::WriteOnly))
+                    ++generated;
+            }
+            check(generated == 5100, "excluded directory exceeds the manifest file budget");
+            QJsonObject mapping = params;
+            mapping.insert(QStringLiteral("host"), QStringLiteral("laptop"));
+            mapping.insert(QStringLiteral("os"), QStringLiteral("windows"));
+            mapping.insert(QStringLiteral("path"), QStringLiteral("C:/Users/A/AppData/Local/Google/Chrome/User Data/Default"));
+            const auto blocked = adm.call(QStringLiteral("workspace.folder.set"), mapping);
+            check(blocked.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString()
+                      == QStringLiteral("bad_mapping"), "a selected browser profile root cannot sync", blocked);
+            QJsonObject ordinary = params;
+            ordinary.insert(QStringLiteral("path"), QStringLiteral("notes.md"));
+            ordinary.insert(QStringLiteral("data_b64"), QStringLiteral("YQ=="));
+            check(adm.call(QStringLiteral("workspace.write"), ordinary).value(QStringLiteral("ok")).toBool(),
+                  "ordinary files still sync");
+            const auto legacy = adm.call(manifestMethod, params).value(QStringLiteral("result")).toObject();
+            check(legacy.value(QStringLiteral("truncated")).toBool(), "legacy clients are protected from false deletes", legacy);
+            QJsonObject current = params;
+            current.insert(QStringLiteral("exclusion_policy"), 1);
+            const auto manifest = adm.call(manifestMethod, current).value(QStringLiteral("result")).toObject();
+            check(!manifest.value(QStringLiteral("truncated")).toBool(),
+                  "excluded caches don't consume the current manifest budget", manifest);
+            const auto files = manifest.value(QStringLiteral("files")).toArray();
+            check(files.size() == 1 && files.first().toObject().value(QStringLiteral("path")).toString()
+                                       == QStringLiteral("notes.md"),
+                  "the manifest contains the ordinary file only", manifest);
+        }
     }
 
     d.terminate();
