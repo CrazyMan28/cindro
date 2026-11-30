@@ -1180,6 +1180,7 @@ private:
     RemoteServer m_remote;
     bool m_remoteMode = false;
     bool m_remoteAuthed = false;
+    bool m_remoteBlocked = false;    // refused / identity changed: wait for re-pair
     QString m_pairUrl, m_pairCode;   // a pairing in progress
     QTimer *m_liveTimer = nullptr;   // latency ping + heartbeat
     qint64 m_pingSentMs = 0;

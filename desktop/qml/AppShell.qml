@@ -92,7 +92,7 @@ Item {
     // Set by the Replay loader so the Sessions page can drive it (open a session
     // into Mission Control Replay). The Replay page's index in the rail.
     property var replayPanel: null
-    readonly property int replayIndex: 14
+    readonly property int replayIndex: 15   // keep in step with NavRail.items (TASKS at 8)
 
     // Singleton-style access to shared inline widgets (Widgets.PillButton, etc.).
     // QML resolves `Widgets` inside pages because it's in the same module.

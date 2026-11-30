@@ -32,6 +32,10 @@ public:
     QString deviceId() const { return m_deviceId; }
     QString serverName() const { return m_serverName; }
     QString pinnedFingerprint() const { return m_fp; }
+    QString pinnedServerKey() const { return m_serverPk; }
+    // Verify the server's identity proof against the pinned server key. False
+    // when nothing is pinned (an unpinned server is never trusted).
+    bool verifyServer(const QString &serverSigB64, const QString &challengeB64) const;
 
     // The hello frame (with pair_code when pairing).
     QJsonObject hello(const QString &pairCode = QString());
@@ -39,7 +43,7 @@ public:
     QString signChallengeB64(const QString &challengeB64);
     // Record a successful pairing and persist it.
     bool savePaired(const QString &url, const QString &deviceId, const QString &fp,
-                    const QString &serverName);
+                    const QString &serverName, const QString &serverPkB64);
     // Forget the server (back to the local daemon). The key is kept.
     void forget();
     // Validate a server URL (ws:// or wss:// with a host); normalizes the path.
@@ -51,7 +55,8 @@ public:
 private:
     bool ensureKey();
     QString m_dir;
-    QString m_url, m_deviceId, m_fp, m_serverName;
+    QString m_url, m_deviceId, m_fp, m_serverName, m_serverPk;
+    QByteArray m_nonce; // fresh per hello
     QByteArray m_pk, m_sk; // libsodium ed25519 keypair
     QString m_lastError;
 };

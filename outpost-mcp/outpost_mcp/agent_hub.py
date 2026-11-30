@@ -77,6 +77,17 @@ class AgentHub:
         self._conns.pop(machine_id, None)
         self._registry.set_status(machine_id, "offline", seen=False)
 
+    async def drop(self, machine_id: str) -> None:
+        """Sweep: unregister AND close the socket so the agent reconnects cleanly
+        (an unregistered-but-open socket would leave a live agent unusable)."""
+        conn = self._conns.get(machine_id)
+        self.unregister(machine_id)
+        if conn is not None:
+            try:
+                await conn.ws.close(code=4408)
+            except Exception:  # noqa: BLE001 - already gone
+                pass
+
     def online(self, machine_id: str) -> bool:
         return machine_id in self._conns
 

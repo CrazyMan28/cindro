@@ -54,12 +54,18 @@ async def client_connect(url: str, sk: SigningKey, pair_code: str | None = None)
             raise RuntimeError(f"pairing failed: {ack}")
         hello.pop("pair_code")
     ws = await websockets.connect(url, max_size=None)
-    await ws.send(json.dumps(hello))
+    nonce = os.urandom(32)
+    await ws.send(json.dumps(dict(hello, client_nonce=base64.b64encode(nonce).decode())))
     ch = json.loads(await asyncio.wait_for(ws.recv(), 10))
+    from nacl.signing import VerifyKey
+    VerifyKey(base64.b64decode(ch["server_pk"])).verify(
+        b"cindro-server-auth-v1" + nonce + base64.b64decode(ch["challenge"]),
+        base64.b64decode(ch["server_sig"]))  # raises if the server cannot prove its identity
     await ws.send(json.dumps({"sig": base64.b64encode(sk.sign(base64.b64decode(ch["challenge"])).signature).decode()}))
     authed = json.loads(await asyncio.wait_for(ws.recv(), 10))
     if not authed.get("authed"):
         raise RuntimeError(f"not authed: {authed}")
+    authed["server_pk"] = ch["server_pk"]
     return Rpc(ws), authed
 
 
@@ -67,6 +73,7 @@ async def steps(d: Daemon | None, url: str, ctl: Rpc | None, pair_code: str):
     sk = SigningKey.generate()
     cli, authed = await client_connect(url, sk, pair_code)
     ok(bool(authed.get("device_id")), "client paired with a role:client code and signed in with its own key")
+    authed_id = authed["device_id"]
     st = await cli.call("settings.get")
     ok("__error__" not in st and "permission_level" in st, "E43.01 client reaches the full dispatcher (settings.get)",
        st.get("__error__"))
@@ -103,6 +110,15 @@ async def steps(d: Daemon | None, url: str, ctl: Rpc | None, pair_code: str):
         ok(pov.get("role") == "phone", "a device cannot make itself a client by saying so at hello", pov.get("role"))
         r = await phone.call("update.apply", {})
         ok(r.get("__error__") is not None, "the phone is not routed into the client path")
+        # review regressions
+        mint = await phone.call("devices.pair_start", {"role": "client"})
+        ok(mint.get("__error__") is not None, "a phone cannot mint a client pairing code", mint.get("__error__"))
+        aa = await cli.call("auth.approve", {"challenge_id": "x"})
+        ok(aa.get("__error__", {}).get("code") == "forbidden", "a desktop client cannot approve its own unlock")
+        hk = await cli.call("hooks.list")
+        ok(hk.get("__error__", {}).get("code") == "forbidden", "hooks.* stays off a remote client")
+        lend = await phone.call("devices.lend.set", {"device_id": authed_id, "patch": {"exec": True}})
+        ok(lend.get("__error__", {}).get("code") == "forbidden", "a phone cannot change the laptop's lending")
     return authed["device_id"]
 
 
@@ -122,7 +138,9 @@ async def desktop_e2e(d: Daemon, ctl: Rpc, desktop: str, out_png: str | None):
     await cli.close()
     with open(os.path.join(cfg, "remote_server.json"), "w") as fh:
         json.dump({"url": url, "device_id": authed["device_id"], "fp": authed.get("fp", ""),
-                   "server_name": "cindro-core"}, fh)
+                   "server_name": "cindro-core", "server_pk": authed.get("server_pk", "")}, fh)
+    before = next((x for x in (await ctl.call("devices.overview"))["devices"]
+                   if x["id"] == authed["device_id"]), {}).get("last_heartbeat", 0)
     ok(not os.path.exists(os.path.join(cfg, "control_token"))
        and not os.path.exists(os.path.join(cfg, "admin", "admin_token")),
        "the laptop holds NO control/admin token")
@@ -147,7 +165,9 @@ async def desktop_e2e(d: Daemon, ctl: Rpc, desktop: str, out_png: str | None):
                                    capture_output=True, text=True, timeout=60)
     seen = await ctl.call("devices.overview")
     me = next((x for x in seen.get("devices", []) if x["id"] == authed["device_id"]), {})
-    ok(me.get("last_heartbeat", 0) > 0 and os.path.exists(png),
+    # Review fix: the APP's own sign-in must move last_heartbeat past the value our
+    # script's connect left (a check that could not fail before).
+    ok(me.get("last_heartbeat", 0) > before and os.path.exists(png),
        "E43.03 the real desktop app signed in to the remote server with its device key",
        (me.get("state"), os.path.getsize(png) if os.path.exists(png) else 0))
     ap.cancel()

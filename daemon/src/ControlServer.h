@@ -405,11 +405,13 @@ public:
         QString actor;
     };
     void setReplyCtx(QWebSocket *socket, const Request &req, const QString &actor);
+    void forgetSocket(QWebSocket *client);
     void completeDeferred(const ReplyCtx &ctx, const Response &resp);
     // Role a pairing code was minted for ("phone" if unknown). One-shot.
     QString takePairRole(const QString &code);
 private:
     QHash<QString, QString> m_pairCodeRole;
+    QSet<QString> m_inflightIdempotency; // request_id keys being answered right now
     ReplyCtx m_replyCtx;
     QNetworkAccessManager *m_nam = nullptr; // E43.04 async outpost proxy
     // Async outpost-mcp HTTP: cb(reachable, body) runs on the main thread when

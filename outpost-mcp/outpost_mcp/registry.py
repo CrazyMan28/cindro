@@ -112,11 +112,13 @@ class MachineRegistry:
                 self._persist()
                 return
 
-    def heartbeat(self, machine_id: str, now_ms: Optional[int] = None) -> None:
+    def heartbeat(self, machine_id: str, now_ms: Optional[int] = None, pinged: bool = False) -> None:
         now = now_ms if now_ms is not None else int(time.time() * 1000)
         for m in self._machines:
             if m["id"] == machine_id:
                 m["last_heartbeat"] = now
+                if pinged:
+                    m["pings"] = True  # only agents that ping are ever swept
                 m["last_seen"] = now
                 m["status"] = "online"
                 self._persist()
@@ -129,7 +131,8 @@ class MachineRegistry:
         cutoff = now - self.HEARTBEAT_S * 1000 * self.MISSED_BEFORE_OFFLINE
         flipped = []
         for m in self._machines:
-            if m.get("status") == "online" and m.get("last_heartbeat", 0) and m["last_heartbeat"] < cutoff:
+            if (m.get("status") == "online" and m.get("pings") and m.get("last_heartbeat", 0)
+                    and m["last_heartbeat"] < cutoff):
                 m["status"] = "offline"
                 flipped.append(m["id"])
         if flipped:

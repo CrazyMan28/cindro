@@ -38,6 +38,18 @@ const QStringList kKinds = {QStringLiteral("phone"), QStringLiteral("laptop"), Q
 const QStringList kRoles = {QStringLiteral("phone"), QStringLiteral("client")};
 } // namespace
 
+QByteArray DeviceRegistry::signWithIdentity(const QByteArray &message) const
+{
+    if (m_identitySk.size() != crypto_sign_SECRETKEYBYTES)
+        return QByteArray();
+    QByteArray sig(crypto_sign_BYTES, 0);
+    crypto_sign_detached(reinterpret_cast<unsigned char *>(sig.data()), nullptr,
+                         reinterpret_cast<const unsigned char *>(message.constData()),
+                         static_cast<unsigned long long>(message.size()),
+                         reinterpret_cast<const unsigned char *>(m_identitySk.constData()));
+    return sig;
+}
+
 bool DeviceRegistry::describe(const QString &id, const QString &kind, const QString &platform,
                               const QString &role, const QString &machineId)
 {
@@ -52,7 +64,9 @@ bool DeviceRegistry::describe(const QString &id, const QString &kind, const QStr
         const QString plat = platform.left(24);
         if (!plat.isEmpty() && r.platform != plat) { r.platform = plat; changed = true; }
         const QString mid = machineId.left(64);
-        if (!mid.isEmpty() && r.machineId != mid) { r.machineId = mid; changed = true; }
+        // Bound once (first hello after pairing): a device cannot later claim
+        // another machine's id to knock it offline as a "dual-boot sibling".
+        if (!mid.isEmpty() && r.machineId.isEmpty()) { r.machineId = mid; changed = true; }
         if (changed)
             persist();
         return true;
@@ -210,6 +224,7 @@ DeviceRow DeviceRegistry::pair(const QByteArray &pubkey, const QString &name)
     for (DeviceRow &r : m_devices) {
         if (r.id == id) {
             r.pubkey = pubkey;
+            r.machineId.clear(); // re-pairing re-binds the machine at the next hello
             if (!name.isEmpty())
                 r.name = name;
             r.pairedAt = now;

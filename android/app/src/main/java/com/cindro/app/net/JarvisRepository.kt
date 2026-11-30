@@ -179,6 +179,12 @@ class JarvisRepository(
             "session.history",
             Params.of("session_id" to sessionId, "limit" to limit, "compact" to true),
         ).orThrow()
+        // E05.05 review fix: what history painted is the resume cursor too (a quiet
+        // chat with no live events would otherwise resume from nothing).
+        r.getAsJsonArray("events")?.toObjects()?.forEach { row ->
+            row.get("seq")?.takeIf { it.isJsonPrimitive }?.asInt?.let { outbox.noteSeq(sessionId, it) }
+        }
+        viewed += sessionId
         return r.getAsJsonArray("events")?.toObjects()?.map { evObj ->
             // history events may be wrapped as {ev:{...}} or be the raw event.
             BrainEvent.from(evObj.getAsJsonObject("ev") ?: evObj)

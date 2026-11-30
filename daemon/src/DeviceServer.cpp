@@ -393,6 +393,10 @@ void DeviceServer::onSocketDisconnected()
             m_control->widgetLeases().clearSource(QStringLiteral("phone:") + deviceId);
             m_control->widgetLeases().clearSource(QStringLiteral("pin:") + deviceId);
         }
+        // Remote desktop clients registered this socket in ControlServer's
+        // sets through the shared dispatcher — drop those references too.
+        if (m_control)
+            m_control->forgetSocket(client);
         // E04.02: the device's last socket closed => offline.
         if (!deviceId.isEmpty() && m_control && it.value().authed) {
             bool other = false;
@@ -509,6 +513,7 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
         ack.insert(QStringLiteral("paired"), true);
         ack.insert(QStringLiteral("device_id"), row.id);
         ack.insert(QStringLiteral("fp"), m_control->devices().identityFingerprint());
+        ack.insert(QStringLiteral("server_pk"), m_control->devices().identityPublicKeyB64());
         ack.insert(QStringLiteral("capabilities"), capabilityMap());
         sendJson(client, ack);
         onDeviceAuthed(client, c);
@@ -533,6 +538,15 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
     QJsonObject ch;
     ch.insert(QStringLiteral("challenge"),
               QString::fromLatin1(c.challenge.toBase64()));
+    // A client may ask the SERVER to prove its identity: sign its nonce + our
+    // challenge with the daemon key it pinned at pairing (review fix).
+    const QByteArray nonce = QByteArray::fromBase64(obj.value(QStringLiteral("client_nonce")).toString().toLatin1());
+    if (nonce.size() == 32) {
+        const QByteArray msg = QByteArrayLiteral("cindro-server-auth-v1") + nonce + c.challenge;
+        ch.insert(QStringLiteral("server_sig"),
+                  QString::fromLatin1(m_control->devices().signWithIdentity(msg).toBase64()));
+        ch.insert(QStringLiteral("server_pk"), m_control->devices().identityPublicKeyB64());
+    }
     sendJson(client, ch);
 }
 
@@ -966,7 +980,16 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         QStringLiteral("approval.respond"), QStringLiteral("push.register"),
         QStringLiteral("devices.overview"),
     };
-    if (const auto row = m_control->devices().get(c.deviceId);
+    const auto selfRow = m_control->devices().get(c.deviceId);
+    if (selfRow && selfRow->role == QStringLiteral("client")
+        && (m == QStringLiteral("auth.approve") || m == QStringLiteral("auth.deny")
+            || m == QStringLiteral("emergency.resume"))) {
+        // The phone is the second factor: a desktop cannot approve its own unlock.
+        sendResponse(clientGuard, Response::failure(req.id, QStringLiteral("forbidden"),
+                                                    QStringLiteral("only your phone can approve this")));
+        return;
+    }
+    if (const auto &row = selfRow;
         row && row->role == QStringLiteral("client") && !deviceNative.contains(m)) {
         QString why;
         if (!ControlServer::clientMayCall(m, &why)) {
@@ -1352,15 +1375,9 @@ Response DeviceServer::devSessionSubscribe(QWebSocket *client, Conn &c, const Re
     for (auto it = since.constBegin(); it != since.constEnd(); ++it)
         if (c.subscribedSessions.contains(it.key()))
             replaying.insert(it.key(), it.value().toInt(-1));
-    if (!replaying.isEmpty()) {
-        QPointer<QWebSocket> guard(client);
-        QTimer::singleShot(0, this, [this, guard, replaying] {
-            if (!guard || !m_conns.contains(guard) || !m_conns.value(guard).authed)
-                return;
-            for (auto it = replaying.constBegin(); it != replaying.constEnd(); ++it)
-                m_control->replaySessionTo(guard, it.key(), it.value().toInt(-1));
-        });
-    }
+    // Replay synchronously so no live frame overtakes the replay (review fix).
+    for (auto it = replaying.constBegin(); it != replaying.constEnd(); ++it)
+        m_control->replaySessionTo(client, it.key(), it.value().toInt(-1));
     QJsonObject result;
     result.insert(QStringLiteral("subscribed"),
                   QJsonArray::fromStringList(
