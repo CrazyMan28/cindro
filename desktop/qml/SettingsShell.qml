@@ -30,11 +30,26 @@ Item {
         ["backups", "backup", "Backups & recovery", "Snapshots, restore tests, upgrades"],
         ["server", "server", "Server setup", "The cindro-core VM"]
     ]
-    function meta(id) { for (var i = 0; i < sets.length; i++) if (sets[i][0] === id) return sets[i]; return sets[0] }
+    // E18.15: pages the server declares in ui.manifest that the desktop has no
+    // hand-built page for show up here and render through ManifestPage.
+    readonly property var desktopPages: ["home", "chat", "voice", "computer", "browser", "canvas", "widgets", "phone", "sessions",
+                                         "memory", "memorygraph", "skills", "agents", "schedules", "activity", "mcp", "plugins",
+                                         "outpost", "policy", "brains", "settings", "replay", "tasks", "inbox", "plans", "files"]
+    readonly property var manifestPages: ((bridge.uiManifest || {}).pages || []).filter(function (pg) {
+        return pg.kind !== "bespoke" && desktopPages.indexOf(pg.id) < 0
+    })
+    function manifestPage(id) { for (var i = 0; i < manifestPages.length; i++) if ("m:" + manifestPages[i].id === id) return manifestPages[i]; return null }
+    function meta(id) {
+        for (var i = 0; i < sets.length; i++) if (sets[i][0] === id) return sets[i]
+        var mp = manifestPage(id)
+        if (mp) return [id, "grid", mp.title || mp.id, mp.source === "custom" ? "A custom page from the server" : "From the server’s manifest"]
+        return sets[0]
+    }
     function open(id) { if (id !== cur) { cur = id; paneT.t = 0; paneIn.restart() } }
     Component.onCompleted: {
         var a = Qt.application.arguments, i = a.indexOf("--settings")
         if (i >= 0 && i + 1 < a.length) cur = a[i + 1]
+        if (bridge.connected && !(bridge.uiManifest || {}).pages) bridge.loadUiManifest()
     }
 
     RowLayout {
@@ -88,6 +103,30 @@ Item {
                                         onClicked: set.open(modelData[0]) }
                         }
                     }
+                    Text { visible: set.manifestPages.length > 0; Layout.leftMargin: 12; Layout.topMargin: 16; Layout.bottomMargin: 6
+                           text: "FROM THE SERVER"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.Medium; font.letterSpacing: 0.8 }
+                    Repeater {
+                        model: set.manifestPages
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property bool on: set.cur === "m:" + modelData.id
+                            Layout.fillWidth: true
+                            implicitHeight: 52
+                            radius: 12
+                            color: on ? Tokens.s3 : (mRowMa.containsMouse ? Tokens.s2 : "transparent")
+                            RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
+                                Rectangle { width: 30; height: 30; radius: 9; color: Tokens.s2; border.width: 1; border.color: Tokens.line
+                                    Icon { anchors.centerIn: parent; name: "grid"; size: 15; color: Tokens.mut } }
+                                ColumnLayout { Layout.fillWidth: true; spacing: 1
+                                    Text { text: modelData.title || modelData.id; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                                    Text { text: modelData.source === "custom" ? "Custom page" : "From the manifest"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                                }
+                            }
+                            MouseArea { id: mRowMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                        onClicked: set.open("m:" + modelData.id) }
+                        }
+                    }
                 }
             }
         }
@@ -138,7 +177,7 @@ Item {
                     case "automations": return schedulesPage
                     case "phone": return phonePage
                     case "server": return serverPage
-                    default: return notYetComp
+                    default: return set.cur.indexOf("m:") === 0 ? manifestComp : notYetComp
                     }
                 }
             }
@@ -437,6 +476,16 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    // ---- E18.15: a page that exists only in the server's manifest ----
+    Component {
+        id: manifestComp
+        ManifestPage {
+            page: set.manifestPage(set.cur) || ({})
+            onSendChat: function (text) { var p = set.parent; while (p && p.chatPanel === undefined) p = p.parent; if (p) { p.go("bots"); if (p.chatPanel) p.chatPanel.injectUser(text) } }
+            onNavigate: function (target) { var p = set.parent; while (p && p.go === undefined) p = p.parent; if (p) p.go(target) }
         }
     }
 

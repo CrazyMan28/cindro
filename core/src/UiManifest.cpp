@@ -103,14 +103,14 @@ constexpr const char *kBaseManifest = R"json({
      "data": {"list": {"verb": "queue.list", "result_key": "items"}},
      "columns": [
        {"key": "title",    "label": "Task"},
-       {"key": "state",    "label": "State"},
+       {"key": "status",   "label": "State"},
        {"key": "priority", "label": "Priority"}],
      "row_actions": [
        {"id": "cancel", "label": "Cancel", "kind": "verb", "verb": "queue.cancel",
         "params": {"id": "$id"}, "confirm": true}],
      "input_actions": [
        {"id": "add", "placeholder": "Queue a task…", "kind": "verb",
-        "verb": "queue.add", "params": {"title": "$input"}}]},
+        "verb": "queue.add", "params": {"title": "$input", "prompt": "$input"}}]},
 
     {"id": "schedules", "title": "Schedules", "section": "mind", "kind": "table",
      "data": {"list": {"verb": "schedule.list", "result_key": "schedules"}},

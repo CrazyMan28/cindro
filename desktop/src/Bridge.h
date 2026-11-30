@@ -514,6 +514,13 @@ public:
     // E18.01: patch the interface prefs (detail, screens, motion, boot, pins).
     Q_INVOKABLE void setUiPrefs(const QVariantMap &patch);
     // E18.12: the boot sequence's real status (status.get {boot:true}).
+    // E18.15: the server's surface manifest (ui.manifest.get). ManifestPage
+    // renders its "table" pages and settings knobs generically. uiVerb only
+    // calls verbs the manifest itself declares (list/search/row/page/input).
+    Q_PROPERTY(QVariantMap uiManifest READ uiManifest NOTIFY uiManifestChanged)
+    QVariantMap uiManifest() const { return m_uiManifest; }
+    Q_INVOKABLE void loadUiManifest() { request(QStringLiteral("ui.manifest.get"), {}, QStringLiteral("__manifest__")); }
+    Q_INVOKABLE bool uiVerb(const QString &verb, const QVariantMap &params, const QString &tag);
     Q_INVOKABLE void bootStatus() { request(QStringLiteral("status.get"), QVariantMap{{QStringLiteral("boot"), true}}, QStringLiteral("__boot__")); }
     // E18.10: decide one ask from any card. choice: once | task | standing | deny.
     // An allow is forwarded to the phone (E10.06): the card then waits.
@@ -818,6 +825,8 @@ signals:
     void uiPrefsChanged();
     void approvalsChanged();
     void bootStatusLoaded(const QVariantMap &boot);
+    void uiManifestChanged();
+    void uiVerbResult(const QString &tag, const QString &verb, const QVariantMap &result, const QString &error);
     void intelChanged();
     void connectedChanged();
     void serverChanged();
@@ -1322,6 +1331,8 @@ private:
         bool up = false;
     };
     QHash<QString, BotDesk> m_botDesks;
+    QVariantMap m_uiManifest;
+    QSet<QString> m_uiVerbs;   // verbs the manifest declares (uiVerb allowlist)
     void botDeskTick(const QString &botId);
 
     // Live-video poller (per-session computer-use engine GET /video/frame).
