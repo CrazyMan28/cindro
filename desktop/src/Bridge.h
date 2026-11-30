@@ -51,6 +51,10 @@ class Bridge : public QObject
     Q_PROPERTY(int outboxCount READ outboxCount NOTIFY outboxChanged)
     // M4 / E18.01: interface prefs kept on the server, synced across devices.
     Q_PROPERTY(QVariantMap uiPrefs READ uiPrefs NOTIFY uiPrefsChanged)
+    // M4 / E18.02: every pending approval / decision the daemon holds (the SAME
+    // asks the chat cards use: approval.list seeds it once, then
+    // approval.requested / resolved keep it current — no second listing RPC).
+    Q_PROPERTY(QVariantList pendingApprovals READ pendingApprovals NOTIFY approvalsChanged)
     // E43.03: connected to a REMOTE cindro-core as a paired client (device key),
     // and the title-bar label "Streaming from cindro-core · 23 ms".
     Q_PROPERTY(bool remote READ isRemote NOTIFY serverChanged)
@@ -507,6 +511,10 @@ public:
     Q_INVOKABLE void intelCall(const QString &method, const QVariantMap &params = {});
     // E18.01: patch the interface prefs (detail, screens, motion, boot, pins).
     Q_INVOKABLE void setUiPrefs(const QVariantMap &patch);
+    // E18.10: decide one ask from any card. choice: once | task | standing | deny.
+    // An allow is forwarded to the phone (E10.06): the card then waits.
+    Q_INVOKABLE void decideApproval(const QString &approvalId, const QString &choice, const QString &note = QString());
+    QVariantList pendingApprovals() const;
     // the effective Simple/Detailed level for one screen (override > global)
     Q_INVOKABLE QString detailFor(const QString &screen) const;
     QVariantMap uiPrefs() const { return m_uiPrefs; }
@@ -798,6 +806,7 @@ signals:
     void teamChanged();
     void intelResult(const QString &method, const QVariantMap &result, const QString &error);
     void uiPrefsChanged();
+    void approvalsChanged();
     void intelChanged();
     void connectedChanged();
     void serverChanged();
@@ -1348,9 +1357,12 @@ private:
         // E08.09: the server's structured card + label -> once|task|standing|deny.
         QVariantMap card;
         QHash<QString, QString> labelScope;
+        QString question;
+        qint64 at = 0;
+        bool waitingFinger = false; // E10.06: allowed here, waiting for the phone
     };
     QHash<QString, DaemonAsk> m_daemonAsks;
-    void surfaceDaemonAsk(const QJsonObject &data);
+    void surfaceDaemonAsk(const QJsonObject &data, bool announce = true);
 
     // render_widget file-bus poller (widgets.jsonl) + last byte offset.
     QTimer *m_widgetTimer = nullptr;

@@ -93,6 +93,8 @@ qt_add_qml_module(cindro-sidebar
         qml/Seg.qml
         qml/Btn.qml
         qml/Chip.qml
+        qml/ApprovalCard.qml
+        qml/DecisionCard.qml
         qml/ContextMeter.qml
         qml/CommandCenter.qml
         qml/ProactiveCard.qml
