@@ -239,6 +239,7 @@ def drag(x1: float, y1: float, x2: float, y2: float, button: str = "left",
          which: str = "active") -> dict:
     if button not in _BUTTONS:
         raise ValueError(f"button must be one of {list(_BUTTONS)}")
+    steps = max(2, steps)  # Keep motion while held, including short drags.
     g1 = screen.map_to_desktop(x1, y1, coord_space, which)
     g2 = screen.map_to_desktop(x2, y2, coord_space, which)
     if _is_agent(which):
@@ -248,7 +249,7 @@ def drag(x1: float, y1: float, x2: float, y2: float, button: str = "left",
         time.sleep(0.1)
         _agent_cursor_button(info, button, True)
         try:
-            for i in range(1, max(2, steps) + 1):
+            for i in range(1, steps + 1):
                 t = i / steps
                 px = round(g1[0] + (g2[0] - g1[0]) * t)
                 py = round(g1[1] + (g2[1] - g1[1]) * t)
@@ -275,7 +276,7 @@ def drag(x1: float, y1: float, x2: float, y2: float, button: str = "left",
         _emit_button(button, 1)
     try:
         # DnD grab thresholds need motion while the button is held.
-        for i in range(1, max(2, steps) + 1):
+        for i in range(1, steps + 1):
             t = i / steps
             px = round(g1[0] + (g2[0] - g1[0]) * t)
             py = round(g1[1] + (g2[1] - g1[1]) * t)
