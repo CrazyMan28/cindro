@@ -100,6 +100,7 @@ qt_add_qml_module(cindro-sidebar
         qml/BotPanel.qml
         qml/BotsPage.qml
         qml/BigView.qml
+        qml/BotDeskThumb.qml
         qml/Card.qml
         qml/ContextMeter.qml
         qml/CommandCenter.qml
@@ -187,3 +188,9 @@ if(QMLTESTRUNNER)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 30)
 endif()
+
+# E18.04: multi-slot FrameProvider (several bots' computers stream at once).
+qt_add_executable(frame_provider_test tests/frame_provider_test.cpp)
+target_link_libraries(frame_provider_test PRIVATE Qt6::Gui Qt6::Quick)
+add_test(NAME frame_provider_test COMMAND frame_provider_test)
+set_tests_properties(frame_provider_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)

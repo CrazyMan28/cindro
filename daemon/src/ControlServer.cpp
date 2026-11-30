@@ -7600,7 +7600,19 @@ AgentDesktopInfo ControlServer::agentDesktopFor(const QString &sessionId) const
 
 Response ControlServer::handleAgentDesktopInfo(const Request &req)
 {
-    const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
+    QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
+    // E18.04: per-bot lookup — {bot_id} resolves to that bot's standing session,
+    // so the desktop can stream several bots' computers at once (one slot each).
+    const QString botId = req.params.value(QStringLiteral("bot_id")).toString();
+    if (sessionId.isEmpty() && !botId.isEmpty()) {
+        // Prefer a session of this bot whose desktop is up (task sessions get
+        // their own desktops); fall back to its standing chat.
+        for (const QString &sid : m_team.sessionsForBot(botId)) {
+            if (m_agentDesktops.info(sid).up) { sessionId = sid; break; }
+        }
+        if (sessionId.isEmpty())
+            sessionId = m_team.standingSession(botId);
+    }
     const AgentDesktopInfo desk = m_agentDesktops.info(sessionId);
     if (!desk.up)
         return Response::failure(req.id, QStringLiteral("no_agent_desktop"),
@@ -7617,6 +7629,9 @@ Response ControlServer::handleAgentDesktopInfo(const Request &req)
     result.insert(QStringLiteral("video_frame"), base + QStringLiteral("/video/frame"));
     result.insert(QStringLiteral("video_mjpeg"), base + QStringLiteral("/video/mjpeg"));
     result.insert(QStringLiteral("bearer"), desk.bearer);
+    result.insert(QStringLiteral("session_id"), sessionId);
+    if (!botId.isEmpty())
+        result.insert(QStringLiteral("bot_id"), botId);
     return Response::success(req.id, result);
 }
 

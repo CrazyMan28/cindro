@@ -1,0 +1,57 @@
+import QtQuick
+
+// M4 / E18.04: one bot's computer, live, from its own FrameProvider slot
+// (image://jarvisframe/bot/<id>). Every instance ref-counts a per-bot poller in
+// the Bridge, so any number of bots stream at once. Asleep when no desktop.
+Rectangle {
+    id: th
+    property string botId: ""
+    property bool active: visible
+    readonly property bool live: img.status === Image.Ready && seq > 0 && up
+    property int seq: 0
+    property bool up: false
+    radius: 8
+    color: Tokens.s2
+    border.width: 1
+    border.color: Tokens.line2
+    clip: true
+
+    property string watched: ""
+    function sync() {
+        var want = active && botId.length ? botId : ""
+        if (want === watched) return
+        if (watched.length) bridge.watchBotDesktop(watched, false)
+        watched = want; seq = 0
+        up = want.length ? bridge.botDesktopUp(want) : false
+        if (want.length) bridge.watchBotDesktop(want, true)
+    }
+    onBotIdChanged: sync()
+    onActiveChanged: sync()
+    Component.onCompleted: sync()
+    Component.onDestruction: if (watched.length) bridge.watchBotDesktop(watched, false)
+
+    Connections {
+        target: bridge
+        function onBotFrameReady(id, s) { if (id === th.watched) { th.seq = s; img.source = "image://jarvisframe/bot/" + id + "?" + s } }
+        function onBotDesktopChanged(id, isUp) { if (id === th.watched) { th.up = isUp; if (!isUp) th.seq = 0 } }
+    }
+    Image {
+        id: img
+        anchors.fill: parent
+        anchors.margins: 1
+        fillMode: Image.PreserveAspectFit
+        cache: false
+        asynchronous: false
+        smooth: true
+        visible: th.live
+    }
+    // asleep: dim screen with a faint "z" like the prototype's .bp-thumb.asleep
+    Text {
+        anchors.centerIn: parent
+        visible: !th.live
+        text: "z z"
+        color: Tokens.faint
+        font.family: Theme.fontSans
+        font.pixelSize: Math.max(10, Math.round(th.height / 6))
+    }
+}
