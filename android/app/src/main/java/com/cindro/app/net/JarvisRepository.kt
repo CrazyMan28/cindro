@@ -173,6 +173,23 @@ class JarvisRepository(
     /** E04.07: devices.changed pushes (refresh the Devices card). */
     val devicesChanged: SharedFlow<Unit> get() = client.devicesChanged
 
+    // ---- E18.01 interface prefs (server-side, synced across devices) ----------
+    val uiPrefs: StateFlow<com.google.gson.JsonObject?> get() = client.uiPrefs
+    suspend fun loadUiPrefs() { runCatching { client.setUiPrefs(rpc("ui.prefs.get")) } }
+    suspend fun setUiPrefs(patch: com.google.gson.JsonObject) {
+        val cur = client.uiPrefs.value?.deepCopy() ?: com.google.gson.JsonObject()
+        patch.entrySet().forEach { (k, v) -> cur.add(k, v) }
+        client.setUiPrefs(cur) // optimistic
+        runCatching { client.setUiPrefs(rpc("ui.prefs.set", com.google.gson.JsonObject().apply { add("prefs", patch) })) }
+            .onFailure { loadUiPrefs() }
+    }
+    /** "simple" | "detailed" for one screen: its override, else the global level. */
+    fun detailFor(screen: String): String {
+        val p = client.uiPrefs.value ?: return "simple"
+        return p.getAsJsonObject("screens")?.get(screen)?.takeIf { it.isJsonPrimitive }?.asString
+            ?: p.get("detail")?.takeIf { it.isJsonPrimitive }?.asString ?: "simple"
+    }
+
     /** E04.01: server + laptop + phone with lent tools and work waiting. */
     suspend fun devicesOverview(): JsonObject = client.request("devices.overview").orThrow()
 

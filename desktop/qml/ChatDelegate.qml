@@ -1022,10 +1022,21 @@ Item {
             // this card into a focused text-entry step instead of submitting
             // immediately, so the user is prompted to say what to change.
             property bool requestingChanges: false
-            implicitHeight: qCol.implicitHeight + 28
-            color: Qt.rgba(0.0, 0.78, 0.92, 0.06)
-            border.color: Theme.accent
+            // M4 / E18.10: a structured approval renders the SHARED ApprovalCard
+            // (same as Home); after a tap the forward / PIN states below take over.
+            readonly property bool sharedCard: qRoot.hasCard && !qRoot.answered && qRoot.forward.length === 0
+            implicitHeight: sharedCard ? sharedApproval.implicitHeight : qCol.implicitHeight + 28
+            color: sharedCard ? "transparent" : Qt.rgba(0.0, 0.78, 0.92, 0.06)
+            border.color: sharedCard ? "transparent" : Theme.accent
             border.width: 1
+            ApprovalCard {
+                id: sharedApproval
+                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                visible: qRoot.sharedCard
+                compact: false
+                ask: ({ "id": del.approvalId, "card": qRoot.card, "at": Date.now(),
+                         "waiting": bridge.pendingApprovals.some(function (a) { return a.id === del.approvalId && a.waiting }) })
+            }
 
             function answer(a) {
                 if (qRoot.answered) return
@@ -1066,6 +1077,7 @@ Item {
 
             ColumnLayout {
                 id: qCol
+                visible: !qRoot.sharedCard
                 anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
                 anchors.leftMargin: 14; anchors.rightMargin: 14; anchors.topMargin: 14
                 spacing: 11

@@ -617,6 +617,8 @@ void Bridge::onSessionReady()
     m_connected = true;
     m_reconnectDelayMs = 1000;
     emit connectedChanged();
+    request(QStringLiteral("ui.prefs.get"), {}); // E18.01
+    request(QStringLiteral("approval.list"), {}); // E18.02: seeds pendingApprovals
     setStatus(QStringLiteral("connected"));
     // Liveness check per Contract A.
     request(QStringLiteral("ping"), {});
@@ -2056,6 +2058,31 @@ void Bridge::connectGoogle(const QStringList &services, const QString &clientId,
         p.insert(QStringLiteral("client_secret"), clientSecret);
     }
     request(QStringLiteral("connector.google.oauth.begin"), p);
+}
+
+void Bridge::setUiPrefs(const QVariantMap &patch)
+{
+    // optimistic: the UI flips at once; the server's answer (and every other
+    // device's change) arrives as ui.prefs.changed / the set result.
+    QVariantMap next = m_uiPrefs;
+    for (auto it = patch.cbegin(); it != patch.cend(); ++it)
+        next.insert(it.key(), it.value());
+    applyUiPrefs(next);
+    request(QStringLiteral("ui.prefs.set"), QVariantMap{{QStringLiteral("prefs"), patch}});
+}
+
+QString Bridge::detailFor(const QString &screen) const
+{
+    const QString o = m_uiPrefs.value(QStringLiteral("screens")).toMap().value(screen).toString();
+    return o.isEmpty() ? m_uiPrefs.value(QStringLiteral("detail"), QStringLiteral("simple")).toString() : o;
+}
+
+void Bridge::applyUiPrefs(const QVariantMap &prefs)
+{
+    if (prefs.isEmpty() || prefs == m_uiPrefs)
+        return;
+    m_uiPrefs = prefs;
+    emit uiPrefsChanged();
 }
 
 void Bridge::intelCall(const QString &method, const QVariantMap &params)
@@ -3801,7 +3828,44 @@ void Bridge::scanQuestions()
     }
 }
 
-void Bridge::surfaceDaemonAsk(const QJsonObject &data)
+QVariantList Bridge::pendingApprovals() const
+{
+    QVariantList out;
+    for (auto it = m_daemonAsks.cbegin(); it != m_daemonAsks.cend(); ++it) {
+        if (it->kind == QStringLiteral("plan"))
+            continue; // plans render in their chat
+        out.append(QVariantMap{{QStringLiteral("id"), it.key()}, {QStringLiteral("session_id"), it->sessionId},
+                               {QStringLiteral("kind"), it->kind}, {QStringLiteral("question"), it->question},
+                               {QStringLiteral("card"), it->card}, {QStringLiteral("at"), it->at},
+                               {QStringLiteral("waiting"), it->waitingFinger}});
+    }
+    std::sort(out.begin(), out.end(), [](const QVariant &a, const QVariant &b) {
+        return a.toMap().value(QStringLiteral("at")).toLongLong() > b.toMap().value(QStringLiteral("at")).toLongLong();
+    });
+    return out;
+}
+
+void Bridge::decideApproval(const QString &approvalId, const QString &choice, const QString &note)
+{
+    const auto it = m_daemonAsks.find(approvalId);
+    if (it == m_daemonAsks.end())
+        return;
+    const bool allow = choice != QStringLiteral("deny");
+    QVariantMap params{{QStringLiteral("session_id"), it->sessionId}, {QStringLiteral("approval_id"), approvalId},
+                       {QStringLiteral("decision"), allow ? QStringLiteral("allow") : QStringLiteral("deny")}};
+    if (allow && choice != QStringLiteral("once"))
+        params.insert(QStringLiteral("scope"), choice);
+    if (!note.isEmpty())
+        params.insert(QStringLiteral("note"), note);
+    if (allow)
+        it->waitingFinger = true;  // forwarded to the phone; resolved event removes it
+    else
+        m_daemonAsks.erase(it);
+    emit approvalsChanged();
+    request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + approvalId);
+}
+
+void Bridge::surfaceDaemonAsk(const QJsonObject &data, bool announce)
 {
     const QString id = data.value(QStringLiteral("approval_id")).toString();
     if (id.isEmpty() || m_daemonAsks.contains(id))
@@ -3813,7 +3877,11 @@ void Bridge::surfaceDaemonAsk(const QJsonObject &data)
         options = {QStringLiteral("Allow"), QStringLiteral("Deny")};
     const QString kind = data.value(QStringLiteral("kind")).toString();
     DaemonAsk ask{data.value(QStringLiteral("session_id")).toString(),
-                  options.value(0), options.value(1), kind, {}, {}};
+                  options.value(0), options.value(1), kind, {}, {}, data.value(QStringLiteral("question")).toString(),
+                  [&]() { qint64 t = data.value(QStringLiteral("created_at")).toVariant().toLongLong();
+                          if (t > 0 && t < 100000000000LL) t *= 1000; // seconds -> ms
+                          return t > 0 ? t : QDateTime::currentMSecsSinceEpoch(); }(),
+                  false};
     // E08.09: a bound policy ask carries the ONE card every surface renders;
     // its choices become the buttons (same labels on Android).
     const QJsonObject card = data.value(QStringLiteral("card")).toObject();
@@ -3833,6 +3901,9 @@ void Bridge::surfaceDaemonAsk(const QJsonObject &data)
         ask.denyLabel = QStringLiteral("Deny");
     }
     m_daemonAsks.insert(id, ask);
+    emit approvalsChanged();
+    if (!announce)
+        return; // seeded from approval.list: the chat already got it on (re)connect
     // "plan" keeps the plan card (Markdown + Request Changes note); every other
     // registry ask is an "approval" card (tap Allow/Deny; no free-text approve).
     emit agentQuestion(id, data.value(QStringLiteral("question")).toString(), options,
@@ -3864,6 +3935,9 @@ void Bridge::answerQuestion(const QString &id, const QString &answer)
         // so the card can wait / resend / take the recovery PIN.
         if (!allow)
             m_daemonAsks.remove(id);
+        else
+            m_daemonAsks[id].waitingFinger = true;
+        emit approvalsChanged();
         request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + id);
         return;
     }
@@ -4502,6 +4576,10 @@ void Bridge::onTextMessageReceived(const QString &message)
     // simply never answers (the server times out and fails closed -> ask).
     {
         const QString evn = obj.value(QStringLiteral("event")).toString();
+        if (evn == QStringLiteral("ui.prefs.changed")) {
+            applyUiPrefs(obj.value(QStringLiteral("data")).toObject().toVariantMap());
+            return;
+        }
         if (evn == QStringLiteral("bots.changed") || evn == QStringLiteral("inbox.message")
             || evn == QStringLiteral("inbox.delivered")) {
             emit teamChanged();
@@ -4552,11 +4630,17 @@ void Bridge::onTextMessageReceived(const QString &message)
         surfaceDaemonAsk(obj.value(QStringLiteral("data")).toObject());
         return;
     }
+    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("approval.withdrawn")) {
+        m_daemonAsks.remove(obj.value(QStringLiteral("data")).toObject().value(QStringLiteral("approval_id")).toString());
+        emit approvalsChanged();
+        return;
+    }
     if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("approval.resolved")) {
         // Answered elsewhere (phone, another window) or withdrawn: forget it so
         // a late tap here is a no-op instead of an error toast.
         m_daemonAsks.remove(obj.value(QStringLiteral("data")).toObject()
                                 .value(QStringLiteral("approval_id")).toString());
+        emit approvalsChanged();
         return;
     }
 
@@ -4665,6 +4749,18 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     if (ctx == QStringLiteral("__heartbeat__"))
         return;
 
+    if (method == QStringLiteral("approval.list") && ok) {
+        for (const QVariant &v : result.value(QStringLiteral("approvals")).toList())
+            surfaceDaemonAsk(QJsonObject::fromVariantMap(v.toMap()), false);
+        return;
+    }
+    if (method == QStringLiteral("ui.prefs.get") || method == QStringLiteral("ui.prefs.set")) {
+        if (ok)
+            applyUiPrefs(result);
+        else if (method == QStringLiteral("ui.prefs.set"))
+            request(QStringLiteral("ui.prefs.get"), {}); // undo the optimistic flip
+        return;
+    }
     if (!ok) {
         const QString msg = error.value(QStringLiteral("message")).toString();
         const QString code = error.value(QStringLiteral("code")).toString();

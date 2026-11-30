@@ -370,6 +370,8 @@ public:
     void replaySessionTo(QWebSocket *client, const QString &sessionId, int sinceSeq);
 
 signals:
+    // E18.01: the interface prefs changed (every device mirrors them)
+    void uiPrefsChanged(const QJsonObject &prefs);
     // E15.05: a routed notification is due -> DeviceServer sends notify.event + FCM.
     void notifyEvent(const QJsonObject &notification);
     void deviceKilled(const QString &deviceId); // E11.02: close its sockets (not a revoke)
@@ -1611,6 +1613,13 @@ private:
 
     // ---- E17 personal modes (ControlServerModes.cpp) ----------------------------------
     ModeStore m_modes;
+    // ---- M4 / E18.01 ui.prefs (ControlServerUi.cpp) ----
+public:
+    static bool isUiMethod(const QString &m);
+    Response dispatchUi(const Request &req);
+    QJsonObject uiPrefs();
+private:
+    QJsonObject m_uiPrefs;
     // ---- M3 E16 layered memory (ControlServerMemory.cpp) ----
 public:
     static bool isMemoryV2Method(const QString &m);

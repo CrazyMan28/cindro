@@ -1092,7 +1092,7 @@ Item {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: Theme.detailedChat = !Theme.detailedChat
+                    onClicked: bridge.setUiPrefs({ "detail": Theme.detailedChat ? "simple" : "detailed" })
                 }
             }
 

@@ -116,7 +116,7 @@ Item {
             small: true
             options: [["simple", "Simple"], ["detailed", "Detailed"]]
             value: Theme.detailedChat ? "detailed" : "simple"
-            onPicked: function(v) { Theme.detailedChat = (v === "detailed") }
+            onPicked: function(v) { bridge.setUiPrefs({ "detail": v }) }
         }
 
         Btn {

@@ -21,8 +21,13 @@ QtObject {
     // BotFace reads this. main.cpp seeds it (`reducedMotionDefault` context property)
     // from `--reduced-motion` or CINDRO_REDUCED_MOTION=1; settings may flip it.
     // E13.10: Detailed chat (tool names + the per-tool detail record) vs Simple.
-    property bool detailedChat: false
-    property bool reducedMotion: typeof reducedMotionDefault !== "undefined" && reducedMotionDefault === true
+    // E18.01: follows ui.prefs (the server-side, cross-device Simple/Detailed);
+    // a local toggle writes through bridge.setUiPrefs.
+    property bool detailedChat: typeof bridge !== "undefined" && bridge && bridge.uiPrefs
+                                && bridge.detailFor("chat") === "detailed"
+    property bool reducedMotion: (typeof reducedMotionDefault !== "undefined" && reducedMotionDefault === true)
+                                 || (typeof bridge !== "undefined" && bridge && bridge.uiPrefs
+                                     && bridge.uiPrefs.motion === "reduced")
 
     // ---- Base / background -------------------------------------------------
     readonly property color bgTop:     Tokens.bg
