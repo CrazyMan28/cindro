@@ -375,7 +375,17 @@ fun AppNav(
             navigation(route = PhoneTab.BOTS.graph, startDestination = Routes.TAB_BOTS) {
                 composable(Routes.TAB_BOTS) {
                     Gated(appUnlocked, activity, { appUnlocked = true }) {
-                        BotsTab(repo = app.repository, onOpenChat = { sid -> nav.navigate(Routes.chat(sid)) })
+                        BotsTab(
+                            repo = app.repository,
+                            onOpenChat = { sid -> nav.navigate(Routes.chat(sid)) },
+                            onOpenComputer = { nav.navigate(Routes.COMPUTER) },
+                            onSay = { sid, text ->
+                                if (sid.isNotBlank()) {
+                                    PendingFirstMessage.stash(sid, text, emptyList())
+                                    nav.navigate(Routes.chat(sid))
+                                }
+                            },
+                        )
                     }
                 }
             }

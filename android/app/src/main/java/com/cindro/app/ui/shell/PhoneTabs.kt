@@ -57,7 +57,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.ui.design.DesignTokens
-import com.cindro.app.ui.team.TeamSection
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -144,17 +143,6 @@ private fun RowCard(title: String, sub: String = "", onClick: (() -> Unit)? = nu
     ) {
         Text(title, color = DesignTokens.fg, fontSize = 14.sp)
         if (sub.isNotBlank()) Text(sub, color = DesignTokens.faint, fontSize = 12.sp)
-    }
-}
-
-/** Bots tab: the team (faces, panels, each bot's one standing chat). E19.04 grows this. */
-@Composable
-fun BotsTab(repo: JarvisRepository, onOpenChat: (String) -> Unit) {
-    Column(Modifier.fillMaxSize().background(DesignTokens.bg)) {
-        PhoneHead("Bots")
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            item { TeamSection(repo = repo, onOpenChat = onOpenChat) }
-        }
     }
 }
 
