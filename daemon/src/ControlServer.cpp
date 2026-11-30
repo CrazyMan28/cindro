@@ -283,9 +283,23 @@ bool ControlServer::start()
     m_profiles.setDir(dataDir() + QStringLiteral("/browser-profiles"));
     // E12.05: migrate away from per-session Chrome profiles — sweep the ones whose
     // session no longer exists (they used to leak forever).
-    for (const QString &sid : QDir(dataDir() + QStringLiteral("/agent")).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
-        if (!m_store.get(sid))
-            QDir(dataDir() + QStringLiteral("/agent/") + sid + QStringLiteral("/chrome")).removeRecursively();
+    const QStringList legacyRoots{dataDir(), dataHome() + QStringLiteral("/jarvis")};
+    QSet<QString> visitedLegacyRoots;
+    for (const QString &base : legacyRoots) {
+        const QDir legacyDesktops(base + QStringLiteral("/agent"));
+        const QString canonical = legacyDesktops.canonicalPath();
+        if (canonical.isEmpty() || visitedLegacyRoots.contains(canonical) ||
+            QFileInfo(legacyDesktops.path()).isSymLink())
+            continue;
+        visitedLegacyRoots.insert(canonical);
+        const auto oldSessions = legacyDesktops.entryInfoList({QStringLiteral("sess_*")},
+            QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+        for (const QFileInfo &dir : oldSessions) {
+            const QString profile = dir.absoluteFilePath() + QStringLiteral("/chrome");
+            if (!m_store.get(dir.fileName()) && !QFileInfo(profile).isSymLink())
+                QDir(profile).removeRecursively();
+        }
+    }
     if (!m_approvalStore.open())
         qWarning("jarvisd: approval store unavailable: %s",
                  qPrintable(m_approvalStore.lastError()));
@@ -3008,8 +3022,9 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
     const bool hasNestedDesk =
         !agentMcpOverrides.args.isEmpty() || m_agentDesktops.has(row.id);
     const bool wantsGlobalEngine =
-        !hasNestedDesk && (row.profile == QStringLiteral("coworker") || v1TakeoverFallback ||
-                           m_autoGlobalEngineSessions.contains(row.id));
+        !hasNestedDesk && !m_explicitServerDesktops.contains(row.id) &&
+        (row.profile == QStringLiteral("coworker") || v1TakeoverFallback ||
+         m_autoGlobalEngineSessions.contains(row.id));
     const bool globalEngineOk = wantsGlobalEngine && realScreenApproved(row.id);
     if (wantsGlobalEngine && !globalEngineOk)
         m_realScreenWanted.insert(row.id);
@@ -3395,10 +3410,90 @@ CodexMcpOverrides ControlServer::agentMcpOverridesFor(const AgentDesktopInfo &de
     return out;
 }
 
+QString ControlServer::agentDesktopDomain(const QString &sessionId)
+{
+    QString domain = m_domains.domainOf(QStringLiteral("session"), sessionId);
+    const auto bot = botRowOf(sessionId);
+    if (domain.isEmpty() && bot)
+        domain = m_domains.domainOf(QStringLiteral("agent"), bot->id);
+    if (domain.isEmpty())
+        domain = m_domains.domainOf(QStringLiteral("agent"), sessionBot(sessionId));
+    if (domain.isEmpty() && bot)
+        domain = bot->trustDomain;
+    return domain.isEmpty() ? QStringLiteral("personal") : domain;
+}
+
+QString ControlServer::persistentDesktopBot(const QString &sessionId, const QString &domain)
+{
+    const auto bot = botRowOf(sessionId);
+    if (!bot || bot->archived || bot->kind == QStringLiteral("worker"))
+        return {};
+    // Vault-bound profiles have session-scoped capture and tool restrictions.
+    // Any session entitled to one uses its own display, preserving those gates.
+    const QString legacyBot = sessionBot(sessionId);
+    for (const BrowserProfile &profile : m_profiles.list()) {
+        if (profile.vaultBound && profile.trustDomain == domain &&
+            (profile.botId == bot->id || profile.botId == legacyBot ||
+             profile.sharedWith.contains(bot->id) || profile.sharedWith.contains(legacyBot)))
+            return {};
+    }
+    return bot->id;
+}
+
+AgentDesktopInfo ControlServer::ensureAgentDesktop(const QString &sessionId, QString *err)
+{
+#ifdef Q_OS_LINUX
+    if (m_config.isServer()) {
+        const QString domain = agentDesktopDomain(sessionId);
+        const QString bot = persistentDesktopBot(sessionId, domain);
+        const auto desktop = bot.isEmpty() ? m_agentDesktops.ensure(sessionId, err)
+                                           : m_agentDesktops.ensureForBot(sessionId, bot, domain, err);
+        const QString currentDomain = agentDesktopDomain(sessionId);
+        if (desktop.up && (currentDomain != domain || persistentDesktopBot(sessionId, currentDomain) != bot)) {
+            m_agentDesktops.teardown(sessionId);
+            if (err)
+                *err = QStringLiteral("desktop_busy: desktop trust settings changed during startup");
+            return {};
+        }
+        return desktop;
+    }
+#endif
+    return m_agentDesktops.ensure(sessionId, err);
+}
+
+void ControlServer::revalidateAgentDesktopBindings()
+{
+#ifdef Q_OS_LINUX
+    if (!m_config.isServer())
+        return;
+    for (const QString &sid : m_brains.keys()) {
+        const AgentDesktopInfo desktop = m_agentDesktops.info(sid);
+        if (!desktop.up)
+            continue;
+        const QString domain = agentDesktopDomain(sid);
+        const QString bot = persistentDesktopBot(sid, domain);
+        const QString key = bot.isEmpty() ? sid : bot + QLatin1Char(':') + domain;
+        const auto profile = m_profiles.get(m_profiles.heldBy(sid));
+        if (desktop.ownerKey == key && (!profile || profile->trustDomain == domain))
+            continue;
+        // A domain/grant change revokes the old engine before any further tool
+        // work. The next turn can rebind with the newly authorized endpoint.
+        if (Brain *brain = m_brains.value(sid); brain && brain->isBusy())
+            cancelSession(sid, nullptr);
+        m_profiles.release(sid);
+        m_vaultLoginAt.remove(sid);
+        m_agentDesktops.teardown(sid);
+        if (!m_explicitServerDesktops.contains(sid))
+            m_autoComputerSessions.insert(sid);
+        m_pendingComputerUseRebind.insert(sid);
+    }
+#endif
+}
+
 CodexMcpOverrides ControlServer::provisionAutoComputerDesktop(const SessionRow &row)
 {
     QString deskErr;
-    const AgentDesktopInfo desk = m_agentDesktops.ensure(row.id, &deskErr);
+    const AgentDesktopInfo desk = ensureAgentDesktop(row.id, &deskErr);
     if (desk.up) {
         m_autoComputerSessions.insert(row.id);
         return agentMcpOverridesFor(desk);
@@ -3990,8 +4085,10 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
                     "brain, or set an API key in Settings");
             return QString();
         }
+        if (m_config.isServer() && AgentDesktop::nestedDesktopSupported())
+            m_explicitServerDesktops.insert(row.id);
         QString deskErr;
-        const AgentDesktopInfo desk = m_agentDesktops.ensure(row.id, &deskErr);
+        const AgentDesktopInfo desk = ensureAgentDesktop(row.id, &deskErr);
         if (!desk.up) {
             // Explicit co-work is fatal ONLY when this platform/build can
             // actually provision an isolated desktop (AgentDesktop.h's
@@ -4017,13 +4114,17 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
             // "never available" case above, or every coworker session (Android/
             // phone/new-chat all omit target, landing here) hard-fails the
             // moment a second one is requested while the first is still busy.
-            const bool transientBusy = deskErr.startsWith(QStringLiteral("sandbox_busy:"));
+            const bool desktopStarting = deskErr.startsWith(QStringLiteral("desktop_busy:"));
+            const bool transientBusy = desktopStarting || deskErr.startsWith(QStringLiteral("sandbox_busy:"));
             if (AgentDesktop::nestedDesktopSupported() && !transientBusy) {
+                m_explicitServerDesktops.remove(row.id);
                 m_store.updateState(row.id, QStringLiteral("error"));
                 if (err)
                     *err = QStringLiteral("agent desktop failed: ") + deskErr;
                 return QString();
             }
+            if (desktopStarting)
+                m_pendingComputerUseRebind.insert(row.id);
             // An explicit co-work request on a platform that can't isolate at
             // all (or is transiently busy): degrade gracefully — the chat
             // session still runs (via the global-engine fallback) rather than
@@ -4066,6 +4167,7 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
 
     Brain *brain = makeBrain(row, cwd, agentOverrides);
     if (!brain) {
+        m_explicitServerDesktops.remove(row.id);
         // Tear down any nested desktop we just spun up for this session.
         if (m_agentDesktops.has(row.id))
             m_agentDesktops.teardown(row.id);
@@ -4516,9 +4618,10 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // down while you weren't watching, bring it back NOW — at its RESERVED port +
     // bearer, so the brain's baked MCP config still resolves and computer-use just
     // works again. ensure() is a no-op if the desktop is already up.
-    if (m_autoComputerSessions.contains(sessionId) && !m_agentDesktops.has(sessionId)) {
+    if ((m_autoComputerSessions.contains(sessionId) || m_explicitServerDesktops.contains(sessionId)) &&
+        !m_agentDesktops.has(sessionId)) {
         QString deskErr;
-        m_agentDesktops.ensure(sessionId, &deskErr);
+        ensureAgentDesktop(sessionId, &deskErr);
     }
     // Codex review (PR #130): a brain constructed while its desktop was
     // transiently busy (createSession()'s sandbox_busy branch) has NO
@@ -5149,7 +5252,7 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     // very next "stop"/rephrase permanently orphaned computer-use for the rest
     // of the chat. Keep the lighter teardown() (keeps the reservation) and
     // KEEP tracking it here instead, same as an idle-teardown.
-    if (m_autoComputerSessions.contains(sessionId)) {
+    if (m_autoComputerSessions.contains(sessionId) || m_explicitServerDesktops.contains(sessionId)) {
         m_agentDesktops.teardown(sessionId);
     } else {
         // For a coworker+agent session, cancel IS the session's "release" signal
@@ -5190,7 +5293,16 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     // E12.05: a deleted session gives back its browser profile and leaves no
     // stray per-session Chrome profile behind.
     m_profiles.release(sessionId);
-    QDir(dataDir() + QStringLiteral("/agent/") + sessionId + QStringLiteral("/chrome")).removeRecursively();
+    if (m_store.get(sessionId)) {
+        for (const QString &base : {dataDir(), dataHome() + QStringLiteral("/jarvis")}) {
+            const QString agentRoot = base + QStringLiteral("/agent");
+            const QString oldDesktop = agentRoot + QLatin1Char('/') + sessionId;
+            const QString oldProfile = oldDesktop + QStringLiteral("/chrome");
+            if (!QFileInfo(agentRoot).isSymLink() && !QFileInfo(oldDesktop).isSymLink() &&
+                !QFileInfo(oldProfile).isSymLink())
+                QDir(oldProfile).removeRecursively();
+        }
+    }
     m_vaultLoginAt.remove(sessionId);
     // 1) Tear down any live brain for this session (cancel its turn first so a
     //    running tool loop is asked to stop, then delete + drop the map entry).
@@ -5214,6 +5326,7 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     // 3) Tear down the nested agent desktop (compositor + per-session engine) and
     //    drop its port/bearer reservation — the session is gone for good.
     m_agentDesktops.releaseSession(sessionId);
+    m_explicitServerDesktops.remove(sessionId);
     m_autoComputerSessions.remove(sessionId);
     m_autoGlobalEngineSessions.remove(sessionId);
     m_pendingComputerUseRebind.remove(sessionId);
@@ -14485,9 +14598,9 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
     // E11.01: trust domains. Untagged actors are "personal"; a target's domain
     // comes from its tag. Crossing domains is denied by default (engine H-3).
     if (a.actorDomain.isEmpty()) {
-        QString dom = m_domains.domainOf(QStringLiteral("agent"), a.actor);
-        if (dom.isEmpty() && !sessionId.isEmpty())
-            dom = m_domains.domainOf(QStringLiteral("session"), sessionId);
+        QString dom = !sessionId.isEmpty() && a.actorKind != QStringLiteral("user") &&
+                            !a.actor.startsWith(QStringLiteral("device:"))
+                        ? agentDesktopDomain(sessionId) : m_domains.domainOf(QStringLiteral("agent"), a.actor);
         if (dom.isEmpty() && a.actor.startsWith(QStringLiteral("device:")))
             dom = m_domains.domainOf(QStringLiteral("device"), a.actor.mid(7));
         a.actorDomain = dom.isEmpty() ? QStringLiteral("personal") : dom;
@@ -15307,6 +15420,7 @@ Response ControlServer::dispatchSecurity(const Request &req)
                        QStringLiteral("%1:%2 -> %3").arg(p.value(QStringLiteral("kind")).toString(),
                                                          p.value(QStringLiteral("id")).toString(),
                                                          p.value(QStringLiteral("domain")).toString()));
+        revalidateAgentDesktopBindings();
         onPolicyChanged(m);
         return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
     }
@@ -16630,26 +16744,40 @@ Response ControlServer::dispatchVault(const Request &req)
                                              p.value(QStringLiteral("domain")).toString(), p.value(QStringLiteral("vault_bound")).toBool(), &err);
         if (id.isEmpty())
             return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        revalidateAgentDesktopBindings();
         return Response::success(req.id, QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("dir"), m_profiles.profileDir(id)}});
     }
     if (m == QStringLiteral("browser.profile.share")) {
         if (!m_profiles.share(p.value(QStringLiteral("id")).toString(), p.value(QStringLiteral("bot_id")).toString(),
                               p.value(QStringLiteral("on")).toBool(true)))
             return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such profile"));
+        revalidateAgentDesktopBindings();
         return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
     }
     if (m == QStringLiteral("browser.profile.remove")) {
         if (!m_profiles.remove(p.value(QStringLiteral("id")).toString()))
             return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such profile"));
+        revalidateAgentDesktopBindings();
         return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
     }
     if (m == QStringLiteral("browser.profile.acquire")) {
         const QString sid = p.value(QStringLiteral("session_id")).toString();
         const QString id = p.value(QStringLiteral("profile_id")).toString();
-        QString dom = m_domains.domainOf(QStringLiteral("session"), sid);
-        if (dom.isEmpty())
-            dom = m_domains.domainOf(QStringLiteral("agent"), sessionBot(sid));
-        if (!m_profiles.acquire(id, sid, sessionBot(sid), dom.isEmpty() ? QStringLiteral("personal") : dom, &err))
+        const QString domain = agentDesktopDomain(sid);
+        const auto profile = m_profiles.get(id);
+#ifdef Q_OS_LINUX
+        if (m_config.isServer() && profile && profile->vaultBound) {
+            const AgentDesktopInfo desktop = m_agentDesktops.info(sid);
+            if (!desktop.up || desktop.ownerKey != sid)
+                return Response::failure(req.id, QStringLiteral("private_desktop_required"),
+                    QStringLiteral("this profile needs a private session desktop"));
+        }
+#endif
+        QString bot = sessionBot(sid);
+        if (const auto row = botRowOf(sid); row && profile &&
+            (profile->botId == row->id || profile->sharedWith.contains(row->id)))
+            bot = row->id;
+        if (!m_profiles.acquire(id, sid, bot, domain, &err))
             return Response::failure(req.id, QStringLiteral("forbidden"), err);
         return Response::success(req.id, QJsonObject{{QStringLiteral("dir"), m_profiles.profileDir(id)}});
     }

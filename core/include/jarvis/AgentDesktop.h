@@ -31,6 +31,9 @@
 #include <QProcess>
 #include <QString>
 #include <QStringList>
+#ifdef Q_OS_LINUX
+#include <QSet>
+#endif
 #include <map>
 #include <memory>
 
@@ -42,7 +45,8 @@ namespace jarvis {
 
 // One running agent desktop (nested sway + a bound computer-use engine).
 struct AgentDesktopInfo {
-    QString sessionId;          // owning coworker session id
+    QString sessionId;          // session authenticated by this engine
+    QString ownerKey;           // bot desktop identity, or the ephemeral session id
     int port = 0;               // engine MCP port (8810+)
     QString mcpUrl;             // http://127.0.0.1:<port>/mcp
     QString bearer;             // engine bearer token (per-session)
@@ -85,13 +89,16 @@ public:
     // already up for the session it is returned as-is. On failure returns a
     // default-constructed (up=false) info and sets *err.
     AgentDesktopInfo ensure(const QString &sessionId, QString *err = nullptr);
+#ifdef Q_OS_LINUX
+    // Permanent server bots share a compositor and state across their sessions.
+    // Engines remain session-bound for policy evaluation and approval attribution.
+    AgentDesktopInfo ensureForBot(const QString &sessionId, const QString &botId,
+                                  const QString &trustDomain, QString *err = nullptr);
+#endif
 
     // The live info for a session (up=false default if none).
     AgentDesktopInfo info(const QString &sessionId) const;
-    bool has(const QString &sessionId) const
-    {
-        return m_desks.find(sessionId) != m_desks.end();
-    }
+    bool has(const QString &sessionId) const { return info(sessionId).up; }
 
     // Kill the engine + nested sway. Idempotent. The session's port + bearer
     // RESERVATION is KEPT, so a later ensure() re-provisions an IDENTICAL engine
@@ -130,12 +137,28 @@ public:
     static bool nestedDesktopSupported();
 
 private:
+#ifdef Q_OS_LINUX
+    struct Compositor {
+        ~Compositor();
+        QProcess *process = nullptr;
+        QString runtimeDir;
+        QString confPath;
+        QString profileDir;
+        QString waylandDisplay;
+        QString swaysock;
+        qint64 pid = 0;
+    };
+#endif
     struct Desk {
         AgentDesktopInfo info;
+#ifdef Q_OS_LINUX
+        std::shared_ptr<Compositor> compositor;
+#else
         QProcess *sway = nullptr;
+        QString confPath;
+        QString runtimeDir;
+#endif
         QProcess *engine = nullptr;
-        QString confPath;       // generated nested-sway config
-        QString runtimeDir;     // per-session XDG_RUNTIME_DIR for the nested stack
         QString configDir;      // per-session ~/.computer-use clone
     };
 
@@ -145,9 +168,13 @@ private:
     QString writeSwayConf(const QString &sessionId, int width, int height) const;
     // Discover the nested compositor's wayland-N + sway-ipc socket created under
     // `runtimeDir` after the sway process starts. Returns false on timeout.
-    bool discoverSockets(Desk &d, int timeoutMs);
+#ifdef Q_OS_LINUX
+    bool discoverSockets(Compositor &compositor, int timeoutMs);
     // Poll the nested sway IPC for HEADLESS-1 being present.
-    bool waitForHeadlessOutput(const Desk &d, int timeoutMs);
+    bool waitForHeadlessOutput(const Compositor &compositor, int timeoutMs);
+    AgentDesktopInfo ensureDesktop(const QString &sessionId, const QString &botId,
+                                   const QString &trustDomain, QString *err);
+#endif
     // Poll GET <base>/health (bearer) until 200 or timeout.
     bool waitForEngineHealth(const Desk &d, int timeoutMs);
     // DEEP readiness: poll GET <base>/ready until 200 {ready:true} or timeout.
@@ -160,6 +187,12 @@ private:
 
     Options m_opts;
     QString m_lastError;
+#ifdef Q_OS_LINUX
+    std::map<QString, std::weak_ptr<Compositor>> m_compositors;
+    QSet<QString> m_startingOwners;
+    QSet<QString> m_startingSessions;
+    QSet<QString> m_cancelledStarts;
+#endif
     // sessionId -> running desk. std::map (not QHash) because Desk is held by
     // unique_ptr (non-copyable) and QHash is copy-on-write.
     std::map<QString, std::unique_ptr<Desk>> m_desks;
