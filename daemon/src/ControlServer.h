@@ -1587,6 +1587,7 @@ private:
     AdmissionDecision admitWork(const QString &cls, const QString &bot, const QString &title,
                                 std::optional<ModelProfile> *fallback = nullptr);
     void refreshAuthHealth();
+    QJsonObject authProblems() const;
     void runProfileTest(const QString &provider, const QString &model);
 
     // ---- E15 proactive (ControlServerProactive.cpp) ---------------------------------

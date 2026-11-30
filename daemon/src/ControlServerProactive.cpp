@@ -275,10 +275,10 @@ QJsonObject ControlServer::runBriefing(const QString &kind)
         if (w.type == QStringLiteral("objective") && w.status != QStringLiteral("done"))
             in.objectives.append(QJsonObject{{QStringLiteral("title"), w.title}, {QStringLiteral("status"), w.status}});
     // capacity: expired sign-ins, reported limits
-    for (auto it = m_authHealth.begin(); it != m_authHealth.end(); ++it)
-        if (!it.key().startsWith(QLatin1Char('_')) && it.value().toObject().value(QStringLiteral("ok")).toBool(true) == false)
-            in.capacity.append(QJsonObject{{QStringLiteral("provider"), it.key()},
-                                           {QStringLiteral("note"), it.value().toObject().value(QStringLiteral("detail"))}});
+    const QJsonObject problems = authProblems();
+    for (auto it = problems.begin(); it != problems.end(); ++it)
+        in.capacity.append(QJsonObject{{QStringLiteral("provider"), it.key()},
+                                       {QStringLiteral("note"), it.value().toObject().value(QStringLiteral("detail"))}});
     if (m_usage.isOpen()) {
         const QJsonObject rl = m_usage.rateLimits(in.nowMs);
         for (auto it = rl.begin(); it != rl.end(); ++it)
@@ -436,10 +436,10 @@ QJsonObject ControlServer::commandCenter()
                                     {QStringLiteral("title"), d.value(QStringLiteral("title"))},
                                     {QStringLiteral("why"), d.value(QStringLiteral("reason"))}});
     }
-    for (auto it = m_authHealth.begin(); it != m_authHealth.end(); ++it)
-        if (!it.key().startsWith(QLatin1Char('_')) && it.value().toObject().value(QStringLiteral("ok")).toBool(true) == false)
-            blockers.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("auth")}, {QStringLiteral("title"), it.key()},
-                                        {QStringLiteral("why"), it.value().toObject().value(QStringLiteral("detail"))}});
+    const QJsonObject problems = authProblems();
+    for (auto it = problems.begin(); it != problems.end(); ++it)
+        blockers.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("auth")}, {QStringLiteral("title"), it.key()},
+                                    {QStringLiteral("why"), it.value().toObject().value(QStringLiteral("detail"))}});
     QJsonArray recent;
     for (const BusEvent &e : m_proactive.since(qMax<qint64>(0, m_proactive.cursor(QStringLiteral("notifier")) - 20), 20))
         recent.append(e.toJson());

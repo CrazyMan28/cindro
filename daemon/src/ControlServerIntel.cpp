@@ -560,6 +560,34 @@ void ControlServer::refreshAuthHealth()
     }
 }
 
+QJsonObject ControlServer::authProblems() const
+{
+    QSet<QString> selected;
+    const QString brain = m_config.defaultBrain;
+    if (brain == QStringLiteral("api")) {
+        ApiBrain::Options opts;
+        opts.model = m_config.defaultModel.isEmpty()
+            ? mergedModelsForBrain(QStringLiteral("api")).first().toString() : m_config.defaultModel;
+        selected.insert(QStringLiteral("api:") + ApiBrain::resolveProvider(opts));
+    } else if (brain == QStringLiteral("claude") && m_config.isServer()) {
+        selected.insert(QStringLiteral("server_claude"));
+    } else {
+        selected.insert(brain);
+    }
+    for (const ModelProfile &profile : m_modelProfiles.all())
+        selected.insert(profile.provider);
+    for (const ModelProfile &profile : m_sessionProfile)
+        selected.insert(profile.provider);
+
+    QJsonObject problems;
+    for (const QString &provider : selected) {
+        const QJsonObject health = m_authHealth.value(provider).toObject();
+        if (!health.value(QStringLiteral("unknown")).toBool() && !health.value(QStringLiteral("ok")).toBool(true))
+            problems.insert(provider, health);
+    }
+    return problems;
+}
+
 void ControlServer::runProfileTest(const QString &provider, const QString &model)
 {
     // Use the selected provider's transport and send a small, tool-free turn.
@@ -745,7 +773,9 @@ Response ControlServer::dispatchIntel(const Request &req)
         QJsonObject result = read(QStringLiteral("profile.list"));
         result.insert(QStringLiteral("models"), read(QStringLiteral("models.capabilities"),
                       QJsonObject{{QStringLiteral("refresh"), refresh}}).value(QStringLiteral("models")));
-        result.insert(QStringLiteral("auth"), read(QStringLiteral("auth.health"), QJsonObject{{QStringLiteral("refresh"), refresh}}));
+        if (refresh)
+            refreshAuthHealth();
+        result.insert(QStringLiteral("auth"), m_authHealth);
         result.insert(QStringLiteral("usage"), read(QStringLiteral("usage.summary")));
         result.insert(QStringLiteral("by_bot"), read(QStringLiteral("usage.by_agent")).value(QStringLiteral("rows")));
         result.insert(QStringLiteral("admission"), read(QStringLiteral("admission.queue")));
@@ -929,7 +959,17 @@ Response ControlServer::dispatchIntel(const Request &req)
     if (m == QStringLiteral("auth.health")) {
         if (p.value(QStringLiteral("refresh")).toBool())
             refreshAuthHealth();
-        return ok(m_authHealth);
+        QJsonObject health = m_authHealth;
+        const QJsonObject problems = authProblems();
+        for (const QString &provider : m_authHealth.keys()) {
+            const QJsonObject status = m_authHealth.value(provider).toObject();
+            if (status.value(QStringLiteral("unknown")).toBool())
+                health.insert(provider, QJsonObject{{QStringLiteral("ok"), true},
+                    {QStringLiteral("unknown"), true}, {QStringLiteral("detail"), status.value(QStringLiteral("detail"))}});
+            else if (!status.value(QStringLiteral("ok")).toBool(true) && !problems.contains(provider))
+                health.remove(provider);
+        }
+        return ok(health);
     }
     return fail(QStringLiteral("unknown_method"), m);
 }

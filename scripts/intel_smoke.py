@@ -90,7 +90,10 @@ async def smoke(d):
     os.makedirs(os.path.join(d.home, ".codex"), exist_ok=True)
     with open(os.path.join(d.home, ".codex", "auth.json"), "w") as fh:
         fh.write('{"OPENAI_API_KEY":"test-placeholder"}')
-    await adm.call("auth.health", {"refresh": True})
+    health = await adm.call("auth.health", {"refresh": True})
+    overview = await adm.call("models.overview", {})
+    ok(health.get("api:gemini") is None and overview["auth"]["api:gemini"]["ok"] is False,
+       "an unused provider appears in Models without raising a sign-in alert elsewhere")
 
     # ---- 1) validation + authority ------------------------------------------------
     r = await adm.call("profile.set", {"profile": {"role_key": "executive", "provider": "codex", "effort": "xhigh"}})
