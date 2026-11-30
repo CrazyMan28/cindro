@@ -185,8 +185,9 @@ Item {
                             case 17: return pluginsComp
                             case 18: return outpostComp
                             case 19: return policyComp
-                            case 20: return phoneComp
-                            case 21: return settingsComp
+                            case 20: return brainsComp
+                            case 21: return phoneComp
+                            case 22: return settingsComp
                             }
                             return pageWrap.index === shell.faceGalleryIndex ? faceGalleryComp : null
                         }
@@ -274,6 +275,7 @@ Item {
     Component { id: tasksComp; TasksPage {} }
     Component { id: outpostComp;  OutpostPage {} }
     Component { id: policyComp;   PolicyPage {} }
+    Component { id: brainsComp;   IntelligencePage {} }
     Component { id: memoryComp;   MemoryPage {} }
     Component { id: memGraphComp; MemoryGraphPage {} }
     Component { id: replayComp;   ReplayPage { Component.onCompleted: shell.replayPanel = this } }

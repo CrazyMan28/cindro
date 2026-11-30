@@ -78,7 +78,7 @@ Bridge::Bridge(QObject *parent)
         m_pingSentMs = QDateTime::currentMSecsSinceEpoch();
         request(QStringLiteral("ping"), {}, QStringLiteral("__latency__"));
         if (++m_liveTicks % 3 == 0)
-            request(QStringLiteral("device.heartbeat"), {}, QStringLiteral("__heartbeat__"));
+            request(QStringLiteral("device.heartbeat"), laptopCaps(), QStringLiteral("__heartbeat__"));
     });
     connect(m_socket, &QWebSocket::connected, this, &Bridge::onConnected);
     connect(m_socket, &QWebSocket::disconnected, this, &Bridge::onDisconnected);
@@ -639,10 +639,45 @@ void Bridge::onSessionReady()
         m_liveTicks = 0;
         m_pingSentMs = QDateTime::currentMSecsSinceEpoch();
         request(QStringLiteral("ping"), {}, QStringLiteral("__latency__"));
-        request(QStringLiteral("device.heartbeat"), {}, QStringLiteral("__heartbeat__"));
+        probeLaptopClaude();
+        request(QStringLiteral("device.heartbeat"), laptopCaps(), QStringLiteral("__heartbeat__"));
         m_liveTimer->start();
     }
     emit serverChanged();
+}
+
+// E14.02 / E14.09: what THIS laptop's Claude Code can do, advertised to the
+// server (it never reads the laptop's credentials itself): version, whether it
+// is signed in, and the models it accepts (its own aliases resolve to the
+// newest models that version supports).
+void Bridge::probeLaptopClaude()
+{
+    auto *proc = new QProcess(this);
+    connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus) {
+        const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+        m_laptopClaudeVersion = code == 0 ? out.section(QLatin1Char(' '), 0, 0) : QString();
+        proc->deleteLater();
+    });
+    connect(proc, &QProcess::errorOccurred, proc, [proc](QProcess::ProcessError) { proc->deleteLater(); });
+    proc->start(QStringLiteral("claude"), {QStringLiteral("--version")});
+}
+
+QVariantMap Bridge::laptopCaps() const
+{
+    if (m_laptopClaudeVersion.isEmpty())
+        return {};
+    const QString cfg = qEnvironmentVariable("CLAUDE_CONFIG_DIR", QDir::homePath() + QStringLiteral("/.claude"));
+    const bool signedIn = QFileInfo::exists(cfg + QStringLiteral("/.credentials.json"))
+                          || !qEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN").isEmpty()
+                          || !qEnvironmentVariable("ANTHROPIC_API_KEY").isEmpty();
+    return QVariantMap{
+        {QStringLiteral("caps"),
+         QVariantMap{{QStringLiteral("claude_version"), m_laptopClaudeVersion},
+                     {QStringLiteral("claude_models"), QVariantList{QStringLiteral("sonnet"), QStringLiteral("opus"), QStringLiteral("haiku")}},
+                     {QStringLiteral("claude_auth"),
+                      QVariantMap{{QStringLiteral("ok"), signedIn},
+                                  {QStringLiteral("detail"), signedIn ? QStringLiteral("signed in on the laptop")
+                                                                      : QStringLiteral("not signed in — run claude on the laptop")}}}}}};
 }
 
 void Bridge::flushOutbox()
@@ -1953,6 +1988,22 @@ void Bridge::auditList(int limit)
 void Bridge::taskList()
 {
     request(QStringLiteral("task.list"), QVariantMap{{QStringLiteral("limit"), 200}});
+}
+
+static bool isIntelMethodName(const QString &m)
+{
+    return m.startsWith(QStringLiteral("profile.")) || m.startsWith(QStringLiteral("usage."))
+           || m.startsWith(QStringLiteral("capacity.")) || m.startsWith(QStringLiteral("admission."))
+           || m == QStringLiteral("models.capabilities") || m == QStringLiteral("auth.health");
+}
+
+void Bridge::intelCall(const QString &method, const QVariantMap &params)
+{
+    if (!isIntelMethodName(method)) {
+        emit intelResult(method, {}, QStringLiteral("not an intelligence method"));
+        return;
+    }
+    request(method, params);
 }
 
 void Bridge::teamCall(const QString &method, const QVariantMap &params)
@@ -4395,6 +4446,11 @@ void Bridge::onTextMessageReceived(const QString &message)
             emit teamChanged();
             return;
         }
+        if (evn == QStringLiteral("auth.health") || evn == QStringLiteral("profile.changed")
+            || evn == QStringLiteral("profile.test.result")) {
+            emit intelChanged();
+            return;
+        }
     }
     if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("judge.request")) {
         const QJsonObject d = obj.value(QStringLiteral("data")).toObject();
@@ -4550,6 +4606,12 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     if (!ok) {
         const QString msg = error.value(QStringLiteral("message")).toString();
         const QString code = error.value(QStringLiteral("code")).toString();
+        if (isIntelMethodName(method)) {
+            emit intelResult(method, {}, code == QStringLiteral("unknown_method")
+                                             ? QStringLiteral("This server has no usage controller yet.")
+                                             : msg);
+            return;
+        }
         if (method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
             || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team."))) {
             emit teamResult(method, {}, code == QStringLiteral("unknown_method")
@@ -5310,6 +5372,8 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     } else if (method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
                || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team."))) {
         emit teamResult(method, result, QString());
+    } else if (isIntelMethodName(method)) {
+        emit intelResult(method, result, QString());
     } else if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
                || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
                || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))) {

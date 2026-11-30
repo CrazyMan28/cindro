@@ -205,6 +205,19 @@ fun HomeContent(
                     Spacer(Modifier.height(6.dp))
                     Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
                 }
+                if (state.authProblems.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    GlowCard(modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            Text("SIGN-IN NEEDED", style = MaterialTheme.typography.labelSmall, color = JarvisPalette.Error)
+                            Text("Only work that uses these waits:", style = MaterialTheme.typography.bodySmall,
+                                color = JarvisPalette.TextSecondary)
+                            state.authProblems.forEach {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextPrimary)
+                            }
+                        }
+                    }
+                }
                 if (state.incidents.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
                     GlowCard(modifier = Modifier.fillMaxWidth()) {

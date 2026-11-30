@@ -1,0 +1,314 @@
+#include "jarvis/CodexAppServerBrain.h"
+#include "jarvis/ControlTokens.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QProcessEnvironment>
+
+namespace jarvis {
+
+namespace {
+QString s(const QJsonObject &o, const char *k) { return o.value(QString::fromLatin1(k)).toString(); }
+}
+
+QList<NormalizedBrainEvent> parseAppServerMessage(const QJsonObject &msg)
+{
+    QList<NormalizedBrainEvent> out;
+    const QString method = s(msg, "method");
+    const QJsonObject p = msg.value(QStringLiteral("params")).toObject();
+    if (method == QStringLiteral("thread/started")) {
+        out << NormalizedBrainEvent::threadStarted(p.value(QStringLiteral("thread")).toObject().value(QStringLiteral("id")).toString());
+    } else if (method == QStringLiteral("turn/started")) {
+        out << NormalizedBrainEvent::turnStarted();
+    } else if (method == QStringLiteral("item/started") || method == QStringLiteral("item/completed")) {
+        const bool done = method == QStringLiteral("item/completed");
+        const QJsonObject it = p.value(QStringLiteral("item")).toObject();
+        const QString type = s(it, "type");
+        const QString id = s(it, "id");
+        if (type == QStringLiteral("agentMessage") && done) {
+            out << NormalizedBrainEvent::message(QStringLiteral("assistant"), s(it, "text"));
+        } else if (type == QStringLiteral("reasoning") && done) {
+            QStringList parts;
+            for (const QJsonValue &v : it.value(QStringLiteral("summary")).toArray())
+                parts << (v.isString() ? v.toString() : v.toObject().value(QStringLiteral("text")).toString());
+            if (!parts.join(QString()).trimmed().isEmpty())
+                out << NormalizedBrainEvent::thinking(parts.join(QStringLiteral("\n")));
+        } else if (type == QStringLiteral("commandExecution")) {
+            const QJsonObject args{{QStringLiteral("command"), it.value(QStringLiteral("command"))},
+                                   {QStringLiteral("cwd"), it.value(QStringLiteral("cwd"))}};
+            if (!done)
+                out << NormalizedBrainEvent::toolCall(id, QStringLiteral("shell"), args);
+            else
+                out << NormalizedBrainEvent::toolResult(id, it.value(QStringLiteral("exitCode")).toInt(0) == 0
+                                                                && s(it, "status") != QStringLiteral("failed"),
+                                                        s(it, "aggregatedOutput"));
+        } else if (type == QStringLiteral("mcpToolCall") || type == QStringLiteral("dynamicToolCall")) {
+            const QString name = (type == QStringLiteral("mcpToolCall") ? s(it, "server") + QStringLiteral("__") : QString()) + s(it, "tool");
+            if (!done) {
+                out << NormalizedBrainEvent::toolCall(id, name, it.value(QStringLiteral("arguments")).toObject());
+            } else {
+                const QJsonValue res = it.value(QStringLiteral("result"));
+                const QString txt = res.isString() ? res.toString()
+                                                   : QString::fromUtf8(QJsonDocument(res.toObject()).toJson(QJsonDocument::Compact));
+                const bool ok = it.value(QStringLiteral("error")).isNull() || it.value(QStringLiteral("error")).isUndefined();
+                out << NormalizedBrainEvent::toolResult(id, ok && s(it, "status") != QStringLiteral("failed"), txt);
+            }
+        } else if (type == QStringLiteral("fileChange") && done) {
+            for (const QJsonValue &v : it.value(QStringLiteral("changes")).toArray()) {
+                const QJsonObject c = v.toObject();
+                out << NormalizedBrainEvent::diff(s(c, "path"), s(c, "diff").isEmpty() ? s(c, "unified_diff") : s(c, "diff"));
+            }
+        } else if (type == QStringLiteral("webSearch") && !done) {
+            out << NormalizedBrainEvent::toolCall(id, QStringLiteral("web_search"), QJsonObject{{QStringLiteral("query"), it.value(QStringLiteral("query"))}});
+        } else if (type == QStringLiteral("webSearch") && done) {
+            out << NormalizedBrainEvent::toolResult(id, true, QStringLiteral("searched"));
+        }
+    } else if (method == QStringLiteral("thread/tokenUsage/updated")) {
+        const QJsonObject last = p.value(QStringLiteral("tokenUsage")).toObject().value(QStringLiteral("last")).toObject();
+        out << NormalizedBrainEvent::usage(QJsonObject{{QStringLiteral("input_tokens"), last.value(QStringLiteral("inputTokens"))},
+                                                       {QStringLiteral("output_tokens"), last.value(QStringLiteral("outputTokens"))},
+                                                       {QStringLiteral("cached_input_tokens"), last.value(QStringLiteral("cachedInputTokens"))}});
+    } else if (method == QStringLiteral("account/rateLimits/updated")) {
+        // REPORTED by ChatGPT: the primary (5 h) window and its reset.
+        const QJsonObject rl = p.value(QStringLiteral("rateLimits")).toObject();
+        const QJsonObject prim = rl.value(QStringLiteral("primary")).toObject();
+        const qint64 reset = qint64(prim.value(QStringLiteral("resetsAt")).toDouble()) * 1000;
+        const int used = prim.value(QStringLiteral("usedPercent")).toInt();
+        out << NormalizedBrainEvent::usage(QJsonObject{
+            {QStringLiteral("rate_limit"), QJsonObject{{QStringLiteral("status"), used >= 100 ? QStringLiteral("limited") : QStringLiteral("allowed")},
+                                                       {QStringLiteral("used_percent"), used},
+                                                       {QStringLiteral("resets_at"), used >= 100 ? reset : qint64(0)},
+                                                       {QStringLiteral("type"), s(rl, "limitName").isEmpty() ? QStringLiteral("primary") : s(rl, "limitName")},
+                                                       {QStringLiteral("source"), QStringLiteral("reported")}}}});
+    } else if (method == QStringLiteral("turn/completed")) {
+        const QJsonObject turn = p.value(QStringLiteral("turn")).toObject();
+        const QString st = s(turn, "status");
+        if (st == QStringLiteral("failed"))
+            out << NormalizedBrainEvent::error(turn.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(QStringLiteral("turn failed")));
+        NormalizedBrainEvent f = NormalizedBrainEvent::final_();
+        if (st == QStringLiteral("interrupted"))
+            f.fields.insert(QStringLiteral("cancelled"), true);
+        out << f;
+    } else if (method == QStringLiteral("error")) {
+        out << NormalizedBrainEvent::error(p.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(s(p, "message")));
+    }
+    return out;
+}
+
+CodexAppServerBrain::CodexAppServerBrain(Options opts, QObject *parent) : Brain(parent), m_opts(std::move(opts))
+{
+    m_threadId = m_opts.resumeThreadId;
+}
+
+CodexAppServerBrain::~CodexAppServerBrain()
+{
+    if (m_proc) {
+        m_proc->disconnect(this);
+        m_proc->kill();
+        m_proc->waitForFinished(2000);
+    }
+}
+
+QStringList CodexAppServerBrain::buildArgs() const
+{
+    QStringList args;
+    for (const QString &c : m_opts.configOverrides)
+        args << QStringLiteral("-c") << c;
+    args << QStringLiteral("app-server");
+    return args;
+}
+
+void CodexAppServerBrain::ensureStarted()
+{
+    if (m_proc)
+        return;
+    m_proc = new QProcess(this);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    ControlTokens::scrubChildEnvironment(env);
+    if (!m_opts.codexHome.isEmpty())
+        env.insert(QStringLiteral("CODEX_HOME"), m_opts.codexHome);
+    for (auto it = m_opts.extraEnv.cbegin(); it != m_opts.extraEnv.cend(); ++it)
+        env.insert(it.key(), it.value());
+    m_proc->setProcessEnvironment(env);
+    if (!m_opts.cwd.isEmpty())
+        m_proc->setWorkingDirectory(m_opts.cwd);
+    connect(m_proc, &QProcess::readyReadStandardOutput, this, &CodexAppServerBrain::onStdout);
+    connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
+        if (m_proc && m_proc->state() == QProcess::NotRunning) {
+            emit event(sessionId(), NormalizedBrainEvent::error(QStringLiteral("codex app-server failed to start: ") + m_proc->errorString()));
+            finishTurn();
+        }
+    });
+    connect(m_proc, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
+        // The server died mid-session: a later send restarts it and resumes the thread.
+        if (m_busy) {
+            emit event(sessionId(), NormalizedBrainEvent::error(QStringLiteral("codex app-server exited")));
+            finishTurn();
+        }
+        m_proc->deleteLater();
+        m_proc = nullptr;
+        m_initialized = false;
+        m_pending.clear();
+    });
+    m_proc->start(m_opts.program, buildArgs());
+    request(QStringLiteral("initialize"),
+            QJsonObject{{QStringLiteral("clientInfo"), QJsonObject{{QStringLiteral("name"), QStringLiteral("cindro")},
+                                                                   {QStringLiteral("title"), QStringLiteral("Cindro")},
+                                                                   {QStringLiteral("version"), QStringLiteral("1")}}}});
+}
+
+qint64 CodexAppServerBrain::request(const QString &method, const QJsonObject &params)
+{
+    const qint64 id = m_nextId++;
+    m_pending.insert(id, method);
+    const QJsonObject o{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id},
+                        {QStringLiteral("method"), method}, {QStringLiteral("params"), params}};
+    if (m_proc)
+        m_proc->write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');
+    return id;
+}
+
+void CodexAppServerBrain::notify(const QString &method, const QJsonObject &params)
+{
+    const QJsonObject o{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("method"), method},
+                        {QStringLiteral("params"), params}};
+    if (m_proc)
+        m_proc->write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');
+}
+
+void CodexAppServerBrain::send(const QString &text, const QStringList &images)
+{
+    m_queuedText = text;
+    m_queuedImages = images;
+    m_busy = true;
+    ensureStarted();
+    if (m_initialized && !m_threadId.isEmpty() && m_proc)
+        startTurn();
+    // else: started from the initialize / thread responses below
+}
+
+void CodexAppServerBrain::startTurn()
+{
+    QJsonArray input{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), m_queuedText}}};
+    for (const QString &img : m_queuedImages)
+        input.append(img.startsWith(QStringLiteral("data:")) || img.startsWith(QStringLiteral("http"))
+                         ? QJsonObject{{QStringLiteral("type"), QStringLiteral("image")}, {QStringLiteral("url"), img}}
+                         : QJsonObject{{QStringLiteral("type"), QStringLiteral("localImage")}, {QStringLiteral("path"), img}});
+    QJsonObject p{{QStringLiteral("threadId"), m_threadId}, {QStringLiteral("input"), input}};
+    if (!m_opts.effort.isEmpty())
+        p.insert(QStringLiteral("effort"), m_opts.effort);
+    if (!m_opts.model.isEmpty())
+        p.insert(QStringLiteral("model"), m_opts.model);
+    m_queuedText.clear();
+    m_queuedImages.clear();
+    request(QStringLiteral("turn/start"), p);
+}
+
+void CodexAppServerBrain::cancel()
+{
+    if (m_busy && !m_threadId.isEmpty() && !m_turnId.isEmpty())
+        request(QStringLiteral("turn/interrupt"), QJsonObject{{QStringLiteral("threadId"), m_threadId}, {QStringLiteral("turnId"), m_turnId}});
+}
+
+void CodexAppServerBrain::setSystemPromptAppend(const QString &text)
+{
+    if (text.isEmpty())
+        return;
+    m_devInstructions += (m_devInstructions.isEmpty() ? QString() : QStringLiteral("\n\n")) + text;
+}
+
+void CodexAppServerBrain::onStdout()
+{
+    m_buf += m_proc->readAllStandardOutput();
+    int nl;
+    while ((nl = m_buf.indexOf('\n')) >= 0) {
+        const QByteArray line = m_buf.left(nl).trimmed();
+        m_buf.remove(0, nl + 1);
+        if (line.isEmpty())
+            continue;
+        const QJsonObject msg = QJsonDocument::fromJson(line).object();
+        if (!msg.isEmpty())
+            handle(msg);
+    }
+}
+
+void CodexAppServerBrain::handle(const QJsonObject &msg)
+{
+    // A response to one of our requests.
+    if (msg.contains(QStringLiteral("id")) && !msg.contains(QStringLiteral("method"))) {
+        const qint64 id = msg.value(QStringLiteral("id")).toInteger();
+        const QString method = m_pending.take(id);
+        if (msg.contains(QStringLiteral("error"))) {
+            emit event(sessionId(), NormalizedBrainEvent::error(
+                                        QStringLiteral("codex app-server %1: %2")
+                                            .arg(method, msg.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString())));
+            if (method == QStringLiteral("thread/resume")) {
+                m_threadId.clear(); // the old thread is gone: start a fresh one
+                request(QStringLiteral("thread/start"), QJsonObject{});
+                return;
+            }
+            finishTurn();
+            return;
+        }
+        const QJsonObject r = msg.value(QStringLiteral("result")).toObject();
+        if (method == QStringLiteral("initialize")) {
+            m_initialized = true;
+            notify(QStringLiteral("initialized"), QJsonObject{});
+            QJsonObject tp{{QStringLiteral("approvalPolicy"), QStringLiteral("never")},
+                           {QStringLiteral("sandbox"), m_opts.sandbox}};
+            if (!m_opts.cwd.isEmpty())
+                tp.insert(QStringLiteral("cwd"), m_opts.cwd);
+            if (!m_opts.model.isEmpty())
+                tp.insert(QStringLiteral("model"), m_opts.model);
+            if (!m_devInstructions.isEmpty())
+                tp.insert(QStringLiteral("developerInstructions"), m_devInstructions);
+            if (!m_threadId.isEmpty()) {
+                tp.insert(QStringLiteral("threadId"), m_threadId);
+                request(QStringLiteral("thread/resume"), tp);
+            } else {
+                request(QStringLiteral("thread/start"), tp);
+            }
+        } else if (method == QStringLiteral("thread/start") || method == QStringLiteral("thread/resume")) {
+            const QString tid = r.value(QStringLiteral("thread")).toObject().value(QStringLiteral("id")).toString();
+            if (!tid.isEmpty() && tid != m_threadId) {
+                m_threadId = tid;
+                emit event(sessionId(), NormalizedBrainEvent::threadStarted(tid));
+            }
+            if (m_busy && !m_queuedText.isEmpty())
+                startTurn();
+        } else if (method == QStringLiteral("turn/start")) {
+            m_turnId = r.value(QStringLiteral("turn")).toObject().value(QStringLiteral("id")).toString();
+        }
+        return;
+    }
+    // A server -> client REQUEST (approvals etc.): Cindro's policy gates tools
+    // itself, so the app-server runs approvalPolicy=never; anything that still
+    // asks is declined (fail closed) instead of hanging the turn.
+    if (msg.contains(QStringLiteral("id")) && msg.contains(QStringLiteral("method"))) {
+        const QJsonObject reply{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), msg.value(QStringLiteral("id"))},
+                                {QStringLiteral("result"), QJsonObject{{QStringLiteral("decision"), QStringLiteral("decline")}}}};
+        if (m_proc)
+            m_proc->write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n');
+        return;
+    }
+    const QString method = msg.value(QStringLiteral("method")).toString();
+    if (method == QStringLiteral("thread/started")) {
+        // also reported in the thread/start response; emitted once there
+        return;
+    }
+    for (const NormalizedBrainEvent &ev : parseAppServerMessage(msg))
+        emit event(sessionId(), ev);
+    if (method == QStringLiteral("turn/completed"))
+        finishTurn();
+}
+
+void CodexAppServerBrain::finishTurn()
+{
+    if (!m_busy)
+        return;
+    m_busy = false;
+    m_turnId.clear();
+    emit turnFinished(sessionId());
+}
+
+} // namespace jarvis

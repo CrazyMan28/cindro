@@ -50,6 +50,25 @@ Answers to the open design questions in [CINDRO_PLAN.md](CINDRO_PLAN.md), taken 
 - Signing the official CLI in with your own Pro/Max subscription (including headless via `claude setup-token`) appears allowed; extracting that login into other tools is not.
 - Plan rule 014 currently says Claude Code runs only on the laptop. Running it on the server would change that rule; that is the user’s call.
 
+### Tracking: leaving the pinned Claude Code 2.1.112 (E14.15)
+
+The server stays on the pinned **2.1.112** (the last pure-JavaScript release) until Anthropic ships an **official build that runs without AVX**. It is checked at every release review:
+
+| Check | How |
+|---|---|
+| A new Claude Code release notes "no AVX required" / a baseline-x64 build | the release notes and the npm package's platform binaries |
+| It starts on the R710 | `claude --version` inside cindro-core (VM CPU type `host`) |
+| It keeps the guard's rules | `claude-guard --self-test` with `PINNED` raised in packaging/cindro-core/claude-guard.sh and the installer |
+
+When all three pass, raise `PINNED` in both files, re-run the installer's `claude-pinned` step, and re-test every Claude-subscription bot profile (`profile.test`). Until then, the newest Claude models stay on the laptop's current Claude Code (E14.12).
+
+### Research note: ChatGPT subscription through `codex app-server` (E14.14, 2026-11-30)
+
+- Cindro runs OpenAI's official `codex app-server` (JSON-RPC over stdio; checked against codex-cli 0.172.0's generated schema). Each ChatGPT bot keeps one long-lived app-server and its thread, so every message is a `turn/start`, not a new `codex exec`.
+- Sign-in uses the app-server's own "Sign in with ChatGPT" flow (`account/login/start`). Cindro never asks for passwords or cookies, and it never extracts tokens.
+- **Terms:** OpenAI's developer docs describe this setup: an app-server using a ChatGPT-plan OAuth token, with one user's laptop and self-hosted VM sharing one client. The Sign in with ChatGPT terms require the app to use its own name and the supported sign-in flow. I did not find an explicit statement about personal automation under the individual ChatGPT Terms of Use.
+- **Still open, the user's call:** read the current Terms of Use before relying on this for unattended bots. Until then, ChatGPT bots are opt-in per bot (provider `chatgpt` in its model profile).
+
 ## Still open
 
 None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no user input.

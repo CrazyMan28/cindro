@@ -162,6 +162,41 @@ Item {
                 NumberAnimation { target: rise; property: "y"; from: 14; to: 0; duration: 420; easing.type: Easing.OutCubic }
             }
 
+            // ---- E14.09: a provider's sign-in expired (blocks only its work) ----
+            Rectangle {
+                id: authBanner
+                property var bad: []
+                visible: bad.length > 0
+                Layout.fillWidth: true
+                radius: Theme.radiusSm
+                color: Qt.rgba(0.6, 0.1, 0.1, 0.18)
+                border.width: 1
+                border.color: Theme.danger
+                implicitHeight: authText.implicitHeight + 18
+                function load() { if (bridge.connected) bridge.intelCall("auth.health", {}) }
+                Component.onCompleted: load()
+                Timer { interval: 60000; running: true; repeat: true; onTriggered: authBanner.load() }
+                Connections {
+                    target: bridge
+                    function onIntelChanged() { authBanner.load() }
+                    function onConnectedChanged() { authBanner.load() }
+                    function onIntelResult(method, result, error) {
+                        if (method !== "auth.health" || error.length) return
+                        var b = []
+                        for (var k in result)
+                            if (k.charAt(0) !== "_" && result[k].ok === false) b.push(k + ": " + (result[k].detail || "signed out"))
+                        authBanner.bad = b
+                    }
+                }
+                Text {
+                    id: authText
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: 12
+                    text: "Sign-in needed — only work that uses these waits:\n" + authBanner.bad.join("\n")
+                    color: Theme.text; font.pixelSize: 12; wrapMode: Text.Wrap
+                }
+            }
+
             // ---- greeting -------------------------------------------------
             ColumnLayout {
                 spacing: 3

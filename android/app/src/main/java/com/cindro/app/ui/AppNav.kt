@@ -97,6 +97,7 @@ private object Routes {
     const val COMPUTER = "computer"
     const val SKILLS = "skills"
     const val AGENTS = "agents"
+    const val BRAINS = "brains"
     const val SETTINGS = "settings"
     const val QUEUE = "queue"
     const val MCP = "mcp"
@@ -396,6 +397,12 @@ fun AppNav(
                         // Dispatching opens the spawned child session's chat.
                         onOpenChat = { sid -> nav.navigate(Routes.chat(sid)) },
                     )
+                }
+            }
+
+            composable(Routes.BRAINS) {
+                Gated(appUnlocked, activity, { appUnlocked = true }) {
+                    com.cindro.app.ui.brains.BrainsScreen(repo = app.repository, onOpenDrawer = ::openDrawer)
                 }
             }
 

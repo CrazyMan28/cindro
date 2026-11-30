@@ -10,6 +10,7 @@
 #include "jarvis/ServerClaudePolicy.h"
 #include "jarvis/CliResolve.h"
 #include "jarvis/CodexBrain.h"
+#include "jarvis/CodexAppServerBrain.h"
 #include "jarvis/Connectors.h"
 #include "jarvis/ControlTokens.h"
 #include "jarvis/GitOps.h"
@@ -262,6 +263,7 @@ bool ControlServer::start()
     loadJudgeState();
     loadIntents();
     initTeam();
+    initIntel();
     // E24: user MCP servers are reached ONLY through the per-session gateway.
     // Outside $HOME on purpose: the sandbox masks the whole home directory.
     McpRegistry::setStdioSandboxDir(QDir::tempPath() + QStringLiteral("/cindro-mcp-") + QString::number(cindroSandboxUid()));
@@ -809,6 +811,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = dispatchVault(req);
     else if (isTeamMethod(m))
         resp = dispatchTeam(req);
+    else if (isIntelMethod(m))
+        resp = dispatchIntel(req);
     else if (m.startsWith(QStringLiteral("recovery_pin.")) || m == QStringLiteral("auth.pin"))
         resp = handleRecoveryPin(req);
     else if (m == QStringLiteral("approval.request"))
@@ -1012,6 +1016,9 @@ bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, Q
         QStringLiteral("tui.layout."),
         // E13: the team (dispatchTeam applies its own agent allowlist + ACLs).
         QStringLiteral("bots."), QStringLiteral("inbox."), QStringLiteral("ledger."), QStringLiteral("team."),
+        // E14: reads only (dispatchIntel refuses writes from agents).
+        QStringLiteral("profile."), QStringLiteral("usage."), QStringLiteral("capacity."), QStringLiteral("admission."),
+        QStringLiteral("models.capabilities"), QStringLiteral("auth.health"),
     };
     if (exact.contains(m))
         return true;
@@ -2936,6 +2943,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         opts.cwd = cwdOverride.isEmpty() ? m_config.effectiveCwd() : cwdOverride;
         opts.model = coerceModelForBrain(row.brain, row.model);
         opts.profile = row.profile;
+        if (auto pit = m_sessionProfile.constFind(row.id); pit != m_sessionProfile.constEnd() && !pit->effort.isEmpty())
+            opts.effort = pit->effort; // E14.01 (default stays "high")
         // NOTE: this is a no-op for the common case. Any session with a
         // computer-use MCP server injected forces opts.driveMcp = true below,
         // and CodexBrain's ctor unconditionally overrides sandboxMode back to
@@ -3008,6 +3017,25 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         // cindro-core always; on a laptop only the user may opt back in.
         opts.nativeExec = !m_config.isServer()
                           && qEnvironmentVariable("JARVIS_CODEX_NATIVE_EXEC") == QStringLiteral("1");
+        // E14.14: a ChatGPT-subscription bot runs on ONE long-lived official
+        // `codex app-server` (Sign in with ChatGPT) — a turn per message, not
+        // a full `codex exec` process per message.
+        if (auto pit = m_sessionProfile.constFind(row.id);
+            pit != m_sessionProfile.constEnd() && pit->provider == QStringLiteral("chatgpt")) {
+            CodexAppServerBrain::Options ao;
+            ao.program = opts.program;
+            ao.cwd = opts.cwd;
+            ao.model = opts.model;
+            ao.effort = pit->effort;
+            ao.sandbox = opts.sandboxMode;
+            ao.resumeThreadId = opts.resumeThreadId;
+            ao.configOverrides = opts.configOverrides;
+            ao.extraEnv = opts.extraEnv;
+            ao.codexHome = opts.codexHome;
+            auto *ab = new CodexAppServerBrain(ao, this);
+            ab->setSessionId(row.id);
+            return ab;
+        }
         auto *brain = new CodexBrain(opts, this);
         brain->setSessionId(row.id);
         return brain;
@@ -3018,6 +3046,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         opts.cwd = cwdOverride.isEmpty() ? m_config.effectiveCwd() : cwdOverride;
         opts.model = coerceModelForBrain(row.brain, row.model);
         opts.profile = row.profile;
+        if (auto pit = m_sessionProfile.constFind(row.id); pit != m_sessionProfile.constEnd() && !pit->effort.isEmpty())
+            opts.effort = pit->effort; // E14.01 (default stays "xhigh")
         // RESUME prior context when re-spawning a brain for an EXISTING session
         // (daemon restart / crash / idle-teardown): seed the claude session id
         // from the persisted row so the first send() resumes the real
@@ -3723,8 +3753,24 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
     if (!agentPromptOverride.trimmed().isEmpty())
         agentPrompt = agentPromptOverride;
 
+    // E14.01: the bot's model profile (session -> agent -> role default). An
+    // explicit brain/model from the caller still wins.
+    const std::optional<ModelProfile> mprof = profileForNewSession(agentName, parentSessionId);
+    if (mprof) {
+        if (const QString why = m_caps.unsupportedReason(*mprof); !why.isEmpty()) {
+            if (err)
+                *err = QStringLiteral("model profile %1 is unsupported: %2").arg(mprof->roleKey, why);
+            return QString(); // never silently run without tools or on a failed model
+        }
+        if (effBrain.isEmpty())
+            effBrain = mprof->brainName();
+        if (effModel.isEmpty() && effBrain == mprof->brainName())
+            effModel = mprof->model;
+    }
     SessionRow row;
     row.id = genSessionId();
+    if (mprof && effBrain == mprof->brainName())
+        m_sessionProfile.insert(row.id, *mprof);
     // Mark self-plan-mode BEFORE makeBrain() runs below (createSession() calls
     // it internally) so a plan-restricted parent's child is born with the
     // right Brain Options (e.g. ClaudeBrain's --disallowedTools) already
@@ -5235,6 +5281,13 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                                QStringLiteral("rule %1 added from an approved proposal").arg(rule->id));
                 onPolicyChanged(QStringLiteral("constitution"));
             }
+        }
+        if (allow && pa.payload.contains(QStringLiteral("profile_set"))) {
+            QString perr;
+            if (auto pr = ModelProfile::fromJson(pa.payload.value(QStringLiteral("profile_set")).toObject(), &perr);
+                pr && m_modelProfiles.set(*pr, &perr))
+                m_audit.record(QStringLiteral("profile.set"), true, QStringLiteral("high"),
+                               QStringLiteral("%1 -> %2 %3 (approval %4)").arg(pr->roleKey, pr->provider, pr->model, approvalId));
         }
         if (allow && pa.payload.contains(QStringLiteral("team_action")))
             applyTeamApproval(pa.payload.value(QStringLiteral("team_action")).toObject(), approvalId);
@@ -9862,7 +9915,28 @@ void ControlServer::tickWorkQueue()
             }
             continue;
         }
+        // E14.04: admission — background work never takes the interactive
+        // slot, waits out rate limits / expired auth (or uses an APPROVED fallback).
+        std::optional<ModelProfile> fb;
+        const QString owner = item->ownerAgent.isEmpty() ? QStringLiteral("exec")
+                              : (m_team.bot(item->ownerAgent) ? m_team.bot(item->ownerAgent)->id : QStringLiteral("exec"));
+        const AdmissionDecision ad = admitWork(item->priority > 5 ? QStringLiteral("urgent") : QStringLiteral("background"),
+                                               owner, item->title, &fb);
+        if (!ad.admit) {
+            m_kanban.releaseClaim(item->id);
+            if (m_lastAdmissionNote.value(item->id) != ad.reason) {
+                m_lastAdmissionNote.insert(item->id, ad.reason);
+                m_kanban.logEvent(item->id, QStringLiteral("admission"), QStringLiteral("deferred"), ad.reason);
+            }
+            return; // the next tick tries again
+        }
+        m_lastAdmissionNote.remove(item->id);
+        if (fb) {
+            m_nextSessionProfile = fb;
+            m_kanban.logEvent(item->id, QStringLiteral("admission"), QStringLiteral("fallback"), ad.reason);
+        }
         startOrResumeTask(*item);
+        m_nextSessionProfile.reset();
     }
 }
 
@@ -9915,6 +9989,11 @@ void ControlServer::noteDeviceLive(const QString &deviceId, const DeviceLive &d)
     const DeviceLive before = m_deviceLive.value(deviceId);
     const bool cameOnline = !before.online && d.online;
     m_deviceLive.insert(deviceId, d);
+    if (before.caps != d.caps) {
+        // E14.02 / E14.09: the laptop's Claude catalog + sign-in come from what it reports.
+        seedCapabilities();
+        refreshAuthHealth();
+    }
     if (cameOnline || before.caps != d.caps)
         announceDevicesChanged(deviceId, d.online ? QStringLiteral("online") : QStringLiteral("offline"));
     if (cameOnline) {
@@ -10062,6 +10141,14 @@ void ControlServer::rerouteWaitingTasks()
 
 QString ControlServer::standingSessionFor(const QString &agent)
 {
+    // E13.06: a permanent bot's work runs under its ONE canonical standing session.
+    if (!agent.isEmpty() && m_team.isOpen())
+        if (const auto b = m_team.bot(AgentStore::slug(agent)); b && b->kind != QStringLiteral("worker")) {
+            QString e;
+            const QString sid = ensureStanding(b->id, &e);
+            if (!sid.isEmpty())
+                return sid;
+        }
     // Persisted map agent -> standing session id (<config>/standing_sessions.json).
     const QString path = Config::configDir() + QStringLiteral("/standing_sessions.json");
     QJsonObject map;
@@ -10291,6 +10378,20 @@ QString ControlServer::fireScheduledJob(const ScheduleRow &row)
         qWarning("jarvisd: scheduled job '%s' not fired: emergency stop engaged",
                  qPrintable(row.name));
         return QString();
+    }
+    // E14.04: a schedule that can't be admitted now (rate limit, expired auth,
+    // no free non-interactive slot) is QUEUED instead of dropped; the queue
+    // admits it later.
+    if (row.brain.isEmpty()) {
+        const AdmissionDecision ad = admitWork(QStringLiteral("background"), QStringLiteral("exec"), row.name);
+        if (!ad.admit) {
+            const QString id = m_kanban.enqueue(row.name.isEmpty() ? QStringLiteral("Scheduled job") : row.name,
+                                                row.prompt, 0, QString(), QString(), row.profile,
+                                                QStringLiteral("schedule:") + row.id);
+            m_audit.record(QStringLiteral("schedule.deferred"), true, QStringLiteral("low"),
+                           QStringLiteral("%1 queued (%2): %3").arg(row.name, id, ad.reason));
+            return QString();
+        }
     }
     // Create a session for the scheduled prompt and send it. Uses the row's
     // brain/model/profile overrides (else daemon defaults). Returns the new
@@ -13611,6 +13712,7 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
 
     noteFaceEvent(sessionId, ev);
     annotateToolEvent(sessionId, ev); // E13.07 activity label + E13.10 detail record
+    noteUsage(sessionId, ev);         // E14.03 usage ledger
 
     // Persist first so history is durable even if no client is connected. The
     // assigned seq is stamped onto the live frame (E05.01).
