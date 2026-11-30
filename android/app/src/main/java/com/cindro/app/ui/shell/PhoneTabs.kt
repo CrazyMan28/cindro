@@ -185,12 +185,13 @@ fun InboxTab(repo: JarvisRepository, onOpenBot: (String) -> Unit) {
             item { Label("From your bots") }
             if (messages.isEmpty() && error == null) item { Text("Nothing from your bots right now.", color = DesignTokens.faint, fontSize = 13.sp) }
             items(messages) { m ->
-                val from = m.get("from_agent")?.asString ?: "exec"
+                val from = m.get("sender_name")?.asString ?: m.get("from")?.asString.orEmpty()
+                val bot = m.get("conversation_bot_id")?.asString ?: m.get("from")?.asString ?: "exec"
                 RowCard(m.get("body")?.asString ?: "", from) {
                     scope.launch {
                         runCatching { withContext(Dispatchers.IO) { repo.rpc("inbox.ack", JsonObject().apply { add("id", m.get("id")) }) } }
                     }
-                    onOpenBot(from)
+                    onOpenBot(if (bot == "system" || bot == "user") "exec" else bot)
                 }
             }
         }

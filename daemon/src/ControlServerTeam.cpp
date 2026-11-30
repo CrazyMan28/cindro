@@ -790,8 +790,19 @@ Response ControlServer::dispatchTeam(const Request &req)
     if (m == QStringLiteral("inbox.list")) {
         const QString who = human ? (str(p, "agent").isEmpty() ? QStringLiteral("user") : str(p, "agent")) : callerBot(p);
         QJsonArray arr;
-        for (const InboxMessage &x : m_team.messages(who, str(p, "state"), p.value(QStringLiteral("limit")).toInt(100)))
-            arr.append(x.toJson());
+        for (const InboxMessage &x : m_team.messages(who, str(p, "state"), p.value(QStringLiteral("limit")).toInt(100))) {
+            QJsonObject message = x.toJson();
+            if (human && who == QStringLiteral("user")) {
+                if (auto sender = m_team.bot(x.from)) {
+                    message.insert(QStringLiteral("sender_name"), sender->name);
+                    if (sender->kind == QStringLiteral("worker"))
+                        sender = m_team.bot(sender->parentId);
+                    if (sender && !sender->archived && sender->kind != QStringLiteral("worker"))
+                        message.insert(QStringLiteral("conversation_bot_id"), sender->id);
+                }
+            }
+            arr.append(message);
+        }
         return ok(QJsonObject{{QStringLiteral("messages"), arr}});
     }
     if (m == QStringLiteral("inbox.ack")) {

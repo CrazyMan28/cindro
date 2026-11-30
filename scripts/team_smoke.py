@@ -138,7 +138,8 @@ async def smoke(d):
         await asyncio.sleep(0.25)
     ok(got, "the message is delivered into the recipient's standing session")
     ul = await adm.call("inbox.list", {"agent": "user"})
-    ok(any("on fire" in m["body"] for m in ul.get("messages", [])), "the escalation reaches the user too", ul)
+    ok(any("on fire" in m["body"] and m.get("conversation_bot_id") == fid for m in ul.get("messages", [])),
+       "the escalation reaches the user and opens the specialist's conversation", ul)
     el = await adm.call("inbox.list", {"agent": "exec"})
     ok(any("on fire" in m["body"] for m in el.get("messages", [])), "…and the executive", el)
 
