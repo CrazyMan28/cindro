@@ -368,8 +368,9 @@ QString ControlServer::callerBot(const QJsonObject &p)
 {
     if (isHumanActor(currentActor()))
         return QStringLiteral("user");
-    const QString b = botOf(str(p, "session_id"));
-    return b.isEmpty() ? QStringLiteral("exec") : b;
+    // Fail closed: an agent with no real, bound session is nobody (never the
+    // executive). dispatchTeam refuses it everything but reading the roster.
+    return botOf(str(p, "session_id"));
 }
 
 void ControlServer::applyTeamApproval(const QJsonObject &action, const QString &approvalId)
@@ -559,6 +560,8 @@ Response ControlServer::dispatchTeam(const Request &req)
         QStringLiteral("ledger.release"), QStringLiteral("team.links.list")};
     if (!human && !agentAllowed.contains(m))
         return fail(QStringLiteral("forbidden"), QStringLiteral("forbidden: %1 is the user's").arg(m));
+    if (!human && callerBot(p).isEmpty() && m != QStringLiteral("bots.list") && m != QStringLiteral("bots.get"))
+        return fail(QStringLiteral("forbidden"), QStringLiteral("this call needs the session it runs in (session_id)"));
 
     if (m == QStringLiteral("bots.list")) {
         QJsonArray arr;
@@ -622,6 +625,16 @@ Response ControlServer::dispatchTeam(const Request &req)
         b.id.clear();
         b.stage = str(p.value(QStringLiteral("bot")).toObject(), "stage") == QStringLiteral("observe") ? QStringLiteral("observe")
                                                                                                     : QStringLiteral("supervised");
+        if (!human) {
+            // A proposal can't pick another bot's memory, a workspace or a
+            // model profile; its trust domain is shown on the card (bound).
+            b.memoryScope.clear();
+            b.workspaceRoot.clear();
+            b.profileRef.clear();
+            b.slug.clear();
+            if (b.trustDomain.isEmpty())
+                b.trustDomain = QStringLiteral("personal");
+        }
         const QJsonObject action{{QStringLiteral("op"), QStringLiteral("hire")},
                                  {QStringLiteral("bot"), b.toJson()},
                                  {QStringLiteral("agent_def"), p.value(QStringLiteral("agent_def")).toObject()}};
@@ -638,8 +651,9 @@ Response ControlServer::dispatchTeam(const Request &req)
             return fail(QStringLiteral("forbidden"),
                         QStringLiteral("a specialist can only spawn temporary workers (agent_start); ask the executive"));
         const QString aid = askTeamApproval(str(p, "session_id"),
-                                            QStringLiteral("Hire a new specialist “%1” (%2)? It starts %3.")
-                                                .arg(b.name, b.personality.isEmpty() ? QStringLiteral("no description") : b.personality, b.stage),
+                                            QStringLiteral("Hire a new specialist “%1” (%2)? It starts %3, in the %4 domain.")
+                                                .arg(b.name, b.personality.isEmpty() ? QStringLiteral("no description") : b.personality, b.stage,
+                                                     b.trustDomain),
                                             action, QStringLiteral("bots.hire"));
         return ok(QJsonObject{{QStringLiteral("approval_id"), aid}, {QStringLiteral("state"), QStringLiteral("needs_approval")}});
     }
@@ -778,6 +792,11 @@ Response ControlServer::dispatchTeam(const Request &req)
         if (!t)
             return fail(QStringLiteral("not_found"), QStringLiteral("no such bot"));
         h.target = t->id;
+        // Same ACL as a message: an unlinked / cross-domain bot can't hold (and
+        // so can't push text into) another bot.
+        if (!human)
+            if (const QString why = inboxRefusal(h.requester, h.target); !why.isEmpty())
+                return fail(QStringLiteral("forbidden"), why);
         h.scope = str(p, "scope");
         h.until = QDateTime::currentMSecsSinceEpoch() + qBound(60, p.value(QStringLiteral("minutes")).toInt(60), 24 * 60) * 60000LL;
         h.reason = str(p, "reason").left(240);

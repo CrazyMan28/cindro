@@ -777,6 +777,8 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("task.route") ||
         method == QStringLiteral("memory.list") ||
         method == QStringLiteral("memory.search") ||
+        method == QStringLiteral("auth.chatgpt.status") ||
+        method == QStringLiteral("auth.chatgpt.limits") ||
         method == QStringLiteral("ui.prefs.get") ||
         method == QStringLiteral("memory.get") ||
         method == QStringLiteral("memory.revisions") ||
@@ -791,7 +793,6 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("context.budget") ||
         method == QStringLiteral("memory.session_context") ||
         method == QStringLiteral("memory.project_instructions") ||
-        method == QStringLiteral("memory.export") ||
         method == QStringLiteral("skills.list") ||
         method == QStringLiteral("skills.get") ||
         method == QStringLiteral("skills.today") ||
@@ -869,11 +870,8 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("memory.edit") ||
         method == QStringLiteral("memory.supersede") ||
         method == QStringLiteral("memory.pin") ||
-        method == QStringLiteral("memory.share") ||
         method == QStringLiteral("memory.capture") ||
         method == QStringLiteral("memory.life.set") ||
-        method == QStringLiteral("memory.settings.set") ||
-        method == QStringLiteral("session.switch_brain") ||
         method == QStringLiteral("skills.create") ||
         method == QStringLiteral("skills.invoke") ||
         method == QStringLiteral("skills.remove") ||
@@ -946,6 +944,27 @@ QString DeviceServer::tierFor(const QString &method)
         // blast radius as authoring a brand new one) so it gets the same tier.
         method == QStringLiteral("schedule.create") ||
         method == QStringLiteral("schedule.update") ||
+        // M3 review: authority / unattended / bulk-export changes need the fingerprint too.
+        method == QStringLiteral("auth.chatgpt.login") ||
+        method == QStringLiteral("auth.chatgpt.logout") ||
+        method == QStringLiteral("auth.chatgpt.cancel") ||
+        method == QStringLiteral("checkin.create") ||
+        method == QStringLiteral("checkin.update") ||
+        method == QStringLiteral("connector.grant") ||
+        method == QStringLiteral("connector.revoke") ||
+        method == QStringLiteral("bots.identity.set") ||
+        method == QStringLiteral("team.links.set") ||
+        method == QStringLiteral("bots.hire") ||
+        method == QStringLiteral("profile.set") ||
+        method == QStringLiteral("capacity.set") ||
+        method == QStringLiteral("review.approve") ||
+        method == QStringLiteral("mode.rules.set") ||
+        method == QStringLiteral("memory.settings.set") ||
+        method == QStringLiteral("memory.export") ||
+        method == QStringLiteral("memory.share") ||
+        method == QStringLiteral("session.switch_brain") ||
+        method == QStringLiteral("bots.stage.set") ||
+        method == QStringLiteral("proactive.set") ||
         // Self-edited TUI layout + self-authored slash commands: mutations that
         // create/delete persistent state the phone routes through the ops path
         // (ControlServer::isOpsMethod) are biometric-tier, matching
@@ -998,6 +1017,8 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("memory.list"),     QStringLiteral("memory.search"),
         QStringLiteral("ui.prefs.get"),    QStringLiteral("ui.prefs.set"),
         QStringLiteral("memory.add"),      QStringLiteral("memory.remove"),
+        QStringLiteral("auth.chatgpt.status"), QStringLiteral("auth.chatgpt.login"), QStringLiteral("auth.chatgpt.cancel"),
+        QStringLiteral("auth.chatgpt.logout"), QStringLiteral("auth.chatgpt.limits"),
         // E16 layered memory on the phone (parity).
         QStringLiteral("memory.get"),
         QStringLiteral("memory.revisions"),

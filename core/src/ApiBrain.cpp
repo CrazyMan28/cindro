@@ -697,22 +697,25 @@ void ApiBrain::compressIfNeeded()
         hookDigest = ho.injectedContext;
     }
 
-    QJsonArray before = m_history;
-    const int dropped = compressHistory(m_history, 8, hookDigest);
+    // One compaction pass (the contract's digest) used for both the history and
+    // the record — the Compactor is not cheap on big tool outputs.
+    CompactionResult cr;
+    if (hookDigest.isEmpty()) {
+        QJsonArray gone;
+        for (int i = 0; i + 8 < m_history.size(); ++i)
+            gone.append(m_history.at(i));
+        cr = Compactor::compact(gone, 6000);
+    }
+    const int dropped = compressHistory(m_history, 8, hookDigest.isEmpty() ? cr.digest : hookDigest);
     if (dropped > 0) {
         qInfo("ApiBrain: compressed %d old message(s) (~%d tokens > %d budget)",
               dropped, estimated, m_opts.contextMaxTokens);
-        if (m_opts.onCompacted) {
-            QJsonArray gone;
-            for (int i = 0; i < dropped && i < before.size(); ++i)
-                gone.append(before.at(i));
-            const CompactionResult cr = Compactor::compact(gone, 6000);
+        if (m_opts.onCompacted)
             m_opts.onCompacted(QJsonObject{{QStringLiteral("before_tokens"), estimated},
                                            {QStringLiteral("after_tokens"), estimateHistoryTokens(m_history)},
                                            {QStringLiteral("dropped"), dropped},
                                            {QStringLiteral("kept"), cr.keptJson()},
                                            {QStringLiteral("summary"), hookDigest.isEmpty() ? cr.digest : hookDigest}});
-        }
     }
 }
 

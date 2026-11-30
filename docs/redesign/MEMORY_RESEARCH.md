@@ -32,6 +32,32 @@ ctest --test-dir build -R memory_layers_test --output-on-failure
 
 The `BENCH` lines print the numbers.
 
+### On real sessions (E16.26)
+
+`memory_bench` replays real Claude Code transcripts. The run below used the 44 sessions in this build's container: one long main session plus its sub-agent sessions. It prints numbers only, never content. Per assistant turn:
+- **naive** re-sends the whole earlier history.
+- **compiled** is what Cindro's ApiBrain sends: the compaction-contract digest of everything older than the last 8 messages, plus those 8 messages verbatim.
+- **Identifier recall** is the share of exact identifiers (file paths, `#issue` numbers, URLs) from the compacted part that are still present *verbatim* in the compiled context.
+
+| | Result |
+|---|---|
+| Sessions / sampled turns | 40 with enough turns / 6979 turns |
+| Total tokens, naive vs compiled | 516,176,115 vs 3,824,792 (**0.7%**) |
+| Median per-session compiled/naive | **10.3%** |
+| Median verbatim identifier recall | **89.6%** (p25 60.2%, worst 5.9%) |
+
+How to read the recall numbers:
+- **Typical sessions (100–800 messages):** they keep 80–100% of identifiers verbatim.
+- **Very long sessions:** recall falls (31% at 787 messages, 6% at 5560). The digest caps evidence at the newest 40 references by design, to stay bounded.
+- **Nothing is lost:** every dropped identifier is still exact through `history_expand`, which the digest header advertises. "Equal recall" therefore holds with one tool call. Verbatim recall does not hold for very long sessions.
+- **Possible improvement:** keep identifiers that the current turn mentions. That is retrieval-time selection, not a bigger digest.
+
+Re-run on any transcripts:
+
+```bash
+build/core/memory_bench ~/.claude/projects/*/*.jsonl
+```
+
 **Not yet benchmarked:**
 - **Neural embeddings.** The `Embedder` interface takes one, but none is bundled: no model download, and it must run on a non-AVX CPU (see DECISIONS).
 - **Real-tokenizer error of the estimator.** The meter switches to the provider's reported `input_tokens` as soon as a turn reports usage, so the estimate only matters before the first reply.

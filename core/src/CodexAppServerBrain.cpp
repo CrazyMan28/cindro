@@ -176,6 +176,30 @@ void CodexAppServerBrain::notify(const QString &method, const QJsonObject &param
         m_proc->write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');
 }
 
+QJsonObject CodexAppServerBrain::threadParams() const
+{
+    QJsonObject tp{{QStringLiteral("approvalPolicy"), QStringLiteral("never")},
+                   {QStringLiteral("sandbox"), m_opts.sandbox},
+                   {QStringLiteral("serviceName"), QStringLiteral("cindro")}};
+    if (!m_opts.cwd.isEmpty())
+        tp.insert(QStringLiteral("cwd"), m_opts.cwd);
+    if (!m_opts.model.isEmpty())
+        tp.insert(QStringLiteral("model"), m_opts.model);
+    if (!m_devInstructions.isEmpty())
+        tp.insert(QStringLiteral("developerInstructions"), m_devInstructions);
+    return tp;
+}
+
+void CodexAppServerBrain::accountRequest(const QString &method, const QJsonObject &params)
+{
+    if (!m_initialized || !m_proc) {
+        m_accountQueue.append({method, params});
+        ensureStarted();
+        return;
+    }
+    request(method, params);
+}
+
 void CodexAppServerBrain::send(const QString &text, const QStringList &images)
 {
     m_queuedText = text;
@@ -184,6 +208,11 @@ void CodexAppServerBrain::send(const QString &text, const QStringList &images)
     ensureStarted();
     if (m_initialized && !m_threadId.isEmpty() && m_proc)
         startTurn();
+    else if (m_initialized && m_threadId.isEmpty() && !m_threadRequested && m_proc) {
+        // a previous thread/start failed: try again with the full settings
+        m_threadRequested = true;
+        request(QStringLiteral("thread/start"), threadParams());
+    }
     // else: started from the initialize / thread responses below
 }
 
@@ -238,14 +267,26 @@ void CodexAppServerBrain::handle(const QJsonObject &msg)
     if (msg.contains(QStringLiteral("id")) && !msg.contains(QStringLiteral("method"))) {
         const qint64 id = msg.value(QStringLiteral("id")).toInteger();
         const QString method = m_pending.take(id);
+        if (method.startsWith(QStringLiteral("account/"))) {
+            emit accountResult(method, msg.value(QStringLiteral("result")).toObject(),
+                               msg.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString());
+            return;
+        }
         if (msg.contains(QStringLiteral("error"))) {
             emit event(sessionId(), NormalizedBrainEvent::error(
                                         QStringLiteral("codex app-server %1: %2")
                                             .arg(method, msg.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString())));
             if (method == QStringLiteral("thread/resume")) {
-                m_threadId.clear(); // the old thread is gone: start a fresh one
-                request(QStringLiteral("thread/start"), QJsonObject{});
+                m_threadId.clear(); // the old thread is gone: start a fresh one, same settings
+                m_threadRequested = true;
+                request(QStringLiteral("thread/start"), threadParams());
                 return;
+            }
+            if (method == QStringLiteral("thread/start"))
+                m_threadRequested = false; // the next send retries
+            if (method == QStringLiteral("initialize") && m_proc) {
+                // never initialized: restart the process on the next send
+                m_proc->kill();
             }
             finishTurn();
             return;
@@ -254,14 +295,13 @@ void CodexAppServerBrain::handle(const QJsonObject &msg)
         if (method == QStringLiteral("initialize")) {
             m_initialized = true;
             notify(QStringLiteral("initialized"), QJsonObject{});
-            QJsonObject tp{{QStringLiteral("approvalPolicy"), QStringLiteral("never")},
-                           {QStringLiteral("sandbox"), m_opts.sandbox}};
-            if (!m_opts.cwd.isEmpty())
-                tp.insert(QStringLiteral("cwd"), m_opts.cwd);
-            if (!m_opts.model.isEmpty())
-                tp.insert(QStringLiteral("model"), m_opts.model);
-            if (!m_devInstructions.isEmpty())
-                tp.insert(QStringLiteral("developerInstructions"), m_devInstructions);
+            for (const auto &q : std::as_const(m_accountQueue))
+                request(q.first, q.second);
+            m_accountQueue.clear();
+            if (m_accountOnly)
+                return;
+            QJsonObject tp = threadParams();
+            m_threadRequested = true;
             if (!m_threadId.isEmpty()) {
                 tp.insert(QStringLiteral("threadId"), m_threadId);
                 request(QStringLiteral("thread/resume"), tp);
@@ -292,6 +332,8 @@ void CodexAppServerBrain::handle(const QJsonObject &msg)
         return;
     }
     const QString method = msg.value(QStringLiteral("method")).toString();
+    if (method.startsWith(QStringLiteral("account/")))
+        emit accountNotice(method, msg.value(QStringLiteral("params")).toObject());
     if (method == QStringLiteral("thread/started")) {
         // also reported in the thread/start response; emitted once there
         return;

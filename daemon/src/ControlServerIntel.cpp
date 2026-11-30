@@ -45,7 +45,60 @@ bool ControlServer::isIntelMethod(const QString &m)
 {
     return m.startsWith(QStringLiteral("profile.")) || m.startsWith(QStringLiteral("usage."))
            || m.startsWith(QStringLiteral("capacity.")) || m.startsWith(QStringLiteral("admission."))
-           || m == QStringLiteral("models.capabilities") || m == QStringLiteral("auth.health");
+           || m == QStringLiteral("models.capabilities") || m == QStringLiteral("auth.health")
+           || m.startsWith(QStringLiteral("auth.chatgpt."));
+}
+
+// ---- E14.14: Sign in with ChatGPT, inside Cindro --------------------------------
+// One account-only `codex app-server` (no thread) answers account/read,
+// account/login/start (browser or device code), account/logout and
+// account/rateLimits/read. It writes the user's own ~/.codex/auth.json, which
+// every ChatGPT-profile session's isolated CODEX_HOME links to. Personal,
+// self-hosted use only (see DECISIONS: OpenAI says app-server auth was never
+// permitted for commercial or hosted services).
+CodexAppServerBrain *ControlServer::chatgptAccount()
+{
+    if (m_chatgptAccount)
+        return m_chatgptAccount;
+    CodexAppServerBrain::Options o;
+    o.program = QStringLiteral("codex"); // same binary CodexBrain runs (PATH)
+    o.cwd = dataDir();
+    m_chatgptAccount = new CodexAppServerBrain(o, this);
+    m_chatgptAccount->setAccountOnly(true);
+    connect(m_chatgptAccount, &CodexAppServerBrain::accountResult, this,
+            [this](const QString &method, const QJsonObject &result, const QString &error) {
+                auto &q = m_chatgptPending[method];
+                if (q.isEmpty())
+                    return;
+                const ReplyCtx rc = q.takeFirst();
+                QJsonObject out = result;
+                if (method == QStringLiteral("account/read")) {
+                    const QJsonObject acc = result.value(QStringLiteral("account")).toObject();
+                    out = QJsonObject{{QStringLiteral("signed_in"), !acc.isEmpty()},
+                                      {QStringLiteral("type"), acc.value(QStringLiteral("type"))},
+                                      {QStringLiteral("email"), acc.value(QStringLiteral("email"))},
+                                      {QStringLiteral("plan"), acc.value(QStringLiteral("planType"))}};
+                }
+                completeDeferred(rc, error.isEmpty() ? Response::success(rc.req.id, out)
+                                                     : Response::failure(rc.req.id, QStringLiteral("chatgpt"), error));
+            });
+    connect(m_chatgptAccount, &CodexAppServerBrain::accountNotice, this,
+            [this](const QString &method, const QJsonObject &params) {
+                if (method == QStringLiteral("account/login/completed")) {
+                    const bool okLogin = params.value(QStringLiteral("success")).toBool();
+                    broadcastAdminEvent(QStringLiteral("auth.chatgpt.login"), params);
+                    m_audit.record(QStringLiteral("auth.chatgpt.login"), okLogin, QStringLiteral("medium"),
+                                   okLogin ? QStringLiteral("signed in with ChatGPT") : params.value(QStringLiteral("error")).toString());
+                    notifyUser(QStringLiteral("exec"), QStringLiteral("event"), QStringLiteral("normal"),
+                               okLogin ? QStringLiteral("ChatGPT connected") : QStringLiteral("ChatGPT sign-in failed"),
+                               okLogin ? QStringLiteral("ChatGPT-plan bots can run now.") : params.value(QStringLiteral("error")).toString(),
+                               QJsonObject(), QStringLiteral("chatgpt-login:%1").arg(params.value(QStringLiteral("loginId")).toString()));
+                } else if (method == QStringLiteral("account/rateLimits/updated")) {
+                    broadcastAdminEvent(QStringLiteral("usage.chatgpt.limits"), params);
+                }
+            });
+    connect(m_chatgptAccount, &QObject::destroyed, this, [this] { m_chatgptAccount = nullptr; });
+    return m_chatgptAccount;
 }
 
 void ControlServer::initIntel()
@@ -434,6 +487,37 @@ Response ControlServer::dispatchIntel(const Request &req)
     if (!human && !reads.contains(m))
         return fail(QStringLiteral("forbidden"), QStringLiteral("forbidden: only the user changes model profiles and limits"));
 
+    if (m.startsWith(QStringLiteral("auth.chatgpt."))) {
+        if (!human)
+            return fail(QStringLiteral("forbidden"), QStringLiteral("only the user signs in"));
+        if (!m_replyCtx.socket)
+            return fail(QStringLiteral("unavailable"), QStringLiteral("needs a live connection"));
+        QString method;
+        QJsonObject params;
+        if (m == QStringLiteral("auth.chatgpt.status")) {
+            method = QStringLiteral("account/read");
+            params = QJsonObject{{QStringLiteral("refreshToken"), false}};
+        } else if (m == QStringLiteral("auth.chatgpt.login")) {
+            // device code by default: cindro-core is headless, the code is
+            // entered on any device (enable it in ChatGPT security settings).
+            method = QStringLiteral("account/login/start");
+            params = p.value(QStringLiteral("device")).toBool(true)
+                         ? QJsonObject{{QStringLiteral("type"), QStringLiteral("chatgptDeviceCode")}}
+                         : QJsonObject{{QStringLiteral("type"), QStringLiteral("chatgpt")}};
+        } else if (m == QStringLiteral("auth.chatgpt.cancel")) {
+            method = QStringLiteral("account/login/cancel");
+            params = QJsonObject{{QStringLiteral("loginId"), p.value(QStringLiteral("login_id")).toString()}};
+        } else if (m == QStringLiteral("auth.chatgpt.logout")) {
+            method = QStringLiteral("account/logout");
+        } else if (m == QStringLiteral("auth.chatgpt.limits")) {
+            method = QStringLiteral("account/rateLimits/read");
+        } else {
+            return fail(QStringLiteral("unknown_method"), m);
+        }
+        m_chatgptPending[method].append(m_replyCtx);
+        chatgptAccount()->accountRequest(method, params);
+        return Response::deferredReply(req.id);
+    }
     if (m == QStringLiteral("profile.list")) {
         QJsonArray profs;
         for (const ModelProfile &pr : m_modelProfiles.all()) {
@@ -470,8 +554,9 @@ Response ControlServer::dispatchIntel(const Request &req)
             return fail(QStringLiteral("unsupported"), why);
         // The judge / escalation profiles are security-relevant: a change asks
         // for the fingerprint (same binding as every approval).
-        if ((pr->roleKey == QStringLiteral("classifier") || pr->roleKey == QStringLiteral("escalation"))
-            && !p.value(QStringLiteral("approval_id")).isString()) {
+        // Always: the approved card applies the change itself (profile_set);
+        // no caller-supplied approval_id can skip it.
+        if (pr->roleKey == QStringLiteral("classifier") || pr->roleKey == QStringLiteral("escalation")) {
             CanonicalAction a;
             a.tool = QStringLiteral("profile.set");
             a.actor = QStringLiteral("you");

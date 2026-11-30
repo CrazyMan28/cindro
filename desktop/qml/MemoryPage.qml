@@ -22,7 +22,7 @@ Item {
         else
             bridge.memoryList()
     }
-    Component.onCompleted: if (bridge.connected) refresh()
+    Component.onCompleted: if (bridge.connected) { refresh(); reloadV2() }
     // Re-query every time the user NAVIGATES to this page (the page object is
     // built once, so memories added from chat after that wouldn't show without
     // this). Fixes the "MEMORY EMPTY" page even though memory.list has rows.
@@ -30,7 +30,7 @@ Item {
 
     Connections {
         target: bridge
-        function onConnectedChanged() { if (bridge.connected) page.refresh() }
+        function onConnectedChanged() { if (bridge.connected) { page.refresh(); page.reloadV2() } }
         function onMemoriesListed(memories, isSearch) {
             page.searching = isSearch
             memModel.clear()
@@ -77,6 +77,8 @@ Item {
         if (tab === "settings") bridge.intelCall("memory.settings.get", {})
     }
     onTabChanged: reloadV2()
+    // hidden helper: QML has no clipboard API, a TextEdit does
+    TextEdit { id: clip; visible: false }
     Connections {
         target: bridge
         function onIntelResult(method, result, error) {
@@ -85,8 +87,12 @@ Item {
             else if (method === "memory.timeline") page.episodes = result.episodes || []
             else if (method === "memory.bots") page.owners = result.owners || ({})
             else if (method === "memory.settings.get" || method === "memory.settings.set") page.memSettings = result
-            else if (method === "memory.export") page.note = "Exported " + (result.memories || []).length + " memories and "
-                                                         + (result.episodes || []).length + " episodes (copied to the clipboard)."
+            else if (method === "memory.export") {
+                clip.text = JSON.stringify(result, null, 2)
+                clip.selectAll(); clip.copy(); clip.text = ""
+                page.note = "Exported " + (result.memories || []).length + " memories and "
+                            + (result.episodes || []).length + " episodes — copied to the clipboard as JSON."
+            }
             else if (method === "memory.pin" || method === "memory.supersede" || method === "memory.edit" || method === "memory.share") {
                 page.note = ""
                 page.refresh()
@@ -296,7 +302,7 @@ Item {
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: memModel.count === 0
+            visible: memModel.count === 0 && page.tab === "memories"
 
             ColumnLayout {
                 anchors.centerIn: parent

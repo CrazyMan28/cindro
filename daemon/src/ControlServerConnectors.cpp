@@ -256,7 +256,7 @@ Response ControlServer::connectorQuery(const Request &req)
 {
     const QJsonObject p = req.params;
     const QString source = str(p, "source"), what = str(p, "what");
-    const QString bot = isHuman(currentActor()) ? QStringLiteral("*") : (botOf(str(p, "session_id")).isEmpty() ? QStringLiteral("exec") : botOf(str(p, "session_id")));
+    const QString bot = isHuman(currentActor()) ? QStringLiteral("*") : (botOf(str(p, "session_id")).isEmpty() ? QStringLiteral("?") : botOf(str(p, "session_id")));
     const QString scope = source == QStringLiteral("github") ? QStringLiteral("github.read") : source + QStringLiteral(".read");
     if (const QString why = m_broker.refusal(bot, scope); !why.isEmpty())
         return Response::failure(req.id, QStringLiteral("forbidden"), why);
@@ -356,7 +356,7 @@ Response ControlServer::connectorAction(const Request &req)
     const QString source = str(p, "source"), what = str(p, "what");
     const QString sid = str(p, "session_id");
     const bool human = isHuman(currentActor());
-    const QString bot = human ? QStringLiteral("*") : (botOf(sid).isEmpty() ? QStringLiteral("exec") : botOf(sid));
+    const QString bot = human ? QStringLiteral("*") : (botOf(sid).isEmpty() ? QStringLiteral("?") : botOf(sid));
     const QString scope = source == QStringLiteral("github") ? QStringLiteral("github.write") : source + QStringLiteral(".write");
     if (const QString why = m_broker.refusal(bot, scope); !why.isEmpty())
         return Response::failure(req.id, QStringLiteral("forbidden"), why);
@@ -612,7 +612,7 @@ Response ControlServer::dispatchConnectors(const Request &req)
         // E45.08: a suggestion NEVER writes — it's a card the user may turn into an approved write.
         Proposal pr;
         pr.kind = QStringLiteral("calendar");
-        pr.by = botOf(str(p, "session_id")).isEmpty() ? QStringLiteral("exec") : botOf(str(p, "session_id"));
+        pr.by = botOf(str(p, "session_id")).isEmpty() ? QStringLiteral("?") : botOf(str(p, "session_id"));
         pr.session = str(p, "session_id");
         pr.payload = p.value(QStringLiteral("event")).toObject();
         const qint64 id = m_proactive.propose(pr);

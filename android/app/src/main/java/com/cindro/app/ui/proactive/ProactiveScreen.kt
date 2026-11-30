@@ -116,7 +116,7 @@ fun ProactiveScreen(repo: JarvisRepository, onOpenDrawer: () -> Unit) {
                 rules?.entrySet()?.forEach { (k, v) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(k.replace('_', ' '), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = v.asBoolean, onCheckedChange = { on ->
+                        Switch(checked = v.takeIf { it.isJsonPrimitive }?.asBoolean ?: false, onCheckedChange = { on ->
                             call("proactive.set", Params.of("rules" to JsonObject().apply { addProperty(k, on) }))
                         })
                     }
@@ -143,8 +143,9 @@ fun ProactiveScreen(repo: JarvisRepository, onOpenDrawer: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("${p.s("kind")}: ${payload.s("text").ifBlank { payload.s("name").ifBlank { payload.s("summary") } }}",
                             modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                        TextButton(onClick = { call("review.approve", Params.of("id" to p.get("id").asLong)) }) { Text("Approve") }
-                        TextButton(onClick = { call("review.reject", Params.of("id" to p.get("id").asLong)) }) { Text("Reject") }
+                        val pid = p.get("id")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+                        TextButton(onClick = { call("review.approve", Params.of("id" to pid)) }) { Text("Approve") }
+                        TextButton(onClick = { call("review.reject", Params.of("id" to pid)) }) { Text("Reject") }
                     }
                 }
             }
@@ -160,7 +161,7 @@ fun ProactiveScreen(repo: JarvisRepository, onOpenDrawer: () -> Unit) {
                 }
                 val grants = c?.getAsJsonObject("grants")
                 grants?.entrySet()?.forEach { (bot, arr) ->
-                    arr.asJsonArray.forEach { sc ->
+                    (arr as? com.google.gson.JsonArray)?.forEach { sc ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("$bot · ${sc.asString}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
                             TextButton(onClick = { call("connector.ungrant", Params.of("bot" to bot, "scope" to sc.asString)) }) { Text("Revoke") }

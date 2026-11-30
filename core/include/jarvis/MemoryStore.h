@@ -262,7 +262,7 @@ public:
                                  const QStringList &kinds = {});
     QVector<MemoryRow> listFor(const MemoryAccess &a, int limit = 0, const QStringList &kinds = {},
                                const QString &owner = QString(), bool includeSuperseded = false);
-    QVector<MemoryRow> pinnedFor(const MemoryAccess &a, int limit = 20);
+    QVector<MemoryRow> pinnedFor(const MemoryAccess &a, int limit = 20, const QStringList &kinds = {});
     bool canRead(const MemoryRow &r, const MemoryAccess &a) const;
 
     // Episodes (E16.03).
@@ -315,6 +315,8 @@ private:
     // occasional redundant-but-harmless query, never a correctness bug).
     // Initialized once at open() time via a single SELECT EXISTS(...) check.
     bool m_hasAgentScopedRows = false;
+    QHash<QString, QVector<float>> m_embCache;
+    bool m_embValid = false;
 };
 
 } // namespace jarvis
