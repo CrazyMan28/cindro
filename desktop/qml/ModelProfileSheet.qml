@@ -27,6 +27,10 @@ Popup {
     property bool executionLimits: false
     signal draftAccepted(var profile)
 
+    readonly property var currentSettings: {
+        var bot = (snapshot.bots || []).find(entry => (entry.brain_settings || {}).key === roleKey)
+        return bot ? bot.brain_settings : settings
+    }
     readonly property var catalog: Models.models(snapshot, chosenProvider)
     readonly property var capability: catalog.find(m => m.id === chosenModel)
     readonly property var effortOptions: capability ? (capability.efforts || []) : ((snapshot.efforts || {})[chosenProvider] || [])
@@ -191,7 +195,7 @@ Popup {
                         text: panel.fingerprint ? "Changes require fingerprint approval"
                               : panel.technical ? "Role profile"
                               : panel.draftOnly ? "Model for this proposed specialist"
-                              : Models.sourceLabel(panel.settings)
+                              : Models.sourceLabel(panel.currentSettings)
                     }
                 }
                 ToolButton {
@@ -303,8 +307,8 @@ Popup {
                 id: feedbackText
                 Layout.fillWidth: true
                 visible: text.length > 0
-                text: panel.feedback || (panel.settings.unsupported || "")
-                color: panel.failed || (!panel.feedback && panel.settings.unsupported) ? Tokens.amber : Tokens.green
+                text: panel.feedback || (panel.currentSettings.unsupported || "")
+                color: panel.failed || (!panel.feedback && panel.currentSettings.unsupported) ? Tokens.amber : Tokens.green
                 font.family: Tokens.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
                 Accessible.ignored: !visible
                 NumberAnimation on opacity { id: savedAnimation; from: 0.35; to: 1; duration: Theme.reducedMotion ? 0 : Tokens.motionBase; running: false }

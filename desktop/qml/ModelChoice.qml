@@ -47,15 +47,21 @@ ColumnLayout {
             Behavior on color { ColorAnimation { duration: Theme.reducedMotion ? 0 : Tokens.motionFast } }
         }
         delegate: ItemDelegate {
+            id: choiceDelegate
             required property string label
             required property int index
             width: combo.width
             highlighted: combo.highlightedIndex === index
             text: label
-            palette.text: Tokens.fg
-            palette.windowText: Tokens.fg
             font: combo.font
-            background: Rectangle { color: parent.highlighted ? Tokens.s4 : Tokens.s2 }
+            contentItem: Text {
+                text: choiceDelegate.text
+                color: Tokens.fg
+                font: choiceDelegate.font
+                elide: Text.ElideRight
+                verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle { color: choiceDelegate.highlighted ? Tokens.s4 : Tokens.s2 }
         }
         popup: Popup {
             y: combo.height + 4
