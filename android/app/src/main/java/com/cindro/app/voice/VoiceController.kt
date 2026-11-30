@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 class VoiceController(
     private val repo: JarvisRepository,
     private val player: TtsPlayer,
+    private val sessionId: String,
 ) {
     enum class Phase { IDLE, RECORDING, TRANSCRIBING, SPEAKING }
 
@@ -57,7 +58,7 @@ class VoiceController(
     }
 
     /** Synthesize [text] via voice.tts and play it back. No-op on empty/failure. */
-    suspend fun speak(text: String, fallbackVoice: String?, sessionId: String) {
+    suspend fun speak(text: String, fallbackVoice: String?) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         _phase.value = Phase.SPEAKING

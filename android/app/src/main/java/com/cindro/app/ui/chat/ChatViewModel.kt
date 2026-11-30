@@ -508,8 +508,7 @@ class ChatViewModel(
                 // final{cancelled:true} = the user hit Stop: don't read out a partial reply.
                 val cancelled = ev.bool("cancelled") == true
                 if (historyReplayed && !cancelled && voiceSettings.readBackEnabled && !reply.isNullOrBlank()) {
-                    val sessionId = _uiState.value.sessionId
-                    viewModelScope.launch { voice.speak(reply, voiceSettings.ttsVoice, sessionId) }
+                    viewModelScope.launch { voice.speak(reply, voiceSettings.ttsVoice) }
                 }
             }
             // thread_started / usage / unknown: nothing to render directly.
@@ -690,7 +689,7 @@ class ChatViewModel(
                 override fun <T : ViewModel> create(modelClass: Class<T>): T =
                     ChatViewModel(
                         repo = app.repository,
-                        voice = VoiceController(app.repository, app.ttsPlayer),
+                        voice = VoiceController(app.repository, app.ttsPlayer, sessionId),
                         voiceSettings = app.voiceSettings,
                         appPrefs = app.appPrefs,
                         haptics = Haptics(app),

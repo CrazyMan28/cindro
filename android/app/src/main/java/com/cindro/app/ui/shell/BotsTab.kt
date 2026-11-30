@@ -18,14 +18,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -36,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,7 +41,6 @@ import com.cindro.app.net.JarvisRepository
 import com.cindro.app.protocol.Bot
 import com.cindro.app.ui.design.DesignTokens
 import com.cindro.app.ui.face.BotFace
-import com.cindro.app.voice.TtsPlayer
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
@@ -170,7 +165,7 @@ private fun BotPanelSheet(repo: JarvisRepository, b: Bot, onOpenComputer: () -> 
             .onSuccess { p = it }
     }
     val face = p?.o("face")
-    Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             BotFace(body = face?.s("body")?.ifBlank { null } ?: b.body, color = face?.s("colour")?.ifBlank { null } ?: b.colour,
                 state = face?.s("state")?.ifBlank { null } ?: b.faceState, size = 84.dp)
@@ -203,9 +198,7 @@ private fun BotPanelSheet(repo: JarvisRepository, b: Bot, onOpenComputer: () -> 
                 PanelRow(pp.o("activity").s("label").ifBlank { "Idle" })
                 SectionLabel("Voice & brain")
                 val vb = pp.o("voice_brain")
-                BotVoicePicker(repo, b.id, vb.s("voice")) {
-                    p = repo.rpc("bots.panel", JsonObject().apply { addProperty("id", b.id) })
-                }
+                PanelRow("Voice", vb.s("voice").ifBlank { "Default" })
                 PanelRow("Thinks with", vb.s("brain").ifBlank { "—" } + " on cindro-core")
             }
             "tasks" -> {
@@ -224,93 +217,12 @@ private fun BotPanelSheet(repo: JarvisRepository, b: Bot, onOpenComputer: () -> 
                 PanelRow(if (n > 0) "$n private memories" else "Nothing private yet; it uses shared memory.")
             }
         }
-    }
-}
-
-@Composable
-private fun BotVoicePicker(repo: JarvisRepository, botId: String, currentVoice: String, onSaved: suspend () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val player = remember(context) { TtsPlayer(context) }
-    DisposableEffect(player) { onDispose { player.stop() } }
-
-    var expanded by remember { mutableStateOf(false) }
-    var choices by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var picked by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
-
-    Box {
-        PanelRow("Voice", currentVoice.ifBlank { "Server default" }, chevron = true) {
-            if (!busy) scope.launch {
-                busy = true
-                error = ""
-                try {
-                    val catalog = repo.voiceListVoices().a("voices").mapNotNull { item ->
-                        val row = item.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
-                        val id = row.s("id")
-                        if (id.isBlank()) null else id to row.s("label").ifBlank { id }
-                    }
-                    choices = listOf("" to "Server default") + catalog
-                    expanded = true
-                } catch (e: Exception) {
-                    error = e.message ?: "Could not load voices"
-                } finally {
-                    busy = false
-                }
-            }
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            choices.forEach { choice ->
-                DropdownMenuItem(text = { Text(choice.second) }, onClick = {
-                    picked = choice
-                    error = ""
-                    expanded = false
-                })
+        if (tab == "activity") {
+            BotVoicePicker(repo, b.id) {
+                p = repo.rpc("bots.panel", JsonObject().apply { addProperty("id", b.id) })
             }
         }
     }
-    picked?.let { choice ->
-        Text(choice.second, color = DesignTokens.mut, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (choice.first.isNotBlank()) {
-                SmallPill("Preview") {
-                    if (!busy) scope.launch {
-                        busy = true
-                        error = ""
-                        try {
-                            val (audio, mime) = checkNotNull(repo.voicePreviewClone(choice.first)) { "Voice preview returned no audio" }
-                            player.stop()
-                            player.play(audio, mime)
-                        } catch (e: Exception) {
-                            error = e.message ?: "Could not preview this voice"
-                        } finally {
-                            busy = false
-                        }
-                    }
-                }
-            }
-            SmallPill("Save voice") {
-                if (!busy) scope.launch {
-                    busy = true
-                    error = ""
-                    try {
-                        repo.rpc("bots.voice.set", JsonObject().apply {
-                            addProperty("id", botId)
-                            addProperty("voice_id", choice.first)
-                        })
-                        picked = null
-                        onSaved()
-                    } catch (e: Exception) {
-                        error = e.message ?: "Could not save this voice"
-                    } finally {
-                        busy = false
-                    }
-                }
-            }
-        }
-    }
-    if (error.isNotBlank()) Text(error, color = DesignTokens.faint, fontSize = 12.sp)
 }
 
 @Composable
