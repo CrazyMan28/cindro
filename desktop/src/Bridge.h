@@ -1086,6 +1086,7 @@ signals:
                             bool canBack, bool canForward);
     // Latest browser screenshot as a base64 PNG (no data: prefix).
     void browserShot(const QString &b64Png);
+    void browserRequestFailed(const QString &operation, const QString &message);
     void browserSnapshotReady(const QVariantList &nodes);
 
     // ---- Sub-agent tree -----------------------------------------------------
@@ -1390,6 +1391,7 @@ private:
     QTimer *m_frameTimer = nullptr;
     QString m_videoBase;     // engine base url, e.g. http://127.0.0.1:8810
     QString m_videoBearer;   // cached computer-use bearer (from config.yaml)
+    bool m_browserShotPending = false;
 
     // ---- System stats (real, polled) ---------------------------------------
     void pollStats();           // read /proc, kick the async GPU probe

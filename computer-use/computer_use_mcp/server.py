@@ -14,7 +14,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
 from computer_use_mcp import (
-    __version__, agent_bus, auth, live_widgets, policy, screen, session,
+    __version__, agent_bus, auth, browser_http, live_widgets, policy, screen, session,
     tools_bg, tools_browser, tools_commands, tools_desktop, tools_jarvis_ops,
     tools_lsp, tools_phone, tools_plan, tools_todo, tools_tui_ops, tools_video,
     tools_widgets, tools_workflows,
@@ -86,6 +86,7 @@ app.add_middleware(
 # Webhook ingestion for trigger="webhook" Workflows. Authenticates with the
 # per-workflow token (see is_webhook_path exemption above), NOT the global bearer.
 tools_workflows.register_webhook_route(app)
+app.include_router(browser_http.router)
 
 
 @app.middleware("http")

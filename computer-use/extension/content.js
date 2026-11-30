@@ -47,11 +47,12 @@
     return tag;
   }
 
-  function snapshot(maxNodes) {
+  function snapshot(maxNodes, structured) {
     gen += 1;
     refs = new Map();
     const els = [...document.querySelectorAll(INTERACTIVE)].filter(isRendered);
     const lines = [];
+    const nodes = [];
     let truncated = false;
     for (let i = 0; i < els.length; i++) {
       if (lines.length >= maxNodes) { truncated = true; break; }
@@ -61,6 +62,7 @@
       const rect = el.getBoundingClientRect();
       const bits = [`${ref} [${roleFor(el)}]`];
       const label = labelFor(el);
+      if (structured) nodes.push({ ref, role: roleFor(el), name: label });
       if (label) bits.push(JSON.stringify(label));
       if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
         if (el.type === "checkbox" || el.type === "radio") bits.push(`checked=${el.checked}`);
@@ -80,6 +82,7 @@
       if (!inView) bits.push(rect.top >= innerHeight ? "(below fold)" : "(above fold)");
       lines.push("  " + bits.join(" "));
     }
+    if (structured) return { nodes };
     const doc = document.documentElement;
     const header = [
       `PAGE: ${document.title}`,
@@ -203,7 +206,7 @@
   })();
 
   const ACTIONS = {
-    snapshot: (p) => snapshot(p.maxNodes || 600),
+    snapshot: (p) => snapshot(p.maxNodes || 600, p.structured === true),
 
     clickPoint: (p) => {
       const el = resolve(p.ref, p.selector);

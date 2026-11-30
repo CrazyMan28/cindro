@@ -243,7 +243,7 @@ class Lab:
     def start(self, chromium: str) -> "Lab":
         import uvicorn
         from mcp.server.fastmcp import FastMCP
-        from computer_use_mcp import auth, tools_browser
+        from computer_use_mcp import auth, browser_http, tools_browser
         from computer_use_mcp.browser_bridge import bridge
 
         self.bridge = bridge
@@ -271,6 +271,7 @@ class Lab:
 
         # Engine bridge endpoint.
         app = FastAPI()
+        app.include_router(browser_http.router)
 
         @app.websocket("/ws/extension")
         async def ws_extension(websocket: WebSocket):

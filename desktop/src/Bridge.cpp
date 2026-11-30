@@ -3339,30 +3339,38 @@ void Bridge::engineBrowserCall(const QString &tag, const QVariantMap &body)
     // The desktop never embeds QtWebEngine — it asks the per-session computer-use
     // engine to drive its controlled Chrome tab and renders the returned image.
     // The engine exposes /browser/<op>; tag routes the async reply.
-    QString op = tag;
-    QUrl url(engineBase() + QStringLiteral("/browser/") + op);
-    QNetworkRequest req(url);
+    const bool shot = tag == QStringLiteral("screenshot");
+    if (shot && m_browserShotPending)
+        return;
+    m_browserShotPending |= shot;
+    const QString base = engineBase();
+    const QString bearer = m_videoBearer;
+    QNetworkRequest req{QUrl(base + QStringLiteral("/browser/") + tag)};
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    if (!m_videoBearer.isEmpty())
-        req.setRawHeader("Authorization", QByteArray("Bearer ") + m_videoBearer.toUtf8());
-    req.setTransferTimeout(5000);
+    if (!bearer.isEmpty())
+        req.setRawHeader("Authorization", QByteArray("Bearer ") + bearer.toUtf8());
+    req.setTransferTimeout(shot ? 5000 : 120000);
     const QByteArray payload = QJsonDocument(QJsonObject::fromVariantMap(body)).toJson(QJsonDocument::Compact);
     QNetworkReply *reply = m_net->post(req, payload);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, tag]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, tag, shot, base, bearer]() {
         reply->deleteLater();
+        if (shot)
+            m_browserShotPending = false;
+        if (base != engineBase() || bearer != m_videoBearer)
+            return; // a different desktop is now selected
+        const QJsonDocument d = QJsonDocument::fromJson(reply->readAll());
         if (reply->error() != QNetworkReply::NoError) {
-            // Engine may not implement the browser bridge yet; stay quiet so the
-            // page shows an empty preview rather than a transport error toast.
+            const QString message = d.object().value(QStringLiteral("detail")).toString(
+                QStringLiteral("Browser unavailable"));
+            emit browserRequestFailed(tag, message);
             return;
         }
-        const QByteArray b = reply->readAll();
-        const QJsonDocument d = QJsonDocument::fromJson(b);
         const QJsonObject o = d.object();
         if (tag == QStringLiteral("screenshot")) {
-            const QString shot = o.value(QStringLiteral("image_b64")).toString(
+            const QString image = o.value(QStringLiteral("image_b64")).toString(
                 o.value(QStringLiteral("screenshot")).toString());
-            if (!shot.isEmpty())
-                emit browserShot(shot);
+            if (!image.isEmpty())
+                emit browserShot(image);
         } else if (tag == QStringLiteral("snapshot")) {
             emit browserSnapshotReady(o.value(QStringLiteral("nodes")).toArray().toVariantList());
         } else {
