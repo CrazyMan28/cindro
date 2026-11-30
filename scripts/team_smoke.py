@@ -27,7 +27,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from smoke_lib import admin_allow, control, ok, run_main, wait_for  # noqa: E402
+from smoke_lib import admin_allow, control, ok, pair_device, run_main, wait_for  # noqa: E402
 
 
 def err(r):
@@ -51,8 +51,10 @@ async def smoke(d):
     ok(forge.get("id", "").startswith("b_") and forge.get("stage") == "supervised", "a new hire starts supervised", r)
     fid = forge.get("id")
     # Distinct authenticated sockets open a bot that has no standing chat yet.
-    peers = [await control(d) for _ in range(6)]
-    opened = await asyncio.gather(*(peer.call("bots.standing", {"id": fid}) for peer in peers))
+    phone, _, _, _ = await pair_device(d, adm, "standing-phone")
+    second_phone, _, _, _ = await pair_device(d, adm, "standing-phone-2")
+    opened = await asyncio.gather(*(peer.call("bots.standing", {"id": fid})
+                                    for peer in (adm, phone, second_phone)))
     sa = opened[0]
     s_forge = sa.get("session_id")
     ok(bool(s_forge), "a standing session for the specialist", sa)
@@ -63,6 +65,19 @@ async def smoke(d):
        "only one standing session was stored", listed)
     sb = await adm.call("bots.standing", {"id": fid})
     ok(sb.get("session_id") == s_forge, "…and only one (canonical chat)", sb)
+    for peer in (adm, phone, second_phone):
+        await peer.call("session.subscribe", {"session_ids": [s_forge]})
+    sent = await adm.call("session.send", {"session_id": s_forge, "text": "shared conversation test"})
+    ok(sent.get("accepted"), "the desktop sends to the canonical conversation", sent)
+    for peer in (phone, second_phone):
+        def saw_turn():
+            events = [item["ev"] for item in peer.session_events(s_forge)]
+            return any(ev.get("role") == "user" and ev.get("text") == "shared conversation test" for ev in events) \
+                and any(ev.get("kind") == "final" for ev in events)
+
+        ok(await wait_for(saw_turn, 10), "an already-open phone sees both the user turn and the response")
+    await phone.close()
+    await second_phone.close()
     await adm.call("bots.identity.set", {"id": fid, "identity": {"name": "Anvil"}})
     g = await adm.call("bots.get", {"id": fid})
     ok(g.get("name") == "Anvil" and s_forge in g.get("sessions", []), "rename keeps the id and its sessions", g)
@@ -164,6 +179,8 @@ async def smoke(d):
     await asyncio.sleep(1.5)
     adm = await control(d)
     await adm.call("bots.restore", {"id": sch["id"]})
+    after_restart = await adm.call("bots.standing", {"id": sch["id"]})
+    ok(after_restart.get("session_id") == s_sch, "the same conversation opens after a daemon restart")
     hits = 0
     for _ in range(60):
         h = await adm.call("session.history", {"session_id": s_sch, "since_seq": -1})

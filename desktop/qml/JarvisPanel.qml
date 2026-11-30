@@ -11,6 +11,7 @@ import CindroSidebar
 Item {
     id: panel
     property bool conversationReady: true
+    property bool serverEcho: false
     signal requestBotConversation(string id)
     signal returnToBotConversation()
 
@@ -2472,7 +2473,7 @@ Item {
             panel.pendingNewSession = true
             bridge.createSession("coder", panel.selectedBrain, panel.selectedModel)
         }
-        if (!panel.compact) chatModel.append({
+        if (!panel.serverEcho) chatModel.append({
             "kind": "message", "role": "user", "text": t,
             "callId": "", "toolName": "", "approvalId": "", "risk": "", "ok": true,
             "streaming": false
@@ -2511,7 +2512,7 @@ Item {
             panel.pendingNewSession = true
             bridge.createSession("coder", panel.selectedBrain, panel.selectedModel)
         }
-        if (!panel.compact) chatModel.append({
+        if (!panel.serverEcho) chatModel.append({
             "kind": "message", "role": "user", "text": cmd,
             "callId": "", "toolName": "", "approvalId": "", "risk": "", "ok": true,
             "streaming": false
@@ -2589,13 +2590,13 @@ Item {
         case "/help":   inputArea.text = "/"; slashPalette.refresh(); slashPalette.query = ""; slashPalette.open = true; return true
         case "/model":
             if (rest.length > 0 && panel.compact && bridge.sessionBrain)
-                bridge.teamCall("session.switch_brain", {session_id: bridge.sessionId, brain: bridge.sessionBrain, model: rest})
+                bridge.intelCall("session.switch_brain", {session_id: bridge.sessionId, brain: bridge.sessionBrain, model: rest})
             else if (rest.length > 0)
                 panel.selectedModel = rest
             return true
         case "/brain":
             if (rest.length > 0 && panel.compact)
-                bridge.teamCall("session.switch_brain", {session_id: bridge.sessionId, brain: rest})
+                bridge.intelCall("session.switch_brain", {session_id: bridge.sessionId, brain: rest})
             else if (rest.length > 0)
                 panel.selectBrain(rest)
             return true
@@ -2688,7 +2689,7 @@ Item {
             echo = (t.length > 0 ? t + "\n" : "")
                    + "\ud83d\udcce " + panel.pendingImages.length
                    + (panel.pendingImages.length === 1 ? " image attached" : " images attached")
-        if (!panel.compact) chatModel.append({
+        if (!panel.serverEcho) chatModel.append({
             "kind": "message", "role": "user", "text": echo,
             "callId": "", "toolName": "", "approvalId": "", "risk": "", "ok": true,
             "streaming": false

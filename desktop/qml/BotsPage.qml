@@ -17,6 +17,10 @@ Item {
     property bool active: false
     property string pendingMessage: ""
     property string openError: ""
+    property bool resolving: false
+    readonly property bool hasStandingChat: resolvedBotId === botId && resolvedSession.length > 0
+                                            && resolvedSession === bridge.sessionId
+    readonly property bool viewingTask: !resolving && !hasStandingChat && bridge.sessionId.length > 0
     onActiveChanged: {
         if (active && resolvedSession.length === 0 && bridge.sessionId.length === 0 && bridge.connected)
             pick(botId)
@@ -52,7 +56,8 @@ Item {
         botId = id
         pendingMessage = message || ""
         openError = ""
-        if (bridge.connected)
+        resolving = bridge.connected
+        if (resolving)
             bridge.teamCall("bots.standing", { "id": id })
         else
             openError = "Connect to cindro-core to open this conversation."
@@ -84,6 +89,7 @@ Item {
             if (method === "bots.list" && !error) {
                 page.bots = result.bots || []
             } else if (method === "bots.standing" && !error && result.bot_id === page.botId) {
+                page.resolving = false
                 page.resolvedBotId = result.bot_id
                 page.resolvedSession = result.session_id
                 if (result.session_id !== bridge.sessionId)
@@ -93,6 +99,7 @@ Item {
                 if (message.length)
                     chatPanel.injectUser(message)
             } else if (method === "bots.standing" && error) {
+                page.resolving = false
                 page.openError = error
             }
         }
@@ -205,8 +212,8 @@ Item {
                     BotFace { size: 30; bodyName: page.botOf(page.botId).body; color: page.botOf(page.botId).colour; state: page.botOf(page.botId).state }
                     ColumnLayout {
                         Layout.fillWidth: true; spacing: 0
-                        Text { text: page.botOf(page.botId).name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold }
-                        Text { text: (page.botId === "exec" ? "Executive" : "Specialist") + " · thinks on cindro-core"
+                        Text { text: page.viewingTask ? "Task session" : page.botOf(page.botId).name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold }
+                        Text { text: page.viewingTask ? "" : (page.botId === "exec" ? "Executive" : "Specialist") + " · thinks on cindro-core"
                                color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
                     }
                     Btn { small: true; variant: "ghost"; icon: "panel"; text: page.botOf(page.botId).name
@@ -225,10 +232,10 @@ Item {
             JarvisPanel {
                 id: chatPanel
                 compact: true
-                conversationReady: page.demo || (page.resolvedBotId === page.botId && page.resolvedSession.length > 0
-                                                  && page.resolvedSession === bridge.sessionId)
+                conversationReady: page.demo || page.hasStandingChat || page.viewingTask
+                serverEcho: page.hasStandingChat
                 visible: conversationReady
-                onRequestBotConversation: page.pick(id)
+                onRequestBotConversation: function(id) { page.pick(id) }
                 onReturnToBotConversation: page.pick(page.botId)
                 botName: page.botOf(page.botId).name
                 botBody: page.botOf(page.botId).body

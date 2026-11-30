@@ -304,7 +304,8 @@ public:
     }
     // Send a user turn into an existing live session. False if unknown/inactive.
     bool sendToSession(const QString &sessionId, const QString &text,
-                       const QStringList &images, QString *err);
+                       const QStringList &images, QString *err,
+                       const QString &turnSource = {}, const QString &scheduleId = {});
     bool cancelSession(const QString &sessionId, QString *err);
     // Permanently delete a session: cancel/tear down its live brain + nested
     // desktop first, then drop the row + its event stream from the store.
@@ -1285,6 +1286,8 @@ private:
     struct HeldTurn {
         QString text;
         QStringList images;
+        QString source;
+        QString scheduleId;
     };
     QHash<QString, HeldTurn> m_injectionHeld;
     // Turns the user sent while the brain was still busy; flushed on turnFinished
@@ -1540,7 +1543,7 @@ private:
     QHash<QString, QJsonObject> m_sessionTokens;         // session -> token totals
     QHash<QString, QString> m_routeReason;               // session -> why it runs where it runs
     QSet<QString> m_heldSyncedTurns, m_heldSyncedWakes;
-    QHash<QString, QString> m_heldTurnText;
+    QHash<QString, QJsonObject> m_heldTurnData;
     QHash<QString, QStringList> m_hiddenSuggestions;     // bot -> hidden suggestion ids
     void initTeam();
     Response dispatchTeam(const Request &req);

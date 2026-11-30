@@ -199,8 +199,8 @@ void ControlServer::deliverInbox()
                 continue; // archived / unknown: stays queued (visible in inbox.list)
         }
         Brain *brain = m_brains.value(target, nullptr);
-        if (brain && brain->isBusy())
-            continue; // delivered when the session is idle
+        if ((brain && brain->isBusy()) || m_injectionHeld.contains(target))
+            continue; // delivered when the session is idle and unblocked
         // Marked delivered BEFORE the inject: a restart never delivers it twice.
         if (!m_team.markDelivered(m.id))
             continue;
@@ -214,7 +214,7 @@ void ControlServer::deliverInbox()
                                  .arg(m.id)
                                  .arg(m.body, m.from, m.thread.isEmpty() ? QString() : QStringLiteral(" in thread ") + m.thread);
         QString err;
-        if (!sendToSession(target, text, {}, &err))
+        if (!sendToSession(target, text, {}, &err, QStringLiteral("event")))
             qWarning("jarvisd: inbox %lld -> %s failed: %s", m.id, qPrintable(target), qPrintable(err));
         broadcastAdminEvent(QStringLiteral("inbox.delivered"), m.toJson());
     }
@@ -228,17 +228,19 @@ void ControlServer::syncHeldQueues()
     QSet<QString> turns, wakes;
     for (auto it = m_pendingTurns.cbegin(); it != m_pendingTurns.cend(); ++it) {
         turns.insert(it.key());
-        if (!m_heldSyncedTurns.contains(it.key()) || m_heldTurnText.value(it.key()) != it->text) {
-            m_team.putHeld(QStringLiteral("pending_turn"), it.key(),
-                           QJsonObject{{QStringLiteral("text"), it->text},
-                                       {QStringLiteral("images"), QJsonArray::fromStringList(it->images)}});
-            m_heldTurnText.insert(it.key(), it->text);
+        const QJsonObject data{{QStringLiteral("text"), it->text},
+                               {QStringLiteral("images"), QJsonArray::fromStringList(it->images)},
+                               {QStringLiteral("source"), it->source},
+                               {QStringLiteral("schedule_id"), it->scheduleId}};
+        if (m_heldTurnData.value(it.key()) != data) {
+            m_team.putHeld(QStringLiteral("pending_turn"), it.key(), data);
+            m_heldTurnData.insert(it.key(), data);
         }
     }
     for (const QString &k : std::as_const(m_heldSyncedTurns))
         if (!turns.contains(k)) {
             m_team.dropHeld(QStringLiteral("pending_turn"), k);
-            m_heldTurnText.remove(k);
+            m_heldTurnData.remove(k);
         }
     for (auto it = m_subagentPendingWake.cbegin(); it != m_subagentPendingWake.cend(); ++it) {
         wakes.insert(it.key());
@@ -271,7 +273,7 @@ void ControlServer::restoreHeldQueues()
             for (const QJsonValue &x : v.value(QStringLiteral("images")).toArray())
                 images << x.toString();
             QString err;
-            sendToSession(sid, v.value(QStringLiteral("text")).toString(), images, &err);
+            sendToSession(sid, str(v, "text"), images, &err, str(v, "source"), str(v, "schedule_id"));
         }
     });
 }

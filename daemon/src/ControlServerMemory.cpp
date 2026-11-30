@@ -817,6 +817,10 @@ Response ControlServer::dispatchMemoryV2(const Request &req)
         const auto row = m_store.get(sid);
         if (!row)
             return fail(QStringLiteral("not_found"), QStringLiteral("no such session"));
+        const QString model = s_(p, "model").isEmpty() ? firstModelForBrain(to) : s_(p, "model");
+        if (row->brain == to && row->model == model)
+            return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("brain"), to},
+                                  {QStringLiteral("model"), model}});
         if (Brain *b = m_brains.value(sid, nullptr); b && b->isBusy())
             return fail(QStringLiteral("busy"), QStringLiteral("wait for the current turn to finish (or stop it)"));
         const QJsonArray transcript = sessionTranscript(sid, 0);
@@ -826,16 +830,16 @@ Response ControlServer::dispatchMemoryV2(const Request &req)
                                       {QStringLiteral("content"), v.toObject().value(QStringLiteral("text"))}});
         HandoffInputs in;
         in.fromBrain = row->brain + (row->model.isEmpty() ? QString() : QStringLiteral(" (") + row->model + QStringLiteral(")"));
-        in.toBrain = to + (s_(p, "model").isEmpty() ? QString() : QStringLiteral(" (") + s_(p, "model") + QStringLiteral(")"));
+        in.toBrain = to + (model.isEmpty() ? QString() : QStringLiteral(" (") + model + QStringLiteral(")"));
         in.goal = row->goals;
         in.compacted = Compactor::compact(asMsgs);
         QJsonArray recent;
         for (int i = qMax(0, int(transcript.size()) - 12); i < transcript.size(); ++i)
             recent.append(transcript.at(i));
         in.recentMessages = recent;
-        const int window = TokenEstimator::contextWindow(to, s_(p, "model"));
+        const int window = TokenEstimator::contextWindow(to, model);
         const QString pkg = buildHandoff(in, qBound(800, window / 20, 8000));
-        if (!m_store.updateBrain(sid, to, s_(p, "model")))
+        if (!m_store.updateBrain(sid, to, model))
             return fail(QStringLiteral("store_error"), m_store.lastError());
         if (Brain *b = m_brains.take(sid)) {
             b->cancel();
@@ -861,7 +865,7 @@ Response ControlServer::dispatchMemoryV2(const Request &req)
         e.title = QStringLiteral("Switched %1 → %2").arg(in.fromBrain, in.toBrain);
         e.summary = in.goal;
         m_memory.addEpisode(e);
-        return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("brain"), to}, {QStringLiteral("handoff"), pkg},
+        return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("brain"), to}, {QStringLiteral("model"), model}, {QStringLiteral("handoff"), pkg},
                               {QStringLiteral("handoff_tokens"), TokenEstimator::estimate(pkg)}});
     }
     return fail(QStringLiteral("unknown_method"), QStringLiteral("unknown method: ") + m);

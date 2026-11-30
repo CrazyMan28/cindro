@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.navigation
@@ -52,6 +51,7 @@ import com.cindro.app.JarvisApp
 import com.cindro.app.net.BotConversation
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.ui.shell.BotPanelDialog
+import com.cindro.app.ui.shell.BotSwitcher
 import com.cindro.app.fcm.PushRegistrar
 import com.cindro.app.ui.agents.AgentsScreen
 import com.cindro.app.ui.agents.AgentsViewModel
@@ -150,10 +150,12 @@ fun AppNav(
         ActivityResultContracts.RequestPermission(),
     ) { /* advisory */ }
 
-    val start = when {
-        !app.pairingStore.isPaired -> Routes.PAIR
-        !app.pairingStore.setupDone -> Routes.SETUP
-        else -> PhoneTab.HOME.graph
+    val start = remember {
+        when {
+            !app.pairingStore.isPaired -> Routes.PAIR
+            !app.pairingStore.setupDone -> Routes.SETUP
+            else -> PhoneTab.HOME.graph
+        }
     }
 
     LaunchedEffect(app.pairingStore.isPaired) {
@@ -499,7 +501,7 @@ fun AppNav(
                     val wake = entry.arguments?.getString("wake") == "true"
                     BotChatDestination(app.repository, id, ::goBack) { conversation ->
                         val sid = conversation.sessionId
-                        val vm: ChatViewModel = viewModel(key = "chat-$sid", factory = ChatViewModel.factory(app, sid, serverEcho = true))
+                        val vm: ChatViewModel = viewModel(key = "chat-$sid", factory = ChatViewModel.factory(app, sid, serverEcho = conversation.serverEcho))
                         val question = pendingQuestion?.takeIf { it.first == id }?.second
                         LaunchedEffect(question) {
                             if (question != null) {
@@ -513,6 +515,14 @@ fun AppNav(
                             activity = activity,
                             onBack = ::goBack,
                             bot = conversation.bot,
+                            botSwitcher = {
+                                BotSwitcher(app.repository, id) { next ->
+                                    if (next != id) {
+                                        nav.popBackStack()
+                                        openStanding(next)
+                                    }
+                                }
+                            },
                             onOpenPanel = { showPanel = true },
                             autoStartVoice = wake,
                         )
@@ -548,7 +558,7 @@ fun AppNav(
             val approvalsWaiting by app.repository.pendingApprovalCount.collectAsStateWithLifecycle()
             PhoneTabBar(current = curTab, badge = approvalsWaiting) { t ->
                 nav.navigate(t.graph) {
-                    popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                    popUpTo(Routes.TAB_HOME) { saveState = true }
                     launchSingleTop = true
                     restoreState = true
                 }

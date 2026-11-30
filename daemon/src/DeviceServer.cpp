@@ -1551,11 +1551,11 @@ Response DeviceServer::devSessionSend(Conn &c, const Request &req)
         return Response::failure(req.id, QStringLiteral("emergency_stop"),
                                  QStringLiteral("emergency stop is engaged; call "
                                                 "emergency.resume first"));
-    if (!m_control->sendToSession(sessionId, text, images, &err))
-        return Response::failure(req.id, QStringLiteral("no_session"), err);
-
-    // Ensure this device gets the stream even if it didn't create the session.
+    // Subscribe before sending because canonical user messages are broadcast
+    // synchronously. Do not use the connection reference after dispatch.
     c.subscribedSessions.insert(sessionId);
+    if (!m_control->sendToSession(sessionId, text, images, &err, QStringLiteral("user")))
+        return Response::failure(req.id, QStringLiteral("no_session"), err);
 
     QJsonObject result;
     result.insert(QStringLiteral("accepted"), true);

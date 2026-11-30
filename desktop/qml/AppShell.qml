@@ -270,7 +270,10 @@ Item {
         id: cmdPalette
         pages: shell.palettePages()
         onNavigate: function(idx) { shell.currentIndex = idx }
-        onOpenSession: function(sid) { bridge.openSession(sid); shell.currentIndex = 1 }
+        onOpenSession: function(sid) {
+            shell.currentIndex = shell.replayIndex
+            if (shell.replayPanel) shell.replayPanel.load(sid)
+        }
         // E18.13: the palette asks too — the question lands in Cindro's chat
         onAsk: function (text) { shell.openBotChat("exec", text) }
         onOpenBot: function (id) { shell.go("bots"); shell.openBotChat(id) }
@@ -284,8 +287,8 @@ Item {
         HomePage {
             onOpenSession: function(sid) {
                 if (sid.length === 0) { shell.currentIndex = 7; return }  // "All sessions"
-                bridge.openSession(sid)
-                shell.currentIndex = 1
+                shell.currentIndex = shell.replayIndex
+                if (shell.replayPanel) shell.replayPanel.load(sid)
             }
             onNewChat: shell.openBotChat("exec")
             onGoCanvas: function() { shell.currentIndex = 5 }
@@ -370,15 +373,12 @@ Item {
     Component {
         id: sessionsComp
         SessionsPage {
-            onOpenInChat: function(sid) { shell.currentIndex = 1 }
+            onOpenBot: function(id) { shell.openBotChat(id) }
             // "▶ Replay" opens the session in Mission Control Replay (jarvis#66).
             onReplaySession: function(sid) {
                 shell.currentIndex = shell.replayIndex
                 if (shell.replayPanel) shell.replayPanel.load(sid)
             }
-            // "+ New chat": jump to Chat and start a fresh conversation (drops the
-            // current session so the next send creates a new one).
-            onNewChat: shell.openBotChat("exec")
         }
     }
     Component { id: phoneComp;    PhonePage {} }

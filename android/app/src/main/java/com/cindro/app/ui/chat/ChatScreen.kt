@@ -114,6 +114,7 @@ fun ChatScreen(
     activity: FragmentActivity,
     onBack: () -> Unit,
     bot: com.cindro.app.protocol.Bot? = null,
+    botSwitcher: @Composable () -> Unit = {},
     onOpenPanel: (() -> Unit)? = null,
     readOnly: Boolean = false,
     autoStartVoice: Boolean = false,
@@ -228,7 +229,7 @@ fun ChatScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (bot != null) {
                                 com.cindro.app.ui.face.BotFace(
-                                    body = bot.body, color = bot.colour, size = 32.dp,
+                                    body = bot.body, color = bot.colour, personality = bot.personality, size = 32.dp,
                                     state = if (state.busy) "working" else bot.faceState,
                                 )
                             }
@@ -271,11 +272,13 @@ fun ChatScreen(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+          botSwitcher()
           Box(Modifier.weight(1f).fillMaxWidth()) {
             // Animated empty state for a fresh chat — no more blank "bland" screen.
             if (state.items.isEmpty()) ChatEmptyState(
                 Modifier.align(Alignment.Center),
                 faceState = FaceStates.from(FaceSignals(modelTurn = state.busy)),
+                bot = bot,
             )
             LazyColumn(
                 state = listState,
@@ -522,11 +525,7 @@ private fun ChatSelectionBar(
     )
 }
 
-/** A compact "brain · model" pill that lives in the chat bar (bottom, above the
- *  composer), echoing ChatGPT's model selector chip — not the top app bar.
- *  Shared by [ChatScreen] (read-only there; tapping shows an info card since a
- *  live session's brain/model can't be switched) and [NewChatScreen] (a real
- *  picker there, since brain/model is still choosable before the first send). */
+/** Current provider and model, with a picker that keeps the same transcript. */
 @Composable
 fun ChatModelChip(brain: String?, model: String?, onClick: () -> Unit) {
     Surface(
@@ -748,19 +747,13 @@ fun InputRow(
     }
 }
 
-// ---- animated empty state for a fresh chat --------------------------------
-/**
- * Shared between an existing session with no messages yet and [NewChatScreen]'s
- * blank landing composer, so both read as the same "Cindro" moment. Fades +
- * slides up on first appearance (same [androidx.compose.animation.core.Animatable]
- * idiom used for the old Home header) instead of just popping in.
- */
 @Composable
 fun ChatEmptyState(
     modifier: Modifier = Modifier,
     subtitle: String = DEFAULT_EMPTY_SUBTITLE,
     /** The executive's face state, computed by the caller from real signals ([FaceStates]). */
     faceState: String = FaceStates.IDLE,
+    bot: com.cindro.app.protocol.Bot? = null,
 ) {
     val appear = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(Unit) {
@@ -775,7 +768,12 @@ fun ChatEmptyState(
             },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        BotFace(state = faceState, size = 132.dp, name = "Cindro")
+        if (bot == null) {
+            BotFace(state = faceState, size = 104.dp, name = "Cindro")
+        } else {
+            BotFace(body = bot.body, color = bot.colour, personality = bot.personality,
+                state = faceState, size = 104.dp, name = bot.name)
+        }
         androidx.compose.foundation.layout.Spacer(Modifier.height(22.dp))
         Text(
             "How can I help?",

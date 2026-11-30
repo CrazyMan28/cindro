@@ -110,13 +110,6 @@ class ChatViewModel(
         loadSessionInfo()
         subscribe()
         holdWidgetViewingLease()
-        // NewChatScreen's blank composer created this session and stashed the first
-        // message the user already typed — send it now via the normal send() path
-        // (optimistic bubble, haptics, slash-command handling all apply as usual).
-        PendingFirstMessage.consume(sessionId)?.let { (text, images) ->
-            _uiState.update { it.copy(pending = images) }
-            send(text)
-        }
     }
 
     private fun loadSessionInfo() {

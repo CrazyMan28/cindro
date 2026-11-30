@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import com.cindro.app.JarvisApp
 import com.cindro.app.net.DeviceClient
 import com.cindro.app.net.JarvisRepository
-import com.cindro.app.protocol.ModelInfo
 import com.cindro.app.protocol.Session
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,17 +20,14 @@ import kotlinx.coroutines.withContext
 data class SessionsUiState(
     val sessions: List<Session> = emptyList(),
     val loading: Boolean = false,
-    val creating: Boolean = false,
     val error: String? = null,
     /** Multi-select mode: long-press a row to enter; holds the selected session ids. */
     val selecting: Boolean = false,
     val selected: Set<String> = emptySet(),
     val deleting: Boolean = false,
-    /** Models offered by the brain currently picked in the create dialog (empty = default). */
-    val models: List<ModelInfo> = emptyList(),
 )
 
-/** Lists sessions and creates new ones. Auto-refreshes on (re)connect. */
+/** Lists past and current transcripts. Auto-refreshes on (re)connect. */
 class SessionsViewModel(private val repo: JarvisRepository) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SessionsUiState())
@@ -62,36 +58,6 @@ class SessionsViewModel(private val repo: JarvisRepository) : ViewModel() {
                     _uiState.update { it.copy(sessions = list.filterNot(Session::isSubagent), loading = false) }
                 }
                 .onFailure { e -> _uiState.update { it.copy(loading = false, error = e.message) } }
-        }
-    }
-
-    /**
-     * Load the models a brain offers (for the create dialog's model picker). On failure
-     * just clears the list so the dialog falls back to the daemon default — never blocks.
-     */
-    fun loadModels(brain: String) {
-        viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { repo.listModels(brain) } }
-                .onSuccess { list -> _uiState.update { it.copy(models = list) } }
-                .onFailure { _uiState.update { it.copy(models = emptyList()) } }
-        }
-    }
-
-    fun createSession(
-        profile: String,
-        brain: String,
-        model: String? = null,
-        onCreated: (String) -> Unit,
-    ) {
-        _uiState.update { it.copy(creating = true, error = null) }
-        viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { repo.createSession(profile, brain, model) } }
-                .onSuccess { id ->
-                    _uiState.update { it.copy(creating = false) }
-                    refresh()
-                    onCreated(id)
-                }
-                .onFailure { e -> _uiState.update { it.copy(creating = false, error = e.message) } }
         }
     }
 

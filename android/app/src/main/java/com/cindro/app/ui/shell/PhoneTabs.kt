@@ -207,16 +207,37 @@ fun SearchTab(
 ) {
     var q by remember { mutableStateOf("") }
     var mems by remember { mutableStateOf<List<com.cindro.app.protocol.MemoryEntry>>(emptyList()) }
-    var chats by remember { mutableStateOf<List<com.cindro.app.protocol.Session>>(emptyList()) }
+    var hits by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var searching by remember { mutableStateOf(false) }
     var bots by remember { mutableStateOf<List<com.cindro.app.protocol.Bot>>(emptyList()) }
     LaunchedEffect(Unit) {
         runCatching { withContext(Dispatchers.IO) { repo.listBots(false) } }.onSuccess { bots = it }
-        runCatching { withContext(Dispatchers.IO) { repo.listSessions() } }.onSuccess { chats = it }
     }
     LaunchedEffect(q) {
-        if (q.trim().length < 2) { mems = emptyList(); return@LaunchedEffect }
+        val query = q.trim()
+        mems = emptyList()
+        hits = emptyList()
+        error = null
+        searching = query.length >= 2
+        if (!searching) return@LaunchedEffect
         delay(250)
-        runCatching { withContext(Dispatchers.IO) { repo.searchMemory(q.trim()) } }.onSuccess { mems = it.take(6) }
+        try {
+            val (memories, transcripts) = withContext(Dispatchers.IO) {
+                val matches = repo.rpc("session.search", com.cindro.app.protocol.Params.of(
+                    "q" to query, "limit" to 12, "context_window" to 0,
+                )).getAsJsonArray("hits")?.mapNotNull { it.takeIf { item -> item.isJsonObject }?.asJsonObject }
+                repo.searchMemory(query) to matches.orEmpty()
+            }
+            hits = transcripts
+            mems = memories.take(6)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "Search is unavailable. Check the connection to cindro-core."
+        } finally {
+            searching = false
+        }
     }
     Column(Modifier.fillMaxSize().background(DesignTokens.bg)) {
         PhoneHead("Search")
@@ -251,12 +272,25 @@ fun SearchTab(
                     RowCard(b.name, if (b.kind == "executive") "Executive" else "Specialist") { onOpenBot(b.id) }
                 }
             }
-            val hits = if (q.isBlank()) emptyList() else chats.filter {
-                it.standingBotId.isNullOrBlank() && it.parentSessionId.isNullOrBlank() && (it.title ?: "").contains(q.trim(), ignoreCase = true)
-            }.take(8)
             if (hits.isNotEmpty()) {
-                item { Label("Past transcripts") }
-                items(hits) { s -> RowCard(s.title ?: "Untitled chat", s.brain ?: "") { onOpenSession(s.id) } }
+                item { Label("Conversations") }
+                items(hits) { hit ->
+                    val sid = hit.get("session_id").asString
+                    val bot = bots.firstOrNull { it.standingSessionId == sid }
+                    val title = hit.get("session_title")?.asString?.ifBlank { "Past transcript" } ?: "Past transcript"
+                    val event = hit.getAsJsonObject("ev")
+                    val excerpt = (event?.get("text") ?: event?.get("output"))
+                        ?.takeIf { it.isJsonPrimitive }?.asString.orEmpty().take(140)
+                    RowCard(bot?.name ?: title, excerpt) {
+                        if (bot != null) onOpenBot(bot.id) else onOpenSession(sid)
+                    }
+                }
+            }
+            if (searching) item { RowCard("Searching…") }
+            error?.let { message -> item { RowCard(message) } }
+            if (q.trim().length >= 2 && !searching && error == null &&
+                matchingBots.isEmpty() && mems.isEmpty() && hits.isEmpty()) {
+                item { RowCard("No matching bots, memories, or messages.") }
             }
             item { Spacer(Modifier.height(24.dp)) }
         }

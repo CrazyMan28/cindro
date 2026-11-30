@@ -51,6 +51,34 @@ private fun JsonObject.s(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asS
 private fun JsonObject.o(k: String) = get(k)?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
 private fun JsonObject.a(k: String) = get(k)?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
 
+@Composable
+fun BotSwitcher(repo: JarvisRepository, selected: String, onSelect: (String) -> Unit) {
+    var bots by remember { mutableStateOf<List<Bot>>(emptyList()) }
+    val prefs by repo.uiPrefs.collectAsState()
+    val pins = prefs?.a("pins")?.mapNotNull { it.takeIf { p -> p.isJsonPrimitive }?.asString }.orEmpty()
+    LaunchedEffect(Unit) {
+        runCatching { withContext(Dispatchers.IO) { repo.listBots(false) } }
+            .onSuccess { bots = it.filter { bot -> !bot.archived && bot.kind != "worker" } }
+    }
+    if (bots.size < 2) return
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        bots.sortedWith(compareBy<Bot> { it.id !in pins }.thenBy { it.kind != "executive" }).forEach { bot ->
+            val selectedBot = selected == bot.id
+            Box(
+                Modifier.border(1.dp, if (selectedBot) DesignTokens.mut else DesignTokens.line, RoundedCornerShape(24.dp))
+                    .clickable(onClickLabel = "Talk to ${bot.name}") { onSelect(bot.id) }
+                    .padding(5.dp),
+            ) {
+                BotFace(body = bot.body, color = bot.colour, personality = bot.personality,
+                    state = bot.faceState, size = 30.dp, name = bot.name)
+            }
+        }
+    }
+}
+
 /**
  * M4 / E19.04: the Bots tab — the prototype's phone chat list, same data as
  * the desktop Bots page: PINNED faces first (ui.prefs pins, synced across

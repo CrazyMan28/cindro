@@ -742,9 +742,9 @@ class JarvisRepository(
         val result = client.request("bots.standing", Params.of("id" to id)).orThrow()
         val sid = result.get("session_id")?.asString.orEmpty()
         check(sid.isNotBlank()) { "The server returned no conversation." }
-        val identity = result.getAsJsonObject("bot")
-            ?: client.request("bots.get", Params.of("id" to id)).orThrow()
-        return BotConversation(sid, com.cindro.app.protocol.Bot.from(identity))
+        val bot = result.getAsJsonObject("bot")
+        val identity = bot ?: client.request("bots.get", Params.of("id" to id)).orThrow()
+        return BotConversation(sid, com.cindro.app.protocol.Bot.from(identity), serverEcho = bot != null)
     }
 
     suspend fun botStage(id: String, stage: String): String? =
@@ -955,6 +955,6 @@ class JarvisRepository(
 
 data class ChatHistoryPage(val events: List<BrainEvent>, val beforeSeq: Int?, val lastSeq: Int, val state: String?)
 
-data class BotConversation(val sessionId: String, val bot: com.cindro.app.protocol.Bot)
+data class BotConversation(val sessionId: String, val bot: com.cindro.app.protocol.Bot, val serverEcho: Boolean)
 
 class JarvisRpcException(val code: String, message: String) : Exception(message)
