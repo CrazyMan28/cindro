@@ -15,7 +15,7 @@ Rectangle {
     FolderDialog {
         id: pick
         title: "Pick " + fold.botName + "’s folder on this laptop"
-        currentFolder: "file://" + (fold.path || bridge.defaultBotFolder(fold.botName))
+        currentFolder: bridge.folderUrl(fold.path || bridge.defaultBotFolder(fold.botName))
         onAccepted: bridge.setBotFolder(fold.botId, selectedFolder.toString())
     }
     RowLayout {

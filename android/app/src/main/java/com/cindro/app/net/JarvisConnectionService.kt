@@ -148,11 +148,12 @@ class JarvisConnectionService : Service() {
         // per server id, then ack so the server stops replaying it.
         scope.launch {
             app.repository.notifyEvents.collect { n ->
-                if (!app.pairingStore.notificationsEnabled) return@collect
                 fun str(k: String) = n.get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
                 val id = n.get("id")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
                 val face = n.getAsJsonObject("face")
-                JarvisNotifier.notifyRouted(applicationContext, id, str("urgency"), str("title"), str("body"),
+                // Notifications off: still ack, so the server doesn't replay a growing
+                // backlog on every reconnect (and dump it all when they're turned back on).
+                if (app.pairingStore.notificationsEnabled) JarvisNotifier.notifyRouted(applicationContext, id, str("urgency"), str("title"), str("body"),
                     n.getAsJsonObject("payload")?.get("session_id")?.takeIf { it.isJsonPrimitive }?.asString,
                     face?.get("body")?.asString, face?.get("colour")?.asString)
                 if (id > 0) runCatching {

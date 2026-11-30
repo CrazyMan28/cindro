@@ -60,28 +60,40 @@ function Find-SignTool {
   }
   return $null
 }
-$script:SignPfx = $null
-if ($env:CINDRO_SIGN_PFX_B64) {
-  $script:SignPfx = Join-Path ([IO.Path]::GetTempPath()) ("cindro-sign-" + [guid]::NewGuid().ToString("N") + ".pfx")
-  [IO.File]::WriteAllBytes($script:SignPfx, [Convert]::FromBase64String($env:CINDRO_SIGN_PFX_B64))
-} elseif ($RequireSigned) {
+if (-not $env:CINDRO_SIGN_PFX_B64 -and $RequireSigned) {
   throw "-RequireSigned: no code-signing certificate (set CINDRO_SIGN_PFX_B64 / CINDRO_SIGN_PASSWORD)"
 }
+# The certificate is imported into the CURRENT USER store only for the duration
+# of one signing call and removed in that call's own finally — it never sits on
+# disk, and signtool selects it by thumbprint (/sha1) so the password is never on
+# a command line.
 function Invoke-CodeSign([string[]]$Files) {
-  if (-not $script:SignPfx) {
+  if (-not $env:CINDRO_SIGN_PFX_B64) {
     Write-Host "    (unsigned: no code-signing certificate configured)" -ForegroundColor Yellow
     return
   }
   if (-not $Files) { return }
   $signtool = Find-SignTool
   if (-not $signtool) { throw "signtool.exe not found (Windows SDK)" }
-  foreach ($f in $Files) {
-    & $signtool sign /f $script:SignPfx /p $env:CINDRO_SIGN_PASSWORD /fd sha256 `
-        /tr "http://timestamp.digicert.com" /td sha256 /d "Cindro" $f
-    if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $f (exit $LASTEXITCODE)" }
-    & $signtool verify /pa /q $f
-    if ($LASTEXITCODE -ne 0) { throw "signature did not verify for $f" }
-    Write-Host "    signed $([IO.Path]::GetFileName($f))" -ForegroundColor Green
+  $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::PersistKeySet -bor `
+           [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet
+  $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2(
+            [Convert]::FromBase64String($env:CINDRO_SIGN_PFX_B64), $env:CINDRO_SIGN_PASSWORD, $flags)
+  $store = New-Object Security.Cryptography.X509Certificates.X509Store("My", "CurrentUser")
+  $store.Open("ReadWrite")
+  try {
+    $store.Add($cert)
+    foreach ($f in $Files) {
+      & $signtool sign /sha1 $cert.Thumbprint /s My /fd sha256 `
+          /tr "http://timestamp.digicert.com" /td sha256 /d "Cindro" $f
+      if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $f (exit $LASTEXITCODE)" }
+      & $signtool verify /pa /q $f
+      if ($LASTEXITCODE -ne 0) { throw "signature did not verify for $f" }
+      Write-Host "    signed $([IO.Path]::GetFileName($f))" -ForegroundColor Green
+    }
+  } finally {
+    $store.Remove($cert)
+    $store.Close()
   }
 }
 
@@ -810,8 +822,6 @@ Invoke-CodeSign @(Get-ChildItem (Join-Path $win "dist") -Filter "Cindro-Setup-*.
 Write-Host "==> done: windows\dist\Cindro-Setup-$Version.exe" -ForegroundColor Green
 
 } finally {
-  # E22.05: never leave the decoded signing certificate on the runner.
-  if ($script:SignPfx -and (Test-Path $script:SignPfx)) { Remove-Item -Force -LiteralPath $script:SignPfx -ErrorAction SilentlyContinue }
   # On an early foreground failure (cmake, windeployqt, …) don't leave the
   # background pyinstaller/npm/go processes running as orphans on the runner.
   $bgJobs | Where-Object { $_.State -eq "Running" } | Stop-Job -PassThru -ErrorAction SilentlyContinue | Out-Null

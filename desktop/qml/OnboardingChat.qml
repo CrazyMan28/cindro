@@ -617,7 +617,7 @@ Rectangle {
             FolderDialog {
                 id: doneFolder
                 title: "Pick a folder on this laptop"
-                onAccepted: { var f = Object.assign({}, onb.folderPick); f[onb.folderFor] = selectedFolder.toString().replace("file://", ""); onb.folderPick = f }
+                onAccepted: { var f = Object.assign({}, onb.folderPick); f[onb.folderFor] = bridge.localPath(selectedFolder.toString()); onb.folderPick = f }
             }
             Text { text: "Each of us gets a folder on this laptop. It syncs both ways with our workspace on the server."
                    color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13; Layout.fillWidth: true; wrapMode: Text.Wrap }

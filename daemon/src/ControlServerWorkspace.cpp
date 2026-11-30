@@ -52,13 +52,31 @@ bool safeRel(const QString &rel, QString *clean)
     if (c.isEmpty() || c == QStringLiteral(".") || c.startsWith(QStringLiteral("../")) || c == QStringLiteral("..")
         || c.contains(QStringLiteral("/../")))
         return false;
+    // Hidden files/dirs (and .cindro-*) are not synced, on either side: the laptop
+    // scan never sees them, so the server must never offer or accept them either
+    // (otherwise the next sync reads "absent here" as "deleted here").
     for (const QString &part : c.split(QLatin1Char('/')))
-        if (part.startsWith(QStringLiteral(".cindro-")))
+        if (part.startsWith(QLatin1Char('.')))
             return false;
     *clean = c;
     return true;
 }
 } // namespace
+
+// Re-hashing a whole workspace on every 30 s sync froze the event loop; hash
+// only files whose (size, mtime, inode-ish birth) changed since the last manifest.
+QString ControlServer::cachedSha(const QString &abs, const QFileInfo &fi)
+{
+    const qint64 mt = fi.lastModified().toMSecsSinceEpoch();
+    auto it = m_wsShaCache.constFind(abs);
+    if (it != m_wsShaCache.constEnd() && it->size == fi.size() && it->mtime == mt)
+        return it->sha;
+    const QString sha = sha256File(abs);
+    if (m_wsShaCache.size() > 50000)
+        m_wsShaCache.clear();
+    m_wsShaCache.insert(abs, WsSha{fi.size(), mt, sha});
+    return sha;
+}
 
 bool ControlServer::isWorkspaceMethod(const QString &m)
 {
@@ -130,16 +148,21 @@ Response ControlServer::dispatchWorkspace(const Request &req)
     }
 
     if (req.method == QStringLiteral("workspace.manifest")) {
-        QJsonArray files;
+        QJsonArray files, skipped;
         QDirIterator it(root, QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden, QDirIterator::Subdirectories);
         bool truncated = false;
         while (it.hasNext()) {
             const QString abs = it.next();
             const QFileInfo fi(abs);
-            if (fi.isSymLink() || fi.size() > kMaxFile)
+            if (fi.isSymLink() || fi.size() > kMaxFile) {
+                skipped.append(QDir(root).relativeFilePath(abs));
                 continue;
+            }
             const QString rel = QDir(root).relativeFilePath(abs);
-            if (rel.startsWith(QStringLiteral(".git/")) || rel.contains(QStringLiteral("/.git/")) || rel.contains(QStringLiteral(".cindro-")))
+            bool hidden = false;
+            for (const QString &part : rel.split(QLatin1Char('/')))
+                hidden = hidden || part.startsWith(QLatin1Char('.'));
+            if (hidden)
                 continue;
             if (files.size() >= kMaxFiles) {
                 truncated = true;
@@ -147,22 +170,34 @@ Response ControlServer::dispatchWorkspace(const Request &req)
             }
             files.append(QJsonObject{{QStringLiteral("path"), rel}, {QStringLiteral("size"), double(fi.size())},
                                      {QStringLiteral("mtime"), double(fi.lastModified().toMSecsSinceEpoch())},
-                                     {QStringLiteral("sha256"), sha256File(abs)}});
+                                     {QStringLiteral("sha256"), cachedSha(abs, fi)}});
         }
         return Response::success(req.id, QJsonObject{{QStringLiteral("root"), root}, {QStringLiteral("files"), files},
-                                                     {QStringLiteral("truncated"), truncated}});
+                                                     {QStringLiteral("truncated"), truncated},
+                                                     {QStringLiteral("skipped"), skipped}});
     }
 
     QString rel;
     if (!safeRel(p.value(QStringLiteral("path")).toString(), &rel))
         return fail(QStringLiteral("bad_path"), QStringLiteral("path must be relative and inside the workspace"));
     const QString abs = root + QLatin1Char('/') + rel;
-    // No escaping through a symlinked directory either.
-    const QString parentCanon = QFileInfo(QFileInfo(abs).absolutePath()).canonicalFilePath();
-    if (!parentCanon.isEmpty() && parentCanon != root && !parentCanon.startsWith(root + QLatin1Char('/')))
-        return fail(QStringLiteral("bad_path"), QStringLiteral("path leaves the workspace"));
-    if (QFileInfo(abs).isSymLink())
-        return fail(QStringLiteral("bad_path"), QStringLiteral("links aren't synced"));
+    // No escaping through a symlink anywhere on the way: every component that
+    // exists must be a real file/dir inside the root (a missing parent used to
+    // skip the check, and mkpath then followed a planted link).
+    {
+        QString walk = root;
+        for (const QString &part : rel.split(QLatin1Char('/'))) {
+            walk += QLatin1Char('/') + part;
+            const QFileInfo wi(walk);
+            if (wi.isSymLink())
+                return fail(QStringLiteral("bad_path"), QStringLiteral("links aren't synced"));
+            if (!wi.exists())
+                break; // the rest is created by us below, inside the checked prefix
+            const QString canon = wi.canonicalFilePath();
+            if (canon != root && !canon.startsWith(root + QLatin1Char('/')))
+                return fail(QStringLiteral("bad_path"), QStringLiteral("path leaves the workspace"));
+        }
+    }
     const bool exists = QFileInfo(abs).isFile();
     const QString cur = exists ? sha256File(abs) : QString();
     const bool hasBase = p.contains(QStringLiteral("base_sha"));

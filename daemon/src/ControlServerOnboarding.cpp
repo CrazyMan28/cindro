@@ -173,6 +173,11 @@ Response ControlServer::dispatchOnboarding(const Request &req)
         return fail(QStringLiteral("forbidden"), QStringLiteral("only the user answers the first-run chat"));
 
     onboardingState(); // load
+    if (req.method == QStringLiteral("onboarding.reset") && actor.startsWith(QStringLiteral("device:"))) {
+        const auto row = m_deviceReg.get(actor.mid(7));
+        if (!(row && row->role == QStringLiteral("client")))
+            return fail(QStringLiteral("forbidden"), QStringLiteral("restart the first-run chat from the desktop app"));
+    }
     if (req.method == QStringLiteral("onboarding.reset")) {
         // Run the first-run chat again: back to the first question. What was set
         // (face, names, team, briefing) stays until it's answered differently.
@@ -195,6 +200,19 @@ Response ControlServer::dispatchOnboarding(const Request &req)
         return fail(QStringLiteral("bad_request"), QStringLiteral("stage must be one of: ") + kStages.join(QStringLiteral(", ")));
     if (at > cur)
         return fail(QStringLiteral("out_of_order"), QStringLiteral("answer the earlier questions first"));
+    // Review fix: the phone's device channel only needs the action tier for this
+    // RPC, but some stages grant authority the phone otherwise needs a fingerprint
+    // for (connector scopes, the unattended briefing schedule) — and a finished
+    // first-run chat must not become a back door to re-set them. A phone may answer
+    // the conversational stages while the chat is open; the rest is for your own
+    // desktop app (admin) or a paired client desktop.
+    if (actor.startsWith(QStringLiteral("device:"))) {
+        const auto row = m_deviceReg.get(actor.mid(7));
+        const bool client = row && row->role == QStringLiteral("client");
+        if (!client && (m_onboarding.value(QStringLiteral("done")).toBool()
+                        || stage == QStringLiteral("connect") || stage == QStringLiteral("brief")))
+            return fail(QStringLiteral("forbidden"), QStringLiteral("answer this one in the desktop app"));
+    }
     const QJsonObject a = p.value(QStringLiteral("answer")).toObject();
     auto exec = m_team.isOpen() ? m_team.bot(QStringLiteral("exec")) : std::nullopt;
 
@@ -235,16 +253,18 @@ Response ControlServer::dispatchOnboarding(const Request &req)
         for (const Connection &c : m_broker.connections())
             if (c.status == QStringLiteral("connected"))
                 connected << c.provider;
-        QJsonArray granted;
+        // Validate every scope first so a bad one never leaves a partial grant.
         for (const QJsonValue &v : a.value(QStringLiteral("grants")).toArray()) {
             const QString scope = v.toString();
             if (!ConnectorBroker::knownScopes().contains(scope))
                 return fail(QStringLiteral("bad_request"), QStringLiteral("unknown scope: ") + scope);
             if (!connected.contains(ConnectorBroker::providerOfScope(scope)))
                 return fail(QStringLiteral("not_connected"), QStringLiteral("connect %1 first").arg(ConnectorBroker::providerOfScope(scope)));
-            if (m_broker.grant(QStringLiteral("exec"), scope))
-                granted.append(scope);
         }
+        QJsonArray granted;
+        for (const QJsonValue &v : a.value(QStringLiteral("grants")).toArray())
+            if (m_broker.grant(QStringLiteral("exec"), v.toString()))
+                granted.append(v.toString());
         if (!granted.isEmpty())
             m_audit.record(QStringLiteral("connector.grant"), true, QStringLiteral("medium"),
                            QStringLiteral("first-run chat: exec <- ") + QJsonDocument(granted).toJson(QJsonDocument::Compact));

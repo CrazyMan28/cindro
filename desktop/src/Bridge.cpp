@@ -616,6 +616,8 @@ void Bridge::onSessionReady()
 {
     const bool resumed = m_everConnected;
     m_everConnected = true;
+    if (!m_remoteMode)
+        QSettings().setValue(QStringLiteral("everConnectedLocal"), true);
     m_connected = true;
     m_reconnectDelayMs = 1000;
     emit connectedChanged();
@@ -750,6 +752,16 @@ void Bridge::onDisconnected()
     const bool was = m_connected;
     m_connected = false;
     m_remoteAuthed = false;
+    // E21.09 review fix: replies to in-flight callback requests will never come;
+    // fail them so a folder sync finishes (and isn't stuck "busy" forever).
+    if (!m_callbacks.isEmpty()) {
+        const auto pending = std::exchange(m_callbacks, {});
+        for (auto it = pending.begin(); it != pending.end(); ++it) {
+            m_pending.remove(it.key());
+            it.value()(false, {}, QStringLiteral("disconnected"));
+        }
+    }
+
     m_liveTimer->stop();
     m_latencyMs = -1;
     emit serverChanged();
@@ -5886,6 +5898,10 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
 
 int Bridge::callWith(const QString &method, const QVariantMap &params, FolderSync::Reply reply)
 {
+    if (!m_connected) { // never registered => can't wedge waiting for a reply that won't come
+        reply(false, {}, QStringLiteral("not connected"));
+        return -1;
+    }
     const int id = request(method, params, QStringLiteral("__cb__"));
     m_callbacks.insert(id, std::move(reply));
     return id;
@@ -6092,4 +6108,9 @@ QVariantMap Bridge::lendDefaults() const
         out.insert(QStringLiteral("real"), ini.value(QStringLiteral("real")).toString() == QStringLiteral("never")
                                                ? QStringLiteral("never") : QStringLiteral("ask"));
     return out;
+}
+
+bool Bridge::everConnected() const
+{
+    return m_everConnected || QSettings().value(QStringLiteral("everConnectedLocal")).toBool();
 }
