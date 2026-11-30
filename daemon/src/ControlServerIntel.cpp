@@ -482,12 +482,12 @@ void ControlServer::refreshAuthHealth()
                                 {QStringLiteral("detail"), apiKey ? QStringLiteral("API key") : chatgpt ? QStringLiteral("Signed in with ChatGPT")
                                                                                                     : QStringLiteral("not signed in — run codex login")}};
             } else {
-                // No auth.json: codex may still run on OPENAI_API_KEY; unknown is
-                // not "expired" (only a credential file without credentials is).
+                // A missing file leaves the CLI's credential store unverified.
+                // Keep admission available for accounts managed by the runtime.
                 const bool envKey = !qEnvironmentVariable("OPENAI_API_KEY").isEmpty();
-                o = QJsonObject{{QStringLiteral("ok"), envKey},
+                o = QJsonObject{{QStringLiteral("ok"), envKey}, {QStringLiteral("unknown"), !envKey},
                                 {QStringLiteral("detail"), envKey ? QStringLiteral("API key configured")
-                                                                 : QStringLiteral("Run codex login on the inference host")}};
+                                                                 : QStringLiteral("Check sign-in with codex login status on the inference host")}};
             }
             h.insert(QStringLiteral("codex"), o);
         } else {
