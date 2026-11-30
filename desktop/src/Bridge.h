@@ -75,6 +75,7 @@ class Bridge : public QObject
 
     // ---- COMPUTER page (Wave 5 co-worker / take-over) ----------------------
     // The active co-worker (target="agent") session driving the nested desktop.
+    Q_PROPERTY(bool browserReady READ browserReady NOTIFY browserReadyChanged)
     Q_PROPERTY(QString coworkerSessionId READ coworkerSessionId NOTIFY coworkerSessionIdChanged)
     // True while a REAL-screen take-over (target="real") is authorized & active.
     // The distinct-cursor overlay binds its visibility to this.
@@ -157,6 +158,7 @@ public:
     QString sessionId() const { return m_sessionId; }
     QString status() const { return m_status; }
     QString agentMode() const { return m_agentMode; }
+    bool browserReady() const { return m_connected && !m_remoteMode && m_browserPort > 0 && !m_browserBearer.isEmpty(); }
     QString coworkerSessionId() const { return m_coworkerSessionId; }
     bool driving() const { return m_driving; }
     bool mirroring() const { return m_mirroring; }
@@ -1135,6 +1137,7 @@ signals:
 
     // ---- COMPUTER page signals ---------------------------------------------
     void coworkerSessionIdChanged();
+    void browserReadyChanged();
     void drivingChanged();
     void mirroringChanged();
     // Fired when a co-worker session is fully created (nested desktop spawning).
@@ -1300,7 +1303,8 @@ private:
     // ---- Browser helpers (per-session engine HTTP) --------------------------
     // POST a browser tool to the engine and route the reply to a handler tag.
     void engineBrowserCall(const QString &tag, const QVariantMap &body);
-    QString engineBase() const;
+    void refreshCoworkerBrowser();
+    void setCoworkerBrowserEndpoint(int port, const QString &bearer);
 
     static QString readControlToken();
     static QString controlUrl();
@@ -1391,7 +1395,11 @@ private:
     QTimer *m_frameTimer = nullptr;
     QString m_videoBase;     // engine base url, e.g. http://127.0.0.1:8810
     QString m_videoBearer;   // cached computer-use bearer (from config.yaml)
+    int m_browserPort = 0;
+    QString m_browserBearer;
+    quint64 m_browserEndpointGeneration = 0;
     bool m_browserShotPending = false;
+    bool m_browserStatusPending = false;
 
     // ---- System stats (real, polled) ---------------------------------------
     void pollStats();           // read /proc, kick the async GPU probe

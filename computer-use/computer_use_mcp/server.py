@@ -86,7 +86,14 @@ app.add_middleware(
 # Webhook ingestion for trigger="webhook" Workflows. Authenticates with the
 # per-workflow token (see is_webhook_path exemption above), NOT the global bearer.
 tools_workflows.register_webhook_route(app)
-app.include_router(browser_http.router)
+# A host bearer must never reach these isolated-desktop operations on the
+# user's real browser. AgentDesktop sets the private runtime when spawning.
+def install_agent_browser_routes(target: FastAPI):
+    if os.environ.get("JARVIS_AGENT_RUNTIME_DIR") and os.environ.get("JARVIS_AGENT_SESSION"):
+        target.include_router(browser_http.router)
+
+
+install_agent_browser_routes(app)
 
 
 @app.middleware("http")

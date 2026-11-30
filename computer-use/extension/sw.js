@@ -286,11 +286,20 @@ const HANDLERS = {
   async "nav.goto"(p) {
     const tab = await targetTab(p);
     if (p.url === "back" || p.url === "forward") {
-      const history = await cdp(tab.id, "Page.getNavigationHistory");
-      const index = history.currentIndex + (p.url === "back" ? -1 : 1);
-      const entry = history.entries[index];
-      if (!entry) return tabInfo(tab);
-      await cdp(tab.id, "Page.navigateToHistoryEntry", { entryId: entry.id });
+      let history;
+      try {
+        history = await cdp(tab.id, "Page.getNavigationHistory");
+      } catch (_) {
+        // DevTools and internal pages may prevent debugger attachment.
+        if (p.url === "back") await chrome.tabs.goBack(tab.id);
+        else await chrome.tabs.goForward(tab.id);
+      }
+      if (history) {
+        const index = history.currentIndex + (p.url === "back" ? -1 : 1);
+        const entry = history.entries[index];
+        if (!entry) return tabInfo(tab);
+        await cdp(tab.id, "Page.navigateToHistoryEntry", { entryId: entry.id });
+      }
     } else {
       const url = /^[a-z][a-z0-9+.-]*:/i.test(p.url) ? p.url : `https://${p.url}`;
       await chrome.tabs.update(tab.id, { url });
@@ -314,7 +323,12 @@ const HANDLERS = {
       await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", ...base });
       return { clicked: true, trusted: true, point: pt, note: "debugger attached (Chrome shows an automation banner)" };
     }
-    return await contentCall(tab, { type: "click", ref: p.ref, selector: p.selector });
+    const result = await contentCall(tab, { type: "click", ref: p.ref, selector: p.selector });
+    if (p.native) {
+      if (result?.error) throw new Error(result.error);
+      return { id: tab.id };
+    }
+    return result;
   },
 
   async "page.type"(p) {

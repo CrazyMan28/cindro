@@ -26,29 +26,35 @@ Item {
         id: poll
         interval: 1200
         repeat: true
-        running: page.visible && bridge.connected && bridge.coworkerSessionId.length > 0
-        onTriggered: bridge.browserScreenshot()
+        running: page.visible && bridge.browserReady
+        onTriggered: {
+            bridge.browserScreenshot()
+            if (!page.browserError.length || page.previewError) bridge.browserStatus()
+        }
     }
 
     function refreshNow() {
-        if (!bridge.connected) return
+        if (!bridge.browserReady) return
         bridge.browserStatus()
         bridge.browserScreenshot()
     }
     Component.onCompleted: refreshNow()
+    onVisibleChanged: if (visible) refreshNow()
 
     Connections {
         target: bridge
-        function onConnectedChanged() { if (bridge.connected) page.refreshNow() }
-        function onCoworkerSessionIdChanged() {
+        function onBrowserReadyChanged() {
             page.shotData = ""
             page.browserError = ""
+            page.previewError = false
+            page.snapshotOpen = false
+            urlField.text = ""
             page.currentUrl = ""
             page.pageTitle = ""
             page.canBack = false
             page.canForward = false
             snapModel.clear()
-            if (bridge.coworkerSessionId.length) page.refreshNow()
+            if (bridge.browserReady) page.refreshNow()
         }
         function onBrowserStatusReady(url, title, canBack, canForward) {
             page.browserError = ""
@@ -106,22 +112,24 @@ Item {
 
             NavBtn { glyph: "back";    enabledBtn: page.canBack;    onActivated: bridge.browserBack() }
             NavBtn { glyph: "forward"; enabledBtn: page.canForward; onActivated: bridge.browserForward() }
-            NavBtn { glyph: "reload";  enabledBtn: true;            onActivated: bridge.browserReload() }
+            NavBtn { glyph: "reload";  enabledBtn: bridge.browserReady; onActivated: bridge.browserReload() }
 
             Widgets.StyledField {
                 id: urlField
                 Layout.fillWidth: true
                 placeholder: "https://…"
+                enabled: bridge.browserReady
                 onAccepted: page.go()
             }
             Widgets.PillButton {
                 label: "Go"
                 primary: true
-                enabledBtn: bridge.connected && urlField.text.trim().length > 0
+                enabledBtn: bridge.browserReady && urlField.text.trim().length > 0
                 onClicked: page.go()
             }
             Widgets.PillButton {
                 label: page.snapshotOpen ? "Hide DOM" : "Snapshot"
+                enabledBtn: bridge.browserReady
                 onClicked: {
                     if (page.snapshotOpen) page.snapshotOpen = false
                     else bridge.browserSnapshot()
@@ -132,6 +140,7 @@ Item {
         // ---- title strip ----------------------------------------------------
         Text {
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: page.browserError.length ? page.browserError
                   : page.pageTitle.length ? page.pageTitle : (page.currentUrl.length ? page.currentUrl : "—")
             color: Theme.textMuted
@@ -261,6 +270,7 @@ Item {
                                 spacing: 0
                                 Text {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: srow.label.length ? srow.label : srow.role
                                     color: Theme.text
                                     font.family: Theme.fontSans
@@ -268,6 +278,7 @@ Item {
                                     elide: Text.ElideRight
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: srow.role + "  #" + srow.ref
                                     color: Theme.textFaint
                                     font.family: Theme.fontMono

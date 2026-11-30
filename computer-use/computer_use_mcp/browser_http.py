@@ -66,16 +66,22 @@ async def browser_request(action: str, body: dict):
         args["url"] = action
     elif action == "click":
         ref = body.get("ref")
-        if not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{0,63}", ref):
+        if not isinstance(ref, str) or not re.fullmatch(r"n[a-f0-9]{32}\.[1-9][0-9]{0,3}", ref):
             raise HTTPException(400, "Choose an element from the current page")
         args["ref"] = ref
 
     try:
         await asyncio.to_thread(policy.authorize_tool_call, tool, args, require_decision=True,
                                 allow_prompt=action not in {"status", "snapshot", "screenshot"})
-        result = await bridge.send_command(command, {**args, "structured": True} if action == "snapshot" else args)
+        if action == "snapshot":
+            args["structured"] = True
+        elif action == "click":
+            args["native"] = True
+        result = await bridge.send_command(command, args)
         if not isinstance(result, dict):
             raise RuntimeError("Invalid response from the browser extension")
+        if result.get("error"):
+            raise RuntimeError(str(result["error"]))
         if action == "screenshot":
             image = result.get("dataUrl", "")
             prefix = "data:image/png;base64,"

@@ -7,6 +7,7 @@
   window.__cuContentLoaded = true;
 
   let gen = 0;
+  let nativeRefs = new Map();
   let refs = new Map(); // "e3" -> WeakRef<Element>
 
   const INTERACTIVE = [
@@ -24,7 +25,7 @@
     return st.visibility !== "hidden" && st.display !== "none";
   }
 
-  function labelFor(el) {
+  function labelFor(el, includeFormValue = true) {
     const aria = el.getAttribute("aria-label");
     if (aria) return aria;
     if (el.labels && el.labels.length) return el.labels[0].textContent.trim();
@@ -32,7 +33,7 @@
     if (ph) return ph;
     const title = el.getAttribute("title");
     if (title) return title;
-    let text = (el.innerText || el.value || "").trim().replace(/\s+/g, " ");
+    let text = (el.innerText || (includeFormValue ? el.value : "") || "").trim().replace(/\s+/g, " ");
     if (!text && el.tagName === "INPUT") text = el.name || "";
     return text.slice(0, 80);
   }
@@ -48,11 +49,22 @@
   }
 
   function snapshot(maxNodes, structured) {
+    const els = [...document.querySelectorAll(INTERACTIVE)].filter(isRendered);
+    if (structured) {
+      // A native ref is only valid in the document that issued it. A user can
+      // switch tabs or navigate between receiving a snapshot and clicking it.
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      const snapshotId = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+      nativeRefs = new Map();
+      return { nodes: els.slice(0, maxNodes).map((el, i) => {
+        const ref = `n${snapshotId}.${i + 1}`;
+        nativeRefs.set(ref, new WeakRef(el));
+        return { ref, role: roleFor(el), name: labelFor(el, false) };
+      }) };
+    }
     gen += 1;
     refs = new Map();
-    const els = [...document.querySelectorAll(INTERACTIVE)].filter(isRendered);
     const lines = [];
-    const nodes = [];
     let truncated = false;
     for (let i = 0; i < els.length; i++) {
       if (lines.length >= maxNodes) { truncated = true; break; }
@@ -62,7 +74,6 @@
       const rect = el.getBoundingClientRect();
       const bits = [`${ref} [${roleFor(el)}]`];
       const label = labelFor(el);
-      if (structured) nodes.push({ ref, role: roleFor(el), name: label });
       if (label) bits.push(JSON.stringify(label));
       if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
         if (el.type === "checkbox" || el.type === "radio") bits.push(`checked=${el.checked}`);
@@ -82,7 +93,6 @@
       if (!inView) bits.push(rect.top >= innerHeight ? "(below fold)" : "(above fold)");
       lines.push("  " + bits.join(" "));
     }
-    if (structured) return { nodes };
     const doc = document.documentElement;
     const header = [
       `PAGE: ${document.title}`,
@@ -102,7 +112,7 @@
 
   function resolve(ref, selector) {
     if (ref) {
-      const wr = refs.get(ref);
+      const wr = ref.startsWith("n") ? nativeRefs.get(ref) : refs.get(ref);
       const el = wr && wr.deref();
       if (!el || !el.isConnected) {
         throw new Error(`ref ${ref} is stale (page changed?) — call browser_snapshot again`);

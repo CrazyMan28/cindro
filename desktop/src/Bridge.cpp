@@ -621,6 +621,7 @@ void Bridge::onSessionReady()
     m_connected = true;
     m_reconnectDelayMs = 1000;
     emit connectedChanged();
+    refreshCoworkerBrowser();
     request(QStringLiteral("ui.prefs.get"), {}); // E18.01
     loadUiManifest();                             // E18.15
     if (!botFolders().isEmpty()) {                // E21.09: catch up both ways, then every 30 s
@@ -751,6 +752,7 @@ void Bridge::onDisconnected()
 {
     const bool was = m_connected;
     m_connected = false;
+    setCoworkerBrowserEndpoint(0, {});
     m_remoteAuthed = false;
     // E21.09 review fix: replies to in-flight callback requests will never come;
     // fail them so a folder sync finishes (and isn't stuck "busy" forever).
@@ -3324,14 +3326,25 @@ void Bridge::playNextTtsClip()
 
 // ---- In-app browser (per-session engine bridge) ----------------------------
 
-QString Bridge::engineBase() const
+void Bridge::setCoworkerBrowserEndpoint(int port, const QString &bearer)
 {
-    QString base = m_videoBase;
-    if (base.isEmpty())
-        base = QStringLiteral("http://127.0.0.1:8810");
-    if (base.endsWith(QLatin1Char('/')))
-        base.chop(1);
-    return base;
+    if (m_browserPort == port && m_browserBearer == bearer)
+        return;
+    m_browserPort = port;
+    m_browserBearer = bearer;
+    ++m_browserEndpointGeneration;
+    m_browserShotPending = false;
+    m_browserStatusPending = false;
+    emit browserReadyChanged();
+}
+
+void Bridge::refreshCoworkerBrowser()
+{
+    if (!m_connected || m_remoteMode || m_coworkerSessionId.isEmpty())
+        return;
+    request(QStringLiteral("agent_desktop.info"),
+            {{QStringLiteral("session_id"), m_coworkerSessionId}},
+            QStringLiteral("__browserdesk__:") + m_coworkerSessionId);
 }
 
 void Bridge::engineBrowserCall(const QString &tag, const QVariantMap &body)
@@ -3339,27 +3352,33 @@ void Bridge::engineBrowserCall(const QString &tag, const QVariantMap &body)
     // The desktop never embeds QtWebEngine — it asks the per-session computer-use
     // engine to drive its controlled Chrome tab and renders the returned image.
     // The engine exposes /browser/<op>; tag routes the async reply.
+    if (!browserReady())
+        return;
     const bool shot = tag == QStringLiteral("screenshot");
-    if (shot && m_browserShotPending)
+    const bool status = tag == QStringLiteral("status");
+    if ((shot && m_browserShotPending) || (status && m_browserStatusPending))
         return;
     m_browserShotPending |= shot;
-    const QString base = engineBase();
-    const QString bearer = m_videoBearer;
-    QNetworkRequest req{QUrl(base + QStringLiteral("/browser/") + tag)};
+    m_browserStatusPending |= status;
+    const quint64 generation = m_browserEndpointGeneration;
+    const QString url = QStringLiteral("http://127.0.0.1:%1/browser/%2").arg(m_browserPort).arg(tag);
+    QNetworkRequest req{QUrl(url)};
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    if (!bearer.isEmpty())
-        req.setRawHeader("Authorization", QByteArray("Bearer ") + bearer.toUtf8());
-    req.setTransferTimeout(shot ? 5000 : 120000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    req.setRawHeader("Authorization", QByteArray("Bearer ") + m_browserBearer.toUtf8());
+    req.setTransferTimeout(shot || status ? 5000 : 120000);
     const QByteArray payload = QJsonDocument(QJsonObject::fromVariantMap(body)).toJson(QJsonDocument::Compact);
     QNetworkReply *reply = m_net->post(req, payload);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, tag, shot, base, bearer]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, tag, shot, status, generation]() {
         reply->deleteLater();
+        if (generation != m_browserEndpointGeneration || !browserReady())
+            return;
         if (shot)
             m_browserShotPending = false;
-        if (base != engineBase() || bearer != m_videoBearer)
-            return; // a different desktop is now selected
+        if (status)
+            m_browserStatusPending = false;
         const QJsonDocument d = QJsonDocument::fromJson(reply->readAll());
-        if (reply->error() != QNetworkReply::NoError) {
+        if (reply->error() != QNetworkReply::NoError || !d.isObject()) {
             const QString message = d.object().value(QStringLiteral("detail")).toString(
                 QStringLiteral("Browser unavailable"));
             emit browserRequestFailed(tag, message);
@@ -3538,8 +3557,10 @@ void Bridge::setCoworkerSessionId(const QString &id)
 {
     if (m_coworkerSessionId == id)
         return;
+    setCoworkerBrowserEndpoint(0, {});
     m_coworkerSessionId = id;
     emit coworkerSessionIdChanged();
+    refreshCoworkerBrowser();
     syncSubscriptions();   // (un)subscribe the COMPUTER page's co-worker session
 }
 
@@ -4646,7 +4667,9 @@ bool Bridge::handleComputerEvent(const QString &sessionId, const QVariantMap &ev
             if (ev.value(QStringLiteral("active")).toBool()) {
                 if (!m_mirroring)
                     mirrorStart();
+                refreshCoworkerBrowser();
             } else {
+                setCoworkerBrowserEndpoint(0, {});
                 mirrorStop();
             }
         }
@@ -5001,6 +5024,12 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         // driving a nested desktop — clear the flag quietly (no error toast) and
         // revert the video bearer to the global engine's.
         if (method == QStringLiteral("agent_desktop.info")
+            && ctx.startsWith(QStringLiteral("__browserdesk__:"))) {
+            if (ctx.mid(QStringLiteral("__browserdesk__:").size()) == m_coworkerSessionId)
+                setCoworkerBrowserEndpoint(0, {});
+            return;
+        }
+        if (method == QStringLiteral("agent_desktop.info")
             && ctx.startsWith(QStringLiteral("__botdesk__:"))) {
             const QString bid = ctx.mid(QStringLiteral("__botdesk__:").size());
             auto it = m_botDesks.find(bid);
@@ -5297,6 +5326,15 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     // the live preview at its per-session engine and flag it so the in-chat peek
     // (and Home/Computer) can mirror it even for a plain chat (not just explicit
     // co-work). This is what makes "watch it live" work for ordinary sessions.
+    if (method == QStringLiteral("agent_desktop.info")
+        && ctx.startsWith(QStringLiteral("__browserdesk__:"))) {
+        if (m_connected && !m_remoteMode && !m_coworkerSessionId.isEmpty()
+            && ctx.mid(QStringLiteral("__browserdesk__:").size()) == m_coworkerSessionId
+            && result.value(QStringLiteral("session_id")).toString() == m_coworkerSessionId)
+            setCoworkerBrowserEndpoint(result.value(QStringLiteral("port")).toInt(),
+                                      result.value(QStringLiteral("bearer")).toString());
+        return;
+    }
     if (method == QStringLiteral("agent_desktop.info")
         && ctx.startsWith(QStringLiteral("__botdesk__:"))) {
         const QString bid = ctx.mid(QStringLiteral("__botdesk__:").size());
