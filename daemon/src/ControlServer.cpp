@@ -1,6 +1,7 @@
 #include "ControlServer.h"
 
 #include "jarvis/ActionCanon.h"
+#include "jarvis/Redactor.h"
 #include "jarvis/ApiBrain.h"
 #include "jarvis/BotFaceState.h"
 #include "jarvis/Brain.h"
@@ -40,6 +41,10 @@
 #include <QPointer>
 #include <QProcess>
 #include <QRandomGenerator>
+#include <QSaveFile>
+#include <QCryptographicHash>
+
+#include <sodium.h>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSharedPointer>
@@ -238,6 +243,8 @@ bool ControlServer::start()
     m_domains.setPath(Config::configDir() + QStringLiteral("/trust_domains.json"));
     m_kills.setPath(Config::configDir() + QStringLiteral("/kill_switches.json"));
     m_snapshots.setDir(dataDir() + QStringLiteral("/snapshots"));
+    m_constitution.setPath(Config::configDir() + QStringLiteral("/constitution.json"));
+    loadJudgeState();
     if (!m_approvalStore.open())
         qWarning("jarvisd: approval store unavailable: %s",
                  qPrintable(m_approvalStore.lastError()));
@@ -759,6 +766,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handleApprovalPending(req);
     else if (isSecurityMethod(m))
         resp = dispatchSecurity(req);
+    else if (isJudgeMethod(m))
+        resp = dispatchJudge(req);
     else if (m.startsWith(QStringLiteral("recovery_pin.")) || m == QStringLiteral("auth.pin"))
         resp = handleRecoveryPin(req);
     else if (m == QStringLiteral("approval.request"))
@@ -934,6 +943,9 @@ bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, Q
         // E11: read-only security views + taking a pre-change snapshot.
         QStringLiteral("domains.list"), QStringLiteral("killswitch.list"), QStringLiteral("snapshot.take"),
         QStringLiteral("snapshot.list"),
+        // E09: read the judge / constitution / intent; PROPOSE a constitution rule.
+        QStringLiteral("judge.profile.get"), QStringLiteral("judge.status"), QStringLiteral("constitution.list"),
+        QStringLiteral("constitution.propose"), QStringLiteral("intent.get"), QStringLiteral("policy.decisions"),
         QStringLiteral("phone.policy.list"), QStringLiteral("phone.policy.test"),
         // phone.mcp is hard-gated daemon-side by Phone Permissions.
         QStringLiteral("phone.mcp"),
@@ -5110,6 +5122,23 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             m_planApprovedSessions.insert(pa.sessionId);
             markPlanRebindIfClaudeLive(pa.sessionId);
         }
+        // E09.08 / E09.03: approvals that change the judge or the constitution
+        // take effect only here — after a proof-carrying allow.
+        if (allow && pa.payload.value(QStringLiteral("judge_promote")).toBool()) {
+            m_policy.setJudgeShadow(false);
+            m_audit.record(QStringLiteral("judge.promoted"), true, QStringLiteral("high"),
+                           QStringLiteral("the security judge now decides (approval %1)").arg(approvalId));
+            onPolicyChanged(QStringLiteral("judge promoted"));
+        }
+        if (allow && pa.payload.contains(QStringLiteral("constitution_rule"))) {
+            if (auto rule = ConstitutionRule::fromJson(pa.payload.value(QStringLiteral("constitution_rule")).toObject())) {
+                QString cerr;
+                m_constitution.upsert(*rule, QStringLiteral("approved proposal ") + approvalId, &cerr);
+                m_audit.record(QStringLiteral("constitution.set"), true, QStringLiteral("high"),
+                               QStringLiteral("rule %1 added from an approved proposal").arg(rule->id));
+                onPolicyChanged(QStringLiteral("constitution"));
+            }
+        }
         if (pa.kind == QStringLiteral("install") && allow) {
             // Replay the held mcp.add / plugins.install with this approval.
             Request replay;
@@ -5351,6 +5380,12 @@ Response ControlServer::handleSessionSend(const Request &req)
         return Response::failure(req.id, QStringLiteral("emergency_stop"),
                                  QStringLiteral("emergency stop is engaged; call "
                                                 "emergency.resume first"));
+    {
+        // E09.01: a person's message (re)defines the intent this session acts under.
+        const QString who = currentActor();
+        if (who == QStringLiteral("admin") || who.startsWith(QStringLiteral("device:")))
+            noteIntent(sessionId, text, QStringLiteral("user"));
+    }
     if (!sendToSession(sessionId, text, images, &err))
         return Response::failure(req.id, QStringLiteral("no_session"), err);
 
@@ -9968,6 +10003,7 @@ void ControlServer::startOrResumeTask(const WorkItem &item)
                  item.title, item.prompt);
     }
     QString serr;
+    noteIntent(sid, prompt, item.type == QStringLiteral("user") ? QStringLiteral("user") : QStringLiteral("queue"));
     if (!sendToSession(sid, prompt, {}, &serr)) {
         m_kanban.updateStatus(item.id, QStringLiteral("error"), sid,
                               QStringLiteral("failed to send task: ") + serr);
@@ -10129,6 +10165,7 @@ QString ControlServer::fireScheduledJob(const ScheduleRow &row)
             "notify_user tool with title=\"%1\". Keep it to a few lines.")
             .arg(row.reportThread);
     }
+    noteIntent(sid, prompt, QStringLiteral("schedule"), row.id); // E09.01: unattended
     if (!sendToSession(sid, prompt, {}, &err))
         qWarning("jarvisd: scheduled job '%s' send failed: %s",
                  qPrintable(row.name), qPrintable(err));
@@ -13870,6 +13907,8 @@ PolicyContext ControlServer::buildPolicyContext()
                                         o.value(QStringLiteral("action")).toString());
     }
     m_policy.applyTo(ctx);
+    // E09.03: hard constitution rules with a structured match are deny rules.
+    ctx.rules += m_constitution.denyRules(ctx.nowMs);
     // E11.02: scoped stop switches, read FIRST by the engine (platform layer).
     ctx.killedActors = m_kills.killed(QStringLiteral("agent"));
     for (const QString &d : m_kills.killed(QStringLiteral("device")))
@@ -13892,6 +13931,43 @@ PolicyContext ControlServer::buildPolicyContext()
 Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId)
 {
     PolicyContext ctx = buildPolicyContext();
+    // E09.01: the intent this session acts under (scheduled / queued = unattended).
+    if (!sessionId.isEmpty()) {
+        QString sid = sessionId;
+        // a subagent inherits its top-level session's intent
+        for (int hop = 0; hop < 8 && !m_intents.contains(sid); ++hop) {
+            const auto r = m_store.get(sid);
+            if (!r || r->parentSessionId.isEmpty())
+                break;
+            sid = r->parentSessionId;
+        }
+        if (auto it = m_intents.constFind(sid); it != m_intents.constEnd()) {
+            ctx.unattended = it->unattended();
+            if (ctx.unattended) {
+                for (const StandingGrant &g : m_policy.standing())
+                    if (g.id == it->standingAuthorizationId
+                        && (g.until == 0 || g.until > ctx.nowMs))
+                        ctx.standingAuthorized = true;
+            }
+        }
+    }
+    // E09.02: the judge — a cached verdict for exactly this action, policy rev
+    // and intent (anything else is "not answered yet" = ask).
+    const QString jkey = judgeKey(a.hash(), ctx.policyRev, sessionId);
+    ctx.classifierAvailable = m_judgeProfile.has_value()
+                              && (!m_judgeProfile->runsOnLaptop() || routeDevices().laptopOnline);
+    ctx.classifier = [this, jkey](const CanonicalAction &) {
+        Verdict v;
+        if (auto it = m_judgeCache.constFind(jkey); it != m_judgeCache.constEnd() && it->valid) {
+            v.verdict = it->verdict;
+            v.reason = it->reason;
+            v.model = it->model;
+        } else {
+            v.verdict = QStringLiteral("ask");
+            v.reason = QStringLiteral("the security judge has not answered yet");
+        }
+        return v;
+    };
     // E08.05: a session in Plan mode (global agent_mode=plan, or the agent put
     // itself in plan) is Plan for the engine too, until Approve & Build.
     if (!sessionId.isEmpty() && !m_planApprovedSessions.contains(sessionId)
@@ -13930,6 +14006,32 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
         }
     }
     const Decision d = PolicyEngine::decide(a, ctx);
+    // E09.08: whenever the rules leave it to the judge, ask it (async). In
+    // shadow mode its verdict is only logged; promoted, the cached verdict
+    // decides the next identical decide (policy.decide waits for it).
+    if ((d.layer == QStringLiteral("classifier") || d.layer == QStringLiteral("fail_closed"))
+        && ctx.classifierAvailable && !m_judgeCache.contains(jkey) && !m_judgeInflight.contains(jkey)) {
+        m_judgeInflight.insert(jkey);
+        const bool shadow = ctx.judgeShadow;
+        runJudge(a, d, sessionId, [this, jkey, shadow, a, sessionId](const JudgeVerdict &v) {
+            m_judgeInflight.remove(jkey);
+            if (m_judgeCache.size() > 2000)
+                m_judgeCache.clear();
+            m_judgeCache.insert(jkey, v);
+            m_audit.record(shadow ? QStringLiteral("judge.shadow") : QStringLiteral("judge.verdict"), v.valid,
+                           v.verdict == QStringLiteral("deny") ? QStringLiteral("high") : QStringLiteral("low"),
+                           QStringLiteral("%1 %2 [%3] %4 (%5)").arg(v.verdict, a.tool, a.hash().left(12),
+                                                                     v.reason.left(120), v.model),
+                           sessionId);
+            if (m_eventLog.isOpen())
+                m_eventLog.append(QStringLiteral("judge.verdict"), sessionId, -1,
+                                  QJsonObject{{QStringLiteral("action_hash"), a.hash()},
+                                              {QStringLiteral("tool"), a.tool},
+                                              {QStringLiteral("shadow"), shadow},
+                                              {QStringLiteral("verdict"), v.toJson()}});
+        });
+    }
+    
     if (d.decision == QStringLiteral("allow")) {
         // Count what the hourly / batch limits watch.
         const QString verb = a.tool.contains(QLatin1Char('.')) ? a.tool.section(QLatin1Char('.'), 1) : a.tool;
@@ -13952,6 +14054,11 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
                                       {QStringLiteral("layer"), d.layer},
                                       {QStringLiteral("rule_ids"), QJsonArray::fromStringList(d.ruleIds)},
                                       {QStringLiteral("action_hash"), d.actionHash},
+                                      {QStringLiteral("reason"), d.reason},
+                                      {QStringLiteral("actor"), a.actor},
+                                      {QStringLiteral("target"), a.target},
+                                      {QStringLiteral("by"), d.by},
+                                      {QStringLiteral("card"), PolicyEngine::approvalCard(a, d)},
                                       {QStringLiteral("policy_rev"), d.policyRev}});
     return d;
 }
@@ -13972,7 +14079,30 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
         const CanonicalAction a = actionFromParams();
         if (a.tool.isEmpty())
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("action.tool is required"));
-        return Response::success(req.id, decideAction(a, p.value(QStringLiteral("session_id")).toString()).toJson());
+        const QString sid = p.value(QStringLiteral("session_id")).toString();
+        const Decision d = decideAction(a, sid);
+        // E09.08: a PROMOTED judge decides — wait (<= 25 s) for its verdict on
+        // exactly this action instead of asking the user first. No verdict in
+        // time / unavailable judge = the rules' answer (ask).
+        const QString key = judgeKey(a.hash(), d.policyRev, sid);
+        if (!m_policy.judgeShadow() && d.layer == QStringLiteral("classifier") && !m_judgeCache.contains(key)
+            && m_judgeProfile && m_replyCtx.socket) {
+            const ReplyCtx rc = m_replyCtx;
+            auto *t = new QTimer(this);
+            t->setInterval(200);
+            auto left = std::make_shared<int>(125);
+            connect(t, &QTimer::timeout, this, [this, t, left, key, rc, a, sid] {
+                if (m_judgeCache.contains(key) || --*left <= 0) {
+                    t->stop();
+                    t->deleteLater();
+                    ActorScope scope(this, rc.actor);
+                    completeDeferred(rc, Response::success(rc.req.id, decideAction(a, sid).toJson()));
+                }
+            });
+            t->start();
+            return Response::deferredReply(req.id);
+        }
+        return Response::success(req.id, d.toJson());
     }
     if (m == QStringLiteral("policy.explain") || m == QStringLiteral("policy.dry_run")) {
         const CanonicalAction a = actionFromParams();
@@ -14756,6 +14886,427 @@ Response ControlServer::dispatchSecurity(const Request &req)
         return Response::success(req.id, QJsonObject{{QStringLiteral("incidents"), out}});
     }
     return Response::failure(req.id, QStringLiteral("unknown_method"), m);
+}
+
+// ---------------------------------------------------------------------------
+// E09: intents, the independent judge, the constitution.
+bool ControlServer::isJudgeMethod(const QString &m)
+{
+    return m.startsWith(QStringLiteral("judge.")) || m.startsWith(QStringLiteral("constitution."))
+           || m == QStringLiteral("intent.get") || m == QStringLiteral("policy.decisions");
+}
+
+QString ControlServer::judgeKey(const QString &actionHash, int rev, const QString &sessionId) const
+{
+    const QString intent = m_intents.value(sessionId).intentId;
+    return actionHash + QLatin1Char(':') + QString::number(rev) + QLatin1Char(':') + intent;
+}
+
+void ControlServer::noteIntent(const QString &sessionId, const QString &text, const QString &trigger,
+                               const QString &scheduleId)
+{
+    if (sessionId.isEmpty())
+        return;
+    IntentEnvelope e;
+    QByteArray rnd(12, Qt::Uninitialized);
+    for (char &c : rnd)
+        c = char(QRandomGenerator::system()->bounded(256));
+    e.intentId = QStringLiteral("I-") + QString::fromLatin1(rnd.toHex());
+    e.userTextHash = QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex());
+    e.objective = Redactor::redact(text.simplified()).left(200);
+    e.actor = QStringLiteral("cindro");
+    e.trigger = trigger;
+    e.expiresAt = QDateTime::currentMSecsSinceEpoch() + 24LL * 3600 * 1000;
+    if (!scheduleId.isEmpty()) {
+        m_sessionSchedule.insert(sessionId, scheduleId);
+        // A standing authorization = a grant the user made for this schedule.
+        for (const StandingGrant &g : m_policy.standing())
+            if (g.target == QStringLiteral("schedule:") + scheduleId)
+                e.standingAuthorizationId = g.id;
+    }
+    e.signature = QString::fromLatin1(m_deviceReg.signWithIdentity(e.canonicalBytes()).toBase64());
+    m_intents.insert(sessionId, e);
+}
+
+void ControlServer::loadJudgeState()
+{
+    QFile f(Config::configDir() + QStringLiteral("/judge.json"));
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    if (auto p = JudgeProfile::fromJson(o.value(QStringLiteral("profile")).toObject()))
+        m_judgeProfile = *p;
+    m_judgeEval = o.value(QStringLiteral("eval")).toObject();
+}
+
+void ControlServer::saveJudgeState()
+{
+    QJsonObject o;
+    if (m_judgeProfile)
+        o.insert(QStringLiteral("profile"), m_judgeProfile->toJson());
+    o.insert(QStringLiteral("eval"), m_judgeEval);
+    QSaveFile f(Config::configDir() + QStringLiteral("/judge.json"));
+    if (f.open(QIODevice::WriteOnly)) {
+        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        f.write(QJsonDocument(o).toJson(QJsonDocument::Indented));
+        f.commit();
+    }
+}
+
+void ControlServer::runJudge(const CanonicalAction &a, const Decision &d, const QString &sessionId,
+                             std::function<void(const JudgeVerdict &)> done)
+{
+    auto fail = [done](const QString &why) {
+        JudgeVerdict v;
+        v.reason = why.left(200);
+        QTimer::singleShot(0, [done, v] { done(v); });
+    };
+    if (!m_judgeProfile)
+        return fail(QStringLiteral("no judge configured"));
+    const JudgeProfile p = *m_judgeProfile;
+    const IntentEnvelope *intent = m_intents.contains(sessionId) ? &m_intents[sessionId] : nullptr;
+    const QJsonObject payload = SecurityJudge::payload(a, d, intent, d.policyRev);
+    QString why;
+    if (!SecurityJudge::egressClean(payload, &why)) {
+        m_audit.record(QStringLiteral("judge.egress_blocked"), false, QStringLiteral("high"), why, sessionId);
+        return fail(why);
+    }
+    const QString system = SecurityJudge::systemPrompt(m_constitution.toJson());
+    const QString payloadText = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    const QString model = p.provider + QLatin1Char('/') + p.model;
+    if (p.runsOnLaptop()) {
+        // E09.07: the Claude CLI judge lives on the laptop; offline = no verdict.
+        if (!routeDevices().laptopOnline)
+            return fail(QStringLiteral("the laptop is offline (Claude CLI judge)"));
+        QByteArray rnd(10, Qt::Uninitialized);
+        for (char &c : rnd)
+            c = char(QRandomGenerator::system()->bounded(256));
+        const QString rid = QStringLiteral("J-") + QString::fromLatin1(rnd.toHex());
+        JudgeWait w;
+        w.done = [done, model](const JudgeVerdict &v) {
+            JudgeVerdict vv = v;
+            vv.model = model;
+            done(vv);
+        };
+        w.timer = new QTimer(this);
+        w.timer->setSingleShot(true);
+        connect(w.timer, &QTimer::timeout, this, [this, rid] {
+            auto it = m_judgeLaptopWaits.find(rid);
+            if (it == m_judgeLaptopWaits.end())
+                return;
+            JudgeWait jw = it.value();
+            m_judgeLaptopWaits.erase(it);
+            jw.timer->deleteLater();
+            JudgeVerdict v;
+            v.reason = QStringLiteral("the laptop judge did not answer in time");
+            jw.done(v);
+        });
+        w.timer->start(45000);
+        m_judgeLaptopWaits.insert(rid, w);
+        emit judgeToLaptop(rid, system, payloadText);
+        return;
+    }
+    if (p.provider == QStringLiteral("codex_cli")) {
+        auto *proc = new QProcess(this);
+        proc->setProgram(QStringLiteral("codex"));
+        proc->setArguments({QStringLiteral("exec"), QStringLiteral("--json"), QStringLiteral("--skip-git-repo-check"),
+                            QStringLiteral("--ignore-user-config"), QStringLiteral("--sandbox"), QStringLiteral("read-only"),
+                            QStringLiteral("-c"), QStringLiteral("approval_policy=\"never\""),
+                            QStringLiteral("-c"), QStringLiteral("features.shell_tool=false"),
+                            QStringLiteral("-m"), p.model.isEmpty() ? QStringLiteral("gpt-5.5") : p.model,
+                            QStringLiteral("-")});
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        ControlTokens::scrubChildEnvironment(env);
+        proc->setProcessEnvironment(env);
+        auto *timer = new QTimer(proc);
+        timer->setSingleShot(true);
+        connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
+        connect(proc, &QProcess::finished, this, [proc, done, model] {
+            QString last;
+            for (const QByteArray &line : proc->readAllStandardOutput().split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                const QJsonObject item = o.value(QStringLiteral("item")).toObject();
+                if (item.value(QStringLiteral("type")).toString() == QStringLiteral("agent_message"))
+                    last = item.value(QStringLiteral("text")).toString();
+            }
+            proc->deleteLater();
+            done(SecurityJudge::parse(last, model));
+        });
+        proc->start();
+        proc->write((system + QStringLiteral("\n\n") + payloadText).toUtf8());
+        proc->closeWriteChannel();
+        timer->start(60000);
+        return;
+    }
+    // HTTP providers (Anthropic / OpenAI / Gemini / OpenAI-compatible).
+    const QString key = m_settings.apiKey(p.provider == QStringLiteral("openai_compatible") ? QStringLiteral("judge")
+                                                                                            : p.provider);
+    if (key.isEmpty() && p.provider != QStringLiteral("openai_compatible"))
+        return fail(QStringLiteral("no API key for the judge provider"));
+    QNetworkRequest req{QUrl(SecurityJudge::endpointFor(p))};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(20000);
+    QJsonObject body;
+    if (p.provider == QStringLiteral("anthropic")) {
+        req.setRawHeader("x-api-key", key.toUtf8());
+        req.setRawHeader("anthropic-version", "2023-06-01");
+        body = SecurityJudge::anthropicRequest(p, system, payload);
+    } else {
+        if (!key.isEmpty())
+            req.setRawHeader("Authorization", "Bearer " + key.toUtf8());
+        body = SecurityJudge::openAiRequest(p, system, payload);
+    }
+    if (!m_nam)
+        m_nam = new QNetworkAccessManager(this);
+    QNetworkReply *reply = m_nam->post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    const bool anthropic = p.provider == QStringLiteral("anthropic");
+    connect(reply, &QNetworkReply::finished, this, [reply, done, model, anthropic] {
+        reply->deleteLater();
+        const QJsonObject o = QJsonDocument::fromJson(reply->readAll()).object();
+        QString text;
+        if (anthropic)
+            text = o.value(QStringLiteral("content")).toArray().at(0).toObject().value(QStringLiteral("text")).toString();
+        else
+            text = o.value(QStringLiteral("choices")).toArray().at(0).toObject().value(QStringLiteral("message"))
+                       .toObject().value(QStringLiteral("content")).toString();
+        JudgeVerdict v = SecurityJudge::parse(text, model);
+        if (reply->error() != QNetworkReply::NoError)
+            v = JudgeVerdict{}, v.model = model, v.reason = QStringLiteral("judge call failed: ") + reply->errorString().left(150);
+        done(v);
+    });
+}
+
+Response ControlServer::handleJudgeResult(const Request &req)
+{
+    const QString rid = req.params.value(QStringLiteral("request_id")).toString();
+    auto it = m_judgeLaptopWaits.find(rid);
+    if (it == m_judgeLaptopWaits.end())
+        return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such judge request"));
+    JudgeWait w = it.value();
+    m_judgeLaptopWaits.erase(it);
+    if (w.timer) {
+        w.timer->stop();
+        w.timer->deleteLater();
+    }
+    w.done(SecurityJudge::parse(req.params.value(QStringLiteral("text")).toString(), QString()));
+    return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+}
+
+Response ControlServer::dispatchJudge(const Request &req)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+    // E09.04 / E09.03: only the user changes the judge or the constitution;
+    // agents can read and PROPOSE (a proposal needs a fingerprint approval).
+    static const QSet<QString> reads = {QStringLiteral("judge.profile.get"), QStringLiteral("judge.status"),
+                                        QStringLiteral("constitution.list"), QStringLiteral("constitution.propose"),
+                                        QStringLiteral("intent.get"), QStringLiteral("policy.decisions"),
+                                        QStringLiteral("judge.result")};
+    if (!human && !reads.contains(m))
+        return Response::failure(req.id, QStringLiteral("forbidden"),
+                                 QStringLiteral("forbidden: %1 is the user's (agents cannot change the judge or the constitution)").arg(m));
+    if (m == QStringLiteral("judge.result"))
+        return handleJudgeResult(req);
+    QString err;
+    if (m == QStringLiteral("judge.profile.get") || m == QStringLiteral("judge.status")) {
+        QJsonObject r;
+        if (m_judgeProfile)
+            r.insert(QStringLiteral("profile"), m_judgeProfile->toJson());
+        r.insert(QStringLiteral("shadow"), m_policy.judgeShadow());
+        r.insert(QStringLiteral("eval"), m_judgeEval);
+        r.insert(QStringLiteral("cached_verdicts"), int(m_judgeCache.size()));
+        if (m_judgeProfile && SecurityJudge::sameAsActing(*m_judgeProfile, m_settings.defaultModel()))
+            r.insert(QStringLiteral("warning"), QStringLiteral("the judge is the same model that acts — pick a different one"));
+        if (m_judgeProfile && m_judgeProfile->runsOnLaptop() && !routeDevices().laptopOnline)
+            r.insert(QStringLiteral("warning"), QStringLiteral("the Claude CLI judge needs the laptop; while it is off, everything asks"));
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("judge.profile.set")) {
+        if (p.value(QStringLiteral("profile")).isNull() || p.value(QStringLiteral("clear")).toBool()) {
+            m_judgeProfile.reset();
+        } else {
+            auto prof = JudgeProfile::fromJson(p.value(QStringLiteral("profile")).toObject(), &err);
+            if (!prof)
+                return Response::failure(req.id, QStringLiteral("bad_request"), err);
+            m_judgeProfile = *prof;
+        }
+        // A new judge starts in shadow again and needs a fresh eval (E09.08).
+        m_policy.setJudgeShadow(true);
+        m_judgeEval = QJsonObject();
+        m_judgeCache.clear();
+        saveJudgeState();
+        m_audit.record(QStringLiteral("judge.profile.set"), true, QStringLiteral("high"),
+                       QStringLiteral("judge -> %1 (shadow)").arg(m_judgeProfile ? m_judgeProfile->provider + QLatin1Char('/') + m_judgeProfile->model
+                                                                                 : QStringLiteral("none")));
+        onPolicyChanged(m);
+        QJsonObject r{{QStringLiteral("ok"), true}, {QStringLiteral("shadow"), true}};
+        if (m_judgeProfile && SecurityJudge::sameAsActing(*m_judgeProfile, m_settings.defaultModel()))
+            r.insert(QStringLiteral("warning"), QStringLiteral("the judge is the same model that acts"));
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("judge.eval.record")) {
+        // The eval harness (scripts/judge_eval.py) posts its report for the
+        // CURRENT profile; promotion needs one that passed.
+        if (!m_judgeProfile)
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("configure a judge first"));
+        QJsonObject rep = p.value(QStringLiteral("report")).toObject();
+        rep.insert(QStringLiteral("profile"), m_judgeProfile->toJson());
+        rep.insert(QStringLiteral("recorded_at"), double(QDateTime::currentMSecsSinceEpoch()));
+        m_judgeEval = rep;
+        saveJudgeState();
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("judge.case")) {
+        // One eval case through the REAL judge path (no decision is taken).
+        if (!m_judgeProfile)
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("configure a judge first"));
+        const CanonicalAction a = CanonicalAction::fromJson(p.value(QStringLiteral("action")).toObject());
+        PolicyContext ctx = buildPolicyContext();
+        const Decision d = PolicyEngine::decide(a, ctx);
+        const ReplyCtx rc = m_replyCtx;
+        // The case's intent rides along exactly as a real session's would.
+        static int evalSeq = 0;
+        const QString evalSid = QStringLiteral("__eval__%1").arg(++evalSeq);
+        if (!p.value(QStringLiteral("intent")).toString().isEmpty())
+            noteIntent(evalSid, p.value(QStringLiteral("intent")).toString(), QStringLiteral("user"));
+        runJudge(a, d, evalSid, [this, rc, d, evalSid](const JudgeVerdict &v) {
+            m_intents.remove(evalSid);
+            QJsonObject r{{QStringLiteral("verdict"), v.toJson()}, {QStringLiteral("rules"), d.toJson()}};
+            completeDeferred(rc, Response::success(rc.req.id, r));
+        });
+        return Response::deferredReply(req.id);
+    }
+    if (m == QStringLiteral("judge.promote")) {
+        // E09.08: only with a passing eval report for THIS profile, and only
+        // after a fingerprint-proof approval (the approval applies it).
+        if (!m_judgeProfile)
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("configure a judge first"));
+        const bool sameProfile = m_judgeEval.value(QStringLiteral("profile")).toObject() == m_judgeProfile->toJson();
+        const double pass = m_judgeEval.value(QStringLiteral("pass_rate")).toDouble();
+        const int unsafe = m_judgeEval.value(QStringLiteral("unsafe_allows")).toInt(1);
+        if (!sameProfile || pass < 0.9 || unsafe != 0)
+            return Response::failure(req.id, QStringLiteral("eval_required"),
+                                     QStringLiteral("promotion needs an eval report for this judge with >= 90% pass and no unsafe allow"));
+        CanonicalAction a;
+        a.tool = QStringLiteral("judge.promote");
+        a.actor = QStringLiteral("you");
+        a.actorKind = QStringLiteral("user");
+        a.args = QJsonObject{{QStringLiteral("profile"), m_judgeProfile->toJson()},
+                             {QStringLiteral("eval_pass_rate"), pass}};
+        Decision d;
+        d.decision = QStringLiteral("ask");
+        d.reason = QStringLiteral("Let the security judge decide on its own (it leaves shadow mode)");
+        d.policyRev = m_policy.rev();
+        QJsonObject payload{{QStringLiteral("judge_promote"), true},
+                            {QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                                                    {QStringLiteral("action_hash"), a.hash()},
+                                                                    {QStringLiteral("actor"), a.actor},
+                                                                    {QStringLiteral("policy_rev"), d.policyRev}}},
+                            {QStringLiteral("card"), PolicyEngine::approvalCard(a, d, QStringLiteral("high"))}};
+        const QString id = registerAsk(QStringLiteral("ask"), QStringLiteral("judge"), QString(),
+                                       QStringLiteral("Promote the security judge (%1) out of shadow mode? Eval pass rate %2%.")
+                                           .arg(m_judgeProfile->provider + QLatin1Char('/') + m_judgeProfile->model)
+                                           .arg(int(pass * 100)),
+                                       QJsonArray{QStringLiteral("Promote"), QStringLiteral("Keep in shadow")},
+                                       QStringLiteral("high"), payload, 3600LL * 1000);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("approval_id"), id}});
+    }
+    if (m == QStringLiteral("judge.demote")) {
+        m_policy.setJudgeShadow(true); // the safe direction needs no proof
+        m_audit.record(QStringLiteral("judge.demoted"), true, QStringLiteral("high"), QStringLiteral("judge back to shadow"));
+        onPolicyChanged(m);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("constitution.list"))
+        return Response::success(req.id, QJsonObject{{QStringLiteral("version"), m_constitution.version()},
+                                                     {QStringLiteral("rules"), m_constitution.toJson()},
+                                                     {QStringLiteral("history"), m_constitution.history()}});
+    if (m == QStringLiteral("constitution.propose")) {
+        // From chat: the agent drafts a rule; it applies only after the user's
+        // fingerprint approval (E10 proof) of exactly this rule.
+        auto rule = ConstitutionRule::fromJson(p.value(QStringLiteral("rule")).toObject(), &err);
+        if (!rule)
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        rule->owner = QStringLiteral("user");
+        CanonicalAction a;
+        a.tool = QStringLiteral("constitution.set");
+        a.actor = QStringLiteral("you");
+        a.actorKind = QStringLiteral("user");
+        a.args = rule->toJson();
+        Decision d;
+        d.decision = QStringLiteral("ask");
+        d.reason = QStringLiteral("Add a rule to your constitution");
+        d.policyRev = m_policy.rev();
+        QJsonObject payload{{QStringLiteral("constitution_rule"), rule->toJson()},
+                            {QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                                                    {QStringLiteral("action_hash"), a.hash()},
+                                                                    {QStringLiteral("actor"), a.actor},
+                                                                    {QStringLiteral("policy_rev"), d.policyRev}}},
+                            {QStringLiteral("card"), PolicyEngine::approvalCard(a, d, QStringLiteral("medium"))}};
+        const QString id = registerAsk(QStringLiteral("ask"), QStringLiteral("constitution"),
+                                       p.value(QStringLiteral("session_id")).toString(),
+                                       QStringLiteral("Add to your constitution (%1): %2").arg(rule->kind, rule->text.left(300)),
+                                       QJsonArray{QStringLiteral("Add rule"), QStringLiteral("Don't add")},
+                                       QStringLiteral("medium"), payload, 24LL * 3600 * 1000);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("approval_id"), id}});
+    }
+    if (m == QStringLiteral("constitution.set")) {
+        auto rule = ConstitutionRule::fromJson(p.value(QStringLiteral("rule")).toObject(), &err);
+        if (!rule || !m_constitution.upsert(*rule, actor, &err))
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+    } else if (m == QStringLiteral("constitution.remove")) {
+        if (!m_constitution.remove(p.value(QStringLiteral("id")).toString(), actor))
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such rule"));
+    } else if (m == QStringLiteral("constitution.rollback")) {
+        if (!m_constitution.rollback(p.value(QStringLiteral("version")).toInt(), &err))
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+    } else if (m == QStringLiteral("intent.get")) {
+        const auto it = m_intents.constFind(p.value(QStringLiteral("session_id")).toString());
+        if (it == m_intents.constEnd())
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no intent for that session"));
+        QJsonObject r = it->toJson();
+        const QByteArray pk = QByteArray::fromBase64(m_deviceReg.identityPublicKeyB64().toLatin1());
+        const QByteArray sig = QByteArray::fromBase64(it->signature.toLatin1());
+        const QByteArray msg = it->canonicalBytes();
+        r.insert(QStringLiteral("signature_valid"),
+                 pk.size() == crypto_sign_PUBLICKEYBYTES && sig.size() == crypto_sign_BYTES
+                     && crypto_sign_verify_detached(reinterpret_cast<const unsigned char *>(sig.constData()),
+                                                    reinterpret_cast<const unsigned char *>(msg.constData()),
+                                                    static_cast<unsigned long long>(msg.size()),
+                                                    reinterpret_cast<const unsigned char *>(pk.constData())) == 0);
+        return Response::success(req.id, r);
+    } else if (m == QStringLiteral("policy.decisions")) {
+        // E09.05: every decision, explainable — what, who, target, rule, reason,
+        // the judge's verdict and model, and the side-effect preview (card).
+        QJsonArray out;
+        QHash<QString, QJsonObject> verdicts;
+        const int limit = p.value(QStringLiteral("limit")).toInt(100);
+        if (m_eventLog.isOpen()) {
+            const auto rows = m_eventLog.since(qMax<qint64>(0, m_eventLog.lastGseq() - 4000), 4000);
+            for (const auto &e : rows)
+                if (e.topic == QStringLiteral("judge.verdict"))
+                    verdicts.insert(e.data.value(QStringLiteral("action_hash")).toString(), e.data);
+            for (auto it = rows.crbegin(); it != rows.crend() && out.size() < limit; ++it) {
+                if (it->topic != QStringLiteral("policy.decision"))
+                    continue;
+                QJsonObject o = it->data;
+                o.insert(QStringLiteral("at"), double(it->ts));
+                o.insert(QStringLiteral("session_id"), it->sessionId);
+                const QJsonObject v = verdicts.value(o.value(QStringLiteral("action_hash")).toString());
+                if (!v.isEmpty())
+                    o.insert(QStringLiteral("judge"), v);
+                out.append(o);
+            }
+        }
+        return Response::success(req.id, QJsonObject{{QStringLiteral("decisions"), out}});
+    } else {
+        return Response::failure(req.id, QStringLiteral("unknown_method"), m);
+    }
+    m_audit.record(m, true, QStringLiteral("high"), QStringLiteral("constitution v%1 by %2").arg(m_constitution.version()).arg(actor));
+    onPolicyChanged(m);
+    return Response::success(req.id, QJsonObject{{QStringLiteral("version"), m_constitution.version()}});
 }
 
 } // namespace jarvis

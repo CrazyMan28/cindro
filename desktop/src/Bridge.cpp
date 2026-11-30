@@ -1942,7 +1942,11 @@ void Bridge::policyCall(const QString &method, const QVariantMap &params)
         QStringLiteral("policy.mode.set"), QStringLiteral("policy.profile.set"),
         QStringLiteral("policy.profile.remove"), QStringLiteral("policy.rev"),
         QStringLiteral("grants.list"), QStringLiteral("grants.add"),
-        QStringLiteral("grants.revoke"), QStringLiteral("grants.set_agent")};
+        QStringLiteral("grants.revoke"), QStringLiteral("grants.set_agent"),
+        // E09
+        QStringLiteral("policy.decisions"), QStringLiteral("judge.status"), QStringLiteral("judge.profile.set"),
+        QStringLiteral("judge.promote"), QStringLiteral("judge.demote"), QStringLiteral("constitution.list"),
+        QStringLiteral("constitution.set"), QStringLiteral("constitution.remove"), QStringLiteral("constitution.rollback")};
     if (!allowed.contains(method)) {
         emit policyResult(method, {}, QStringLiteral("not a policy method"));
         return;
@@ -4347,6 +4351,34 @@ void Bridge::onTextMessageReceived(const QString &message)
     // E44.03: a security ask from the daemon approval registry (trust-policy
     // ask, phone permission, command scanner, TUI log path, present_plan,
     // install approval). Rendered with the same card as ask_user.
+    // E09.07: cindro-core asks this laptop's Claude CLI to judge one action
+    // (tool-less, one shot). The answer goes back as judge.result; any failure
+    // simply never answers (the server times out and fails closed -> ask).
+    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("judge.request")) {
+        const QJsonObject d = obj.value(QStringLiteral("data")).toObject();
+        const QString rid = d.value(QStringLiteral("request_id")).toString();
+        auto *proc = new QProcess(this);
+        proc->setProgram(QStringLiteral("claude"));
+        proc->setArguments({QStringLiteral("-p"), QStringLiteral("--output-format"), QStringLiteral("text"),
+                            QStringLiteral("--strict-mcp-config"), QStringLiteral("--disallowedTools"),
+                            QStringLiteral("Bash,Write,Edit,MultiEdit,NotebookEdit,Task,WebFetch,WebSearch")});
+        auto *timer = new QTimer(proc);
+        timer->setSingleShot(true);
+        connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
+        connect(proc, &QProcess::finished, this, [this, proc, rid](int code, QProcess::ExitStatus st) {
+            const QString out = QString::fromUtf8(proc->readAllStandardOutput());
+            proc->deleteLater();
+            if (st == QProcess::NormalExit && code == 0 && !out.trimmed().isEmpty())
+                request(QStringLiteral("judge.result"),
+                        QVariantMap{{QStringLiteral("request_id"), rid}, {QStringLiteral("text"), out.left(4000)}});
+        });
+        proc->start();
+        proc->write((d.value(QStringLiteral("system")).toString() + QStringLiteral("\n\n")
+                     + d.value(QStringLiteral("payload")).toString()).toUtf8());
+        proc->closeWriteChannel();
+        timer->start(40000);
+        return;
+    }
     if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("approval.requested")) {
         surfaceDaemonAsk(obj.value(QStringLiteral("data")).toObject());
         return;
@@ -4468,7 +4500,8 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         const QString msg = error.value(QStringLiteral("message")).toString();
         const QString code = error.value(QStringLiteral("code")).toString();
         // E08.10: Policy Studio errors show on the page, never as a chat toast.
-        if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))) {
+        if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
+            || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))) {
             emit policyResult(method, {}, code == QStringLiteral("unknown_method")
                                               ? QStringLiteral("This server has no policy engine yet.")
                                               : msg);
@@ -5203,7 +5236,8 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         loadRecoveryPinStatus();
     } else if (method == QStringLiteral("task.list")) {
         emit tasksListed(result.value(QStringLiteral("tasks")).toList());
-    } else if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))) {
+    } else if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
+               || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))) {
         emit policyResult(method, result, QString());
     } else if (method == QStringLiteral("devices.overview")) {
         emit devicesOverviewLoaded(result);

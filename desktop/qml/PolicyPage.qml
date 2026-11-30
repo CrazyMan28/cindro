@@ -30,6 +30,9 @@ Item {
 
     property var doc: ({})          // policy.rules.list result
     property var switches: []       // E11 killswitch.list
+    property var judge: ({})        // E09 judge.status
+    property var constitution: []   // E09 constitution.list rules
+    property var decisions: []      // E09 policy.decisions
     property var incidents: []
     property var modeInfo: ({})     // policy.mode.get result
     property var explainResult: null
@@ -43,6 +46,9 @@ Item {
         bridge.policyCall("policy.rules.list", {})
         bridge.policyCall("policy.mode.get", {})
         bridge.loadSecurity()
+        bridge.policyCall("judge.status", {})
+        bridge.policyCall("constitution.list", {})
+        bridge.policyCall("policy.decisions", { "limit": 40 })
     }
     Component.onCompleted: refresh()
 
@@ -95,6 +101,10 @@ Item {
             if (method === "policy.rules.list") page.doc = result
             else if (method === "policy.mode.get") page.modeInfo = result
             else if (method === "policy.explain" || method === "policy.dry_run") page.explainResult = result
+            else if (method === "judge.status") page.judge = result
+            else if (method === "constitution.list") page.constitution = result.rules || []
+            else if (method === "policy.decisions") page.decisions = result.decisions || []
+            else if (method === "judge.promote") page.lastError = "Promotion sent to your phone for a fingerprint approval."
             else page.refresh()   // any change: re-read
         }
     }
@@ -361,6 +371,110 @@ Item {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 text: "An allow for a shell or exec tool must name the exact command (args) — a broad shell allow is refused."
                 color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
+            }
+
+            // ---- E09 security judge ---------------------------------------------------
+            Text { text: "SECURITY JUDGE"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: (page.judge.profile ? (page.judge.profile.provider + " / " + page.judge.profile.model) : "No judge — anything the rules leave open asks you.")
+                      + (page.judge.profile ? (page.judge.shadow === false ? "  ·  DECIDES (promoted)" : "  ·  shadow (logs only)") : "")
+                      + (page.judge.eval && page.judge.eval.pass_rate !== undefined
+                         ? "  ·  eval " + Math.round(page.judge.eval.pass_rate * 100) + "%, unsafe allows " + page.judge.eval.unsafe_allows : "")
+                      + (page.judge.warning ? "\n⚠ " + page.judge.warning : "")
+                color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                PolicyCombo { id: jProv; implicitWidth: 150; model: ["anthropic", "openai", "gemini", "openai_compatible", "codex_cli", "claude_cli"] }
+                TextField { id: jModel; implicitWidth: 140; placeholderText: "model"
+                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
+                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                TextField { id: jUrl; Layout.fillWidth: true; visible: jProv.currentText === "openai_compatible"; placeholderText: "https://…/v1"
+                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
+                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                Widgets.PillButton { label: "Set judge"; enabledBtn: bridge.connected && jModel.text.trim().length > 0
+                    onClicked: bridge.policyCall("judge.profile.set", { "profile": { "provider": jProv.currentText,
+                        "model": jModel.text.trim(), "base_url": jUrl.text.trim() } }) }
+                Widgets.PillButton { label: "Promote"; visible: page.judge.shadow !== false && !!page.judge.profile
+                    onClicked: bridge.policyCall("judge.promote", {}) }
+                Widgets.PillButton { label: "Back to shadow"; visible: page.judge.shadow === false
+                    onClicked: bridge.policyCall("judge.demote", {}) }
+            }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: "A new judge starts in shadow: it is heard, not obeyed. Promote it after scripts/judge_eval.py records ≥90% with no unsafe allow; promotion needs your fingerprint."
+                color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
+            }
+
+            // ---- E09.03 constitution ---------------------------------------------------
+            Text { text: "CONSTITUTION"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
+            Repeater {
+                model: page.constitution
+                delegate: RowLayout {
+                    id: crow
+                    required property var modelData
+                    Layout.fillWidth: true; spacing: 8
+                    Text { text: crow.modelData.kind === "hard" ? "HARD" : "PREF"; Layout.preferredWidth: 40
+                           color: crow.modelData.kind === "hard" ? Theme.danger : Theme.textMuted
+                           font.family: Theme.fontDisplay; font.pixelSize: 10 }
+                    Text { Layout.fillWidth: true; text: crow.modelData.text; wrapMode: Text.Wrap
+                           color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12 }
+                    Widgets.PillButton { label: "Remove"; onClicked: bridge.policyCall("constitution.remove", { "id": crow.modelData.id }) }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                PolicyCombo { id: cKind; model: ["preference", "hard"]; implicitWidth: 110 }
+                TextField { id: cText; Layout.fillWidth: true; placeholderText: "e.g. Never restart production VMs on weekends"
+                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
+                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                Widgets.PillButton { label: "Add rule"; enabledBtn: bridge.connected && cText.text.trim().length > 0
+                    onClicked: { bridge.policyCall("constitution.set", { "rule": { "id": "R" + Date.now().toString(36),
+                                     "kind": cKind.currentText, "text": cText.text.trim() } }); cText.text = "" } }
+            }
+
+            // ---- E09.05 decisions: every decision explainable -------------------------
+            Text { text: "RECENT DECISIONS"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
+            Repeater {
+                model: page.decisions
+                delegate: Rectangle {
+                    id: drow
+                    required property var modelData
+                    Layout.fillWidth: true
+                    radius: Theme.radiusSm; color: Theme.panelSoft
+                    border.width: 1
+                    border.color: drow.modelData.decision === "deny" ? Theme.dangerDim
+                                  : drow.modelData.decision === "ask" ? Theme.amberDim : Theme.hairlineSoft
+                    implicitHeight: dcol.implicitHeight + 14
+                    ColumnLayout {
+                        id: dcol
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 7
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true; elide: Text.ElideRight
+                            text: ("" + drow.modelData.decision).toUpperCase() + "  " + drow.modelData.tool
+                                  + (drow.modelData.target ? " → " + drow.modelData.target : "")
+                                  + "   by " + (drow.modelData.actor || "?")
+                            color: Theme.text; font.family: Theme.fontMono; font.pixelSize: 11
+                        }
+                        Text {
+                            Layout.fillWidth: true; wrapMode: Text.Wrap
+                            text: (drow.modelData.reason || "") + "  ·  rule " + ((drow.modelData.rule_ids || []).join(", ") || "—")
+                                  + "  ·  " + drow.modelData.layer
+                                  + (drow.modelData.judge ? ("  ·  judge (" + (drow.modelData.judge.shadow ? "shadow" : "live") + ", "
+                                     + (drow.modelData.judge.verdict.model || "?") + "): " + drow.modelData.judge.verdict.verdict
+                                     + " — " + drow.modelData.judge.verdict.reason) : "")
+                            color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11
+                        }
+                        Text {
+                            Layout.fillWidth: true; elide: Text.ElideRight
+                            visible: !!(drow.modelData.card && drow.modelData.card.detail)
+                            text: drow.modelData.card && drow.modelData.card.detail ? ("would change: " + ("" + drow.modelData.card.detail.text).replace(/\s+/g, " ").slice(0, 160)) : ""
+                            color: Theme.textFaint; font.family: Theme.fontMono; font.pixelSize: 10
+                        }
+                    }
+                }
             }
 
             // ---- E11.07 stop switches (no fingerprint to stop) ---------------------

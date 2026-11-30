@@ -1,0 +1,142 @@
+#pragma once
+
+// E09 — intent, the independent security judge, the constitution.
+//
+//   IntentEnvelope (E09.01): what the user actually asked for, signed with the
+//     daemon identity key. Children (subagents, queued work) can only NARROW a
+//     parent's bounds; an unattended job (schedule / queue) without a standing
+//     authorization never acts on its own (mutations ask).
+//
+//   SecurityJudge (E09.02/E09.04/E09.09): a one-shot, tool-less model call that
+//     sees the envelope, the matched rule ids, the canonical action (REDACTED)
+//     and the constitution, and answers {verdict, reason<=200, rule_ids, risk,
+//     uncertainty}. Anything malformed / late / for a stale policy rev = ask.
+//     Pure pieces live here (prompt, payload, parsing, egress check); the HTTP
+//     / CLI call and caching live in the daemon. It runs in SHADOW until the
+//     user promotes it with a fingerprint proof + an eval report (E09.08).
+//
+//   ConstitutionStore (E09.03): the user's standing rules for the judge —
+//     hard rules (optionally with a structured match that compiles to a deny
+//     rule) and preferences; versioned, rollback-able; agents cannot edit it.
+
+#include "jarvis/PolicyEngine.h"
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+#include <functional>
+#include <optional>
+
+namespace jarvis {
+
+struct IntentBounds {
+    QStringList repos, devices, domains, paths;
+    double budget = -1; // < 0 = unbounded
+    QJsonObject toJson() const;
+    static IntentBounds fromJson(const QJsonObject &o);
+    // Every field of `child` within `parent` (an empty parent list = unbounded).
+    static bool within(const IntentBounds &child, const IntentBounds &parent, QString *why = nullptr);
+};
+
+struct IntentEnvelope {
+    QString intentId;
+    QString userTextHash;   // sha256 of the user's words (never the words)
+    QString objective;      // short, redacted
+    QString actor;
+    QString parentIntent;
+    QStringList allowedSideEffects; // tool groups, e.g. ["github", "files"]
+    IntentBounds bounds;
+    QString standingAuthorizationId;
+    QString trigger = QStringLiteral("user"); // user | schedule | queue | event
+    qint64 expiresAt = 0;
+    QString signature;      // base64 ed25519 over canonical(toJson(false))
+
+    QJsonObject toJson(bool withSignature = true) const;
+    static IntentEnvelope fromJson(const QJsonObject &o);
+    QByteArray canonicalBytes() const;
+    bool unattended() const { return trigger != QStringLiteral("user"); }
+    // A child derived from this envelope: may only narrow. Returns nullopt (+why)
+    // if the requested child widens anything.
+    std::optional<IntentEnvelope> narrow(const IntentEnvelope &child, QString *why = nullptr) const;
+};
+
+struct JudgeProfile {
+    QString provider;   // anthropic | openai | gemini | openai_compatible | codex_cli | claude_cli
+    QString model;
+    QString baseUrl;    // openai_compatible only
+    QString effort = QStringLiteral("low");
+    QString fallback;   // an EXPLICIT second profile name; never silent
+    QJsonObject toJson() const;
+    static std::optional<JudgeProfile> fromJson(const QJsonObject &o, QString *err = nullptr);
+    bool runsOnLaptop() const { return provider == QStringLiteral("claude_cli"); }
+};
+
+struct JudgeVerdict {
+    QString verdict = QStringLiteral("ask"); // allow | ask | deny
+    QString reason;
+    QStringList ruleIds;
+    QString risk = QStringLiteral("high");
+    double uncertainty = 1.0;
+    QString model;
+    bool valid = false; // parsed cleanly against the schema
+    QJsonObject toJson() const;
+};
+
+class SecurityJudge {
+public:
+    // The judge's instructions (constitution included). No tools, JSON only.
+    static QString systemPrompt(const QJsonArray &constitution);
+    // The user message: envelope + rule ids + REDACTED action + provenance labels.
+    static QJsonObject payload(const CanonicalAction &a, const Decision &d,
+                               const IntentEnvelope *intent, int policyRev);
+    // E09.02 egress check: true when nothing secret-looking remains.
+    static bool egressClean(const QJsonObject &payload, QString *why = nullptr);
+    // Parse the model's reply strictly; anything off-schema -> valid=false, ask.
+    static JudgeVerdict parse(const QString &modelText, const QString &model);
+    // OpenAI-compatible / Anthropic request bodies (no tools, low temperature).
+    static QJsonObject openAiRequest(const JudgeProfile &p, const QString &system, const QJsonObject &payload);
+    static QJsonObject anthropicRequest(const JudgeProfile &p, const QString &system, const QJsonObject &payload);
+    static QString endpointFor(const JudgeProfile &p);
+    // E09.09: the judge must not be the model that acts.
+    static bool sameAsActing(const JudgeProfile &p, const QString &actingModel);
+};
+
+struct ConstitutionRule {
+    QString id;
+    QString text;
+    QString kind = QStringLiteral("preference"); // hard | preference
+    QString owner = QStringLiteral("user");
+    qint64 effectiveAt = 0;
+    qint64 expiresAt = 0;
+    QStringList exceptions;
+    QJsonObject match; // optional structured form of a hard rule -> a deny PolicyRule
+    QJsonObject toJson() const;
+    static std::optional<ConstitutionRule> fromJson(const QJsonObject &o, QString *err = nullptr);
+};
+
+class ConstitutionStore {
+public:
+    explicit ConstitutionStore(QString path = QString());
+    void setPath(const QString &p) { m_path = p; load(); }
+    bool load();
+    int version() const { return m_version; }
+    QVector<ConstitutionRule> rules(qint64 nowMs = 0) const; // effective + unexpired
+    bool upsert(const ConstitutionRule &r, const QString &by, QString *err = nullptr);
+    bool remove(const QString &id, const QString &by);
+    bool rollback(int toVersion, QString *err = nullptr);
+    QJsonArray history() const { return m_history; }
+    QJsonArray toJson(qint64 nowMs = 0) const;
+    // Hard rules with a structured match become deny rules for the engine.
+    QVector<PolicyRule> denyRules(qint64 nowMs = 0) const;
+
+private:
+    bool save();
+    QString m_path;
+    int m_version = 0;
+    QVector<ConstitutionRule> m_rules;
+    QJsonArray m_history; // [{version, at, by, rules:[...]}] (last 50)
+};
+
+} // namespace jarvis

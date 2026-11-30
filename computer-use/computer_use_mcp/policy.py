@@ -626,7 +626,7 @@ _READ_TOOL = __import__("re").compile(
     r"^(screenshot|snapshot|screen_|get_|list_|read_|find|search|query|todo_read|"
     r"bg_status|bg_logs|ask_user|notify_user|plan_status|wait|sleep|describe|inspect)"
     r"|_(status|list|get|read|logs|search|info|snapshot|screenshot)$")
-_DECIDE_TIMEOUT = float(os.environ.get("JARVIS_POLICY_DECIDE_TIMEOUT", "5"))
+_DECIDE_TIMEOUT = float(os.environ.get("JARVIS_POLICY_DECIDE_TIMEOUT", "30"))  # a promoted judge may take ~25 s
 
 
 def policy_tool_name(tool: str) -> str:

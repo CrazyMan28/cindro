@@ -30,6 +30,7 @@
 #include "jarvis/ApprovalProof.h"
 #include "jarvis/RecoveryPin.h"
 #include "jarvis/SecurityStores.h"
+#include "jarvis/Judge.h"
 #include <optional>
 #include <functional>
 #include <QPointer>
@@ -354,6 +355,8 @@ public:
 
 signals:
     void deviceKilled(const QString &deviceId); // E11.02: close its sockets (not a revoke)
+    // E09.07: ask the laptop (a client device) to run the Claude CLI judge.
+    void judgeToLaptop(const QString &requestId, const QString &system, const QString &payload);
     // E05.03: an approval was resolved (first-valid-wins) — the device channel
     // fans {approval_id, decision, session_id, by_device} to every authed device.
     void approvalResolved(const QJsonObject &ev);
@@ -1120,6 +1123,24 @@ private:
     QJsonObject stopReconciliation();
     int auditIngest(const QString &source, const QString &path, QString *err);
     QHash<QString, qint64> m_ingestOffsets; // source path -> bytes already ingested
+    // E09: intents, the judge, the constitution.
+    ConstitutionStore m_constitution;
+    std::optional<JudgeProfile> m_judgeProfile;
+    QHash<QString, JudgeVerdict> m_judgeCache;          // hash:rev:intent -> verdict
+    QSet<QString> m_judgeInflight;
+    QHash<QString, IntentEnvelope> m_intents;           // session -> envelope
+    QHash<QString, QString> m_sessionSchedule;          // session -> schedule id (unattended)
+    struct JudgeWait { std::function<void(const JudgeVerdict &)> done; QTimer *timer = nullptr; };
+    QHash<QString, JudgeWait> m_judgeLaptopWaits;       // request id -> waiter
+    QJsonObject m_judgeEval;                            // last eval report
+    QString judgeKey(const QString &actionHash, int rev, const QString &sessionId) const;
+    void runJudge(const CanonicalAction &a, const Decision &d, const QString &sessionId,
+                  std::function<void(const JudgeVerdict &)> done);
+    void noteIntent(const QString &sessionId, const QString &text, const QString &trigger,
+                    const QString &scheduleId = QString());
+    Response dispatchJudge(const Request &req);
+    void loadJudgeState();
+    void saveJudgeState();
     std::unique_ptr<RecoveryPin> m_recoveryPin;
     QHash<QString, ApprovalChallenge> m_challenges;
     QSet<QString> m_usedApprovalNonces;
@@ -1162,6 +1183,9 @@ public:
     // E08.04 (public for tests/smokes)
     static QString nativeHookCommand(const QString &sessionId);
     static bool isSecurityMethod(const QString &m);
+    static bool isJudgeMethod(const QString &m);
+    // E09.07: a verdict from the laptop's Claude CLI (client device RPC).
+    Response handleJudgeResult(const Request &req);
     CanonicalAction callerAction(const QJsonObject &o);   // E08.07
     Response handlePolicyConsume(const Request &req);
     void onPolicyChanged(const QString &reason);

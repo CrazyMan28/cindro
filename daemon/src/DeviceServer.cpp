@@ -123,6 +123,24 @@ bool DeviceServer::start()
         });
         // E11.02: a stopped device is disconnected (it stays paired; the engine
         // denies its actions until the switch is turned back on).
+        // E09.07: the Claude CLI judge runs on the user's laptop (a client device).
+        connect(m_control, &ControlServer::judgeToLaptop, this,
+                [this](const QString &rid, const QString &system, const QString &payload) {
+            QJsonObject frame{{QStringLiteral("v"), 1}, {QStringLiteral("event"), QStringLiteral("judge.request")},
+                              {QStringLiteral("data"), QJsonObject{{QStringLiteral("request_id"), rid},
+                                                                   {QStringLiteral("system"), system},
+                                                                   {QStringLiteral("payload"), payload}}}};
+            const QString text = QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
+            for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it) {
+                if (!it.value().authed)
+                    continue;
+                const auto row = m_control->devices().get(it.value().deviceId);
+                if (row && row->role == QStringLiteral("client") && row->kind == QStringLiteral("laptop")) {
+                    it.key()->sendTextMessage(text);
+                    return; // one laptop answers
+                }
+            }
+        });
         connect(m_control, &ControlServer::deviceKilled, this, [this](const QString &id) {
             closeDeviceSockets(id, QStringLiteral("device stopped by a kill switch"));
         });

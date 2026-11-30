@@ -140,6 +140,10 @@ struct PolicyContext {
     // them changes nothing, so it is allowed as routine; for any other tool the
     // flag means nothing (the tool might ignore it).
     QStringList dryRunTools = {QStringLiteral("proxmox.provision*"), QStringLiteral("policy.dry_run")};
+    // E09.01: an unattended job (schedule / queue / event) acts only under a
+    // standing authorization the user created; without one every change asks.
+    bool unattended = false;
+    bool standingAuthorized = false;
     bool classifierAvailable = false;
     bool judgeShadow = true;        // E09.08: shadow until promoted
     std::function<Verdict(const CanonicalAction &)> classifier;

@@ -40,6 +40,8 @@ add_library(jarvis-core STATIC
     src/ApprovalKeyStore.cpp
     # E11 trust domains, kill switches, pre-change snapshots.
     src/SecurityStores.cpp
+    # E09 intent envelope, security judge, constitution.
+    src/Judge.cpp
     src/RecoveryPin.cpp
     src/Config.cpp
     # E44.01 admin vs engine control tokens (admin/admin_token vs control_token).
@@ -383,6 +385,10 @@ add_test(NAME policy_negative_test COMMAND policy_negative_test)
 add_executable(approval_proof_test tests/approval_proof_test.cpp)
 target_link_libraries(approval_proof_test PRIVATE jarvis-core Qt6::Core OpenSSL::Crypto)
 add_test(NAME approval_proof_test COMMAND approval_proof_test)
+# E09 intent narrowing, judge parsing/egress, constitution.
+add_executable(judge_test tests/judge_test.cpp)
+target_link_libraries(judge_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME judge_test COMMAND judge_test)
 
 # E07.01: audit hash chain (tamper detection), redaction, JSONL export/verify.
 add_executable(audit_chain_test tests/audit_chain_test.cpp)

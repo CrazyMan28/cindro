@@ -103,7 +103,7 @@ def main() -> int:
 
         code, msg = decide(
             payload,
-            lambda m, p: daemon_client.call(m, p, timeout=10),
+            lambda m, p: daemon_client.call(m, p, timeout=30),
             lambda q, a: ask_bus.request_approval(q, ["Allow", "Deny"], kind="tool", action=a,
                                               timeout=float(os.environ.get("JARVIS_POLICY_ASK_TIMEOUT", "300"))))
     except Exception as exc:  # noqa: BLE001 - fail closed

@@ -501,6 +501,11 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         return make(a, ctx, "ask", "mandatory_ask", QString::fromUtf8(ar.text), QString::fromLatin1(ar.id));
     }
 
+    if (ctx.unattended && !ctx.standingAuthorized && mutation && !isUser)
+        return make(a, ctx, "ask", "mandatory_ask",
+                    QStringLiteral("Unattended job without a standing authorization: changes need your OK"),
+                    QStringLiteral("UNATTENDED"));
+
     // ---- 4. mode Ask -----------------------------------------------------------
     if (ctx.mode == QStringLiteral("Ask") && mutation)
         return make(a, ctx, "ask", "mode", QStringLiteral("Ask mode: you review every change"), QStringLiteral("MODE-ASK"));

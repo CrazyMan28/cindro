@@ -202,6 +202,20 @@ int main(int argc, char **argv)
         check(denied(act("files.read"), c, "KILL"), "emergency stop denies everything");
     }
 
+    // ---- E09.01 unattended jobs -------------------------------------------------------------
+    {
+        PolicyContext u = ctx();
+        u.unattended = true;
+        CanonicalAction w = act("github.issue.create");
+        check(PolicyEngine::decide(w, u).ruleIds.value(0) == QStringLiteral("UNATTENDED"),
+              "an unattended job without authorization asks before changing anything");
+        check(PolicyEngine::decide(act("files.read"), u).decision == QStringLiteral("allow"),
+              "an unattended job may still read");
+        u.standingAuthorized = true;
+        check(PolicyEngine::decide(w, u).ruleIds.value(0) != QStringLiteral("UNATTENDED"),
+              "with a standing authorization the normal policy applies");
+    }
+
     // ---- E11.05 dry run only where the tool honours it --------------------------------------
     {
         CanonicalAction a = act("proxmox.provision_vm");
