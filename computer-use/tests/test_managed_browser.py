@@ -1,0 +1,93 @@
+import asyncio
+import json
+import os
+
+import pytest
+
+from computer_use_mcp import browser_bridge, managed_browser
+
+
+@pytest.fixture
+def configured_browser(tmp_path, monkeypatch):
+    extension = tmp_path / "desktop-browser"
+    extension.mkdir()
+    pairs = [{"port": 8810, "token": "a" * 48}]
+    (extension / "sessions.json").write_text(json.dumps(pairs))
+    monkeypatch.setenv("JARVIS_AGENT_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("JARVIS_AGENT_SWAYSOCK", str(tmp_path / "sway.sock"))
+    monkeypatch.setenv("JARVIS_DESKTOP_PROFILE_DIR", str(tmp_path / "profile"))
+    monkeypatch.setenv("JARVIS_AGENT_BROWSER_TOKEN", pairs[0]["token"])
+    monkeypatch.setenv("JARVIS_BROWSER_PROFILE_DIR", str(tmp_path / "separate-vault-profile"))
+    return extension, pairs[0]["token"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="managed Sway browser runs on Linux")
+def test_launch_uses_managed_extension_scope_and_persistent_profile(configured_browser, monkeypatch):
+    extension, _ = configured_browser
+    monkeypatch.setattr(managed_browser, "_chromium_program", lambda: "/usr/bin/test-browser")
+    running = False
+
+    def run(command, **kwargs):
+        nonlocal running
+        running = True
+        assert command[:2] == ["swaymsg", "-s"]
+        assert any(f"--load-extension={extension}" in part for part in command)
+        return managed_browser.subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(managed_browser, "_already_running", lambda: running)
+    monkeypatch.setattr(managed_browser.subprocess, "run", run)
+    argv = managed_browser.launch()
+    assert f"--user-data-dir={extension.parent / 'profile'}" in argv
+    assert not any("vault-profile" in arg or "debugging-port" in arg for arg in argv)
+    assert managed_browser.launch() == []
+    manifest = json.loads((extension / "manifest.json").read_text())
+    assert manifest["name"] == "Cindro Desktop Browser"
+    assert "web_accessible_resources" not in manifest
+    with pytest.raises(ValueError, match="manages Chromium"):
+        managed_browser.launch(["--remote-debugging-port=9222"])
+
+
+@pytest.mark.anyio
+async def test_managed_websocket_requires_separate_pairing_token(configured_browser, monkeypatch):
+    _, token = configured_browser
+    monkeypatch.setattr(managed_browser, "enabled", lambda: True)
+    monkeypatch.setattr(browser_bridge.auth, "ws_ok", lambda _: True)
+
+    class Connection:
+        def __init__(self, *offers):
+            self.scope = {"subprotocols": offers}
+            self.closed = self.accepted = None
+
+        async def close(self, code):
+            self.closed = code
+
+        async def accept(self, subprotocol=None):
+            self.accepted = subprotocol
+
+        async def receive_text(self):
+            raise browser_bridge.WebSocketDisconnect()
+
+    bridge = browser_bridge.ExtensionBridge()
+    ordinary = Connection()
+    await bridge.handle(ordinary)
+    assert ordinary.closed == 4401
+
+    wrong = Connection("cindro-browser-v1", "token.wrong")
+    await bridge.handle(wrong)
+    assert wrong.closed == 4401
+
+    paired = Connection("cindro-browser-v1", f"token.{token}")
+    await bridge.handle(paired)
+    assert paired.accepted == "cindro-browser-v1"
+    assert not bridge.connected
+
+    entered = asyncio.Event()
+
+    async def start(ready):
+        assert not ready.is_set()
+        entered.set()
+
+    monkeypatch.setattr(managed_browser, "wait_for_connection", start)
+    with pytest.raises(browser_bridge.BridgeNotConnected):
+        await bridge.send_command("tabs.list")
+    assert entered.is_set()

@@ -16,7 +16,7 @@ from typing import Any, Optional
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from computer_use_mcp import auth
+from computer_use_mcp import auth, managed_browser
 from computer_use_mcp.config import load_config
 
 NOT_CONNECTED = (
@@ -66,6 +66,8 @@ class ExtensionBridge:
         self._ws: Optional[WebSocket] = None
         self._pending: dict[str, asyncio.Future] = {}
         self._send_lock = asyncio.Lock()
+        self._launch_lock = asyncio.Lock()
+        self._ready = asyncio.Event()
         self.hello: dict = {}
         self._command_count = 0
 
@@ -75,13 +77,26 @@ class ExtensionBridge:
 
     async def handle(self, ws: WebSocket) -> None:
         """Endpoint coroutine: auth, single-connection policy, response pump."""
-        if not auth.ws_ok(ws):
+        subprotocol = None
+        if managed_browser.enabled():
+            offers = ws.scope.get("subprotocols", ())
+            permitted = (len(offers) == 2 and offers[0] == "cindro-browser-v1" and
+                         offers[1].startswith("token.") and managed_browser.accepts_token(offers[1][6:]))
+            subprotocol = "cindro-browser-v1"
+        else:
+            permitted = auth.ws_ok(ws)
+        if not permitted:
             await ws.close(code=4401)
             return
-        await ws.accept()
+        if subprotocol:
+            await ws.accept(subprotocol=subprotocol)
+        else:
+            await ws.accept()
 
         old, self._ws = self._ws, ws
+        self._ready.set()
         if old is not None:
+            self._fail_pending()
             _log_displaced(old, ws)  # audit: token-is-the-gate, so log who displaced whom
             try:
                 await old.close(code=4000)  # replaced by a newer connection
@@ -91,6 +106,8 @@ class ExtensionBridge:
         try:
             while True:
                 msg = json.loads(await ws.receive_text())
+                if self._ws is not ws:
+                    break
                 if msg.get("event") == "hello":
                     self.hello = msg.get("params", {})
                     continue
@@ -103,13 +120,21 @@ class ExtensionBridge:
             if self._ws is ws:
                 self._ws = None
                 self.hello = {}
-            for fut in list(self._pending.values()):
-                if not fut.done():
-                    fut.set_exception(BridgeNotConnected(NOT_CONNECTED))
-            self._pending.clear()
+                self._ready.clear()
+                self._fail_pending()
+
+    def _fail_pending(self) -> None:
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.set_exception(BridgeNotConnected(NOT_CONNECTED))
+        self._pending.clear()
 
     async def send_command(self, method: str, params: Optional[dict] = None,
                            timeout: Optional[float] = None) -> Any:
+        if self._ws is None and managed_browser.enabled():
+            async with self._launch_lock:
+                if self._ws is None:
+                    await managed_browser.wait_for_connection(self._ready)
         ws = self._ws
         if ws is None:
             raise BridgeNotConnected(NOT_CONNECTED)
@@ -125,6 +150,8 @@ class ExtensionBridge:
             # Serialize writes only: many agents may be awaiting responses at
             # once, but two concurrent send_text calls could interleave frames.
             async with self._send_lock:
+                if ws is not self._ws:
+                    raise BridgeNotConnected(NOT_CONNECTED)
                 await ws.send_text(payload)
             msg = await asyncio.wait_for(fut, timeout)
         except asyncio.TimeoutError:

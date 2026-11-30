@@ -210,6 +210,21 @@ void AgentDesktop::killProc(QProcess *p, int graceMs)
     p->deleteLater();
 }
 
+bool AgentDesktop::Compositor::writeBrowserPairings() const
+{
+    const QString extensionName = QStringLiteral("desktop-browser");
+    if (!privateChild(runtimeDir, extensionName))
+        return false;
+    QJsonArray pairings;
+    for (auto it = browserPairings.cbegin(); it != browserPairings.cend(); ++it)
+        pairings.append(QJsonObject{{QStringLiteral("port"), it.key()}, {QStringLiteral("token"), it.value()}});
+    QSaveFile file(QDir(runtimeDir).filePath(extensionName + QStringLiteral("/sessions.json")));
+    const QByteArray json = QJsonDocument(pairings).toJson(QJsonDocument::Compact);
+    return file.open(QIODevice::WriteOnly) &&
+           file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) &&
+           file.write(json) == json.size() && file.commit();
+}
+
 AgentDesktop::Compositor::~Compositor()
 {
     const QString lock = profileDir + QStringLiteral("/SingletonLock");
@@ -459,8 +474,13 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
     d.info.ownerKey = ownerKey;
     d.info.width = m_opts.width;
     d.info.height = m_opts.height;
+    QString browserToken;
     auto cleanup = qScopeGuard([&] {
         killProc(d.engine);
+        if (!browserToken.isEmpty()) {
+            d.compositor->browserPairings.remove(d.info.port);
+            d.compositor->writeBrowserPairings();
+        }
         if (!d.configDir.isEmpty())
             QDir(d.configDir).removeRecursively();
     });
@@ -538,6 +558,12 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
     d.info.waylandDisplay = d.compositor->waylandDisplay;
     d.info.swaysock = d.compositor->swaysock;
     d.info.swayPid = d.compositor->pid;
+    if (persistent) {
+        browserToken = genBearer();
+        d.compositor->browserPairings.insert(d.info.port, browserToken);
+        if (!d.compositor->writeBrowserPairings())
+            return fail(QStringLiteral("cannot create private browser bridge pairing"));
+    }
 
     // --- 2) launch the per-session computer-use engine --------------------
     // Its own config dir (so it gets its own bearer + port, NOT the global
@@ -628,7 +654,9 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         env.insert(QStringLiteral("COMPUTER_USE_PORT"), QString::number(d.info.port));
         env.insert(QStringLiteral("COMPUTER_USE_BEARER"), d.info.bearer);
         env.remove(QStringLiteral("JARVIS_DESKTOP_PROFILE_DIR"));
+        env.remove(QStringLiteral("JARVIS_AGENT_BROWSER_TOKEN"));
         if (persistent) {
+            env.insert(QStringLiteral("JARVIS_AGENT_BROWSER_TOKEN"), browserToken);
             env.insert(QStringLiteral("JARVIS_DESKTOP_PROFILE_DIR"), profileDir);
             env.insert(QStringLiteral("JARVIS_DESKTOP_DOWNLOADS_DIR"), downloadsDir);
             env.insert(QStringLiteral("JARVIS_DESKTOP_SCRATCH_DIR"), scratchDir);
@@ -710,6 +738,8 @@ void AgentDesktop::teardown(const QString &sessionId)
     auto desk = std::move(it->second);
     m_desks.erase(it);
     killProc(desk->engine);
+    if (desk->compositor->browserPairings.remove(desk->info.port))
+        desk->compositor->writeBrowserPairings();
     if (!desk->configDir.isEmpty())
         QDir(desk->configDir).removeRecursively();
     desk.reset();

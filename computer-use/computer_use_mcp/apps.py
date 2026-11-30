@@ -19,7 +19,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from computer_use_mcp import session, windows
+from computer_use_mcp import managed_browser, session, windows
 
 # Chromium-family browsers are SINGLE-INSTANCE per --user-data-dir: launching
 # `google-chrome` with the user's default profile reconnects to whatever Chrome
@@ -52,6 +52,15 @@ def _seed_desktop_downloads(profile: str, downloads: str) -> None:
         json.dump({"download": {"default_directory": downloads, "directory_upgrade": True,
                                 "prompt_for_download": False}}, file)
 
+def _managed_chromium_flags() -> list[str]:
+    profile = os.environ["JARVIS_DESKTOP_PROFILE_DIR"]
+    downloads = os.environ.get("JARVIS_DESKTOP_DOWNLOADS_DIR")
+    if downloads:
+        _seed_desktop_downloads(profile, downloads)
+    return [f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
+            "--ozone-platform=wayland", "--disable-background-mode", "--restore-last-session"]
+
+
 def _isolate_browser_argv(argv: list[str]) -> list[str]:
     """For an AGENT-desktop launch of a chromium-family browser, force a private
     --user-data-dir (+ skip first-run prompts) so it opens a FRESH instance inside
@@ -74,14 +83,11 @@ def _isolate_browser_argv(argv: list[str]) -> list[str]:
         return [argv[0], f"--user-data-dir={granted}", "--remote-debugging-port=0",
                 "--remote-allow-origins=http://127.0.0.1", "--no-first-run",
                 "--no-default-browser-check"] + argv[1:]
-    profile = managed or _agent_profile_dir("chrome")
-    flags = [f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check"]
     if managed:
-        downloads = os.environ.get("JARVIS_DESKTOP_DOWNLOADS_DIR")
-        if downloads:
-            _seed_desktop_downloads(profile, downloads)
-        flags += ["--ozone-platform=wayland", "--disable-background-mode", "--restore-last-session"]
-    return [argv[0], *flags, *argv[1:]]
+        return [argv[0], *_managed_chromium_flags(), *argv[1:]]
+    profile = _agent_profile_dir("chrome")
+    return [argv[0], f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", *argv[1:]]
+
 
 APP_DIRS = [
     Path.home() / ".local/share/applications",
@@ -196,7 +202,11 @@ def launch(app: str, wait_for_window: bool = True, timeout: float = 10.0,
     win_scope = info.kind if is_agent else "all"
     before = {w["id"] for w in windows.list_windows(win_scope) if "error" not in w}
 
-    if is_agent:
+    if (is_agent and managed_browser.enabled() and not os.environ.get("JARVIS_BROWSER_PROFILE_DIR") and
+            any(hint in Path(argv[0]).name.lower() for hint in _CHROMIUM_HINTS)):
+        argv = managed_browser.launch(argv[1:] or ["about:blank"])
+        unit = None
+    elif is_agent:
         # Confine single-instance browsers to a private profile so they open in
         # the nested desktop instead of hijacking the user's real browser window.
         argv = _isolate_browser_argv(argv)

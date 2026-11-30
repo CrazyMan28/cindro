@@ -28,6 +28,7 @@
 // then the nested sway, removes the per-session config dir, and is idempotent.
 
 #include <QObject>
+#include <QMap>
 #include <QProcess>
 #include <QString>
 #include <QStringList>
@@ -144,6 +145,8 @@ private:
         QString runtimeDir;
         QString confPath;
         QString profileDir;
+        QMap<int, QString> browserPairings;
+        bool writeBrowserPairings() const;
         QString waylandDisplay;
         QString swaysock;
         qint64 pid = 0;
