@@ -111,6 +111,13 @@ class DeviceClient(
     val uiPrefs: StateFlow<JsonObject?> = _uiPrefs.asStateFlow()
     fun setUiPrefs(p: JsonObject) { _uiPrefs.value = p }
 
+    // E19.07: phone.event frames (the Agent Phone's incoming_call / call_state /
+    // call_message / screening_*), relayed by the daemon to every authed device.
+    // Exposed as a flow instead of falling through as an unknown frame; the Agent
+    // Phone screens (PhoneLaunchScreen) own the call UI and subscribe when open.
+    private val _phoneEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 16)
+    val phoneEvents: SharedFlow<JsonObject> = _phoneEvents.asSharedFlow()
+
     private val _devicesChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val devicesChanged: SharedFlow<Unit> = _devicesChanged.asSharedFlow()
 
@@ -326,6 +333,10 @@ class DeviceClient(
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "ui.prefs.changed") {
                 obj.getAsJsonObject("data")?.let { _uiPrefs.value = it }
+                return
+            }
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "phone.event") {
+                obj.getAsJsonObject("data")?.let { _phoneEvents.tryEmit(it) }
                 return
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "devices.changed") {

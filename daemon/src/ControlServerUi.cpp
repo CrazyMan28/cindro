@@ -32,7 +32,8 @@ QJsonObject defaultUiPrefs()
 
 bool ControlServer::isUiMethod(const QString &m)
 {
-    return m == QStringLiteral("ui.prefs.get") || m == QStringLiteral("ui.prefs.set");
+    return m == QStringLiteral("ui.prefs.get") || m == QStringLiteral("ui.prefs.set")
+        || m == QStringLiteral("home.summary") || m == QStringLiteral("devices.status");
 }
 
 QJsonObject ControlServer::uiPrefs()
@@ -54,6 +55,38 @@ Response ControlServer::dispatchUi(const Request &req)
     const QJsonObject p = req.params;
     if (req.method == QStringLiteral("ui.prefs.get"))
         return Response::success(req.id, uiPrefs());
+    // E19.03: devices.status is the phone's name for the devices overview.
+    if (req.method == QStringLiteral("devices.status"))
+        return Response::success(req.id, devicesOverview());
+    // E19.03: everything the Home tab shows in one call, from real state — what
+    // needs you, the executive and team faces, the latest briefing, the active
+    // mode and the devices — so the phone's Home never invents a line.
+    if (req.method == QStringLiteral("home.summary")) {
+        Request sreq = req;
+        sreq.params = QJsonObject{{QStringLiteral("boot"), true}};
+        const QJsonObject boot = handleStatusGet(sreq).result.value(QStringLiteral("boot")).toObject();
+        QJsonObject r = boot;   // executive, team, needs_you, bots_awake, sessions_live, memory_*, server, devices
+        r.insert(QStringLiteral("devices"), devicesOverview());
+        if (m_proactive.isOpen()) {
+            const QJsonArray bs = m_proactive.briefings(1);
+            if (!bs.isEmpty()) {
+                const QJsonObject b0 = bs.first().toObject();
+                const auto full = m_proactive.briefing(b0.value(QStringLiteral("id")).toInteger());
+                r.insert(QStringLiteral("briefing"), full ? *full : b0);
+            }
+            QJsonArray props;
+            for (const Proposal &x : m_proactive.proposals())
+                props.append(x.toJson());
+            r.insert(QStringLiteral("proposals"), props);
+        }
+        Request mreq = req;
+        mreq.method = QStringLiteral("mode.get_active");
+        mreq.params = {};
+        const Response mr = dispatchModes(mreq);
+        if (mr.ok)
+            r.insert(QStringLiteral("mode"), mr.result);
+        return Response::success(req.id, r);
+    }
     // ui.prefs.set: a partial patch, validated field by field.
     const QString actor = currentActor();
     if (!(actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"))))

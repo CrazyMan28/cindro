@@ -780,6 +780,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("auth.chatgpt.status") ||
         method == QStringLiteral("auth.chatgpt.limits") ||
         method == QStringLiteral("ui.prefs.get") ||
+        method == QStringLiteral("home.summary") || method == QStringLiteral("devices.status") ||
         method == QStringLiteral("memory.get") ||
         method == QStringLiteral("memory.revisions") ||
         method == QStringLiteral("memory.timeline") ||
@@ -1016,6 +1017,7 @@ QJsonObject DeviceServer::capabilityMap()
         // Contract A v3 mirrored to the phone: memory + self-authored skills.
         QStringLiteral("memory.list"),     QStringLiteral("memory.search"),
         QStringLiteral("ui.prefs.get"),    QStringLiteral("ui.prefs.set"),
+        QStringLiteral("home.summary"),    QStringLiteral("devices.status"),
         QStringLiteral("memory.add"),      QStringLiteral("memory.remove"),
         QStringLiteral("auth.chatgpt.status"), QStringLiteral("auth.chatgpt.login"), QStringLiteral("auth.chatgpt.cancel"),
         QStringLiteral("auth.chatgpt.logout"), QStringLiteral("auth.chatgpt.limits"),
