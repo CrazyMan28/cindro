@@ -1997,6 +1997,7 @@ static bool isIntelMethodName(const QString &m)
     return m.startsWith(QStringLiteral("profile.")) || m.startsWith(QStringLiteral("usage."))
            || m.startsWith(QStringLiteral("capacity.")) || m.startsWith(QStringLiteral("admission."))
            || m == QStringLiteral("models.capabilities") || m == QStringLiteral("auth.health")
+           || m.startsWith(QStringLiteral("auth.chatgpt."))
            // E15 / E17 / E45
            || m.startsWith(QStringLiteral("briefing.")) || m.startsWith(QStringLiteral("checkin."))
            || m.startsWith(QStringLiteral("notify.")) || m.startsWith(QStringLiteral("proactive."))
@@ -4508,7 +4509,7 @@ void Bridge::onTextMessageReceived(const QString &message)
         }
         if (evn == QStringLiteral("auth.health") || evn == QStringLiteral("profile.changed")
             || evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("mode.changed")
-            || evn == QStringLiteral("notify.event")) {
+            || evn == QStringLiteral("notify.event") || evn == QStringLiteral("auth.chatgpt.login")) {
             emit intelChanged();
             return;
         }

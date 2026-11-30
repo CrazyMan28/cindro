@@ -420,6 +420,17 @@ bool MemoryStore::migrate()
 QString MemoryStore::add(const QString &text, const QStringList &tags, const QString &id,
                          const QString &scope, const QString &entityRef)
 {
+    // An existing id (a re-pulled report, the "user-name" slot): a superseded
+    // row stays superseded (the correction wins); an active typed row keeps its
+    // kind / owner / provenance and only gets the new text.
+    if (!id.isEmpty())
+        if (const auto cur = get(id)) {
+            if (cur->state == QStringLiteral("superseded"))
+                return id;
+            if (cur->text == text && cur->tags == tags)
+                return id;
+            return replace(id, text, tags, QStringLiteral("import"), QStringLiteral("re-added")) ? id : QString();
+        }
     MemoryWrite w;
     w.scope = scope.isEmpty() ? QStringLiteral("global") : scope;
     w.entityRef = entityRef;
@@ -552,6 +563,7 @@ bool MemoryStore::replace(const QString &id, const QString &text, const QStringL
 bool MemoryStore::replace(const QString &id, const QString &text, const QStringList &tags,
                           const QString &by, const QString &reason)
 {
+    m_embValid = false;
     const auto old = get(id);
     if (!old) {
         m_lastError = QStringLiteral("no such memory: ") + id;
@@ -597,6 +609,7 @@ bool MemoryStore::replace(const QString &id, const QString &text, const QStringL
 QString MemoryStore::supersede(const QString &oldId, const QString &text, const QStringList &tags,
                                const QString &by, const QString &reason)
 {
+    m_embValid = false;
     const auto old = get(oldId);
     if (!old) {
         m_lastError = QStringLiteral("no such memory: ") + oldId;
@@ -610,7 +623,10 @@ QString MemoryStore::supersede(const QString &oldId, const QString &text, const 
     w.pinned = old->pinned;
     w.scope = old->scope;
     w.entityRef = old->entityRef;
-    w.provenance = by.isEmpty() ? QStringLiteral("user") : (by == QStringLiteral("user") ? QStringLiteral("user") : old->provenance);
+    // Who corrected it decides the new version's provenance: the user's own
+    // correction is "user"; a bot's is machine-written ("model").
+    w.provenance = (by.isEmpty() || by == QStringLiteral("user")) ? QStringLiteral("user") : QStringLiteral("model");
+    w.confidence = w.provenance == QStringLiteral("user") ? 1.0 : old->confidence;
     w.sourceRef = old->sourceRef;
     w.evidence = old->evidence;
     w.verified = old->verified;
@@ -692,6 +708,7 @@ bool MemoryStore::setShared(const QString &id, bool on)
 // versions before it and anything derived from it; orphaned entities go too.
 bool MemoryStore::remove(const QString &id)
 {
+    m_embValid = false;
     if (!get(id)) {
         // FTS/links can still hold a stale row for an id that is already gone.
         QSqlQuery f(m_db);
@@ -1479,11 +1496,12 @@ QVector<MemoryRow> MemoryStore::listFor(const MemoryAccess &a, int limit, const 
     return runRows(sql, binds);
 }
 
-QVector<MemoryRow> MemoryStore::pinnedFor(const MemoryAccess &a, int limit)
+QVector<MemoryRow> MemoryStore::pinnedFor(const MemoryAccess &a, int limit, const QStringList &kinds)
 {
     QVariantList binds;
     QString sql = QStringLiteral("SELECT %1 FROM memories WHERE pinned=1 AND").arg(memCols());
     sql += aclSql(a, &binds, QString());
+    sql += kindsSql(kinds, &binds, QString());
     sql += QStringLiteral(" ORDER BY updated DESC LIMIT ?");
     binds << limit;
     return runRows(sql, binds);
@@ -1662,6 +1680,7 @@ QJsonArray MemoryStore::compactions(const QString &sessionId, int limit)
 
 bool MemoryStore::setEmbedding(const QString &id, const QVector<float> &v)
 {
+    m_embValid = false;
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("INSERT OR REPLACE INTO memory_embeddings (memory_id,dims,vec) VALUES (?,?,?)"));
     q.addBindValue(id);
@@ -1672,6 +1691,10 @@ bool MemoryStore::setEmbedding(const QString &id, const QVector<float> &v)
 
 QHash<QString, QVector<float>> MemoryStore::embeddings()
 {
+    // Cached: hybrid search runs on every turn; the table only changes on a
+    // write (setEmbedding / replace / supersede / remove clear the cache).
+    if (m_embValid)
+        return m_embCache;
     QHash<QString, QVector<float>> out;
     QSqlQuery q(m_db);
     if (!q.exec(QStringLiteral("SELECT e.memory_id, e.dims, e.vec FROM memory_embeddings e JOIN memories m ON m.id=e.memory_id"
@@ -1686,6 +1709,8 @@ QHash<QString, QVector<float>> MemoryStore::embeddings()
         std::memcpy(v.data(), b.constData(), b.size());
         out.insert(q.value(0).toString(), v);
     }
+    m_embCache = out;
+    m_embValid = true;
     return out;
 }
 

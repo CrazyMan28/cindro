@@ -334,7 +334,14 @@ QJsonArray ControlServer::sessionTranscript(const QString &sid, int maxMessages)
         if (!out.isEmpty() && role == QStringLiteral("assistant") &&
             out.last().toObject().value(QStringLiteral("role")).toString() == role) {
             QJsonObject last = out.last().toObject();
-            last.insert(QStringLiteral("text"), last.value(QStringLiteral("text")).toString() + text);
+            // a streamed delta continues the message; a separate message
+            // (before / after a tool call) is its own paragraph
+            // (persisted rows carry no delta flag: a chunk that follows a finished
+            // sentence starts a paragraph, anything else continues the word)
+            const QString prev = last.value(QStringLiteral("text")).toString();
+            static const QRegularExpression ended(QStringLiteral("[.!?:)\\]`]\\s*$|\\n\\s*$"));
+            const bool delta = !ended.match(prev).hasMatch();
+            last.insert(QStringLiteral("text"), prev + (delta ? QString() : QStringLiteral("\n\n")) + text);
             out.replace(out.size() - 1, last);
             continue;
         }

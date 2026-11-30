@@ -133,7 +133,13 @@ public:
     // same-role turns merged, a trailing unanswered user turn dropped.
     void seedHistory(const QJsonArray &transcript);
     // E16.08: the daemon's one-time rules land in the system message.
-    void setSystemPromptAppend(const QString &text) override { m_opts.immutableRules = text; }
+    void setSystemPromptAppend(const QString &text) override
+    {
+        // Accumulates (identity + policy on turn 1, the co-work guide later).
+        if (text.trimmed().isEmpty() || m_opts.immutableRules.contains(text))
+            return;
+        m_opts.immutableRules = m_opts.immutableRules.isEmpty() ? text : m_opts.immutableRules + QStringLiteral("\n\n") + text;
+    }
     static QJsonArray historyFromTranscript(const QJsonArray &transcript);
     int historySize() const { return m_history.size(); }
     QString systemText() const;

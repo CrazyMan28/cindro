@@ -149,6 +149,53 @@ class Daemon:
         return f"ws://127.0.0.1:{self.dport}/device/ws"
 
 
+class LiveDaemon:
+    """E16.25: the same interface as Daemon, pointed at an ALREADY RUNNING jarvisd
+    (e.g. the real cindro-core over the tailnet). It writes test data there and
+    runs real (tiny) model turns. A restart only happens with --restart-cmd
+    (e.g. "ssh core systemctl --user restart jarvisd"); without one,
+    can_restart is False and restart checks report SKIP."""
+
+    def __init__(self, control_ws: str, device_ws: str, admin: str, engine: str, restart_cmd: str = ""):
+        self.control_base, self.device_base = control_ws.rstrip("/"), device_ws.rstrip("/")
+        self._admin, self._engine, self.restart_cmd = admin, engine, restart_cmd
+        self.can_restart = bool(restart_cmd)
+        self.home = tempfile.mkdtemp(prefix="live-smoke-")
+        self.proc = None
+
+    def start(self) -> None:
+        if self.restart_cmd:
+            subprocess.run(self.restart_cmd, shell=True, check=False, timeout=120)
+
+    def stop(self) -> None:
+        pass  # start() does the whole restart
+
+    def admin_token(self) -> str:
+        return self._admin
+
+    def engine_token(self) -> str:
+        return self._engine
+
+    async def wait_ready(self, timeout: float = 60.0) -> None:
+        end = time.monotonic() + timeout
+        await asyncio.sleep(1.0 if self.restart_cmd else 0)
+        while time.monotonic() < end:
+            try:
+                async with websockets.connect(self.control_url(self._admin)) as ws:
+                    await ws.send(json.dumps({"v": 1, "id": 1, "method": "ping", "params": {}}))
+                    await asyncio.wait_for(ws.recv(), 5)
+                    return
+            except Exception:
+                await asyncio.sleep(0.5)
+        raise RuntimeError("live jarvisd not reachable")
+
+    def control_url(self, token: str) -> str:
+        return f"{self.control_base}/control/ws?token={token}"
+
+    def device_url(self) -> str:
+        return f"{self.device_base}/device/ws"
+
+
 class Rpc:
     """Request client over one websocket that KEEPS events (in .events) instead of dropping them."""
 
@@ -259,7 +306,26 @@ def run_main(coro_fn, prefix: str, description: str = "") -> None:
     ap = argparse.ArgumentParser(description=description)
     ap.add_argument("--jarvisd")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--live", help="control base of a RUNNING jarvisd, e.g. ws://cindro-core:8795 (writes test data there)")
+    ap.add_argument("--live-device", help="device base, e.g. ws://cindro-core:8796")
+    ap.add_argument("--admin-token", default=os.environ.get("CINDRO_ADMIN_TOKEN", ""))
+    ap.add_argument("--engine-token", default=os.environ.get("CINDRO_ENGINE_TOKEN", ""))
+    ap.add_argument("--restart-cmd", default="", help="command that restarts the live jarvisd")
     args = ap.parse_args()
+    if args.live:
+        async def live_main():
+            d = LiveDaemon(args.live, args.live_device or args.live.rsplit(":", 1)[0] + ":8796",
+                           args.admin_token, args.engine_token, args.restart_cmd)
+            print(f"LIVE {args.live}  restart={'yes' if d.can_restart else 'no (restart checks SKIP)'}\n")
+            try:
+                await d.wait_ready()
+                await coro_fn(d)
+            except Exception as exc:
+                import traceback
+                traceback.print_exc()
+                ok(False, f"smoke raised {type(exc).__name__}: {exc}")
+            return finish(None, True)
+        sys.exit(asyncio.run(live_main()))
     binary = find_jarvisd(args.jarvisd)
     if not binary:
         print("no jarvisd binary found; pass --jarvisd PATH", file=sys.stderr)

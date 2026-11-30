@@ -2888,6 +2888,13 @@ Response ControlServer::handleModelList(const Request &req)
 Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverride,
                                 const CodexMcpOverrides &agentMcpOverrides)
 {
+    // E14: a session's model profile survives a daemon restart.
+    if (!m_sessionProfile.contains(row.id)) {
+        const QString rk = m_memSettings.value(QStringLiteral("session_profiles")).toObject().value(row.id).toString();
+        if (!rk.isEmpty())
+            if (auto pr = m_modelProfiles.get(rk); pr && row.brain == pr->brainName())
+                m_sessionProfile.insert(row.id, *pr);
+    }
     // V1 TAKE-OVER FALLBACK (Windows without the v2 opt-in): the platform can
     // never provision a nested desktop, so the auto-computer path degrades with
     // EMPTY overrides — which used to leave every plain chat with ZERO
@@ -3791,8 +3798,14 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
     }
     SessionRow row;
     row.id = genSessionId();
-    if (mprof && effBrain == mprof->brainName())
+    if (mprof && effBrain == mprof->brainName()) {
         m_sessionProfile.insert(row.id, *mprof);
+        // survives a restart (a ChatGPT-profile session must resume on the app-server)
+        QJsonObject sp = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
+        sp.insert(row.id, mprof->roleKey);
+        m_memSettings.insert(QStringLiteral("session_profiles"), sp);
+        saveMemorySettings();
+    }
     // Mark self-plan-mode BEFORE makeBrain() runs below (createSession() calls
     // it internally) so a plan-restricted parent's child is born with the
     // right Brain Options (e.g. ClaudeBrain's --disallowedTools) already

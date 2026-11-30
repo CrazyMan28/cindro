@@ -143,9 +143,7 @@ QVector<ContextItem> StoreLayer::retrieve(const LayerQuery &q)
         return out;
     const QStringList kinds = kindsFor(m_layer);
     QSet<QString> have;
-    for (const MemoryRow &r : m_store->pinnedFor(q.access, 12)) {
-        if (!kinds.contains(r.kind))
-            continue;
+    for (const MemoryRow &r : m_store->pinnedFor(q.access, 12, kinds)) {
         have.insert(r.id);
         ContextItem it{r.id, m_layer, memLine(r), QStringLiteral("pinned"), 10.0, true};
         out.push_back(it);
@@ -323,8 +321,13 @@ CompactionResult Compactor::compact(const QJsonArray &messages, int maxDigestCha
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression evidenceRe(QStringLiteral(
         "(https?://\\S+|\\b[\\w./-]+\\.(?:cpp|h|hpp|py|kt|kts|qml|md|ts|tsx|js|json|go|rs|swift|yml|yaml|toml|sh)(?::\\d+)?\\b"
-        "|\\b[0-9a-f]{7,40}\\b(?=.*\\b(?:commit|sha|fix|merged)\\b)|(?<![\\w/])#\\d{2,6}\\b|\\bPR ?#?\\d+\\b)"),
+        "|(?<![\\w/])#\\d{2,6}\\b|\\bPR ?#?\\d+\\b)"),
         QRegularExpression::CaseInsensitiveOption);
+    // A commit hash counts as evidence only on a line that talks about commits
+    // (a plain check, not a look-ahead: that was quadratic on long lines).
+    static const QRegularExpression hashRe(QStringLiteral("\\b[0-9a-f]{7,40}\\b"));
+    static const QRegularExpression commitWord(QStringLiteral("\\b(?:commit|sha|fix|fixed|merged)\\b"),
+                                               QRegularExpression::CaseInsensitiveOption);
     QStringList rest;
     QSet<QString> seen;
     auto keep = [&](QStringList &into, const QString &line) {
@@ -339,14 +342,25 @@ CompactionResult Compactor::compact(const QJsonArray &messages, int maxDigestCha
         const QString role = m.value(QStringLiteral("role")).toString();
         if (role == QStringLiteral("system"))
             continue;
-        const QString content = m.value(QStringLiteral("content")).toString();
+        QString content = m.value(QStringLiteral("content")).toString();
         if (content.isEmpty())
             continue;
         ++r.droppedMessages;
+        // Tool output is data, not the conversation: it never becomes a
+        // "decision" (a grep full of TODOs, a web page saying "decided").
+        if (role == QStringLiteral("tool")) {
+            rest << QStringLiteral("tool: ") + content.simplified().left(120) + QStringLiteral("…");
+            continue;
+        }
+        // A previous digest is re-read as plain lines (dedupe keeps it stable).
+        if (content.startsWith(QStringLiteral("[CONTEXT DIGEST")))
+            content = content.section(QLatin1Char('\n'), 1);
         bool any = false;
         for (const QString &raw : content.split(QRegularExpression(QStringLiteral("[\\n]|(?<=[.!?])\\s+")), Qt::SkipEmptyParts)) {
-            const QString line = raw.trimmed();
-            if (line.size() < 4)
+            QString line = raw.trimmed().left(2000);
+            if (line.startsWith(QStringLiteral("- ")))
+                line = line.mid(2); // a bullet from an earlier digest
+            if (line.size() < 4 || line.endsWith(QStringLiteral("(verbatim):")) || line.startsWith(QStringLiteral("Evidence: ")))
                 continue;
             if (decision.match(line).hasMatch()) {
                 keep(r.decisions, line);
@@ -358,13 +372,19 @@ CompactionResult Compactor::compact(const QJsonArray &messages, int maxDigestCha
                 keep(r.constraints, line);
                 any = true;
             }
-            auto it = evidenceRe.globalMatch(line);
-            while (it.hasNext()) {
-                const QString ev = it.next().captured(0);
+            auto addEv = [&](const QString &ev) {
                 if (!seen.contains(ev)) {
                     seen.insert(ev);
                     r.evidence << ev;
                 }
+            };
+            auto it = evidenceRe.globalMatch(line);
+            while (it.hasNext())
+                addEv(it.next().captured(0));
+            if (commitWord.match(line).hasMatch()) {
+                auto ht = hashRe.globalMatch(line);
+                while (ht.hasNext())
+                    addEv(ht.next().captured(0));
             }
         }
         if (!any) {
@@ -374,6 +394,24 @@ CompactionResult Compactor::compact(const QJsonArray &messages, int maxDigestCha
             rest << role + QStringLiteral(": ") + t;
         }
     }
+    // The whole digest stays within maxDigestChars: each verbatim section gets
+    // a share and keeps its NEWEST entries (older ones remain in history_expand).
+    auto capList = [](QStringList &l, int maxItems, int maxChars) {
+        while (l.size() > maxItems)
+            l.removeFirst();
+        int total = 0;
+        for (const QString &x : l)
+            total += x.size() + 3;
+        while (!l.isEmpty() && total > maxChars) {
+            total -= l.first().size() + 3;
+            l.removeFirst();
+        }
+    };
+    capList(r.decisions, 40, maxDigestChars * 30 / 100);
+    capList(r.constraints, 25, maxDigestChars * 20 / 100);
+    capList(r.unfinished, 30, maxDigestChars * 25 / 100);
+    while (r.evidence.size() > 40)
+        r.evidence.removeFirst();
     QString d;
     auto sect = [&](const QString &title, const QStringList &items) {
         if (items.isEmpty())
@@ -450,13 +488,13 @@ QVector<MemoryRow> hybridSearch(MemoryStore &store, const Embedder &e, const QSt
     const QVector<float> qv = e.embed(query);
     const auto embs = store.embeddings();
     struct Cand { QString id; double sim; };
-    QVector<Cand> near;
+    QVector<Cand> nearest;
     for (auto it = embs.cbegin(); it != embs.cend(); ++it) {
         const double s = Embedder::cosine(qv, it.value());
         if (s >= 0.18)
-            near.push_back({it.key(), s});
+            nearest.push_back({it.key(), s});
     }
-    std::sort(near.begin(), near.end(), [](const Cand &x, const Cand &y) { return x.sim > y.sim; });
+    std::sort(nearest.begin(), nearest.end(), [](const Cand &x, const Cand &y) { return x.sim > y.sim; });
     // Reciprocal-rank fusion (k = 60).
     QHash<QString, double> score;
     QHash<QString, MemoryRow> rows;
@@ -464,15 +502,16 @@ QVector<MemoryRow> hybridSearch(MemoryStore &store, const Embedder &e, const QSt
         score[fts[i].id] += 1.0 / (60 + i + 1);
         rows.insert(fts[i].id, fts[i]);
     }
-    int taken = 0;
-    for (int i = 0; i < near.size() && taken < limit * 2; ++i) {
-        if (!rows.contains(near[i].id)) {
-            const auto r = store.get(near[i].id);
+    int taken = 0, looked = 0;
+    for (int i = 0; i < nearest.size() && taken < limit * 2 && looked < limit * 8; ++i) {
+        if (!rows.contains(nearest[i].id)) {
+            ++looked;
+            const auto r = store.get(nearest[i].id);
             if (!r || !store.canRead(*r, a) || (!kinds.isEmpty() && !kinds.contains(r->kind)))
                 continue;
             rows.insert(r->id, *r);
         }
-        score[near[i].id] += 1.0 / (60 + taken + 1);
+        score[nearest[i].id] += 1.0 / (60 + taken + 1);
         ++taken;
     }
     QVector<MemoryRow> out = rows.values().toVector();

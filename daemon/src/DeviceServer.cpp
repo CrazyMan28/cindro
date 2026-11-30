@@ -769,6 +769,8 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("task.route") ||
         method == QStringLiteral("memory.list") ||
         method == QStringLiteral("memory.search") ||
+        method == QStringLiteral("auth.chatgpt.status") ||
+        method == QStringLiteral("auth.chatgpt.limits") ||
         method == QStringLiteral("memory.get") ||
         method == QStringLiteral("memory.revisions") ||
         method == QStringLiteral("memory.timeline") ||
@@ -934,6 +936,9 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("schedule.create") ||
         method == QStringLiteral("schedule.update") ||
         // M3 review: authority / unattended / bulk-export changes need the fingerprint too.
+        method == QStringLiteral("auth.chatgpt.login") ||
+        method == QStringLiteral("auth.chatgpt.logout") ||
+        method == QStringLiteral("auth.chatgpt.cancel") ||
         method == QStringLiteral("checkin.create") ||
         method == QStringLiteral("checkin.update") ||
         method == QStringLiteral("connector.grant") ||
@@ -1002,6 +1007,8 @@ QJsonObject DeviceServer::capabilityMap()
         // Contract A v3 mirrored to the phone: memory + self-authored skills.
         QStringLiteral("memory.list"),     QStringLiteral("memory.search"),
         QStringLiteral("memory.add"),      QStringLiteral("memory.remove"),
+        QStringLiteral("auth.chatgpt.status"), QStringLiteral("auth.chatgpt.login"), QStringLiteral("auth.chatgpt.cancel"),
+        QStringLiteral("auth.chatgpt.logout"), QStringLiteral("auth.chatgpt.limits"),
         // E16 layered memory on the phone (parity).
         QStringLiteral("memory.get"),
         QStringLiteral("memory.revisions"),

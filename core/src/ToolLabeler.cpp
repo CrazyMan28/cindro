@@ -17,6 +17,8 @@ QString bare(QString t)
         if (i > 0)
             t = t.mid(i + 2);
     }
+    else if (const int j = t.indexOf(QStringLiteral("__")); j > 0)
+        t = t.mid(j + 2); // codex app-server: computer_use__mouse_click
     if (t.contains(QLatin1Char('.')) && !t.contains(QLatin1Char(' ')))
         t = t.section(QLatin1Char('.'), -1);
     return t;

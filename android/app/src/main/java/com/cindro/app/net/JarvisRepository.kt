@@ -640,31 +640,40 @@ class JarvisRepository(
         client.request(method, params).orThrow()
 
     // ---- E14 brains ---------------------------------------------------------------
+    private suspend fun rpcOrEmpty(m: String, p: com.google.gson.JsonObject = com.google.gson.JsonObject()): com.google.gson.JsonObject =
+        try { client.request(m, p).orThrow() }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { com.google.gson.JsonObject() }
+
     suspend fun brains(): com.cindro.app.ui.brains.BrainsData {
         fun com.google.gson.JsonObject.s(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-        val auth = client.request("auth.health").orThrow()
-        val usage = client.request("usage.summary", Params.of("by" to "provider", "hours" to 24)).orThrow()
-        val adm = client.request("admission.queue").orThrow()
-        val prof = client.request("profile.list").orThrow()
-        val caps = client.request("models.capabilities").orThrow()
+        // Each call on its own: an older server missing one method still shows the rest.
+        fun com.google.gson.JsonObject.l(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+        val auth = rpcOrEmpty("auth.health")
+        val usage = rpcOrEmpty("usage.summary", Params.of("by" to "provider", "hours" to 24))
+        val adm = rpcOrEmpty("admission.queue")
+        val prof = rpcOrEmpty("profile.list")
+        val caps = rpcOrEmpty("models.capabilities")
         val bots = runCatching { listBots(false) }.getOrDefault(emptyList())
         val authRows = auth.entrySet().filter { !it.key.startsWith("_") && it.value.isJsonObject }.map { (k, v) ->
             val o = v.asJsonObject
             Triple(k, o.get("ok")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true, o.s("detail"))
         }
         val usageRows = usage.getAsJsonArray("rows")?.map { it.asJsonObject }?.map { r ->
-            val tok = (r.get("in_tokens")?.asLong ?: 0) + (r.get("out_tokens")?.asLong ?: 0)
+            val tok = r.l("in_tokens") + r.l("out_tokens")
             "${r.s("provider")}: $tok tokens · ${r.s("turns")} turns · reported ${r.s("reported")} / estimated ${r.s("estimated")}"
         }.orEmpty()
         val limits = usage.getAsJsonObject("rate_limits")?.entrySet()?.map { (k, v) ->
-            "$k reported a ${v.asJsonObject.s("type")} limit"
+            "$k reported a ${(v as? com.google.gson.JsonObject)?.s("type").orEmpty()} limit"
         }.orEmpty()
         val deferred = adm.getAsJsonArray("deferred")?.take(8)?.map { it.asJsonObject.let { o -> "${o.s("title")} — ${o.s("reason")}" } }.orEmpty()
-        val providers = prof.getAsJsonArray("providers")?.map { it.asString }.orEmpty()
-        val efforts = prof.getAsJsonObject("efforts")?.entrySet()?.associate { (k, v) -> k to v.asJsonArray.map { it.asString } }.orEmpty()
+        val providers = prof.getAsJsonArray("providers")?.mapNotNull { it.takeIf { e -> e.isJsonPrimitive }?.asString }.orEmpty()
+        val efforts = prof.getAsJsonObject("efforts")?.entrySet()?.associate { (k, v) ->
+            k to ((v as? com.google.gson.JsonArray)?.mapNotNull { it.takeIf { e -> e.isJsonPrimitive }?.asString }.orEmpty())
+        }.orEmpty()
         val models = caps.getAsJsonArray("models")?.map { it.asJsonObject.let { o -> o.s("provider") to o.s("id") } }.orEmpty()
         val profiles = prof.getAsJsonArray("profiles")?.map { it.asJsonObject }?.associateBy { it.s("role_key") }.orEmpty()
-        val roleKeys = prof.getAsJsonArray("roles")?.map { it.asString }.orEmpty() + bots.map { "agent:${it.id}" }
+        val roleKeys = prof.getAsJsonArray("roles")?.mapNotNull { it.takeIf { e -> e.isJsonPrimitive }?.asString }.orEmpty() + bots.map { "agent:${it.id}" }
         val cards = roleKeys.map { rk ->
             val p = profiles[rk]
             com.cindro.app.ui.brains.ProfileCardData(
