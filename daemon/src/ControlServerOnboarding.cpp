@@ -142,6 +142,7 @@ QJsonObject ControlServer::onboardingState()
     }
     QJsonObject s = m_onboarding;
     s.insert(QStringLiteral("stages"), QJsonArray::fromStringList(kStages));
+    s.insert(QStringLiteral("native_phone"), nativePhoneStatus());
     const auto ex = m_team.isOpen() ? m_team.bot(QStringLiteral("exec")) : std::nullopt;
     s.insert(QStringLiteral("card"), cardFor(s.value(QStringLiteral("done")).toBool() ? QStringLiteral("done")
                                                                                        : s.value(QStringLiteral("stage")).toString(),

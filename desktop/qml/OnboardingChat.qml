@@ -566,6 +566,20 @@ Rectangle {
                 Layout.fillWidth: true; spacing: 6
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13
                        text: "Open the Cindro app on your phone and scan this. Your laptop is already connected." }
+                Text {
+                    Layout.fillWidth: true
+                    visible: !onb.demo
+                    wrapMode: Text.Wrap
+                    color: Tokens.faint
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                    readonly property var phone: onb.st.native_phone || ({})
+                    readonly property string executive: (phone.bot_extensions || {}).exec || ""
+                    text: phone.user_extension && executive
+                          ? "Native phone service reached. Your extension is " + phone.user_extension
+                            + " and mine is " + executive + "."
+                          : phone.reachable ? "Looking up native phone extensions…" : "Native phone service unavailable."
+                }
                 RowLayout { spacing: 6; Chip { text: "laptop paired"; kind: "ok" } Chip { text: onb.phonePaired ? "phone paired" : "waiting for phone…"; kind: onb.phonePaired ? "ok" : "" } }
                 // the phone paired: move on by itself (its own setup continues there)
                 Timer { running: onb.phonePaired; interval: 1400; onTriggered: onb.answer("pair", { "device": "phone" }) }

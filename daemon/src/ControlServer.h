@@ -554,7 +554,7 @@ private:
     // /model, GET/POST /api/screening, /api/sms-agent, /api/voices, /api/calls),
     // keeping the bearer in the daemon. Covers the per-agent config the original
     // app drives over HTTP (not MCP). Returns {status, data|text}.
-    Response handlePhoneHttp(const Request &req);
+    Response handlePhoneHttp(const Request &req, int timeoutMs = 30000);
     // phone.config get/set/test — read/write the Jarvis-managed phone.env
     // (Twilio creds, server tokens, port). Control/loopback channel ONLY.
     Response handlePhoneConfig(const Request &req);
@@ -589,6 +589,16 @@ private:
     QWebSocket *m_phoneWs = nullptr;
     bool m_phoneWsReconnectPending = false;
     QSet<QWebSocket *> m_phoneEventClients;
+    bool m_phoneAuthenticated = false;
+    bool m_phoneIdentitySyncPending = false;
+    bool m_phoneIdentitySyncRunning = false;
+    bool m_phoneIdentitySyncAgain = false;
+    quint64 m_phoneConnectionGeneration = 0;
+    QString m_phoneUserExtension;
+    QHash<QString, QString> m_phoneBotExtensions;
+    QJsonObject nativePhoneStatus();
+    void schedulePhoneIdentitySync(int delayMs = 0);
+    void syncPhoneIdentities();
     // Session manager (Contract A): a client declares which session ids it is
     // currently viewing; the daemon then fans session.event frames ONLY for those
     // ids to it. Needs the socket, so it is dispatched with `client` (unlike the

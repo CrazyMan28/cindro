@@ -791,6 +791,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handlePhoneHttp(req);
     else if (m == QStringLiteral("phone.config"))
         resp = handlePhoneConfig(req);
+    else if (m == QStringLiteral("phone.native.status"))
+        resp = Response::success(req.id, nativePhoneStatus());
     else if (m == QStringLiteral("phone.policy.list"))
         resp = handlePhonePolicyList(req);
     else if (m == QStringLiteral("phone.policy.set"))
@@ -2356,16 +2358,27 @@ void ControlServer::connectPhoneWs()
     });
     connect(m_phoneWs, &QWebSocket::textMessageReceived,
             this, &ControlServer::onPhoneWsMessage);
-    connect(m_phoneWs, &QWebSocket::disconnected, this, [this]() {
+    auto *socket = m_phoneWs;
+    const auto disconnected = [this, socket]() {
+        if (socket != m_phoneWs)
+            return;
+        const bool wasAuthenticated = m_phoneAuthenticated;
+        m_phoneAuthenticated = false;
+        ++m_phoneConnectionGeneration;
+        if (wasAuthenticated) {
+            m_phoneUserExtension.clear();
+            m_phoneBotExtensions.clear();
+            const QJsonObject state = onboardingState();
+            broadcastAdminEvent(QStringLiteral("onboarding.changed"), state);
+            emit onboardingChanged(state);
+        }
         schedulePhoneWsReconnect(5000);
-    });
+    };
+    connect(socket, &QWebSocket::disconnected, this, disconnected);
     // disconnected() only fires when LEAVING ConnectedState — a refused/failed
     // CONNECT emits errorOccurred instead. Without this, a daemon that boots
     // before the phone server never retries and the event bridge stays dead.
-    connect(m_phoneWs, &QWebSocket::errorOccurred, this,
-            [this](QAbstractSocket::SocketError) {
-                schedulePhoneWsReconnect(5000);
-            });
+    connect(socket, &QWebSocket::errorOccurred, this, disconnected);
     m_phoneWs->open(QUrl(QStringLiteral("ws://127.0.0.1:%1/ws").arg(port)));
 }
 
@@ -2800,6 +2813,17 @@ void ControlServer::onPhoneWsMessage(const QString &raw)
         return;
     const QJsonObject o = doc.object();
     const QString type = o.value(QStringLiteral("type")).toString();
+    if (!m_phoneAuthenticated && type == QStringLiteral("error") && sender() == m_phoneWs) {
+        m_phoneWs->close();
+        return;
+    }
+    if (type == QStringLiteral("hello") && sender() == m_phoneWs
+        && o.value(QStringLiteral("extension")).toString() == QStringLiteral("100")
+        && o.value(QStringLiteral("role")).toString() == QStringLiteral("device")) {
+        m_phoneAuthenticated = true;
+        schedulePhoneIdentitySync();
+        return;
+    }
     // Forward only the call/message/screening lifecycle — presence chatter and
     // our own hello/auth acks stay internal.
     static const QSet<QString> kForward = {
@@ -2853,7 +2877,7 @@ Response ControlServer::phoneEventSubscriptionResponse(const Request &req, bool 
     return Response::success(req.id, result);
 }
 
-Response ControlServer::handlePhoneHttp(const Request &req)
+Response ControlServer::handlePhoneHttp(const Request &req, int timeoutMs)
 {
     const QString method = req.params.value(QStringLiteral("method")).toString(QStringLiteral("GET")).toUpper();
     const QString path = req.params.value(QStringLiteral("path")).toString();
@@ -2892,7 +2916,7 @@ Response ControlServer::handlePhoneHttp(const Request &req)
         reply = nam.sendCustomRequest(rq, method.toUtf8(), data);
 
     QEventLoop loop;
-    QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+    QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
     connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
     loop.exec();
     if (!reply->isFinished()) {
@@ -8917,7 +8941,8 @@ Response ControlServer::handleAgentsCreate(const Request &req)
             b.colour = p.value(QStringLiteral("color")).toString(QStringLiteral("#9AA0A6"));
             b.personality = p.value(QStringLiteral("description")).toString().left(160);
             b.stage = QStringLiteral("supervised");
-            m_team.upsertBot(b);
+            if (m_team.upsertBot(b))
+                schedulePhoneIdentitySync();
         }
     }
     QJsonObject result;
