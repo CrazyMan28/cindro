@@ -151,9 +151,12 @@ async def smoke(d):
     ok("tunnels above 400" in md and "Elm St" not in md, "project context: findings in, private facts out", md)
 
     # ---- 6) restart ----------------------------------------------------------------------
-    d.stop()
-    d.start()
-    await d.wait_ready()
+    if getattr(d, "can_restart", True):
+        d.stop()
+        d.start()
+        await d.wait_ready()
+    else:
+        print("SKIP  restart (live run without --restart-cmd): persistence checked without a restart")
     adm = await control(d)
     g = await adm.call("memory.get", {"id": coffee})
     rv = await adm.call("memory.revisions", {"id": coffee})

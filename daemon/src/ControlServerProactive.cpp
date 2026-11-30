@@ -122,21 +122,29 @@ void ControlServer::syncBriefingSchedules()
     for (const char *k : {"briefing", "recap", "prep"}) {
         const QString kind = QString::fromLatin1(k);
         const QString when = str(m_proactiveCfg, (kind + QStringLiteral("_time")).toLatin1().constData());
-        QString id;
+        std::optional<ScheduleRow> cur;
         for (const ScheduleRow &r : m_scheduler.list())
             if (r.kind == kind)
-                id = r.id;
+                cur = r;
         const bool on = rules.value(kind).toBool(kind == QStringLiteral("briefing"));
-        if (id.isEmpty()) {
+        QString id;
+        if (!cur) {
             id = m_scheduler.create(kind == QStringLiteral("briefing") ? QStringLiteral("Morning briefing")
                                     : kind == QStringLiteral("recap") ? QStringLiteral("Evening recap")
                                                                       : QStringLiteral("Tomorrow prep"),
                                     when, QStringLiteral("(built-in %1)").arg(kind), QString(), QString(), QString(), on);
-        } else {
-            m_scheduler.update(id, std::nullopt, when);
-            m_scheduler.setEnabled(id, on);
+            if (!id.isEmpty())
+                m_scheduler.setOptions(id, tz, QStringLiteral("within:90"), QStringLiteral("exec"), kind);
+            continue;
         }
-        if (!id.isEmpty())
+        // Touch only what changed: update()/setOptions() recompute next_run from
+        // now, which would throw away an overdue briefing's catch-up.
+        id = cur->id;
+        if (cur->cron != when)
+            m_scheduler.update(id, std::nullopt, when);
+        if (cur->enabled != on)
+            m_scheduler.setEnabled(id, on);
+        if (cur->tz != tz || cur->catchup != QStringLiteral("within:90") || cur->botId != QStringLiteral("exec"))
             m_scheduler.setOptions(id, tz, QStringLiteral("within:90"), QStringLiteral("exec"), kind);
     }
 }
@@ -481,8 +489,17 @@ Response ControlServer::dispatchProactive(const Request &req)
         const QString id = m_scheduler.create(str(p, "name").isEmpty() ? QStringLiteral("Check-in") : str(p, "name"), when, prompt);
         if (id.isEmpty())
             return fail(QStringLiteral("bad_request"), m_scheduler.lastError());
+        // An agent's check-in runs as ITSELF — never as the executive or another bot.
+        QString runAs = str(p, "bot").isEmpty() ? QStringLiteral("exec") : str(p, "bot");
+        if (!isHuman(currentActor())) {
+            runAs = botOf(str(p, "session_id"));
+            if (runAs.isEmpty()) {
+                m_scheduler.remove(id);
+                return fail(QStringLiteral("forbidden"), QStringLiteral("this call needs the session it runs in (session_id)"));
+            }
+        }
         m_scheduler.setOptions(id, tz, str(p, "catchup").isEmpty() ? QStringLiteral("within:60") : str(p, "catchup"),
-                               str(p, "bot").isEmpty() ? QStringLiteral("exec") : str(p, "bot"), QStringLiteral("checkin"));
+                               runAs, QStringLiteral("checkin"));
         return ok(m_scheduler.get(id)->toJson());
     }
     if (m == QStringLiteral("checkin.list")) {
@@ -599,12 +616,33 @@ Response ControlServer::dispatchProactive(const Request &req)
         }
         if (approve) {
             // apply exactly what was proposed, as the user
+            // Replay AS THE PROPOSING BOT (engine actor + its session), with an
+            // allowlist of fields: approving never upgrades provenance, owner,
+            // domain or pinning the agent could not have set itself.
             Request apply;
             apply.id = 0;
-            apply.method = pr->kind == QStringLiteral("skill") ? QStringLiteral("skills.create") : QStringLiteral("memory.add");
-            apply.params = pr->payload;
-            apply.params.insert(QStringLiteral("_reviewed"), true);
-            const Response r = dispatchRequest(nullptr, apply);
+            apply.method = pr->payload.value(QStringLiteral("_method")).toString(
+                pr->kind == QStringLiteral("skill") ? QStringLiteral("skills.create") : QStringLiteral("memory.add"));
+            static const QSet<QString> memKeys = {QStringLiteral("text"), QStringLiteral("kind"), QStringLiteral("tags"),
+                                                  QStringLiteral("id"), QStringLiteral("reason"), QStringLiteral("project"),
+                                                  QStringLiteral("evidence"), QStringLiteral("verified"), QStringLiteral("source"),
+                                                  QStringLiteral("replaces"), QStringLiteral("private")};
+            for (auto it = pr->payload.constBegin(); it != pr->payload.constEnd(); ++it) {
+                if (it.key().startsWith(QLatin1Char('_')) || it.key() == QStringLiteral("session_id"))
+                    continue;
+                if (pr->kind == QStringLiteral("memory") && !memKeys.contains(it.key()))
+                    continue;
+                apply.params.insert(it.key(), it.value());
+            }
+            if (!pr->session.isEmpty())
+                apply.params.insert(QStringLiteral("session_id"), pr->session);
+            Response r = Response::failure(0, QStringLiteral("apply_failed"), QString());
+            {
+                ActorScope as(this, QStringLiteral("engine"));
+                m_applyingReview = true;
+                r = dispatchRequest(nullptr, apply);
+                m_applyingReview = false;
+            }
             if (!r.ok)
                 return fail(QStringLiteral("apply_failed"), r.errorMessage);
         }
@@ -621,9 +659,17 @@ Response ControlServer::dispatchProactive(const Request &req)
 std::optional<Response> ControlServer::maybeProposeWrite(const Request &req)
 {
     const QString &m = req.method;
-    if (m != QStringLiteral("memory.add") && m != QStringLiteral("skills.create") && m != QStringLiteral("skills.edit"))
+    static const QSet<QString> writes = {
+        // memory.capture is NOT here: laptop captures are low-confidence candidates by
+        // design (provenance claude_code/codex, recallable at once, E16.19).
+        QStringLiteral("memory.add"), QStringLiteral("memory.edit"),
+        QStringLiteral("memory.supersede"), QStringLiteral("memory.remove"), QStringLiteral("memory.life.set"),
+        QStringLiteral("skills.create"), QStringLiteral("skills.edit")};
+    if (!writes.contains(m))
         return std::nullopt;
-    if (isHuman(currentActor()) || req.params.value(QStringLiteral("_reviewed")).toBool() || !m_proactive.isOpen())
+    // Only an in-process replay of an approved proposal skips review — never a
+    // request param (an agent could send one).
+    if (isHuman(currentActor()) || m_applyingReview || !m_proactive.isOpen())
         return std::nullopt;
     const QString sid = req.params.value(QStringLiteral("session_id")).toString();
     bool unattended = sid.isEmpty(); // no session to vouch for it -> treat as unattended
@@ -644,10 +690,12 @@ std::optional<Response> ControlServer::maybeProposeWrite(const Request &req)
                                      QStringLiteral("credential: passwords, tokens and keys are never stored (keep them in the vault)"));
     }
     Proposal pr;
-    pr.kind = m == QStringLiteral("memory.add") ? QStringLiteral("memory") : QStringLiteral("skill");
+    pr.kind = m.startsWith(QStringLiteral("memory.")) ? QStringLiteral("memory") : QStringLiteral("skill");
     pr.by = botOf(sid).isEmpty() ? QStringLiteral("exec") : botOf(sid);
     pr.session = sid;
     pr.payload = req.params;
+    pr.payload.remove(QStringLiteral("_reviewed"));
+    pr.payload.insert(QStringLiteral("_method"), m);
     const qint64 id = m_proactive.propose(pr);
     notifyUser(QStringLiteral("exec"), QStringLiteral("review"), QStringLiteral("low"),
                QStringLiteral("Review a proposed %1").arg(pr.kind),

@@ -54,6 +54,18 @@ public:
     QString threadId() const { return m_threadId; }
     QStringList buildArgs() const;
 
+    // E14.14 account side (Sign in with ChatGPT inside Cindro): the same
+    // app-server answers account/read, account/login/start (chatgpt |
+    // chatgptDeviceCode), account/logout and account/rateLimits/read. An
+    // account-only instance never starts a thread.
+    void setAccountOnly(bool on) { m_accountOnly = on; }
+    void accountRequest(const QString &method, const QJsonObject &params = {});
+    QJsonObject threadParams() const;
+
+signals:
+    void accountResult(const QString &method, const QJsonObject &result, const QString &error);
+    void accountNotice(const QString &method, const QJsonObject &params);
+
 private:
     void ensureStarted();
     qint64 request(const QString &method, const QJsonObject &params);
@@ -75,6 +87,9 @@ private:
     QString m_devInstructions;
     QString m_queuedText;
     QStringList m_queuedImages;
+    bool m_accountOnly = false;
+    bool m_threadRequested = false;
+    QList<QPair<QString, QJsonObject>> m_accountQueue;
 };
 
 } // namespace jarvis

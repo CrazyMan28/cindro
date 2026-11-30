@@ -621,3 +621,7 @@ add_test(NAME server_claude_policy_test COMMAND server_claude_policy_test)
 add_executable(memory_layers_test tests/memory_layers_test.cpp)
 target_link_libraries(memory_layers_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
 add_test(NAME memory_layers_test COMMAND memory_layers_test)
+
+# E16.26: token benchmark on real session transcripts (not a ctest: needs input files)
+add_executable(memory_bench tests/memory_bench.cpp)
+target_link_libraries(memory_bench PRIVATE jarvis-core Qt6::Core)

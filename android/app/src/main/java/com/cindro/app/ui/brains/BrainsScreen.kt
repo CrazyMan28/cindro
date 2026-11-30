@@ -52,6 +52,12 @@ fun BrainsScreen(repo: JarvisRepository, onOpenDrawer: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var tick by remember { mutableStateOf(0) }
+    // E14.14: Sign in with ChatGPT (device code; the token stays on the server)
+    var gpt by remember { mutableStateOf<com.google.gson.JsonObject?>(null) }
+    var gptLogin by remember { mutableStateOf<com.google.gson.JsonObject?>(null) }
+    LaunchedEffect(tick) {
+        gpt = runCatching { withContext(Dispatchers.IO) { repo.rpc("auth.chatgpt.status") } }.getOrNull()
+    }
     LaunchedEffect(tick) {
         runCatching { withContext(Dispatchers.IO) { repo.brains() } }
             .onSuccess { data = it; error = null }.onFailure { error = it.message }
@@ -75,6 +81,35 @@ fun BrainsScreen(repo: JarvisRepository, onOpenDrawer: () -> Unit) {
             error?.let { Text(it, color = JarvisPalette.Error, style = MaterialTheme.typography.bodySmall) }
             notice?.let { Text(it, color = JarvisPalette.Success, style = MaterialTheme.typography.bodySmall) }
             val d = data ?: return@Column
+            Section("ChatGPT plan") {
+                val g = gpt
+                val signed = g?.get("signed_in")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
+                Text(
+                    if (signed) "Signed in as ${g?.get("email")?.takeIf { it.isJsonPrimitive }?.asString ?: "?"} · " +
+                        (g?.get("plan")?.takeIf { it.isJsonPrimitive }?.asString ?: "plan")
+                    else "Not signed in. ChatGPT-profile bots need your ChatGPT plan.",
+                    style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary,
+                )
+                gptLogin?.let { l ->
+                    Text("Open ${l.get("verificationUrl")?.asString.orEmpty()} and enter ${l.get("userCode")?.asString.orEmpty()}",
+                        style = MaterialTheme.typography.bodyMedium, color = JarvisPalette.Accent)
+                }
+                androidx.compose.foundation.layout.Row {
+                    if (!signed) TextButton(onClick = {
+                        scope.launch {
+                            runCatching { withContext(Dispatchers.IO) { repo.rpc("auth.chatgpt.login", com.cindro.app.protocol.Params.of("device" to true)) } }
+                                .onSuccess { gptLogin = it }.onFailure { error = it.message }
+                        }
+                    }) { Text("Sign in with ChatGPT") }
+                    TextButton(onClick = { tick++ }) { Text("Refresh") }
+                    if (signed) TextButton(onClick = {
+                        scope.launch {
+                            runCatching { withContext(Dispatchers.IO) { repo.rpc("auth.chatgpt.logout") } }
+                            gptLogin = null; tick++
+                        }
+                    }) { Text("Sign out") }
+                }
+            }
             Section("Sign-in") {
                 d.auth.forEach { (k, ok, detail) ->
                     Text("$k — $detail", color = if (ok) JarvisPalette.TextSecondary else JarvisPalette.Error,

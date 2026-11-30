@@ -104,6 +104,7 @@ class MemoryViewModel(private val repo: JarvisRepository) : ViewModel() {
                     val revs = r.getAsJsonArray("revisions")?.map { v -> "was: " + (v.asJsonObject.get("text")?.asString ?: "") }.orEmpty()
                     _uiState.update { it.copy(revisions = revs.ifEmpty { listOf("No earlier versions.") }) }
                 }
+                .onFailure { e -> _uiState.update { it.copy(revisions = listOf("Couldn't load history: ${e.message}")) } }
         }
     }
 

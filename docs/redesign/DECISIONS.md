@@ -90,3 +90,26 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
 - **Budgets.** The memory block is 2.5% of the window, clamped to 300–6000 tokens (numbers in `MEMORY_RESEARCH.md`).
 - **The compaction contract.** Decisions, constraints, unfinished work and evidence references are kept verbatim. `history_expand` always returns the originals.
 - **Project files get scoped project memory only.** Never private or personal facts.
+
+## 2026-11-30 — ChatGPT-plan bots (E14.14) and the memory hook (E16.18)
+
+### ChatGPT-plan bots
+
+- **The route.** Cindro uses OpenAI's own `codex app-server`, which is the documented route for apps that build on the user's ChatGPT plan:
+  - One process per session; a turn per message, not a full `codex exec` process per message.
+  - `clientInfo.name = "cindro"` and `serviceName = "cindro"` for attribution.
+  - Sign-in happens inside Cindro (`auth.chatgpt.login`, device code by default, because cindro-core is headless). The token stays in the user's own `~/.codex`, on their own machine.
+- **Terms, as read on 2026-11-30.**
+  - OpenAI's app-server docs say app-server authentication "has never been permitted for commercial or hosted services". For open-source local apps they recommend moving to Sign in with ChatGPT for user visibility.
+  - Cindro is personal and self-hosted: one user, their own plan, their own server. It is not a hosted service and is not sold access, so this use is in scope.
+  - The quoted policy sentence came from a summarised read of a long page, not a verbatim one. Re-check the live page before any change of use.
+- **What would trigger a revisit.** If Cindro ever serves other people (website billing, shared servers), ChatGPT-plan bots must move to OpenAI's Sign in with ChatGPT client registration, or to API keys.
+- **Sources:**
+  - <https://developers.openai.com/codex/app-server>
+  - <https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server>
+  - <https://developers.openai.com/codex/auth>
+
+### The Claude Code memory hook
+
+- **The script.** Laptop Claude Code / Codex sessions get project memory from a stdlib-only hook, `packaging/claude-code/cindro_memory_hook.py`. It connects over the control WebSocket using the *restricted engine token*: it can read project context and capture, and nothing that changes authority.
+- **What it writes to project files.** Only the `cindro:memory` block in CLAUDE.md / AGENTS.md, which is regenerated from scoped project memory. Personal and private memories never appear there.

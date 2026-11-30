@@ -307,6 +307,12 @@ void ControlServer::configureApiBrainMemory(ApiBrain::Options &opts, const QStri
     opts.onCompacted = [this, sid](const QJsonObject &c) {
         if (m_memory.isOpen())
             m_memory.recordCompaction(sid, c);
+        // The dropped turns took their injected memories with them: start a new
+        // injection epoch so the compiler offers them again.
+        QJsonObject epochs = m_memSettings.value(QStringLiteral("epochs")).toObject();
+        epochs.insert(sid, epochs.value(sid).toInt() + 1);
+        m_memSettings.insert(QStringLiteral("epochs"), epochs);
+        saveMemorySettings();
         broadcastAdminEvent(QStringLiteral("context.compacted"),
                             QJsonObject{{QStringLiteral("session_id"), sid}, {QStringLiteral("dropped"), c.value(QStringLiteral("dropped"))}});
     };
@@ -328,7 +334,14 @@ QJsonArray ControlServer::sessionTranscript(const QString &sid, int maxMessages)
         if (!out.isEmpty() && role == QStringLiteral("assistant") &&
             out.last().toObject().value(QStringLiteral("role")).toString() == role) {
             QJsonObject last = out.last().toObject();
-            last.insert(QStringLiteral("text"), last.value(QStringLiteral("text")).toString() + text);
+            // a streamed delta continues the message; a separate message
+            // (before / after a tool call) is its own paragraph
+            // (persisted rows carry no delta flag: a chunk that follows a finished
+            // sentence starts a paragraph, anything else continues the word)
+            const QString prev = last.value(QStringLiteral("text")).toString();
+            static const QRegularExpression ended(QStringLiteral("[.!?:)\\]`]\\s*$|\\n\\s*$"));
+            const bool delta = !ended.match(prev).hasMatch();
+            last.insert(QStringLiteral("text"), prev + (delta ? QString() : QStringLiteral("\n\n")) + text);
             out.replace(out.size() - 1, last);
             continue;
         }
@@ -566,8 +579,19 @@ Response ControlServer::dispatchMemoryV2(const Request &req)
         if (!s_(p, "kind").isEmpty())
             kinds << s_(p, "kind");
         QVector<MemoryRow> rows;
-        if (!s_(p, "agent").isEmpty())
+        if (!s_(p, "agent").isEmpty()) {
             rows = m_memory.search(s_(p, "q"), limit > 0 ? limit : 20, s_(p, "agent")); // paired machine (legacy)
+            if (!human) {
+                // Same domain + owner rules as every other read (scope=agent allowed here).
+                QVector<MemoryRow> f;
+                for (MemoryRow r : rows) {
+                    r.scope = QStringLiteral("global");
+                    if (m_memory.canRead(r, acc))
+                        f.push_back(m_memory.get(r.id).value_or(r));
+                }
+                rows = f;
+            }
+        }
         else if (m == QStringLiteral("memory.search") && !s_(p, "q").trimmed().isEmpty())
             rows = m_memSettings.value(QStringLiteral("embeddings")).toBool()
                        ? hybridSearch(m_memory, m_embedder, s_(p, "q"), acc, limit, kinds)
