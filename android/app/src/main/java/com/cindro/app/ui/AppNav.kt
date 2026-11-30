@@ -122,6 +122,7 @@ private object Routes {
     // 2FA + fingerprint cross-device unlock — the phone Approve leg.
     const val APPROVE = "approve/{challengeId}"
     // M4 / E19.10: tab roots (each inside its own nested graph, PhoneTab.graph)
+    const val TAB_HOME = "tab_home"
     const val TAB_BOTS = "tab_bots"
     const val TAB_INBOX = "tab_inbox"
     const val TAB_SEARCH = "tab_search"
@@ -332,7 +333,7 @@ fun AppNav(
                 PairScreen(
                     viewModel = vm,
                     onPaired = {
-                        nav.navigate(Routes.CHAT_HOME) {
+                        nav.navigate(PhoneTab.HOME.graph) {
                             popUpTo(Routes.PAIR) { inclusive = true }
                         }
                     },
@@ -344,7 +345,18 @@ fun AppNav(
             // restored back stack lands on a tab root, appUnlocked is a plain
             // remember (NOT saveable) so it comes back false, and Gated() shows the
             // fingerprint gate before any tab content — restore stays gated.
-            navigation(route = PhoneTab.HOME.graph, startDestination = Routes.CHAT_HOME) {
+            navigation(route = PhoneTab.HOME.graph, startDestination = Routes.TAB_HOME) {
+                // E19.03: the Home tab (home.summary); a new chat is one tap away
+                composable(Routes.TAB_HOME) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        com.cindro.app.ui.shell.HomeTab(
+                            repo = app.repository,
+                            onTalk = { openStanding("exec") },
+                            onInbox = { nav.navigate(PhoneTab.INBOX.graph) { launchSingleTop = true; restoreState = true } },
+                            onOpenBot = { id -> openStanding(id) },
+                        )
+                    }
+                }
                 composable(Routes.CHAT_HOME) {
                     Gated(appUnlocked, activity, { appUnlocked = true }) {
                         NewChatScreen(
@@ -561,7 +573,7 @@ fun AppNav(
 
         // ---- M4 / E19.10: Home · Bots · Inbox · Search · Settings ------------
         // Only on a tab's root, only once unlocked (never over the gate / pairing).
-        val tabRoots = setOf(Routes.CHAT_HOME, Routes.TAB_BOTS, Routes.TAB_INBOX, Routes.TAB_SEARCH, Routes.SETTINGS)
+        val tabRoots = setOf(Routes.TAB_HOME, Routes.TAB_BOTS, Routes.TAB_INBOX, Routes.TAB_SEARCH, Routes.SETTINGS)
         if (appUnlocked && currentRoute in tabRoots) {
             val dest = currentBackStackEntry?.destination
             val curTab = PhoneTab.entries.firstOrNull { t -> dest?.hierarchy?.any { it.route == t.graph } == true }
