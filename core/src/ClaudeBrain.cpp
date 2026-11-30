@@ -122,11 +122,9 @@ void ClaudeBrain::clearSystemPromptFile()
     m_sysPromptPath.clear();
 }
 
-QString ClaudeBrain::writeSystemPromptFile()
+QString ClaudeBrain::writeSystemPromptFile(const QString &text)
 {
     clearSystemPromptFile(); // never leave the previous turn's file behind
-    if (m_opts.systemPromptAppend.isEmpty() && m_botInstructions.isEmpty())
-        return QString();
 
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
     const QString path = dir + QStringLiteral("/jarvis-claude-sysprompt-") +
@@ -148,7 +146,7 @@ QString ClaudeBrain::writeSystemPromptFile()
         QFile::remove(path);
         return QString();
     }
-    const QByteArray payload = (m_botInstructions + QStringLiteral("\n\n") + m_opts.systemPromptAppend).trimmed().toUtf8();
+    const QByteArray payload = text.toUtf8();
     const bool ok = f.write(payload) == payload.size();
     f.close();
     if (!ok) {
@@ -233,16 +231,19 @@ QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &ima
     // fallback for the (unexpected) case where the temp file can't be written —
     // dropping the text instead would make Claude treat its own identity/tool grants
     // as an unsigned injection and refuse them.
-    if (!m_opts.systemPromptAppend.isEmpty() || !m_botInstructions.isEmpty()) {
-        const QString sysPath = writeSystemPromptFile();
+    QString systemPrompt = m_botInstructions;
+    if (!systemPrompt.isEmpty() && !m_opts.systemPromptAppend.isEmpty())
+        systemPrompt += QStringLiteral("\n\n");
+    systemPrompt += m_opts.systemPromptAppend;
+    if (!systemPrompt.isEmpty()) {
+        const QString sysPath = writeSystemPromptFile(systemPrompt);
         if (!sysPath.isEmpty()) {
             args << QStringLiteral("--append-system-prompt-file") << sysPath;
         } else {
             qWarning() << "ClaudeBrain: cannot write system-prompt temp file;"
                        << "falling back to the inline flag (may overflow the command"
                        << "line on Windows)";
-            args << QStringLiteral("--append-system-prompt")
-                 << (m_botInstructions + QStringLiteral("\n\n") + m_opts.systemPromptAppend).trimmed();
+            args << QStringLiteral("--append-system-prompt") << systemPrompt;
         }
     } else {
         clearSystemPromptFile();
