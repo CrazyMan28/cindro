@@ -946,6 +946,9 @@ Item {
             // ask, phone permission, command scanner, install). Tap Allow/Deny
             // only — no free-text box, because typed text can never approve.
             property bool isApproval: qRoot.parsed.kind === "approval"
+            // E08.09: the structured card from the daemon (same on every surface).
+            property var card: qRoot.isApproval && bridge ? bridge.approvalCard(del.approvalId) : ({})
+            property bool hasCard: qRoot.card && qRoot.card.what !== undefined
             // Tapping "Request Changes" used to submit that literal label as the
             // answer — present_plan then got back note:"Request Changes" with no
             // actual feedback, leaving the model nothing to act on (it would go
@@ -996,9 +999,107 @@ Item {
                     font.pixelSize: 11
                     font.family: Theme.fontDisplay
                 }
+                // ---- E08.09 structured approval card ----------------------------
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: qRoot.hasCard
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: qRoot.hasCard ? qRoot.card.title : ""
+                            color: Theme.text
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                            font.family: Theme.fontSans
+                            wrapMode: Text.Wrap
+                        }
+                        Rectangle {
+                            radius: 9
+                            implicitHeight: 18
+                            implicitWidth: riskText.implicitWidth + 14
+                            color: !qRoot.hasCard ? "transparent"
+                                   : qRoot.card.risk === "high" ? Qt.rgba(1, 0.35, 0.35, 0.18)
+                                   : qRoot.card.risk === "medium" ? Qt.rgba(1, 0.75, 0.2, 0.18)
+                                                                  : Qt.rgba(0.3, 0.9, 0.5, 0.16)
+                            Text {
+                                id: riskText
+                                anchors.centerIn: parent
+                                text: qRoot.hasCard ? (qRoot.card.risk + " risk") : ""
+                                color: Theme.text
+                                font.pixelSize: 10
+                                font.family: Theme.fontSans
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qRoot.hasCard ? ("Why: " + qRoot.card.why) : ""
+                        color: Theme.textMuted
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        font.family: Theme.fontSans
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qRoot.hasCard ? ("What: " + qRoot.card.what
+                                               + (qRoot.card.target ? "  →  " + qRoot.card.target : "")) : ""
+                        color: Theme.textMuted
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        font.family: Theme.fontSans
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        visible: qRoot.hasCard && qRoot.card.detail !== undefined
+                        radius: Theme.radiusSm
+                        color: Qt.rgba(0, 0, 0, 0.25)
+                        implicitHeight: detailText.implicitHeight + 12
+                        Text {
+                            id: detailText
+                            anchors.left: parent.left; anchors.right: parent.right
+                            anchors.top: parent.top; anchors.margins: 6
+                            text: qRoot.hasCard && qRoot.card.detail ? qRoot.card.detail.text : ""
+                            color: Theme.text
+                            wrapMode: Text.WrapAnywhere
+                            font.pixelSize: 11
+                            font.family: Theme.fontMono
+                            maximumLineCount: 18
+                            elide: Text.ElideRight
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: qRoot.hasCard && qRoot.card.destinations && qRoot.card.destinations.length > 0
+                        text: qRoot.hasCard && qRoot.card.destinations ? ("Goes to: " + qRoot.card.destinations.join(", ")) : ""
+                        color: Theme.textMuted
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        font.family: Theme.fontSans
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: qRoot.hasCard && qRoot.card.safer && qRoot.card.safer.length > 0
+                        text: qRoot.hasCard && qRoot.card.safer ? ("Safer: " + qRoot.card.safer.join(" · ")) : ""
+                        color: Theme.textFaint
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 11
+                        font.family: Theme.fontSans
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qRoot.hasCard ? ("action " + ("" + qRoot.card.action_hash).substring(0, 12)
+                                               + " · policy rev " + qRoot.card.policy_rev) : ""
+                        color: Theme.textFaint
+                        font.pixelSize: 10
+                        font.family: Theme.fontMono
+                    }
+                }
                 Text {
                     Layout.fillWidth: true
-                    visible: !qRoot.requestingChanges
+                    visible: !qRoot.requestingChanges && !qRoot.hasCard
                     text: qRoot.parsed.q ? qRoot.parsed.q : del.text
                     color: Theme.text
                     wrapMode: Text.Wrap

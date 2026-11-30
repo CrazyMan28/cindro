@@ -749,6 +749,12 @@ public:
     Q_INVOKABLE void deleteSavedWidget(const QString &id);
     Q_INVOKABLE void renderSavedWidget(const QString &id, const QString &target);
 
+    // E08.09: the structured approval card for a pending ask (empty if none).
+    Q_INVOKABLE QVariantMap approvalCard(const QString &approvalId) const
+    {
+        return m_daemonAsks.value(approvalId).card;
+    }
+
 signals:
     void connectedChanged();
     void serverChanged();
@@ -1277,6 +1283,9 @@ private:
         QString allowLabel; // options[0]
         QString denyLabel;  // options[1]
         QString kind;
+        // E08.09: the server's structured card + label -> once|task|standing|deny.
+        QVariantMap card;
+        QHash<QString, QString> labelScope;
     };
     QHash<QString, DaemonAsk> m_daemonAsks;
     void surfaceDaemonAsk(const QJsonObject &data);

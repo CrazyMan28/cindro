@@ -3590,8 +3590,27 @@ void Bridge::surfaceDaemonAsk(const QJsonObject &data)
     if (options.size() < 2)
         options = {QStringLiteral("Allow"), QStringLiteral("Deny")};
     const QString kind = data.value(QStringLiteral("kind")).toString();
-    m_daemonAsks.insert(id, DaemonAsk{data.value(QStringLiteral("session_id")).toString(),
-                                      options.value(0), options.value(1), kind});
+    DaemonAsk ask{data.value(QStringLiteral("session_id")).toString(),
+                  options.value(0), options.value(1), kind, {}, {}};
+    // E08.09: a bound policy ask carries the ONE card every surface renders;
+    // its choices become the buttons (same labels on Android).
+    const QJsonObject card = data.value(QStringLiteral("card")).toObject();
+    if (!card.isEmpty()) {
+        ask.card = card.toVariantMap();
+        options.clear();
+        for (const QJsonValue &c : card.value(QStringLiteral("choices")).toArray()) {
+            const QString scope = c.toString();
+            const QString label = scope == QStringLiteral("once") ? QStringLiteral("Allow once")
+                                  : scope == QStringLiteral("task") ? QStringLiteral("Allow for this task")
+                                  : scope == QStringLiteral("standing") ? QStringLiteral("Always allow")
+                                                                         : QStringLiteral("Deny");
+            options << label;
+            ask.labelScope.insert(label, scope);
+        }
+        ask.allowLabel = QStringLiteral("Allow once");
+        ask.denyLabel = QStringLiteral("Deny");
+    }
+    m_daemonAsks.insert(id, ask);
     // "plan" keeps the plan card (Markdown + Request Changes note); every other
     // registry ask is an "approval" card (tap Allow/Deny; no free-text approve).
     emit agentQuestion(id, data.value(QStringLiteral("question")).toString(), options,
@@ -3608,8 +3627,11 @@ void Bridge::answerQuestion(const QString &id, const QString &answer)
     // the decline button or typed text — is a deny (typed text travels as the
     // note, e.g. present_plan's revision feedback).
     if (const auto it = m_daemonAsks.constFind(id); it != m_daemonAsks.constEnd()) {
-        const bool allow = (answer == it->allowLabel);
+        const QString scope = it->labelScope.value(answer);
+        const bool allow = scope.isEmpty() ? (answer == it->allowLabel) : scope != QStringLiteral("deny");
         QVariantMap params;
+        if (allow && !scope.isEmpty() && scope != QStringLiteral("once"))
+            params.insert(QStringLiteral("scope"), scope);
         params.insert(QStringLiteral("session_id"), it->sessionId);
         params.insert(QStringLiteral("approval_id"), id);
         params.insert(QStringLiteral("decision"),

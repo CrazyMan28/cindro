@@ -193,6 +193,23 @@ class ChatViewModel(
                     )
                 }
         }
+        // E08.09: bound policy asks (registry) for this session, as the shared card.
+        viewModelScope.launch {
+            repo.approvalCards
+                .filter { it.sessionId == null || it.sessionId == _uiState.value.sessionId }
+                .collect { c ->
+                    if (_uiState.value.items.any { it is ChatItem.Approval && it.approvalId == c.approvalId }) return@collect
+                    appendItem(
+                        ChatItem.Approval(
+                            id = nextId(),
+                            approvalId = c.approvalId,
+                            summary = c.question.ifBlank { c.title },
+                            risk = c.risk,
+                            card = c,
+                        ),
+                    )
+                }
+        }
         // Canvases/widgets the model renders (widget.render). Same id replaces in
         // place (live updates); remove/clear drop one/all. Scoped to this session.
         viewModelScope.launch {
@@ -336,10 +353,16 @@ class ChatViewModel(
 
     /** Caller MUST have cleared the BiometricPrompt before invoking this. */
     fun respondApproval(approvalId: String, decision: String) {
+        // E08.09 card choices arrive as once|task|standing|deny.
+        val scope = decision.takeIf { it == "task" || it == "standing" }
+        val wire = when (decision) {
+            "once", "task", "standing" -> "allow"
+            else -> decision
+        }
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    repo.respondApproval(_uiState.value.sessionId, approvalId, decision)
+                    repo.respondApproval(_uiState.value.sessionId, approvalId, wire, scope)
                 }
             }.onSuccess {
                 _uiState.update { st ->

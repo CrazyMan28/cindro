@@ -139,6 +139,9 @@ class JarvisRepository(
     /** session.opened pushes: a new session was created (any surface) — open its chat. */
     val sessionOpened: SharedFlow<SessionOpened> get() = client.sessionOpened
 
+    /** E08.09: bound policy asks with the structured card. */
+    val approvalCards: SharedFlow<com.cindro.app.protocol.ApprovalCardEvent> get() = client.approvalCards
+
     /** E04.07: devices.changed pushes (refresh the Devices card). */
     val devicesChanged: SharedFlow<Unit> get() = client.devicesChanged
 
@@ -308,13 +311,16 @@ class JarvisRepository(
     // --- biometric tier ----------------------------------------------------
 
     /** Respond to an approval card. Caller MUST have passed the BiometricPrompt first. */
-    suspend fun respondApproval(sessionId: String, approvalId: String, decision: String) {
+    suspend fun respondApproval(sessionId: String, approvalId: String, decision: String,
+                                scope: String? = null) {
         client.request(
             "approval.respond",
             Params.of(
                 "session_id" to sessionId,
                 "approval_id" to approvalId,
                 "decision" to decision,
+                // E08.09: task | standing turn the approval into a grant.
+                "scope" to scope?.takeIf { it == "task" || it == "standing" },
             ),
         ).orThrow()
     }

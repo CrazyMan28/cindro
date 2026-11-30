@@ -188,6 +188,71 @@ data class WidgetEvent(
     }
 }
 
+/**
+ * E08.09: a bound policy ask from the daemon approval registry — the SAME card the
+ * desktop renders. Frame: {"event":"approval.requested","data":{approval_id,
+ * session_id,question,risk,card:{title,why,what,target,detail{kind,text},
+ * destinations[],risk,safer[],choices[once|task|standing|deny],action_hash,policy_rev}}}.
+ * Asks without a card (plain trust-policy asks) parse with card fields empty.
+ */
+data class ApprovalCardEvent(
+    val approvalId: String,
+    val sessionId: String?,
+    val question: String,
+    val title: String,
+    val why: String,
+    val what: String,
+    val target: String,
+    val detailKind: String?,
+    val detailText: String?,
+    val destinations: List<String>,
+    val risk: String,
+    val safer: List<String>,
+    val choices: List<String>,
+    val actionHash: String,
+    val policyRev: Int,
+) {
+    companion object {
+        /** The button label for a choice — identical to the desktop's labels. */
+        fun label(choice: String): String = when (choice) {
+            "once" -> "Allow once"
+            "task" -> "Allow for this task"
+            "standing" -> "Always allow"
+            else -> "Deny"
+        }
+
+        fun from(obj: JsonObject): ApprovalCardEvent? {
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString != "approval.requested") return null
+            val d = obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+            fun JsonObject.s(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asString
+            fun JsonObject.list(k: String) = get(k)?.takeIf { it.isJsonArray }?.asJsonArray
+                ?.mapNotNull { e -> e.takeIf { it.isJsonPrimitive }?.asString } ?: emptyList()
+            val id = d.s("approval_id")?.ifBlank { null } ?: return null
+            val c = d.get("card")?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
+            val detail = c.get("detail")?.takeIf { it.isJsonObject }?.asJsonObject
+            val choices = c.list("choices").filter { it in setOf("once", "task", "standing", "deny") }
+            return ApprovalCardEvent(
+                approvalId = id,
+                sessionId = d.s("session_id")?.ifBlank { null },
+                question = d.s("question").orEmpty(),
+                title = c.s("title") ?: "Cindro needs your approval",
+                why = c.s("why").orEmpty(),
+                what = c.s("what").orEmpty(),
+                target = c.s("target").orEmpty(),
+                detailKind = detail?.s("kind"),
+                detailText = detail?.s("text"),
+                destinations = c.list("destinations"),
+                risk = c.s("risk") ?: d.s("risk") ?: "high",
+                safer = c.list("safer"),
+                // A card that offers no explicit deny still gets one; no card = once/deny.
+                choices = (choices.ifEmpty { listOf("once", "deny") }).let { if ("deny" in it) it else it + "deny" },
+                actionHash = c.s("action_hash").orEmpty(),
+                policyRev = c.get("policy_rev")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
+            )
+        }
+    }
+}
+
 /** Helpers for building params payloads. */
 object Params {
     fun of(vararg pairs: Pair<String, Any?>): JsonObject {

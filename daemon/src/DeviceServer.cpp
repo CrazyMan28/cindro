@@ -137,7 +137,11 @@ bool DeviceServer::start()
                 if (!it.value().authed)
                     continue;
                 const auto row = m_control->devices().get(it.value().deviceId);
-                if (row && row->role == QStringLiteral("client"))
+                // E08.09: phones get the approval cards too (same card
+                // everywhere); every other admin event stays client-only.
+                const bool card = event == QStringLiteral("approval.requested");
+                if (row && (row->role == QStringLiteral("client")
+                            || (card && row->role == QStringLiteral("phone"))))
                     it.key()->sendTextMessage(payload);
             }
         });
