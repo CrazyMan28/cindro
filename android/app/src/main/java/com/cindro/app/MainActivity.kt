@@ -44,6 +44,7 @@ class MainActivity : FragmentActivity() {
 
     // Compose-observable deep-link holders, updated from whichever intent arrives.
     private val deepLinkSession = mutableStateOf<String?>(null)
+    private val deepLinkBot = mutableStateOf<String?>(null)
     private val deepLinkWake = mutableStateOf(false)
     private val deepLinkAuth = mutableStateOf<String?>(null)
 
@@ -125,9 +126,11 @@ class MainActivity : FragmentActivity() {
                             activity = activity,
                             deepLinkSessionId = deepLinkSession.value,
                             deepLinkWake = deepLinkWake.value,
+                            deepLinkBotId = deepLinkBot.value,
                             deepLinkAuthChallenge = deepLinkAuth.value,
                             onDeepLinkConsumed = {
                                 deepLinkSession.value = null
+                                deepLinkBot.value = null
                                 deepLinkWake.value = false
                                 deepLinkAuth.value = null
                             },
@@ -170,13 +173,12 @@ class MainActivity : FragmentActivity() {
         // report a null referrer, so a null referrer is TRUSTED; only a present-but-
         // mismatched host is rejected (so we never silently drop a legitimate deep link).
         if (!isTrustedDeepLinkSource()) return
-        intent.getStringExtra(JarvisNotifier.EXTRA_SESSION_ID)
-            ?.let { deepLinkSession.value = it }
-        if (intent.getBooleanExtra(WakeService.EXTRA_WAKE, false)) deepLinkWake.value = true
+        deepLinkSession.value = intent.getStringExtra(JarvisNotifier.EXTRA_SESSION_ID)
+        deepLinkBot.value = intent.getStringExtra(JarvisNotifier.EXTRA_BOT_ID)
+        deepLinkWake.value = intent.getBooleanExtra(WakeService.EXTRA_WAKE, false)
         // 2FA + fingerprint cross-device unlock: a tapped "Unlock Cindro" push carries
         // the challenge id; deep-link into the Approve screen.
-        intent.getStringExtra(JarvisNotifier.EXTRA_CHALLENGE_ID)
-            ?.let { deepLinkAuth.value = it }
+        deepLinkAuth.value = intent.getStringExtra(JarvisNotifier.EXTRA_CHALLENGE_ID)
     }
 
     /** Best-effort (NOT a security boundary — getReferrer() is spoofable) check that the

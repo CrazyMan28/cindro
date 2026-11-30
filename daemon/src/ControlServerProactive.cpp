@@ -209,9 +209,15 @@ void ControlServer::deliverNotifications()
 QJsonObject ControlServer::notificationJson(const Notification &n)
 {
     QJsonObject j = n.toJson();
-    if (m_team.isOpen() && !n.agent.isEmpty())
-        if (const auto b = m_team.bot(n.agent))
+    if (m_team.isOpen() && !n.agent.isEmpty()) {
+        if (const auto b = m_team.bot(n.agent)) {
             j.insert(QStringLiteral("face"), botFaceJson(*b));
+            const QString sid = n.payload.value(QStringLiteral("session_id")).toString();
+            if (!b->archived && b->kind != QStringLiteral("worker") &&
+                (sid.isEmpty() || m_store.standingBot(sid) == b->id))
+                j.insert(QStringLiteral("bot_id"), b->id);
+        }
+    }
     return j;
 }
 
@@ -223,8 +229,8 @@ QJsonArray ControlServer::notificationsForReplay()
     return a;
 }
 
-// E15.01: a turn finished. Only the user's own chats may notify (never child,
-// worker, queue, schedule or standing-bot sessions) — through the router.
+// E15.01: notify for the user's turns via the router. Child and unattended
+// turns have separate delivery rules.
 void ControlServer::noteTurnDone(const QString &sid, const NormalizedBrainEvent &ev)
 {
     if (ev.fields.value(QStringLiteral("cancelled")).toBool())
@@ -233,8 +239,13 @@ void ControlServer::noteTurnDone(const QString &sid, const NormalizedBrainEvent 
     if (!row || !row->parentSessionId.isEmpty() || m_queueItemBySession.contains(sid) || m_sessionSchedule.contains(sid))
         return;
     const QString role = m_team.isOpen() ? m_team.roleForSession(sid) : QString();
-    if (role == QStringLiteral("worker") || role == QStringLiteral("standing"))
+    if (role == QStringLiteral("worker"))
         return;
+    if (!row->standingBotId.isEmpty()) {
+        const auto intent = m_intents.constFind(sid);
+        if (intent == m_intents.constEnd() || intent->unattended())
+            return;
+    }
     notifyUser(botOf(sid).isEmpty() ? QStringLiteral("exec") : botOf(sid), QStringLiteral("task_done"), QStringLiteral("low"),
                row->title.isEmpty() ? QStringLiteral("Reply ready") : row->title, QStringLiteral("Cindro answered."),
                QJsonObject{{QStringLiteral("session_id"), sid}},
@@ -300,8 +311,7 @@ QJsonObject ControlServer::runBriefing(const QString &kind)
     if (!sid.isEmpty()) {
         NormalizedBrainEvent ev = NormalizedBrainEvent::message(QStringLiteral("assistant"), b.value(QStringLiteral("text")).toString());
         ev.fields.insert(QStringLiteral("briefing_id"), id);
-        ev.seq = m_store.appendEvent(sid, ev, &ev.ts);
-        emit sessionEvent(sid, ev);
+        publishLifecycleEvent(sid, ev);
         b.insert(QStringLiteral("session_id"), sid);
     }
     const QString day = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd"));

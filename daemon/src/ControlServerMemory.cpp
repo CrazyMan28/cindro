@@ -819,6 +819,10 @@ Response ControlServer::dispatchMemoryV2(const Request &req, const QString &newM
             return fail(QStringLiteral("not_found"), QStringLiteral("no such session"));
         if (isExecutiveSetup(*row))
             return fail(QStringLiteral("bad_request"), QStringLiteral("Switch models from the executive setup picker."));
+        const QString model = s_(p, "model").isEmpty() ? coerceModelForBrain(to, {}) : s_(p, "model");
+        if (row->brain == to && row->model == model)
+            return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("brain"), to},
+                                  {QStringLiteral("model"), model}});
         if (Brain *b = m_brains.value(sid, nullptr); b && b->isBusy())
             return fail(QStringLiteral("busy"), QStringLiteral("wait for the current turn to finish (or stop it)"));
         const QJsonArray transcript = sessionTranscript(sid, 0);
@@ -828,15 +832,17 @@ Response ControlServer::dispatchMemoryV2(const Request &req, const QString &newM
                                       {QStringLiteral("content"), v.toObject().value(QStringLiteral("text"))}});
         HandoffInputs in;
         in.fromBrain = row->brain + (row->model.isEmpty() ? QString() : QStringLiteral(" (") + row->model + QStringLiteral(")"));
-        in.toBrain = to + (s_(p, "model").isEmpty() ? QString() : QStringLiteral(" (") + s_(p, "model") + QStringLiteral(")"));
+        in.toBrain = to + (model.isEmpty() ? QString() : QStringLiteral(" (") + model + QStringLiteral(")"));
         in.goal = row->goals;
         in.compacted = Compactor::compact(asMsgs);
         QJsonArray recent;
         for (int i = qMax(0, int(transcript.size()) - 12); i < transcript.size(); ++i)
             recent.append(transcript.at(i));
         in.recentMessages = recent;
-        const int window = TokenEstimator::contextWindow(to, s_(p, "model"));
+        const int window = TokenEstimator::contextWindow(to, model);
         const QString pkg = buildHandoff(in, qBound(800, window / 20, 8000));
+        if (!m_store.updateBrain(sid, to, model))
+            return fail(QStringLiteral("store_error"), m_store.lastError());
         if (Brain *b = m_brains.take(sid)) {
             b->cancel();
             b->deleteLater();
@@ -844,7 +850,10 @@ Response ControlServer::dispatchMemoryV2(const Request &req, const QString &newM
         m_policyGuided.remove(sid); // the new brain gets the rules again
         m_coworkGuided.remove(sid);
         m_agentGuided.remove(sid);
-        m_store.updateBrain(sid, to, s_(p, "model"));
+        m_sessionProfile.remove(sid);
+        QJsonObject profiles = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
+        profiles.remove(sid);
+        m_memSettings.insert(QStringLiteral("session_profiles"), profiles);
         QJsonObject epochs = m_memSettings.value(QStringLiteral("epochs")).toObject();
         epochs.insert(sid, epochs.value(sid).toInt() + 1);
         m_memSettings.insert(QStringLiteral("epochs"), epochs);
@@ -858,7 +867,7 @@ Response ControlServer::dispatchMemoryV2(const Request &req, const QString &newM
         e.title = QStringLiteral("Switched %1 → %2").arg(in.fromBrain, in.toBrain);
         e.summary = in.goal;
         m_memory.addEpisode(e);
-        return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("brain"), to}, {QStringLiteral("handoff"), pkg},
+        return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("brain"), to}, {QStringLiteral("model"), model}, {QStringLiteral("handoff"), pkg},
                               {QStringLiteral("handoff_tokens"), TokenEstimator::estimate(pkg)}});
     }
     return fail(QStringLiteral("unknown_method"), QStringLiteral("unknown method: ") + m);

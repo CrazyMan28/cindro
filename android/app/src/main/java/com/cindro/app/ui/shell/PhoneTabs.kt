@@ -185,12 +185,13 @@ fun InboxTab(repo: JarvisRepository, onOpenBot: (String) -> Unit) {
             item { Label("From your bots") }
             if (messages.isEmpty() && error == null) item { Text("Nothing from your bots right now.", color = DesignTokens.faint, fontSize = 13.sp) }
             items(messages) { m ->
-                val from = m.get("from_agent")?.asString ?: "exec"
+                val from = m.get("sender_name")?.asString ?: m.get("from")?.asString.orEmpty()
+                val bot = m.get("conversation_bot_id")?.asString ?: m.get("from")?.asString ?: "exec"
                 RowCard(m.get("body")?.asString ?: "", from) {
                     scope.launch {
                         runCatching { withContext(Dispatchers.IO) { repo.rpc("inbox.ack", JsonObject().apply { add("id", m.get("id")) }) } }
                     }
-                    onOpenBot(from)
+                    onOpenBot(if (bot == "system" || bot == "user") "exec" else bot)
                 }
             }
         }
@@ -199,15 +200,45 @@ fun InboxTab(repo: JarvisRepository, onOpenBot: (String) -> Unit) {
 
 /** Search tab: the palette on the phone — searches memories and chats, and asks. */
 @Composable
-fun SearchTab(repo: JarvisRepository, onAsk: (String) -> Unit, onOpenSession: (String) -> Unit) {
+fun SearchTab(
+    repo: JarvisRepository,
+    onAsk: (String) -> Unit,
+    onOpenBot: (String) -> Unit,
+    onOpenSession: (String) -> Unit,
+) {
     var q by remember { mutableStateOf("") }
     var mems by remember { mutableStateOf<List<com.cindro.app.protocol.MemoryEntry>>(emptyList()) }
-    var chats by remember { mutableStateOf<List<com.cindro.app.protocol.Session>>(emptyList()) }
-    LaunchedEffect(Unit) { runCatching { withContext(Dispatchers.IO) { repo.listSessions() } }.onSuccess { chats = it } }
+    var hits by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var bots by remember { mutableStateOf<List<com.cindro.app.protocol.Bot>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        runCatching { withContext(Dispatchers.IO) { repo.listBots(false) } }.onSuccess { bots = it }
+    }
     LaunchedEffect(q) {
-        if (q.trim().length < 2) { mems = emptyList(); return@LaunchedEffect }
+        val query = q.trim()
+        mems = emptyList()
+        hits = emptyList()
+        error = null
+        searching = query.length >= 2
+        if (!searching) return@LaunchedEffect
         delay(250)
-        runCatching { withContext(Dispatchers.IO) { repo.searchMemory(q.trim()) } }.onSuccess { mems = it.take(6) }
+        try {
+            val (memories, transcripts) = withContext(Dispatchers.IO) {
+                val matches = repo.rpc("session.search", com.cindro.app.protocol.Params.of(
+                    "q" to query, "limit" to 12, "context_window" to 0,
+                )).getAsJsonArray("hits")?.mapNotNull { it.takeIf { item -> item.isJsonObject }?.asJsonObject }
+                repo.searchMemory(query) to matches.orEmpty()
+            }
+            hits = transcripts
+            mems = memories.take(6)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "Search is unavailable. Check the connection to cindro-core."
+        } finally {
+            searching = false
+        }
     }
     Column(Modifier.fillMaxSize().background(DesignTokens.bg)) {
         PhoneHead("Search")
@@ -229,16 +260,38 @@ fun SearchTab(repo: JarvisRepository, onAsk: (String) -> Unit, onOpenSession: (S
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (q.isNotBlank()) {
                 item { Label("Ask") }
-                item { RowCard("Ask Cindro: “${q.trim()}”", "Starts a chat with your question") { onAsk(q.trim()) } }
+                item { RowCard("Ask Cindro: “${q.trim()}”", "Ask in Cindro’s conversation") { onAsk(q.trim()) } }
             }
             if (mems.isNotEmpty()) {
                 item { Label("Memories") }
                 items(mems) { m -> RowCard(m.content, m.kind) }
             }
-            val hits = chats.filter { q.isBlank() || (it.title ?: "").contains(q.trim(), ignoreCase = true) }.take(if (q.isBlank()) 5 else 8)
+            val matchingBots = bots.filter { q.isBlank() || it.name.contains(q.trim(), ignoreCase = true) }
+            if (matchingBots.isNotEmpty()) {
+                item { Label("Bots") }
+                items(matchingBots, key = { it.id }) { b ->
+                    RowCard(b.name, if (b.kind == "executive") "Executive" else "Specialist") { onOpenBot(b.id) }
+                }
+            }
             if (hits.isNotEmpty()) {
-                item { Label(if (q.isBlank()) "Recent chats" else "Chats") }
-                items(hits) { s -> RowCard(s.title ?: "Untitled chat", s.brain ?: "") { onOpenSession(s.id) } }
+                item { Label("Conversations") }
+                items(hits) { hit ->
+                    val sid = hit.get("session_id").asString
+                    val bot = bots.firstOrNull { it.standingSessionId == sid }
+                    val title = hit.get("session_title")?.asString?.ifBlank { "Past transcript" } ?: "Past transcript"
+                    val event = hit.getAsJsonObject("ev")
+                    val excerpt = (event?.get("text") ?: event?.get("output"))
+                        ?.takeIf { it.isJsonPrimitive }?.asString.orEmpty().take(140)
+                    RowCard(bot?.name ?: title, excerpt) {
+                        if (bot != null) onOpenBot(bot.id) else onOpenSession(sid)
+                    }
+                }
+            }
+            if (searching) item { RowCard("Searching…") }
+            error?.let { message -> item { RowCard(message) } }
+            if (q.trim().length >= 2 && !searching && error == null &&
+                matchingBots.isEmpty() && mems.isEmpty() && hits.isEmpty()) {
+                item { RowCard("No matching bots, memories, or messages.") }
             }
             item { Spacer(Modifier.height(24.dp)) }
         }

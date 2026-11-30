@@ -101,6 +101,7 @@ public:
     QString botForSession(const QString &sessionId);
     QString roleForSession(const QString &sessionId);
     QString standingSession(const QString &botId);
+    QStringList legacyStandingSessions(const QString &botId);
     QStringList sessionsForBot(const QString &botId);
 
     // ---- inbox -----------------------------------------------------------------------

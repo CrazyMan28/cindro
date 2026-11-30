@@ -12,6 +12,19 @@ Item {
     property alias chat: chatPanel
     property var bots: []
     property string botId: "exec"
+    property string resolvedSession: ""
+    property string resolvedBotId: ""
+    property bool active: false
+    property string pendingMessage: ""
+    property string openError: ""
+    property bool resolving: false
+    readonly property bool hasStandingChat: resolvedBotId === botId && resolvedSession.length > 0
+                                            && resolvedSession === bridge.sessionId
+    readonly property bool viewingTask: !resolving && !hasStandingChat && bridge.sessionId.length > 0
+    onActiveChanged: {
+        if (active && resolvedSession.length === 0 && bridge.sessionId.length === 0 && bridge.connected)
+            pick(botId)
+    }
     property bool showPanel: true
     property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
     signal requestComputerPage()
@@ -39,9 +52,15 @@ Item {
     readonly property var chatBots: demo ? allBots.slice(3)
                                          : allBots.filter(function (b) { return pins.indexOf(b.id) < 0 })
 
-    function pick(id) {
+    function pick(id, message) {
         botId = id
-        if (bridge.connected) bridge.teamCall("bots.standing", { "id": id })
+        pendingMessage = message || ""
+        openError = ""
+        resolving = bridge.connected
+        if (resolving)
+            bridge.teamCall("bots.standing", { "id": id })
+        else
+            openError = "Connect to cindro-core to open this conversation."
     }
     function togglePin(id) {
         var p = pins.slice(); var i = p.indexOf(id)
@@ -58,13 +77,31 @@ Item {
     }
     Connections {
         target: bridge
-        function onConnectedChanged() { if (bridge.connected) bridge.teamCall("bots.list", {}) }
+        function onConnectedChanged() {
+            if (bridge.connected) {
+                bridge.teamCall("bots.list", {})
+                if (page.active && bridge.sessionId.length === 0)
+                    page.pick(page.botId, page.pendingMessage)
+            }
+        }
         function onTeamChanged() { bridge.teamCall("bots.list", {}) }
         function onTeamResult(method, result, error) {
-            if (error) return
-            if (method === "bots.list") page.bots = result.bots || []
-            else if (method === "bots.standing" && result.session_id && result.session_id !== bridge.sessionId)
-                bridge.openSession(result.session_id)
+            if (method === "bots.list" && !error) {
+                page.bots = result.bots || []
+            } else if (method === "bots.standing" && !error && result.bot_id === page.botId) {
+                page.resolving = false
+                page.resolvedBotId = result.bot_id
+                page.resolvedSession = result.session_id
+                if (result.session_id !== bridge.sessionId)
+                    bridge.openSession(result.session_id)
+                var message = page.pendingMessage
+                page.pendingMessage = ""
+                if (message.length)
+                    chatPanel.injectUser(message)
+            } else if (method === "bots.standing" && error) {
+                page.resolving = false
+                page.openError = error
+            }
         }
     }
 
@@ -175,17 +212,31 @@ Item {
                     BotFace { size: 30; bodyName: page.botOf(page.botId).body; color: page.botOf(page.botId).colour; state: page.botOf(page.botId).state }
                     ColumnLayout {
                         Layout.fillWidth: true; spacing: 0
-                        Text { text: page.botOf(page.botId).name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold }
-                        Text { text: (page.botId === "exec" ? "Executive" : "Specialist") + " · thinks on cindro-core"
+                        Text { text: page.viewingTask ? "Task session" : page.botOf(page.botId).name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold }
+                        Text { text: page.viewingTask ? "" : (page.botId === "exec" ? "Executive" : "Specialist") + " · thinks on cindro-core"
                                color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
                     }
                     Btn { small: true; variant: "ghost"; icon: "panel"; text: page.botOf(page.botId).name
                           onClicked: page.showPanel = !page.showPanel }
                 }
             }
+            Text {
+                visible: page.openError.length > 0
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                text: page.openError
+                wrapMode: Text.WordWrap
+                color: Tokens.mut
+            }
             JarvisPanel {
                 id: chatPanel
                 compact: true
+                conversationReady: page.demo || page.hasStandingChat || page.viewingTask
+                serverEcho: page.hasStandingChat
+                visible: conversationReady
+                onRequestBotConversation: function(id) { page.pick(id) }
+                onReturnToBotConversation: page.pick(page.botId)
                 botName: page.botOf(page.botId).name
                 botBody: page.botOf(page.botId).body
                 botColour: page.botOf(page.botId).colour
@@ -216,7 +267,7 @@ Item {
                                   voice_brain: { voice: "Default 1.0×", brain: "claude" } }) : ({})
             Behavior on Layout.preferredWidth { NumberAnimation { duration: Theme.reducedMotion ? 0 : 320; easing.type: Easing.OutCubic } }
             onOpenComputer: function (sid) { page.openBig("desk") }
-            onSay: function (text) { chatPanel.injectUser(text) }
+            onSay: function (text) { page.pick(page.botId, text) }
         }
     }
 

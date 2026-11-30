@@ -1540,7 +1540,10 @@ private:
     int m_ttsTmpSeq = 0;               // ping-pong temp-file index (avoid rewriting in-use path)
     // The dedicated voice session id (coworker/coder), so "what's on my screen"
     // works. Mirrors m_sessionId once created; we (re)use createSession.
+    void queueMessageFor(const QString &sessionId, const QString &text, const QVariantList &images);
     QString m_voiceSessionId;
+    QString m_pendingVoiceText;
+    bool m_voiceOpening = false;
     QString m_voiceBrain;   // preferred brain for the voice session (codex/claude)
     QString m_voiceModel;   // preferred model for the voice session
     // True while a voice-mode STT turn is in flight, so the transcript reply is

@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,7 +49,7 @@ import com.cindro.app.ui.theme.JarvisPalette
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PhoneLaunchScreen(onOpenDrawer: () -> Unit) {
+fun PhoneLaunchScreen(onBack: () -> Unit) {
     val context = LocalContext.current
 
     fun openPhone() {
@@ -65,8 +65,8 @@ fun PhoneLaunchScreen(onOpenDrawer: () -> Unit) {
             TopAppBar(
                 title = { Text("Phone") },
                 navigationIcon = {
-                    IconButton(onClick = onOpenDrawer) {
-                        Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(

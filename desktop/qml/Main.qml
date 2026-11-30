@@ -77,8 +77,12 @@ Window {
         function onOnboardingState(s, error) {
             if (error || !s.phase)
                 return
-            if (s.phase === "completed" || s.phase === "suspended")
+            if (s.phase === "completed" || s.phase === "suspended") {
+                const completedWhileOpen = floatWin.onboardingOpen && s.phase === "completed"
                 floatWin.onboardingOpen = false
+                if (completedWhileOpen)
+                    floatWin.panel.openBotChat("exec")
+            }
             else if (!floatWin.onboardingDismissed && !(typeof shotMode !== "undefined" && shotMode === true))
                 floatWin.onboardingOpen = true
         }

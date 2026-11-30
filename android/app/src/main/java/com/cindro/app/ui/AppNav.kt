@@ -1,6 +1,7 @@
 package com.cindro.app.ui
 
 import android.Manifest
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,21 +13,19 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,11 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.navigation
-import com.cindro.app.ui.chat.PendingFirstMessage
 import com.cindro.app.ui.shell.BotsTab
 import com.cindro.app.ui.shell.InboxTab
 import com.cindro.app.ui.shell.PhoneTab
@@ -51,6 +48,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.cindro.app.JarvisApp
+import com.cindro.app.net.BotConversation
+import com.cindro.app.net.JarvisRepository
+import com.cindro.app.ui.shell.BotPanelDialog
+import com.cindro.app.ui.shell.BotSwitcher
 import com.cindro.app.fcm.PushRegistrar
 import com.cindro.app.ui.agents.AgentsScreen
 import com.cindro.app.ui.agents.AgentsViewModel
@@ -60,12 +61,9 @@ import com.cindro.app.ui.canvas.CanvasScreen
 import com.cindro.app.ui.canvas.CanvasViewModel
 import com.cindro.app.ui.chat.ChatScreen
 import com.cindro.app.ui.chat.ChatViewModel
-import com.cindro.app.ui.chat.NewChatScreen
 import com.cindro.app.ui.computer.ComputerScreen
 import com.cindro.app.ui.computer.ComputerViewModel
-import com.cindro.app.ui.drawer.AppDrawerContent
 import com.cindro.app.ui.files.FilesScreen
-import com.cindro.app.ui.home.HomeViewModel
 import com.cindro.app.ui.mcp.McpScreen
 import com.cindro.app.ui.mcp.McpViewModel
 import com.cindro.app.ui.memory.MemoryScreen
@@ -89,25 +87,18 @@ import com.cindro.app.ui.theme.JarvisPalette
 import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
 import com.cindro.app.voice.WakeService
-import kotlinx.coroutines.launch
 
-/**
- * Flat, drawer-driven route table. The old two-tier nav (an outer graph plus an
- * inner bottom-tab "Shell") is gone — every promoted destination (formerly a
- * bottom tab OR a "More" hub row) is a plain sibling here, reached from ONE
- * sidebar drawer that wraps the whole app (not just chat) exactly like Claude/
- * ChatGPT: the hamburger is reachable from every page, tapping a drawer item
- * replaces whatever screen is showing. See docs/STATUS.md for the design writeup.
- */
 private object Routes {
     const val PAIR = "pair"
     const val SETUP = "setup" // E21.05 PhoneSetupFlow
     const val EXECUTIVE_SETUP = "executive_setup?reopen={reopen}"
     fun executiveSetup(reopen: Boolean = false) = "executive_setup?reopen=$reopen"
-    const val CHAT_HOME = "chat_home"
     const val SESSIONS = "sessions"
     const val CANVAS = "canvas"
-    const val COMPUTER = "computer"
+    const val COMPUTER = "computer?sessionId={sessionId}"
+    fun computer(id: String = "") = "computer?sessionId=${Uri.encode(id)}"
+    const val BOT_APP = "bot/{botId}/app"
+    fun botApp(id: String) = "bot/${Uri.encode(id)}/app"
     const val SKILLS = "skills"
     const val AGENTS = "agents"
     const val BRAINS = "brains"
@@ -120,8 +111,10 @@ private object Routes {
     const val FILES = "files"
     const val PHONE = "phone"
     const val PHONE_PERMISSIONS = "phone_permissions"
-    const val CHAT = "chat/{sessionId}?wake={wake}"
-    fun chat(id: String, wake: Boolean = false) = "chat/$id?wake=$wake"
+    const val CHAT = "chat/{sessionId}?archive={archive}"
+    fun chat(id: String, archive: Boolean = false) = "chat/${Uri.encode(id)}?archive=$archive"
+    const val BOT_CHAT = "bot/{botId}/chat?wake={wake}"
+    fun botChat(id: String, wake: Boolean = false) = "bot/${Uri.encode(id)}/chat?wake=$wake"
     // 2FA + fingerprint cross-device unlock — the phone Approve leg.
     const val APPROVE = "approve/{challengeId}"
     // M4 / E19.10: tab roots (each inside its own nested graph, PhoneTab.graph)
@@ -141,6 +134,7 @@ fun AppNav(
     activity: FragmentActivity,
     deepLinkSessionId: String?,
     deepLinkWake: Boolean,
+    deepLinkBotId: String? = null,
     deepLinkAuthChallenge: String? = null,
     onDeepLinkConsumed: () -> Unit,
 ) {
@@ -158,10 +152,12 @@ fun AppNav(
         ActivityResultContracts.RequestPermission(),
     ) { /* advisory */ }
 
-    val start = when {
-        !app.pairingStore.isPaired -> Routes.PAIR
-        !app.pairingStore.setupDone -> Routes.SETUP
-        else -> PhoneTab.HOME.graph
+    val start = remember {
+        when {
+            !app.pairingStore.isPaired -> Routes.PAIR
+            !app.pairingStore.setupDone -> Routes.SETUP
+            else -> PhoneTab.HOME.graph
+        }
     }
 
     LaunchedEffect(app.pairingStore.isPaired) {
@@ -179,22 +175,17 @@ fun AppNav(
         }
     }
 
-    // Deep-link from an FCM tap or a "Hey Cindro" wake into a session's chat.
-    LaunchedEffect(deepLinkSessionId, deepLinkWake) {
-        val sid = deepLinkSessionId ?: return@LaunchedEffect
-        if (app.pairingStore.isPaired) {
-            nav.navigate(Routes.chat(sid, deepLinkWake))
-            onDeepLinkConsumed()
+    LaunchedEffect(deepLinkSessionId, deepLinkWake, deepLinkBotId) {
+        if (!app.pairingStore.isPaired || !app.pairingStore.setupDone) return@LaunchedEffect
+        val route = when {
+            !deepLinkBotId.isNullOrBlank() -> Routes.botChat(deepLinkBotId)
+            !deepLinkSessionId.isNullOrBlank() -> Routes.chat(deepLinkSessionId)
+            deepLinkWake -> Routes.botChat("exec", wake = true)
+            else -> return@LaunchedEffect
         }
+        nav.navigate(route) { launchSingleTop = true }
+        onDeepLinkConsumed()
     }
-
-    // A session created on ANOTHER surface (desktop/MCP/scheduler) must NEVER yank
-    // this phone into its chat — starting a chat on the desktop and then opening
-    // the app dropped you straight inside that session. The phone's OWN creations
-    // navigate from the session.create reply (NewChatScreen/SessionsScreen onCreated),
-    // and JarvisConnectionService already posts a notification for every foreign
-    // session.opened whose tap deep-links into chat (deepLinkSessionId above). So
-    // there is deliberately NO auto-navigation collector here.
 
     // Deep-link from a tapped "Unlock Cindro" push into the Approve screen (the
     // phone leg of the 2FA + fingerprint cross-device unlock).
@@ -209,102 +200,23 @@ fun AppNav(
         }
     }
 
-    // The sidebar's Recents/online data (HomeViewModel, unchanged) and the
-    // drawer's own open/close state — hoisted once so the drawer is identical
-    // and reachable no matter which screen is showing.
-    val homeVm: HomeViewModel = viewModel(factory = HomeViewModel.factory(app))
-    val homeState by homeVm.uiState.collectAsStateWithLifecycle()
-    val conn by homeVm.connection.collectAsStateWithLifecycle()
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
-    val drawerScope = rememberCoroutineScope()
     val currentBackStackEntry by nav.currentBackStackEntryAsState()
     val currentRoute = currentBackStackEntry?.destination?.route
-    val currentSessionId = if (currentRoute == Routes.CHAT) {
-        currentBackStackEntry?.arguments?.getString("sessionId")
-    } else null
+    var pendingQuestion by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    fun openDrawer() {
-        drawerScope.launch { drawerState.open() }
+    fun openStanding(botId: String, question: String? = null) {
+        pendingQuestion = question?.let { botId to it }
+        nav.navigate(Routes.botChat(botId)) { launchSingleTop = true }
     }
 
-    // A bot's one standing chat (E13.06): bots.standing -> its session.
-    fun openStanding(botId: String) {
-        drawerScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    app.repository.rpc("bots.standing", com.google.gson.JsonObject().apply { addProperty("id", botId) })
-                        .get("session_id")?.asString.orEmpty()
-                }
-            }.onSuccess { sid -> if (sid.isNotEmpty()) nav.navigate(Routes.chat(sid)) }
+    fun goBack() {
+        if (!nav.popBackStack()) {
+            nav.navigate(PhoneTab.HOME.graph) { launchSingleTop = true }
         }
     }
 
-    /**
-     * Every drawer action replaces whatever's currently showing rather than
-     * stacking on top of it — the drawer is reachable from ANY screen now (not
-     * just chat), so without this, repeated hops (Settings -> Canvas -> Sessions
-     * -> …) would grow the back stack unboundedly. The one exception: CHAT_HOME
-     * (the app's true root) is never popped, so back always has somewhere to land
-     * instead of exiting the app.
-     */
-    fun navigateFromDrawer(route: String) {
-        drawerScope.launch { drawerState.close() }
-        val current = nav.currentBackStackEntry
-        val atRoot = current?.destination?.route == Routes.CHAT_HOME
-        nav.navigate(route) {
-            current?.let { popUpTo(it.destination.id) { inclusive = !atRoot } }
-            launchSingleTop = true
-        }
-    }
-
-    fun openSessionFromDrawer(id: String) {
-        if (currentRoute == Routes.CHAT && currentSessionId == id) {
-            drawerScope.launch { drawerState.close() }
-            return
-        }
-        navigateFromDrawer(Routes.chat(id))
-    }
-
-    fun newChatFromDrawer() {
-        drawerScope.launch { drawerState.close() }
-        nav.navigate(Routes.CHAT_HOME) {
-            popUpTo(Routes.CHAT_HOME) { inclusive = true }
-            launchSingleTop = true
-        }
-    }
-
-    // Soft, dismissible warning if a reconnect's daemon identity fingerprint doesn't
-    // match the one pinned at pairing time (see DeviceClient). Never blocks anything —
-    // just an advisory the user can dismiss. Used to live inside the old bottom-tab
-    // Shell (so it only covered its 6 tabs); hoisted above the WHOLE flat graph now
-    // so it's visible no matter which drawer destination is open, not just former tabs.
     val identityWarning by app.repository.identityWarning.collectAsStateWithLifecycle()
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        // No edge-swipe on the pre-pairing/2FA screens (nothing useful in the
-        // drawer yet, no hamburger either), and — critically — none while the
-        // app-open biometric gate is locked: `currentRoute` stays "chat_home"
-        // even while GateScreen is what's actually showing (Gated() swaps the
-        // CONTENT, not the route), so without `appUnlocked` here an edge-swipe
-        // could open the drawer OVER the lock screen and expose Recents (chat
-        // titles/brains, populated from homeState.sessions before unlock) to
-        // anyone holding the phone. Caught by review on the open PR.
-        gesturesEnabled = appUnlocked && currentRoute != Routes.PAIR && currentRoute != Routes.SETUP &&
-            currentRoute != Routes.APPROVE,
-        drawerContent = {
-            AppDrawerContent(
-                connection = conn,
-                recents = homeState.sessions,
-                isChatHome = currentRoute == Routes.CHAT_HOME,
-                activeSessionId = currentSessionId,
-                activeRoute = currentRoute,
-                onNewChat = ::newChatFromDrawer,
-                onOpenSession = ::openSessionFromDrawer,
-                onNavigate = ::navigateFromDrawer,
-            )
-        },
-    ) {
     Column(Modifier.fillMaxWidth()) {
         identityWarning?.let { msg ->
             Row(
@@ -373,7 +285,8 @@ fun AppNav(
                         repo = app.repository,
                         activity = activity,
                         reopen = entry.arguments?.getString("reopen") == "true",
-                        onDone = { nav.popBackStack() },
+                        onDone = ::goBack,
+                        onCompleted = { goBack(); openStanding("exec") },
                         onOpen = { route -> nav.navigate(route) },
                     )
                 }
@@ -396,34 +309,16 @@ fun AppNav(
                         )
                     }
                 }
-                composable(Routes.CHAT_HOME) {
-                    Gated(appUnlocked, activity, { appUnlocked = true }) {
-                        NewChatScreen(
-                            viewModel = homeVm,
-                            state = homeState,
-                            conn = conn,
-                            onOpenDrawer = ::openDrawer,
-                            onSessionCreated = { id -> nav.navigate(Routes.chat(id)) },
-                            onOpenVoiceSession = { id -> nav.navigate(Routes.chat(id, wake = true)) },
-                            onTakeOver = { navigateFromDrawer(Routes.COMPUTER) },
-                            onCanvas = { navigateFromDrawer(Routes.CANVAS) },
-                        )
-                    }
-                }
             }
             navigation(route = PhoneTab.BOTS.graph, startDestination = Routes.TAB_BOTS) {
                 composable(Routes.TAB_BOTS) {
                     Gated(appUnlocked, activity, { appUnlocked = true }) {
                         BotsTab(
                             repo = app.repository,
-                            onOpenChat = { sid -> nav.navigate(Routes.chat(sid)) },
-                            onOpenComputer = { nav.navigate(Routes.COMPUTER) },
-                            onSay = { sid, text ->
-                                if (sid.isNotBlank()) {
-                                    PendingFirstMessage.stash(sid, text, emptyList())
-                                    nav.navigate(Routes.chat(sid))
-                                }
-                            },
+                            onOpenChat = { id -> openStanding(id) },
+                            onOpenComputer = { sid -> nav.navigate(Routes.computer(sid)) },
+                            onOpenApp = { id -> nav.navigate(Routes.botApp(id)) },
+                            onSay = { id, text -> openStanding(id, text) },
                         )
                     }
                 }
@@ -440,13 +335,9 @@ fun AppNav(
                     Gated(appUnlocked, activity, { appUnlocked = true }) {
                         SearchTab(
                             repo = app.repository,
-                            onAsk = { text ->
-                                homeVm.createSession(onCreated = { id ->
-                                    PendingFirstMessage.stash(id, text, emptyList())
-                                    nav.navigate(Routes.chat(id))
-                                })
-                            },
-                            onOpenSession = { id -> nav.navigate(Routes.chat(id)) },
+                            onAsk = { text -> openStanding("exec", text) },
+                            onOpenBot = { id -> openStanding(id) },
+                            onOpenSession = { id -> nav.navigate(Routes.chat(id, archive = true)) },
                         )
                     }
                 }
@@ -462,54 +353,43 @@ fun AppNav(
                     // BiometricPrompt actually succeeds — never preemptively — so a
                     // failed/cancelled approval still re-gates the shell behind GateScreen.
                     onUnlocked = { appUnlocked = true },
-                    onDone = {
-                        if (!nav.popBackStack()) {
-                            nav.navigate(Routes.CHAT_HOME) {
-                                popUpTo(Routes.APPROVE) { inclusive = true }
-                            }
-                        }
-                    },
+                    onDone = ::goBack,
                 )
             }
 
-            // Every destination below is gated behind the SAME app-open biometric
-            // check as CHAT_HOME/CHAT (`Gated`, defined below AppNav), and every one
-            // gets the SAME hamburger (`onOpenDrawer`) — reachable from anywhere,
-            // not just chat, so you can jump straight from e.g. Settings to Canvas
-            // without detouring back through chat first.
             composable(Routes.QUEUE) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
                     val vm: QueueViewModel = viewModel(factory = QueueViewModel.factory(app))
-                    QueueScreen(viewModel = vm, onOpenDrawer = ::openDrawer)
+                    QueueScreen(viewModel = vm, onBack = ::goBack)
                 }
             }
             composable(Routes.MCP) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
                     val vm: McpViewModel = viewModel(factory = McpViewModel.factory(app))
-                    McpScreen(viewModel = vm, activity = activity, onOpenDrawer = ::openDrawer)
+                    McpScreen(viewModel = vm, activity = activity, onBack = ::goBack)
                 }
             }
             composable(Routes.PLUGINS) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
                     val vm: PluginsViewModel = viewModel(factory = PluginsViewModel.factory(app))
-                    PluginsScreen(viewModel = vm, onOpenDrawer = ::openDrawer)
+                    PluginsScreen(viewModel = vm, onBack = ::goBack)
                 }
             }
             composable(Routes.MEMORY) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
                     val vm: MemoryViewModel = viewModel(factory = MemoryViewModel.factory(app))
-                    MemoryScreen(viewModel = vm, onOpenDrawer = ::openDrawer)
+                    MemoryScreen(viewModel = vm, onBack = ::goBack)
                 }
             }
             composable(Routes.FILES) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
-                    FilesScreen(app = app, onOpenDrawer = ::openDrawer)
+                    FilesScreen(app = app, onBack = ::goBack)
                 }
             }
             composable(Routes.SKILLS) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
                     val vm: SkillsViewModel = viewModel(factory = SkillsViewModel.factory(app))
-                    SkillsScreen(viewModel = vm, onOpenDrawer = ::openDrawer)
+                    SkillsScreen(viewModel = vm, onBack = ::goBack)
                 }
             }
             composable(Routes.AGENTS) {
@@ -518,7 +398,7 @@ fun AppNav(
                     AgentsScreen(
                         viewModel = vm,
                         activity = activity,
-                        onOpenDrawer = ::openDrawer,
+                        onBack = ::goBack,
                         // Dispatching opens the spawned child session's chat.
                         onOpenChat = { sid -> nav.navigate(Routes.chat(sid)) },
                     )
@@ -527,12 +407,12 @@ fun AppNav(
 
             composable(Routes.PROACTIVE) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
-                    com.cindro.app.ui.proactive.ProactiveScreen(repo = app.repository, onOpenDrawer = ::openDrawer)
+                    com.cindro.app.ui.proactive.ProactiveScreen(repo = app.repository, onBack = ::goBack)
                 }
             }
             composable(Routes.BRAINS) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
-                    com.cindro.app.ui.brains.BrainsScreen(repo = app.repository, onOpenDrawer = ::openDrawer)
+                    com.cindro.app.ui.brains.BrainsScreen(repo = app.repository, onBack = ::goBack)
                 }
             }
 
@@ -543,21 +423,25 @@ fun AppNav(
                     val vm: SessionsViewModel = viewModel(factory = SessionsViewModel.factory(app))
                     SessionsScreen(
                         viewModel = vm,
-                        onOpenSession = { nav.navigate(Routes.chat(it)) },
-                        onOpenDrawer = ::openDrawer,
+                        onOpenSession = { row ->
+                            val bot = row.standingBotId
+                            if (bot.isNullOrBlank()) nav.navigate(Routes.chat(row.id, archive = true))
+                            else openStanding(bot)
+                        },
+                        onBack = ::goBack,
                     )
                 }
             }
             composable(Routes.CANVAS) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
                     val vm: CanvasViewModel = viewModel(factory = CanvasViewModel.factory(app))
-                    CanvasScreen(viewModel = vm, onOpenDrawer = ::openDrawer)
+                    CanvasScreen(viewModel = vm, onBack = ::goBack)
                 }
             }
-            composable(Routes.COMPUTER) {
+            composable(Routes.COMPUTER) { entry ->
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
-                    val vm: ComputerViewModel = viewModel(factory = ComputerViewModel.factory(app))
-                    ComputerScreen(viewModel = vm, activity = activity, onOpenDrawer = ::openDrawer)
+                    val vm: ComputerViewModel = viewModel(factory = ComputerViewModel.factory(app, entry.arguments?.getString("sessionId").orEmpty()))
+                    ComputerScreen(viewModel = vm, activity = activity, onBack = ::goBack)
                 }
             }
             composable(Routes.PHONE) {
@@ -565,7 +449,7 @@ fun AppNav(
                     // The full Agent Phone app is vendored into this APK; the Phone
                     // destination launches the real com.agentphone.MainActivity (see
                     // PhoneLaunchScreen).
-                    PhoneLaunchScreen(onOpenDrawer = ::openDrawer)
+                    PhoneLaunchScreen(onBack = ::goBack)
                 }
             }
             composable(Routes.PHONE_PERMISSIONS) {
@@ -575,7 +459,7 @@ fun AppNav(
                     // permissions live here as their own drawer destination.
                     val vm: PhonePermissionsViewModel =
                         viewModel(factory = PhonePermissionsViewModel.factory(app))
-                    PhonePermissionsScreen(viewModel = vm, activity = activity, onOpenDrawer = ::openDrawer)
+                    PhonePermissionsScreen(viewModel = vm, activity = activity, onBack = ::goBack)
                 }
             }
             navigation(route = PhoneTab.SETTINGS.graph, startDestination = Routes.TAB_SETTINGS) {
@@ -583,7 +467,11 @@ fun AppNav(
                 composable(Routes.TAB_SETTINGS) {
                     Gated(appUnlocked, activity, { appUnlocked = true }) {
                         com.cindro.app.ui.shell.SettingsList(onOpen = { route ->
-                            nav.navigate(if (route == "executive_setup") Routes.executiveSetup(reopen = true) else route)
+                            nav.navigate(when (route) {
+                                "computer" -> Routes.computer()
+                                "executive_setup" -> Routes.executiveSetup(reopen = true)
+                                else -> route
+                            })
                         })
                     }
                 }
@@ -609,31 +497,73 @@ fun AppNav(
                                     popUpTo(nav.graph.id) { inclusive = true }
                                 }
                             },
-                            onOpenDrawer = ::openDrawer,
+                            onBack = ::goBack,
                             onNavigate = { route -> nav.navigate(route) },
                         )
                     }
                 }
             }
 
-            composable(Routes.CHAT) { entry ->
-                // The app-open fingerprint gate must hold on EVERY path into chat —
-                // a notification tap / "Hey Cindro" wake deep-links straight here, so
-                // without this check anyone could read private chat history from the
-                // lock screen while CHAT_HOME was still gated underneath.
+            composable(Routes.BOT_APP) { entry ->
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
-                    val sessionId = entry.arguments?.getString("sessionId").orEmpty()
+                    val id = entry.arguments?.getString("botId").orEmpty()
+                    Column(Modifier.fillMaxSize().background(com.cindro.app.ui.design.DesignTokens.bg)) {
+                        TextButton(onClick = ::goBack) { Text("Back") }
+                        Text("This bot’s application is unavailable.", modifier = Modifier.padding(16.dp))
+                        TextButton(onClick = { openStanding(id) }) { Text("Open conversation") }
+                    }
+                }
+            }
+            composable(Routes.BOT_CHAT) { entry ->
+                Gated(appUnlocked, activity, { appUnlocked = true }) {
+                    val id = entry.arguments?.getString("botId").orEmpty()
                     val wake = entry.arguments?.getString("wake") == "true"
-                    val vm: ChatViewModel = viewModel(
-                        key = "chat-$sessionId",
-                        factory = ChatViewModel.factory(app, sessionId),
-                    )
-                    ChatScreen(
-                        viewModel = vm,
-                        activity = activity,
-                        onOpenDrawer = ::openDrawer,
-                        autoStartVoice = wake,
-                    )
+                    BotChatDestination(app.repository, id, ::goBack) { conversation ->
+                        val sid = conversation.sessionId
+                        val vm: ChatViewModel = viewModel(key = "chat-$sid", factory = ChatViewModel.factory(app, sid, serverEcho = conversation.serverEcho))
+                        val question = pendingQuestion?.takeIf { it.first == id }?.second
+                        LaunchedEffect(question) {
+                            if (question != null) {
+                                pendingQuestion = null
+                                vm.send(question)
+                            }
+                        }
+                        var showPanel by remember { mutableStateOf(false) }
+                        ChatScreen(
+                            viewModel = vm,
+                            activity = activity,
+                            onBack = ::goBack,
+                            bot = conversation.bot,
+                            botSwitcher = {
+                                BotSwitcher(app.repository, id) { next ->
+                                    if (next != id) {
+                                        nav.popBackStack()
+                                        openStanding(next)
+                                    }
+                                }
+                            },
+                            onOpenPanel = { showPanel = true },
+                            autoStartVoice = wake,
+                        )
+                        if (showPanel) {
+                            BotPanelDialog(
+                                repo = app.repository,
+                                bot = conversation.bot,
+                                onDismiss = { showPanel = false },
+                                onOpenComputer = { nav.navigate(Routes.computer(it)) },
+                                onOpenApp = { nav.navigate(Routes.botApp(id)) },
+                                onSay = vm::send,
+                            )
+                        }
+                    }
+                }
+            }
+            composable(Routes.CHAT) { entry ->
+                Gated(appUnlocked, activity, { appUnlocked = true }) {
+                    val id = entry.arguments?.getString("sessionId").orEmpty()
+                    val vm: ChatViewModel = viewModel(key = "chat-$id", factory = ChatViewModel.factory(app, id))
+                    ChatScreen(viewModel = vm, activity = activity, onBack = ::goBack,
+                        readOnly = entry.arguments?.getString("archive") == "true")
                 }
             }
         }
@@ -647,19 +577,57 @@ fun AppNav(
             val approvalsWaiting by app.repository.pendingApprovalCount.collectAsStateWithLifecycle()
             PhoneTabBar(current = curTab, badge = approvalsWaiting) { t ->
                 nav.navigate(t.graph) {
-                    popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                    popUpTo(Routes.TAB_HOME) { saveState = true }
                     launchSingleTop = true
                     restoreState = true
                 }
             }
         }
     }
+}
+
+@Composable
+private fun BotChatDestination(
+    repo: JarvisRepository,
+    botId: String,
+    onBack: () -> Unit,
+    content: @Composable (BotConversation) -> Unit,
+) {
+    var conversation by remember(botId) { mutableStateOf<BotConversation?>(null) }
+    var error by remember(botId) { mutableStateOf<String?>(null) }
+    var attempt by remember(botId) { mutableStateOf(0) }
+    LaunchedEffect(botId, attempt) {
+        error = null
+        try {
+            conversation = withContext(Dispatchers.IO) { repo.botConversation(botId) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message ?: "Couldn’t open the conversation."
+        }
+    }
+    val resolved = conversation
+    if (resolved != null) {
+        content(resolved)
+    } else {
+        Column(Modifier.fillMaxSize().background(com.cindro.app.ui.design.DesignTokens.bg)
+            .padding(horizontal = 16.dp), verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            val message = error
+            if (message == null) {
+                CircularProgressIndicator()
+            } else {
+                Text(message)
+                TextButton(onClick = { attempt++ }) { Text("Retry") }
+            }
+            TextButton(onClick = onBack) { Text("Back") }
+        }
     }
 }
 
 /**
  * The app-open biometric/2FA gate every non-pairing, non-approve destination must
- * pass through — same check CHAT_HOME/CHAT apply inline. `appUnlocked` is plain
+ * pass through. `appUnlocked` is plain
  * `remember` state (not `rememberSaveable`), so it resets to locked on process
  * recreation; without this wrapper a saved-back-stack restore straight onto e.g.
  * Canvas after process death would render private content with no gate at all.

@@ -66,6 +66,7 @@ fun ExecutiveOnboardingScreen(
     activity: FragmentActivity,
     reopen: Boolean,
     onDone: () -> Unit,
+    onCompleted: () -> Unit,
     onOpen: (String) -> Unit,
 ) {
     var setup by remember { mutableStateOf(JsonObject()) }
@@ -130,6 +131,10 @@ fun ExecutiveOnboardingScreen(
         if (!online) { sending = false; return@LaunchedEffect }
         try {
             refresh()
+            if (!reopen && setup.text("phase") == "completed") {
+                onCompleted()
+                return@LaunchedEffect
+            }
             if (reopen && !didReopen && setup.text("phase") in listOf("suspended", "completed")) {
                 accept(repo.rpc("onboarding.reset"))
                 didReopen = true
@@ -312,7 +317,7 @@ fun ExecutiveOnboardingScreen(
                 TextButton(onClick = { progressOpen = !progressOpen }) { Text("Progress") }
                 if (!busy && (error.isNotEmpty() || setup.text("session_state") == "error"))
                     TextButton(onClick = { run { accept(repo.rpc("onboarding.retry")) } }, enabled = online) { Text("Retry") }
-                TextButton(onClick = { run { repo.rpc("onboarding.finish"); onDone() } }, enabled = online) { Text("Finish setup") }
+                TextButton(onClick = { run { repo.rpc("onboarding.finish"); onCompleted() } }, enabled = online) { Text("Finish setup") }
             }
         }
     }

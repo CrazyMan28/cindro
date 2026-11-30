@@ -65,6 +65,7 @@ QJsonObject SessionRow::toJson() const
     obj.insert(QStringLiteral("target_ref"), targetRef);
     obj.insert(QStringLiteral("created"), created);
     obj.insert(QStringLiteral("updated"), updated);
+    obj.insert(QStringLiteral("standing_bot_id"), standingBotId);
     return obj;
 }
 
@@ -105,6 +106,7 @@ bool SessionStore::open(const QString &dbPath, const QString &connectionName)
     // Pragmas for durability + concurrent readers.
     exec(QStringLiteral("PRAGMA journal_mode=WAL"));
     exec(QStringLiteral("PRAGMA foreign_keys=ON"));
+    exec(QStringLiteral("PRAGMA busy_timeout=3000"));
 
     return migrate();
 }
@@ -234,6 +236,13 @@ bool SessionStore::migrate()
                 " fcm_token TEXT,"
                 " updated INTEGER)"), err);
     });
+    mig.addStep(2, QStringLiteral("canonical bot conversations"), [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        return M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("standing_bot_id"),
+                                     QStringLiteral("TEXT"), err)
+            && M::exec(db, QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_standing_bot"
+                                          " ON sessions(standing_bot_id) WHERE standing_bot_id IS NOT NULL"), err);
+    });
     const SchemaMigrator::Result mr = mig.run();
     if (!mr.ok) {
         m_lastError = mr.error;
@@ -281,15 +290,15 @@ bool SessionStore::migrate()
     return true;
 }
 
-bool SessionStore::create(const SessionRow &row)
+bool SessionStore::create(const SessionRow &row, const QString &standingBotId)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
         "INSERT INTO sessions"
         " (id,title,profile,brain,model,thread_id,state,parent_session_id,agent,"
-        "  goals,continuation_count,target_ref,created,updated)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
+        "  goals,continuation_count,target_ref,created,updated,standing_bot_id)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
     q.addBindValue(row.id);
     q.addBindValue(row.title);
     q.addBindValue(row.profile);
@@ -304,6 +313,7 @@ bool SessionStore::create(const SessionRow &row)
     q.addBindValue(row.targetRef);
     q.addBindValue(row.created != 0 ? row.created : now);
     q.addBindValue(row.updated != 0 ? row.updated : now);
+    q.addBindValue(standingBotId.isEmpty() ? QString() : standingBotId);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return false;
@@ -311,10 +321,36 @@ bool SessionStore::create(const SessionRow &row)
     return true;
 }
 
+QString SessionStore::standingSession(const QString &botId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT id FROM sessions WHERE standing_bot_id=?"));
+    q.addBindValue(botId);
+    return q.exec() && q.next() ? q.value(0).toString() : QString();
+}
+
+QString SessionStore::standingBot(const QString &sessionId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT standing_bot_id FROM sessions WHERE id=?"));
+    q.addBindValue(sessionId);
+    return q.exec() && q.next() ? q.value(0).toString() : QString();
+}
+
+bool SessionStore::adoptStandingSession(const QString &botId, const QString &sessionId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE sessions SET standing_bot_id=? WHERE id=?"
+                             " AND standing_bot_id IS NULL AND coalesce(parent_session_id,'')=''"));
+    q.addBindValue(botId);
+    q.addBindValue(sessionId);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
 namespace {
 constexpr const char *kSessionCols =
     "id,title,profile,brain,model,thread_id,state,parent_session_id,agent,"
-    "goals,continuation_count,target_ref,created,updated";
+    "goals,continuation_count,target_ref,created,updated,standing_bot_id";
 
 SessionRow sessionRowFromQuery(const QSqlQuery &q)
 {
@@ -333,6 +369,7 @@ SessionRow sessionRowFromQuery(const QSqlQuery &q)
     row.targetRef = q.value(11).toString();
     row.created = q.value(12).toLongLong();
     row.updated = q.value(13).toLongLong();
+    row.standingBotId = q.value(14).toString();
     return row;
 }
 } // namespace

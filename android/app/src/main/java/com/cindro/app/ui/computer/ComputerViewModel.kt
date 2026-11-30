@@ -36,9 +36,9 @@ data class ComputerUiState(
  * `mirror.start` (biometric), decodes incoming binary `mirror.frame` JPEGs to bitmaps,
  * forwards remote tap/scroll as `input.event`, and requests real-screen take-over.
  */
-class ComputerViewModel(private val repo: JarvisRepository) : ViewModel() {
+class ComputerViewModel(private val repo: JarvisRepository, private val botSessionId: String = "") : ViewModel() {
 
-    private val _uiState = MutableStateFlow(ComputerUiState())
+    private val _uiState = MutableStateFlow(ComputerUiState(selected = botSessionId.ifBlank { null }))
     val uiState: StateFlow<ComputerUiState> = _uiState.asStateFlow()
 
     val connection: StateFlow<DeviceClient.State> =
@@ -77,7 +77,8 @@ class ComputerViewModel(private val repo: JarvisRepository) : ViewModel() {
                         // Auto-select the most-recent session so "Start" is one tap
                         // away — most chats now have a nested agent desktop to mirror.
                         val sel = it.selected ?: list.firstOrNull()?.id
-                        it.copy(sessions = list, selected = sel, error = null)
+                        it.copy(sessions = if (botSessionId.isBlank()) list else list.filter { row -> row.id == botSessionId },
+                            selected = sel, error = null)
                     }
                 }
                 .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
@@ -156,11 +157,11 @@ class ComputerViewModel(private val repo: JarvisRepository) : ViewModel() {
     }
 
     companion object {
-        fun factory(app: JarvisApp): ViewModelProvider.Factory =
+        fun factory(app: JarvisApp, botSessionId: String = ""): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                    ComputerViewModel(app.repository) as T
+                    ComputerViewModel(app.repository, botSessionId) as T
             }
     }
 }

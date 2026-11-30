@@ -601,7 +601,7 @@ Response ControlServer::applyOnboardingCard(const Request &req, const QJsonObjec
             if (!profile)
                 return fail(error);
             profile->roleKey = QStringLiteral("agent:") + bot->id;
-            const QString standing = m_team.standingSession(bot->id);
+            const QString standing = m_store.standingSession(bot->id);
             const auto current = standing.isEmpty() ? std::optional<SessionRow>() : m_store.get(standing);
             if (const auto *brain = m_brains.value(standing); brain && brain->isBusy())
                 return Response::failure(req.id, QStringLiteral("busy"), QStringLiteral("Wait for the specialist's turn to finish."));
@@ -613,6 +613,12 @@ Response ControlServer::applyOnboardingCard(const Request &req, const QJsonObjec
                      {QStringLiteral("model"), profile->model}}));
                 if (!switched.ok)
                     return switched;
+                // A reasoning-effort change can leave the provider and model
+                // identical. Rebind the idle brain so it uses that new effort.
+                if (Brain *brain = m_brains.take(standing)) {
+                    brain->disconnect(this);
+                    brain->deleteLater();
+                }
                 m_sessionProfile.insert(standing, *profile);
                 QJsonObject bindings = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
                 bindings.insert(standing, profile->roleKey);
@@ -765,7 +771,7 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
         if (row->state != QStringLiteral("error") && (welcomed || !text.isEmpty()))
             return fail(QStringLiteral("no_failed_turn"), QStringLiteral("Send another message to continue."));
         QString error;
-        if (!sendToSession(sid, text, {}, &error, true))
+        if (!sendToSession(sid, text, {}, &error, {}, {}, true))
             return fail(QStringLiteral("turn_failed"), error);
         return ok();
     }
@@ -810,7 +816,7 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
                 }
             if (sessionId.isEmpty())
                 sessionId = createSession(QStringLiteral("coder"), profile->brainName(), profile->model, {},
-                    QStringLiteral("Executive setup"), &error, {}, {}, {}, {}, kSetup, false, true);
+                    QStringLiteral("Executive setup"), &error, {}, {}, {}, {}, kSetup, false, {}, true);
             if (sessionId.isEmpty())
                 return fail(QStringLiteral("session_error"), error);
         }
@@ -842,7 +848,7 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
         if (!m_modelProfiles.set(executiveProfile, &error))
             qWarning("jarvisd: could not update the executive model profile");
         m_audit.record(method, true, QStringLiteral("low"), profile->provider + QLatin1Char('/') + profile->model, sessionId);
-        if (start && !sendToSession(sessionId, {}, {}, &error, true)) {
+        if (start && !sendToSession(sessionId, {}, {}, &error, {}, {}, true)) {
             m_store.updateState(sessionId, QStringLiteral("error"));
             return fail(QStringLiteral("turn_failed"), error);
         }

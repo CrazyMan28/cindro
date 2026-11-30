@@ -51,6 +51,34 @@ private fun JsonObject.s(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asS
 private fun JsonObject.o(k: String) = get(k)?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
 private fun JsonObject.a(k: String) = get(k)?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
 
+@Composable
+fun BotSwitcher(repo: JarvisRepository, selected: String, onSelect: (String) -> Unit) {
+    var bots by remember { mutableStateOf<List<Bot>>(emptyList()) }
+    val prefs by repo.uiPrefs.collectAsState()
+    val pins = prefs?.a("pins")?.mapNotNull { it.takeIf { p -> p.isJsonPrimitive }?.asString }.orEmpty()
+    LaunchedEffect(Unit) {
+        runCatching { withContext(Dispatchers.IO) { repo.listBots(false) } }
+            .onSuccess { bots = it.filter { bot -> !bot.archived && bot.kind != "worker" } }
+    }
+    if (bots.size < 2) return
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        bots.sortedWith(compareBy<Bot> { it.id !in pins }.thenBy { it.kind != "executive" }).forEach { bot ->
+            val selectedBot = selected == bot.id
+            Box(
+                Modifier.border(1.dp, if (selectedBot) DesignTokens.mut else DesignTokens.line, RoundedCornerShape(24.dp))
+                    .clickable(onClickLabel = "Talk to ${bot.name}") { onSelect(bot.id) }
+                    .padding(5.dp),
+            ) {
+                BotFace(body = bot.body, color = bot.colour, personality = bot.personality,
+                    state = bot.faceState, size = 30.dp, name = bot.name)
+            }
+        }
+    }
+}
+
 /**
  * M4 / E19.04: the Bots tab — the prototype's phone chat list, same data as
  * the desktop Bots page: PINNED faces first (ui.prefs pins, synced across
@@ -64,8 +92,9 @@ private fun JsonObject.a(k: String) = get(k)?.takeIf { it.isJsonArray }?.asJsonA
 fun BotsTab(
     repo: JarvisRepository,
     onOpenChat: (String) -> Unit,
-    onOpenComputer: () -> Unit,
-    onSay: (botSessionId: String, text: String) -> Unit,
+    onOpenComputer: (String) -> Unit,
+    onOpenApp: (String) -> Unit,
+    onSay: (botId: String, text: String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var bots by remember { mutableStateOf<List<Bot>>(emptyList()) }
@@ -79,21 +108,14 @@ fun BotsTab(
             .onSuccess { bots = it.filter { b -> b.kind != "worker" }; error = null }
             .onFailure { error = "cindro-core isn’t reachable, so your bots can’t load." }
     }
-    fun open(b: Bot) {
-        if (b.standingSessionId.isNotBlank()) onOpenChat(b.standingSessionId)
-        else scope.launch {
-            runCatching { withContext(Dispatchers.IO) { repo.rpc("bots.standing", JsonObject().apply { addProperty("id", b.id) }).s("session_id") } }
-                .onSuccess { if (it.isNotBlank()) onOpenChat(it) }
-        }
-    }
     fun togglePin(id: String) {
         val next = if (id in pins) pins - id else pins + id
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { repo.setUiPrefs(JsonObject().apply { add("pins", JsonArray().also { a -> next.forEach { a.add(it) } }) }) } }
         }
     }
-    val pinned = pins.mapNotNull { id -> bots.firstOrNull { it.id == id } }
-    val rest = bots.filter { it.id !in pins }
+    val pinned = pins.distinct().mapNotNull { id -> bots.firstOrNull { it.id == id } }
+    val rest = bots.filter { it.id !in pins }.sortedBy { it.kind != "executive" }
 
     Column(Modifier.fillMaxSize().background(DesignTokens.bg)) {
         PhoneHead("Bots")
@@ -106,22 +128,23 @@ fun BotsTab(
                     pinned.forEach { b ->
                         Column(
                             Modifier.width(76.dp).background(DesignTokens.s1, RoundedCornerShape(16.dp))
-                                .clickable { open(b) }.padding(vertical = 10.dp),
+                                .clickable { onOpenChat(b.id) }.padding(vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             BotFace(body = b.body, color = b.colour, state = b.faceState, size = 44.dp)
                             Text(b.name, color = DesignTokens.mut, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            SmallPill("Panel") { sheetFor = b }
                         }
                     }
                 }
             }
-            if (rest.isNotEmpty()) SectionLabel("Chats")
+            if (rest.isNotEmpty()) SectionLabel("Your bots")
             rest.forEach { b ->
                 Row(
                     Modifier.fillMaxWidth().background(DesignTokens.s1, RoundedCornerShape(16.dp))
                         .border(1.dp, DesignTokens.line, RoundedCornerShape(16.dp))
-                        .clickable { open(b) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                        .clickable { onOpenChat(b.id) }.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -135,34 +158,55 @@ fun BotsTab(
                     SmallPill("Pin") { togglePin(b.id) }
                 }
             }
-            pinned.forEach { b ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(b.name, color = DesignTokens.faint, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                    SmallPill("Panel") { sheetFor = b }
-                    SmallPill("Unpin") { togglePin(b.id) }
-                }
-            }
             Spacer(Modifier.height(24.dp))
         }
     }
 
     sheetFor?.let { b ->
-        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-        ModalBottomSheet(onDismissRequest = { sheetFor = null }, sheetState = sheet, containerColor = DesignTokens.s1) {
-            BotPanelSheet(repo, b, onOpenComputer = { sheetFor = null; onOpenComputer() },
-                onSay = { text -> sheetFor = null; onSay(b.standingSessionId, text) })
-        }
+        BotPanelDialog(
+            repo, b, onDismiss = { sheetFor = null },
+            onOpenComputer = onOpenComputer,
+            onOpenApp = { onOpenApp(b.id) },
+            onSay = { onSay(b.id, it) },
+            onUnpin = if (b.id in pins) ({ togglePin(b.id) }) else null,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BotPanelDialog(
+    repo: JarvisRepository,
+    bot: Bot,
+    onDismiss: () -> Unit,
+    onOpenComputer: (String) -> Unit,
+    onOpenApp: () -> Unit,
+    onSay: (String) -> Unit,
+    onUnpin: (() -> Unit)? = null,
+) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = DesignTokens.s1) {
+        BotPanelSheet(repo, bot, { onDismiss(); onOpenComputer(it) }, { onDismiss(); onOpenApp() },
+            { onDismiss(); onSay(it) }, onUnpin)
     }
 }
 
 /** The prototype .bp-sheet: face, role · state, Activity / Tasks / Library. */
 @Composable
-private fun BotPanelSheet(repo: JarvisRepository, b: Bot, onOpenComputer: () -> Unit, onSay: (String) -> Unit) {
+private fun BotPanelSheet(
+    repo: JarvisRepository,
+    b: Bot,
+    onOpenComputer: (String) -> Unit,
+    onOpenApp: () -> Unit,
+    onSay: (String) -> Unit,
+    onUnpin: (() -> Unit)?,
+) {
     var p by remember { mutableStateOf<JsonObject?>(null) }
+    var error by remember { mutableStateOf(false) }
     var tab by remember { mutableStateOf("activity") }
     LaunchedEffect(b.id) {
         runCatching { withContext(Dispatchers.IO) { repo.rpc("bots.panel", JsonObject().apply { addProperty("id", b.id) }) } }
-            .onSuccess { p = it }
+            .onSuccess { p = it }.onFailure { error = true }
     }
     val face = p?.o("face")
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -172,6 +216,7 @@ private fun BotPanelSheet(repo: JarvisRepository, b: Bot, onOpenComputer: () -> 
             Text(b.name, color = DesignTokens.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             Text((if (b.kind == "executive") "Executive" else "Specialist") + " · " + (face?.s("state")?.ifBlank { null } ?: b.faceState),
                 color = DesignTokens.faint, fontSize = 12.sp)
+            onUnpin?.let { SmallPill("Unpin", it) }
             Row(Modifier.background(DesignTokens.s2, RoundedCornerShape(99.dp)).padding(3.dp)) {
                 listOf("activity" to "Activity", "tasks" to "Tasks", "library" to "Library").forEach { (k, l) ->
                     val bg by animateColorAsState(if (tab == k) DesignTokens.fg else Color.Transparent, label = "seg")
@@ -181,7 +226,7 @@ private fun BotPanelSheet(repo: JarvisRepository, b: Bot, onOpenComputer: () -> 
             }
         }
         val pp = p
-        if (pp == null) { Text("Loading…", color = DesignTokens.faint, fontSize = 13.sp); return@Column }
+        if (pp == null) { Text(if (error) "Couldn’t load the bot panel." else "Loading…", color = DesignTokens.faint, fontSize = 13.sp); return@Column }
         when (tab) {
             "activity" -> {
                 val sugg = pp.a("suggestions").mapNotNull { it.takeIf { it.isJsonObject }?.asJsonObject }
@@ -191,15 +236,20 @@ private fun BotPanelSheet(repo: JarvisRepository, b: Bot, onOpenComputer: () -> 
                 }
                 SectionLabel("Computer")
                 val comp = pp.o("computer")
-                PanelRow("${b.name}’s computer",
-                    if (comp.s("state") == "awake") "Awake" + comp.s("app").takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty() else "Asleep · wakes when a task needs it",
-                    chevron = true) { onOpenComputer() }
+                val sid = comp.s("session_id")
+                PanelRow(
+                    "${b.name}’s computer",
+                    if (sid.isNotBlank()) "Awake" else "No live desktop",
+                    chevron = sid.isNotBlank(),
+                    onClick = if (sid.isNotBlank()) ({ onOpenComputer(sid) }) else null,
+                )
+                PanelRow("Application", chevron = true, onClick = onOpenApp)
                 SectionLabel("Now")
                 PanelRow(pp.o("activity").s("label").ifBlank { "Idle" })
                 SectionLabel("Voice & brain")
                 val vb = pp.o("voice_brain")
                 PanelRow("Voice", vb.s("voice").ifBlank { "Default" })
-                PanelRow("Thinks with", vb.s("brain").ifBlank { "—" } + " on cindro-core")
+                PanelRow("Thinks with", listOf(vb.s("brain"), vb.s("model")).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Server default" })
             }
             "tasks" -> {
                 val tasks = pp.a("tasks").mapNotNull { it.takeIf { it.isJsonObject }?.asJsonObject }

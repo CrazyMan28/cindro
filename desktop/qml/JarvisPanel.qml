@@ -10,6 +10,11 @@ import CindroSidebar
 // All Bridge (Contract A) calls and Contract B event rendering live here.
 Item {
     id: panel
+    property bool conversationReady: true
+    property bool serverEcho: false
+    signal requestBotConversation(string id)
+    signal returnToBotConversation()
+
 
     // chat transcript model fed from bridge.sessionEvent
     ListModel { id: chatModel }
@@ -756,6 +761,7 @@ Item {
         // Launch / toggle-to-visible: land in a FRESH chat, never an old/Chrome
         // session. Skipped only if a turn is actively generating (don't kill it).
         function onNewChatRequested() {
+            if (panel.compact) return
             if (!panel.busy)
                 panel.startNewChat()
         }
@@ -1270,6 +1276,7 @@ Item {
             // Sessions-page "New chat").
             Widgets.PillButton {
                 label: "+ New"
+                visible: !panel.compact
                 Layout.alignment: Qt.AlignVCenter
                 onClicked: panel.startNewChat()
             }
@@ -2460,13 +2467,13 @@ Item {
     // none is active, just like submit(). The text becomes the next model input.
     function injectUser(message) {
         var t = ("" + message).trim()
-        if (t.length === 0 || !bridge.connected)
+        if (t.length === 0 || !bridge.connected || !panel.conversationReady)
             return
         if (bridge.sessionId.length === 0) {
             panel.pendingNewSession = true
             bridge.createSession("coder", panel.selectedBrain, panel.selectedModel)
         }
-        chatModel.append({
+        if (!panel.serverEcho) chatModel.append({
             "kind": "message", "role": "user", "text": t,
             "callId": "", "toolName": "", "approvalId": "", "risk": "", "ok": true,
             "streaming": false
@@ -2498,14 +2505,14 @@ Item {
     // in chat). The MODEL then calls the skill_load tool itself (per the system
     // prompt) to load + apply it — we do NOT dump the skill body or fake a tool call.
     function sendSkillCommand(name) {
-        if (!bridge.connected)
+        if (!bridge.connected || !panel.conversationReady)
             return
         var cmd = "/" + ("" + name).replace(/^\/+/, "")
         if (bridge.sessionId.length === 0) {
             panel.pendingNewSession = true
             bridge.createSession("coder", panel.selectedBrain, panel.selectedModel)
         }
-        chatModel.append({
+        if (!panel.serverEcho) chatModel.append({
             "kind": "message", "role": "user", "text": cmd,
             "callId": "", "toolName": "", "approvalId": "", "risk": "", "ok": true,
             "streaming": false
@@ -2557,7 +2564,7 @@ Item {
     function runSlashCommand(value) {
         var v = ("" + value).trim()
         var cmd = v.split(/\s+/)[0]
-        if (cmd === "/new" || cmd === "/clear") { panel.startNewChat(); slashPalette.open = false; return }
+        if (cmd === "/new" || cmd === "/clear") { if (!panel.compact) panel.startNewChat(); slashPalette.open = false; return }
         if (cmd === "/voice")  { panel.requestVoice();  inputArea.text = ""; slashPalette.open = false; return }
         if (cmd === "/agents") { panel.requestAgents(); inputArea.text = ""; slashPalette.open = false; return }
         if (cmd === "/skills") { panel.requestSkills(); inputArea.text = ""; slashPalette.open = false; return }
@@ -2576,18 +2583,32 @@ Item {
         var cmd = parts[0]
         var rest = t.substring(cmd.length).trim()
         switch (cmd) {
-        case "/new": case "/clear": panel.startNewChat(); return true
+        case "/new": case "/clear": if (!panel.compact) panel.startNewChat(); return true
         case "/voice":  panel.requestVoice();  return true
         case "/agents": panel.requestAgents(); return true
         case "/skills": panel.requestSkills(); return true
         case "/help":   inputArea.text = "/"; slashPalette.refresh(); slashPalette.query = ""; slashPalette.open = true; return true
-        case "/model":  if (rest.length > 0) panel.selectedModel = rest; return true
-        case "/brain":  if (rest.length > 0) panel.selectBrain(rest); return true
+        case "/model":
+            if (rest.length > 0 && panel.compact && bridge.sessionBrain)
+                bridge.intelCall("session.switch_brain", {session_id: bridge.sessionId, brain: bridge.sessionBrain, model: rest})
+            else if (rest.length > 0)
+                panel.selectedModel = rest
+            return true
+        case "/brain":
+            if (rest.length > 0 && panel.compact)
+                bridge.intelCall("session.switch_brain", {session_id: bridge.sessionId, brain: rest})
+            else if (rest.length > 0)
+                panel.selectBrain(rest)
+            return true
         case "/resume": if (rest.length > 0) bridge.openSession(rest); return true
         case "/agent":
             if (parts.length > 1 && parts[1].length > 0) {
-                panel.pendingNewSession = true
-                bridge.startAgentChat(parts[1])
+                if (panel.compact)
+                    panel.requestBotConversation(parts[1])
+                else {
+                    panel.pendingNewSession = true
+                    bridge.startAgentChat(parts[1])
+                }
             }
             return true
         case "/dispatch": {
@@ -2643,6 +2664,10 @@ Item {
         var t = inputArea.text.trim()
         if ((t.length === 0 && panel.pendingImages.length === 0) || !bridge.connected)
             return
+        if (!panel.conversationReady) {
+            panel.returnToBotConversation()
+            return
+        }
 
         // Slash command? Consume it (run / navigate / invoke skill) and stop.
         if (t.charAt(0) === "/" && panel.handleSlashSubmit(t)) {
@@ -2664,7 +2689,7 @@ Item {
             echo = (t.length > 0 ? t + "\n" : "")
                    + "\ud83d\udcce " + panel.pendingImages.length
                    + (panel.pendingImages.length === 1 ? " image attached" : " images attached")
-        chatModel.append({
+        if (!panel.serverEcho) chatModel.append({
             "kind": "message", "role": "user", "text": echo,
             "callId": "", "toolName": "", "approvalId": "", "risk": "", "ok": true,
             "streaming": false

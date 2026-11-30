@@ -24,6 +24,7 @@ data class Session(
     val agent: String? = null,
     /** The model this session runs (api-brain vision gating needs this — see VisionSupport). */
     val model: String? = null,
+    val standingBotId: String? = null,
 ) {
     val displayTitle: String
         get() = title?.takeIf { it.isNotBlank() }
@@ -43,6 +44,7 @@ data class Session(
             parentSessionId = o.get("parent_session_id")?.takeIf { !it.isJsonNull }?.asString,
             agent = o.get("agent")?.takeIf { !it.isJsonNull }?.asString,
             model = o.get("model")?.takeIf { !it.isJsonNull }?.asString,
+            standingBotId = o.get("standing_bot_id")?.takeIf { !it.isJsonNull }?.asString,
         )
     }
 }
