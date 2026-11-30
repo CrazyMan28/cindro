@@ -198,3 +198,12 @@ qt_add_executable(frame_provider_test tests/frame_provider_test.cpp)
 target_link_libraries(frame_provider_test PRIVATE Qt6::Gui Qt6::Quick)
 add_test(NAME frame_provider_test COMMAND frame_provider_test)
 set_tests_properties(frame_provider_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+
+# E18.14: every redesigned page loads offscreen with --demo with zero QML
+# warnings/errors (home, bots, BigView, inbox, plans, files, boot, all 17
+# Settings panels, the palette).
+if(UNIX)
+    add_test(NAME demo_pages_smoke
+             COMMAND ${CMAKE_SOURCE_DIR}/scripts/demo_pages_smoke.sh $<TARGET_FILE:cindro-sidebar>)
+    set_tests_properties(demo_pages_smoke PROPERTIES TIMEOUT 600)
+endif()

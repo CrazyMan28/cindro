@@ -534,6 +534,7 @@ Item {
                         { label: "Mistral chat key",   ok: tab.diagMistralChatOk,  detail: "GET /api/mistral-health" }
                     ]
                     delegate: Rectangle {
+                        id: ck
                         required property var modelData
                         Layout.fillWidth: true; height: _ckRow.implicitHeight + 18
                         color: Theme.surface; radius: Theme.radiusSm; border.color: Theme.hairlineSoft; border.width: 1
@@ -543,23 +544,23 @@ Item {
                             spacing: 10
                             Rectangle {
                                 width: 30; height: 30; radius: 15
-                                color: parent.parent.modelData.ok === true  ? Qt.rgba(0.22,0.90,0.63,0.18)
-                                     : parent.parent.modelData.ok === false ? Qt.rgba(1.0,0.42,0.42,0.15)
+                                color: ck.modelData.ok === true  ? Qt.rgba(0.22,0.90,0.63,0.18)
+                                     : ck.modelData.ok === false ? Qt.rgba(1.0,0.42,0.42,0.15)
                                      : Qt.rgba(0.36,0.49,0.58,0.14)
                                 Text {
                                     anchors.centerIn: parent
-                                    text: parent.parent.modelData.ok === true ? "✓" : parent.parent.modelData.ok === false ? "✗" : "?"
-                                    color: parent.parent.modelData.ok === true ? Theme.success : parent.parent.modelData.ok === false ? Theme.danger : Theme.textMuted
+                                    text: ck.modelData.ok === true ? "✓" : ck.modelData.ok === false ? "✗" : "?"
+                                    color: ck.modelData.ok === true ? Theme.success : ck.modelData.ok === false ? Theme.danger : Theme.textMuted
                                     font.pixelSize: 14
                                 }
                             }
                             ColumnLayout { Layout.fillWidth: true; spacing: 0
-                                Text { text: parent.parent.modelData.label; color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12 }
-                                Text { text: parent.parent.modelData.detail; color: Theme.textFaint; font.family: Theme.fontMono; font.pixelSize: 9 }
+                                Text { text: ck.modelData.label; color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12 }
+                                Text { text: ck.modelData.detail; color: Theme.textFaint; font.family: Theme.fontMono; font.pixelSize: 9 }
                             }
                             Text {
-                                text: parent.parent.modelData.ok === true ? "OK" : parent.parent.modelData.ok === false ? "FAIL" : "—"
-                                color: parent.parent.modelData.ok === true ? Theme.success : parent.parent.modelData.ok === false ? Theme.danger : Theme.textFaint
+                                text: ck.modelData.ok === true ? "OK" : ck.modelData.ok === false ? "FAIL" : "—"
+                                color: ck.modelData.ok === true ? Theme.success : ck.modelData.ok === false ? Theme.danger : Theme.textFaint
                                 font.family: Theme.fontDisplay; font.pixelSize: 10; font.weight: Font.DemiBold
                             }
                         }
