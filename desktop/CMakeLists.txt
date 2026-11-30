@@ -97,6 +97,8 @@ qt_add_qml_module(cindro-sidebar
         qml/DecisionCard.qml
         qml/Rise.qml
         qml/BootSequence.qml
+        qml/BotPanel.qml
+        qml/BotsPage.qml
         qml/Card.qml
         qml/ContextMeter.qml
         qml/CommandCenter.qml
