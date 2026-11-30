@@ -617,6 +617,7 @@ void Bridge::onSessionReady()
     m_connected = true;
     m_reconnectDelayMs = 1000;
     emit connectedChanged();
+    request(QStringLiteral("ui.prefs.get"), {}); // E18.01
     setStatus(QStringLiteral("connected"));
     // Liveness check per Contract A.
     request(QStringLiteral("ping"), {});
@@ -2055,6 +2056,31 @@ void Bridge::connectGoogle(const QStringList &services, const QString &clientId,
         p.insert(QStringLiteral("client_secret"), clientSecret);
     }
     request(QStringLiteral("connector.google.oauth.begin"), p);
+}
+
+void Bridge::setUiPrefs(const QVariantMap &patch)
+{
+    // optimistic: the UI flips at once; the server's answer (and every other
+    // device's change) arrives as ui.prefs.changed / the set result.
+    QVariantMap next = m_uiPrefs;
+    for (auto it = patch.cbegin(); it != patch.cend(); ++it)
+        next.insert(it.key(), it.value());
+    applyUiPrefs(next);
+    request(QStringLiteral("ui.prefs.set"), QVariantMap{{QStringLiteral("prefs"), patch}});
+}
+
+QString Bridge::detailFor(const QString &screen) const
+{
+    const QString o = m_uiPrefs.value(QStringLiteral("screens")).toMap().value(screen).toString();
+    return o.isEmpty() ? m_uiPrefs.value(QStringLiteral("detail"), QStringLiteral("simple")).toString() : o;
+}
+
+void Bridge::applyUiPrefs(const QVariantMap &prefs)
+{
+    if (prefs.isEmpty() || prefs == m_uiPrefs)
+        return;
+    m_uiPrefs = prefs;
+    emit uiPrefsChanged();
 }
 
 void Bridge::intelCall(const QString &method, const QVariantMap &params)
@@ -4501,6 +4527,10 @@ void Bridge::onTextMessageReceived(const QString &message)
     // simply never answers (the server times out and fails closed -> ask).
     {
         const QString evn = obj.value(QStringLiteral("event")).toString();
+        if (evn == QStringLiteral("ui.prefs.changed")) {
+            applyUiPrefs(obj.value(QStringLiteral("data")).toObject().toVariantMap());
+            return;
+        }
         if (evn == QStringLiteral("bots.changed") || evn == QStringLiteral("inbox.message")
             || evn == QStringLiteral("inbox.delivered")) {
             emit teamChanged();
@@ -4664,6 +4694,13 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     if (ctx == QStringLiteral("__heartbeat__"))
         return;
 
+    if (method == QStringLiteral("ui.prefs.get") || method == QStringLiteral("ui.prefs.set")) {
+        if (ok)
+            applyUiPrefs(result);
+        else if (method == QStringLiteral("ui.prefs.set"))
+            request(QStringLiteral("ui.prefs.get"), {}); // undo the optimistic flip
+        return;
+    }
     if (!ok) {
         const QString msg = error.value(QStringLiteral("message")).toString();
         const QString code = error.value(QStringLiteral("code")).toString();

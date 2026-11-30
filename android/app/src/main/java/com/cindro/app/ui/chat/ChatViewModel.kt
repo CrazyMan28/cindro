@@ -96,6 +96,11 @@ class ChatViewModel(
     @Volatile private var sessionModel: String? = null
 
     init {
+        // E18.01: Simple/Detailed follows the server-side prefs (every device)
+        viewModelScope.launch {
+            repo.uiPrefs.collect { _uiState.update { s -> s.copy(detailed = repo.detailFor("chat") == "detailed") } }
+        }
+        viewModelScope.launch { if (repo.uiPrefs.value == null) repo.loadUiPrefs() }
         loadHistory()
         loadSessionInfo()
         subscribe()
@@ -543,7 +548,11 @@ class ChatViewModel(
         }
     }
 
-    fun toggleDetailed() = _uiState.update { it.copy(detailed = !it.detailed) }
+    fun toggleDetailed() {
+        val next = if (_uiState.value.detailed) "simple" else "detailed"
+        _uiState.update { it.copy(detailed = next == "detailed") }
+        viewModelScope.launch { repo.setUiPrefs(com.google.gson.JsonObject().apply { addProperty("detail", next) }) }
+    }
 
     // ---- E16.05 / E16.24: context meter + "why did it know that?" ----------------
     private val _memInfo = MutableStateFlow<Pair<com.google.gson.JsonObject?, List<com.google.gson.JsonObject>>>(null to emptyList())

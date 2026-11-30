@@ -100,6 +100,11 @@ class DeviceClient(
     val approvalResolved: SharedFlow<String> = _approvalResolved.asSharedFlow()
 
     /** E04.05/E04.07: a device came online / went offline / changed what it lends. */
+    // E18.01: the server's interface prefs (detail, screens, motion, boot, pins)
+    private val _uiPrefs = MutableStateFlow<JsonObject?>(null)
+    val uiPrefs: StateFlow<JsonObject?> = _uiPrefs.asStateFlow()
+    fun setUiPrefs(p: JsonObject) { _uiPrefs.value = p }
+
     private val _devicesChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val devicesChanged: SharedFlow<Unit> = _devicesChanged.asSharedFlow()
 
@@ -309,6 +314,10 @@ class DeviceClient(
                 obj.getAsJsonObject("data")?.get("approval_id")?.takeIf { it.isJsonPrimitive }?.asString
                     ?.let { _approvalResolved.tryEmit(it) }
                 // fall through: the session stream may also use it
+            }
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "ui.prefs.changed") {
+                obj.getAsJsonObject("data")?.let { _uiPrefs.value = it }
+                return
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "devices.changed") {
                 _devicesChanged.tryEmit(Unit)

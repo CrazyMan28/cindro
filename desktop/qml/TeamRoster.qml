@@ -62,7 +62,7 @@ ColumnLayout {
         }
         Button {
             text: Theme.detailedChat ? "DETAILED" : "SIMPLE"
-            onClicked: Theme.detailedChat = !Theme.detailedChat
+            onClicked: bridge.setUiPrefs({ "detail": Theme.detailedChat ? "simple" : "detailed" })
             ToolTip.visible: hovered
             ToolTip.text: "Detailed also shows temporary workers"
         }
