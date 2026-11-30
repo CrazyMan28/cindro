@@ -178,7 +178,7 @@ fun PhoneSetupFlow(
                     SetupStep.KEYS -> KeysStep(repo, activity, ::next)
                     SetupStep.PIN -> PinStep(repo, activity, ::next)
                     SetupStep.LENDS -> LendsStep(repo, activity, ::next)
-                    SetupStep.CHAT -> ChatStep(exName, exBody, exColour) {
+                    SetupStep.CHAT -> ExecutiveHandoff(exName, exBody, exColour) {
                         store.setupDone = true
                         store.setupStep = 0
                         onDone()
@@ -515,22 +515,12 @@ private fun Seg(value: String, onPick: (String) -> Unit) {
 }
 
 @Composable
-private fun ChatStep(name: String, body: String?, colour: String?, onGo: () -> Unit) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Face(name, body, colour, FaceStates.TALKING, 36)
-            Text(name, color = DesignTokens.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Face(name, body, colour, FaceStates.HAPPY, 28)
-            Text(
-                "You’re all set. I’ll ping you here when something needs you. Just text me anytime.",
-                color = DesignTokens.fg, fontSize = 15.sp, lineHeight = 21.sp,
-                modifier = Modifier.background(DesignTokens.s2, RoundedCornerShape(4.dp, 18.dp, 18.dp, 18.dp))
-                    .border(1.dp, DesignTokens.line, RoundedCornerShape(4.dp, 18.dp, 18.dp, 18.dp)).padding(14.dp),
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        Btn("Say hi", primary = true, onClick = onGo)
-    }
+private fun ExecutiveHandoff(name: String, body: String?, colour: String?, onGo: () -> Unit) {
+    StepScaffold(
+        top = { Face(name, body, colour, FaceStates.HAPPY) },
+        title = "Phone setup complete",
+        body = "Continue to your executive’s setup conversation.",
+        primary = "Open executive setup",
+        onPrimary = onGo,
+    )
 }

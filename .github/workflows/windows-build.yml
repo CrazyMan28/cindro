@@ -69,7 +69,9 @@ jobs:
         with:
           arch: x64
 
-      - uses: seanmiddleditch/gha-setup-ninja@v5
+      # Ninja is bundled with the hosted Windows runner image.
+      - name: Verify Ninja
+        run: ninja --version
 
       - uses: actions/setup-python@v5
         with:

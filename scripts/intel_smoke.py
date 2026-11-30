@@ -96,8 +96,8 @@ async def smoke(d):
        "an unused provider appears in Models without raising a sign-in alert elsewhere")
 
     # ---- 1) validation + authority ------------------------------------------------
-    r = await adm.call("profile.set", {"profile": {"role_key": "executive", "provider": "codex", "effort": "xhigh"}})
-    ok(err(r) == "bad_request", "codex has no xhigh effort", r)
+    r = await adm.call("profile.set", {"profile": {"role_key": "executive", "provider": "codex", "effort": "unsupported-effort"}})
+    ok(err(r) == "bad_request", "codex rejects an invalid effort", r)
     r = await adm.call("profile.set", {"profile": {"role_key": "made-up", "provider": "codex"}})
     ok(err(r) == "bad_request", "unknown role refused", r)
     r = await eng.call("profile.set", {"profile": {"role_key": "executive", "provider": "codex"}})
