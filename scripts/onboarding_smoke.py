@@ -9,7 +9,8 @@ resumes after a restart, against a REAL jarvisd:
   3. a paired phone sees onboarding.changed and can continue the chat
   4. after a restart it resumes at the same stage with the same answers
   5. connector cards: reviewed scopes are granted only for connected accounts
-  6. the briefing answer creates the schedule and finishes; reset is idempotent
+  6. the first ingestion: a fact-review card; only kept facts are stored
+  7. an optional voice, and the briefing last creates the schedule and finishes; reset is idempotent
 
     env -u PYTHONPATH uv run --with 'websockets,pynacl,cryptography' python scripts/onboarding_smoke.py
 """
@@ -31,7 +32,7 @@ async def smoke(d):
     adm = await control(d)
     eng = await control(d, d.engine_token())
     s = await adm.call("onboarding.get", {})
-    ok(s.get("stage") == "look" and (s.get("card") or {}).get("card") == "look" and len(s.get("stages", [])) == 7,
+    ok(s.get("stage") == "look" and (s.get("card") or {}).get("card") == "look" and len(s.get("stages", [])) == 9,
        "starts at look, with the main bot's card", {k: s.get(k) for k in ("stage", "card", "stages")})
 
     r = await adm.call("onboarding.answer", {"stage": "life", "answer": {"areas": ["school"]}})
@@ -71,11 +72,32 @@ async def smoke(d):
     ok(err(r) == "bad_request", "an unknown scope is refused", r)
     await adm.call("connector.github.token.set", {"token": "ghp_smoke", "account": "sam"})
     r = await adm.call("onboarding.answer", {"stage": "connect", "answer": {"grants": ["github.read"]}})
-    ok(r.get("stage") == "pair", "connect -> pair", r.get("stage") or r)
+    ok(r.get("stage") == "facts", "connect -> facts", r.get("stage") or r)
     g = await adm.call("connector.scopes", {})
     ok("github.read" in (g.get("grants") or {}).get("exec", []), "the reviewed scope is granted to the main bot", g)
+    # E21.08: the first ingestion -> a fact-review card; only what you keep is stored
+    cands = [c.get("text") for c in r.get("fact_candidates") or []]
+    ok(any("Sam" in t for t in cands) and any("coding projects" in t for t in cands) and any("GitHub account: sam" in t for t in cands),
+       "candidate facts from your answers + the connected accounts", cands)
+    keep = [cands[0], "Sam prefers mornings for deep work."]
+    r = await adm.call("onboarding.answer", {"stage": "facts", "answer": {"keep": keep}})
+    ok(r.get("stage") == "pair", "facts -> pair", r.get("stage") or r)
+    ml = await adm.call("memory.search", {"query": "prefers mornings"})
+    hits = [m for m in (ml.get("memories") or ml.get("results") or []) if "prefers mornings" in (m.get("text") or "")]
+    ok(len(hits) == 1, "the kept (edited) fact is in memory", ml)
+    r = await adm.call("onboarding.answer", {"stage": "facts", "answer": {"keep": keep}})
+    ml = await adm.call("memory.search", {"query": "prefers mornings"})
+    hits = [m for m in (ml.get("memories") or ml.get("results") or []) if "prefers mornings" in (m.get("text") or "")]
+    ok(len(hits) == 1, "re-answering doesn't store it twice", len(hits))
+    allm = await adm.call("memory.list", {})
+    texts = [m.get("text") for m in (allm.get("memories") or allm.get("items") or [])]
+    ok(not any("small business" in (t or "") for t in texts), "what you dropped is not stored", texts)
     r = await adm.call("onboarding.answer", {"stage": "pair", "answer": {}})
-    ok(r.get("stage") == "brief", "pair recorded", r.get("stage"))
+    ok(r.get("stage") == "voice", "pair recorded", r.get("stage"))
+    r = await adm.call("onboarding.answer", {"stage": "voice", "answer": {"voice": "en_paul_neutral"}})
+    ok(r.get("stage") == "brief", "voice -> brief (the briefing is last)", r.get("stage"))
+    st = await adm.call("settings.get", {})
+    ok(st.get("tts_voice") == "en_paul_neutral", "the voice is set", st.get("tts_voice"))
     r = await adm.call("onboarding.answer", {"stage": "brief", "answer": {"time": "6:58"}})
     ok(err(r) == "bad_request", "a bad time is refused", r)
     r = await adm.call("onboarding.answer", {"stage": "brief", "answer": {"time": "06:58"}})

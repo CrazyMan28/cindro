@@ -60,12 +60,13 @@ async def smoke(d):
                        ("names", {"bot_name": "Nova", "user_name": "Sam"}),
                        ("personality", {"vibe": "Calm"}),
                        ("life", {"areas": ["school"]}),
-                       ("connect", {"grants": []})):
+                       ("connect", {"grants": []}),
+                       ("facts", {"keep": []})):
         await adm.call("onboarding.answer", {"stage": stage, "answer": ans})
     st = await phone.call("onboarding.get", {})
     ok(st.get("stage") == "pair", "the server chat waits at pair", st.get("stage"))
     r = await phone.call("onboarding.answer", {"stage": "pair", "answer": {"device": pid}})
-    ok(r.get("stage") == "brief", "the phone's setup answers pair; the chat moves on", r.get("stage") or r)
+    ok(r.get("stage") == "voice", "the phone's setup answers pair; the chat moves on", r.get("stage") or r)
 
 
 if __name__ == "__main__":

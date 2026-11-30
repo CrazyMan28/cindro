@@ -6,14 +6,18 @@
 //                                     broadcasts onboarding.changed {state, card}
 //   onboarding.reset               -> start the first-run chat again (idempotent)
 //
-// Seven stages, in the prototype's order (Onboarding()):
+// Nine stages, in the prototype's order (Onboarding()):
 //   look         {body, colour}           the executive's face           (bots.identity)
 //   names        {bot_name, user_name}    its name + what to call you    (identity + settings.user_name)
 //   personality  {vibe}                   how it talks and moves         (identity.personality)
 //   life         {areas: [...]}           what's on your plate -> a proposed team (bots.propose)
 //   connect      {grants: [scope...]}     E21.03: your own accounts (connector.* sign-in happens
 //                                         client side); the reviewed scopes go to the main bot
+//   facts        {keep: [text...]}        E21.08: the first ingestion — candidate facts from the
+//                                         answers + the connected accounts; only what the user
+//                                         keeps (maybe edited) goes into memory, tagged reviewed
 //   pair         {}                       phone paired (the QR is devices.pair_start, client side)
+//   voice        {voice?: slug}           E21.08: optional spoken voice (settings tts_voice)
 //   brief        {time: "HH:MM"}          the morning briefing — creates the schedule
 // then "done". Every stage's effect is idempotent, so re-answering after a
 // restart (or from another device) never duplicates anything.
@@ -24,7 +28,9 @@
 #include "ControlServer.h"
 #include "jarvis/DataPaths.h"
 
+#include <QDateTime>
 #include <QFile>
+#include <QSet>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -34,8 +40,8 @@ using namespace jarvis;
 
 namespace {
 const QStringList kStages = {QStringLiteral("look"), QStringLiteral("names"), QStringLiteral("personality"),
-                             QStringLiteral("life"), QStringLiteral("connect"), QStringLiteral("pair"),
-                             QStringLiteral("brief")};
+                             QStringLiteral("life"), QStringLiteral("connect"), QStringLiteral("facts"),
+                             QStringLiteral("pair"), QStringLiteral("voice"), QStringLiteral("brief")};
 
 QJsonObject cardFor(const QString &stage, const QString &botName, const QString &userName)
 {
@@ -53,6 +59,11 @@ QJsonObject cardFor(const QString &stage, const QString &botName, const QString 
     else if (stage == QStringLiteral("connect"))
         text = QStringLiteral("Want me to see your calendar, mail and code? Sign in with your own accounts. "
                               "The tokens stay on the server; I only ever get the data you allow.");
+    else if (stage == QStringLiteral("facts"))
+        text = QStringLiteral("Here’s what I picked up so far. Keep what’s right, fix what isn’t. "
+                              "Only what you keep goes into my memory.");
+    else if (stage == QStringLiteral("voice"))
+        text = QStringLiteral("Want me to talk out loud too? Pick a voice, or skip it. You can change it any time.");
     else if (stage == QStringLiteral("pair"))
         text = QStringLiteral("Your server is running. Let’s pair your phone so I can reach you and you can approve things with your fingerprint.");
     else if (stage == QStringLiteral("brief"))
@@ -62,7 +73,56 @@ QJsonObject cardFor(const QString &stage, const QString &botName, const QString 
     return QJsonObject{{QStringLiteral("stage"), stage}, {QStringLiteral("card"), stage}, {QStringLiteral("text"), text},
                        {QStringLiteral("from"), n}};
 }
+QJsonObject fact(const QString &text, const QString &source)
+{
+    return QJsonObject{{QStringLiteral("text"), text}, {QStringLiteral("source"), source}};
+}
 } // namespace
+
+// E21.08: the first ingestion. Candidate facts from what the user already told
+// the first-run chat and from the accounts they connected — never stored until
+// the user reviews them (the facts card).
+QJsonArray ControlServer::onboardingFactCandidates()
+{
+    QJsonArray out;
+    const QJsonObject ans = m_onboarding.value(QStringLiteral("answers")).toObject();
+    const QString user = ans.value(QStringLiteral("names")).toObject().value(QStringLiteral("user_name")).toString();
+    if (!user.isEmpty())
+        out.append(fact(QStringLiteral("The user's name is %1.").arg(user), QStringLiteral("you")));
+    for (const QJsonValue &v : ans.value(QStringLiteral("life")).toObject().value(QStringLiteral("areas")).toArray())
+        out.append(fact(QStringLiteral("%1 is busy with: %2.").arg(user.isEmpty() ? QStringLiteral("The user") : user, v.toString()),
+                        QStringLiteral("you")));
+    for (const Connection &c : m_broker.connections()) {
+        if (c.status != QStringLiteral("connected"))
+            continue;
+        if (!c.account.isEmpty())
+            out.append(fact(QStringLiteral("%1 account: %2.").arg(c.provider == QStringLiteral("github") ? QStringLiteral("GitHub")
+                                                                    : c.provider.left(1).toUpper() + c.provider.mid(1), c.account),
+                            c.provider));
+        for (const QJsonValue &r : c.config.value(QStringLiteral("watch_repos")).toArray())
+            out.append(fact(QStringLiteral("Works on the %1 repository.").arg(r.toString()), c.provider));
+    }
+    // Calendar: what repeats is a routine; otherwise the next few events.
+    QHash<QString, int> seen;
+    for (const QJsonValue &v : m_calendarCache)
+        ++seen[v.toObject().value(QStringLiteral("title")).toString()];
+    int upcoming = 0;
+    QSet<QString> done;
+    for (const QJsonValue &v : m_calendarCache) {
+        const QJsonObject e = v.toObject();
+        const QString t = e.value(QStringLiteral("title")).toString();
+        if (t.isEmpty() || done.contains(t))
+            continue;
+        done.insert(t);
+        if (seen.value(t) > 1)
+            out.append(fact(QStringLiteral("Has \"%1\" regularly.").arg(t), QStringLiteral("calendar")));
+        else if (upcoming++ < 3)
+            out.append(fact(QStringLiteral("Has \"%1\" on %2.").arg(t, QDateTime::fromMSecsSinceEpoch(qint64(e.value(QStringLiteral("start")).toDouble()))
+                                                                      .toString(QStringLiteral("ddd d MMM"))),
+                            QStringLiteral("calendar")));
+    }
+    return out;
+}
 
 bool ControlServer::isOnboardingMethod(const QString &m)
 {
@@ -188,6 +248,39 @@ Response ControlServer::dispatchOnboarding(const Request &req)
         if (!granted.isEmpty())
             m_audit.record(QStringLiteral("connector.grant"), true, QStringLiteral("medium"),
                            QStringLiteral("first-run chat: exec <- ") + QJsonDocument(granted).toJson(QJsonDocument::Compact));
+    } else if (stage == QStringLiteral("facts")) {
+        // Only what the user kept (maybe edited) goes into memory, tagged reviewed.
+        // Idempotent: a fact already stored by the first-run chat isn't stored twice.
+        QJsonObject stored = m_onboarding.value(QStringLiteral("fact_ids")).toObject();
+        QStringList keep;
+        for (const QJsonValue &v : a.value(QStringLiteral("keep")).toArray()) {
+            const QString t = (v.isObject() ? v.toObject().value(QStringLiteral("text")).toString() : v.toString()).trimmed();
+            if (t.isEmpty())
+                continue;
+            if (t.size() > 500)
+                return fail(QStringLiteral("bad_request"), QStringLiteral("keep each fact short (500 characters at most)"));
+            keep << t;
+        }
+        for (const QString &t : std::as_const(keep)) {
+            if (stored.contains(t))
+                continue;
+            const QString id = m_memory.add(t, {QStringLiteral("onboarding"), QStringLiteral("reviewed")});
+            if (id.isEmpty())
+                return fail(QStringLiteral("store_error"), m_memory.lastError());
+            stored.insert(t, id);
+        }
+        m_onboarding.insert(QStringLiteral("fact_ids"), stored);
+        if (!keep.isEmpty())
+            m_audit.record(QStringLiteral("memory.add"), true, QStringLiteral("low"),
+                           QStringLiteral("first-run chat: %1 reviewed facts").arg(keep.size()));
+    } else if (stage == QStringLiteral("voice")) {
+        const QString v = a.value(QStringLiteral("voice")).toString().trimmed();
+        if (!v.isEmpty()) {
+            if (v.size() > 80)
+                return fail(QStringLiteral("bad_request"), QStringLiteral("unknown voice"));
+            m_settings.setTtsVoice(v);
+            m_settings.saveConfig();
+        }
     } else if (stage == QStringLiteral("pair")) {
         // The QR / pairing itself is devices.pair_start on the client; this just
         // records the step (skippable: pairing later from Settings › Devices).
@@ -205,9 +298,11 @@ Response ControlServer::dispatchOnboarding(const Request &req)
     answers.insert(stage, a);
     m_onboarding.insert(QStringLiteral("answers"), answers);
     if (at == cur) {
-        if (at + 1 < kStages.size())
+        if (at + 1 < kStages.size()) {
             m_onboarding.insert(QStringLiteral("stage"), kStages.at(at + 1));
-        else {
+            if (kStages.at(at + 1) == QStringLiteral("facts"))
+                m_onboarding.insert(QStringLiteral("fact_candidates"), onboardingFactCandidates());
+        } else {
             m_onboarding.insert(QStringLiteral("done"), true);
             m_settings.setSetupComplete(true);
             m_settings.saveConfig();

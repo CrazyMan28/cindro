@@ -1625,6 +1625,7 @@ public:
     // E21.02: the first-run conversation's resumable state (ControlServerOnboarding.cpp)
     static bool isOnboardingMethod(const QString &m);
     Response dispatchOnboarding(const Request &req);
+    QJsonArray onboardingFactCandidates(); // E21.08
     QJsonObject onboardingState();
     void saveOnboarding();
     QJsonObject m_onboarding;
