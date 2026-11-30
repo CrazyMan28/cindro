@@ -43,7 +43,8 @@ public:
     int sweep(qint64 ttlMs = 45000, qint64 nowMs = -1);
 
     // Scopes with at least one fresh lease (for tests / introspection).
-    QStringList activeScopes(qint64 ttlMs = 45000, qint64 nowMs = -1) const;
+    QStringList activeScopes(qint64 ttlMs = 45000, qint64 nowMs = -1,
+                             const QStringList &sourcePrefixes = {}) const;
 
     QString dir() const { return m_dir; }
 

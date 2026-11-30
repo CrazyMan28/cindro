@@ -620,6 +620,8 @@ void ControlServer::forgetSocket(QWebSocket *client)
     m_phoneEventClients.remove(client);
     // Drop this desktop client's live-widget viewer leases so unwatched widgets idle.
     m_widgetLeases.clearSource(
+        QStringLiteral("engine:") + QString::number(reinterpret_cast<quintptr>(client), 16));
+    m_widgetLeases.clearSource(
         QStringLiteral("desktop:") + QString::number(reinterpret_cast<quintptr>(client), 16));
     for (int i = m_outpostQueue.size() - 1; i >= 0; --i)
         if (m_outpostQueue[i].socket == client)
@@ -3754,12 +3756,17 @@ QString ControlServer::prefetchMemoryBlock(const QString &query)
     return MemoryStore::renderPromptBlock(hits);
 }
 
+QStringList ControlServer::desktopViewerScopes() const
+{
+    return m_widgetLeases.activeScopes(45000, -1, {QStringLiteral("desktop:"), QStringLiteral("phone:")});
+}
+
 void ControlServer::updateDesktopProtection()
 {
 #ifdef Q_OS_LINUX
     const QString botPrefix = QStringLiteral("desktop-bot:");
     QStringList protectedSessions = m_deviceDesktopViewers.keys();
-    for (const QString &scope : m_widgetLeases.activeScopes()) {
+    for (const QString &scope : desktopViewerScopes()) {
         if (scope.startsWith(botPrefix))
             protectedSessions.append(botViewingSession(scope.mid(botPrefix.size())));
         else if (scope != QStringLiteral("all"))
@@ -3780,7 +3787,7 @@ void ControlServer::sweepIdleDesktops()
     constexpr qint64 kIdleMs = 8 * 60 * 1000;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     // Scopes a viewer (chat open, peek/Computer mirroring) is holding right now.
-    const QStringList viewed = m_widgetLeases.activeScopes();
+    const QStringList viewed = desktopViewerScopes();
     const bool anyAllViewer = viewed.contains(QStringLiteral("all"));
 
     updateDesktopProtection();
@@ -6449,11 +6456,13 @@ Response ControlServer::handleWidgetViewing(QWebSocket *client, const Request &r
                                  QStringLiteral("widget.viewing needs a scope"));
     const QString kind = req.params.value(QStringLiteral("kind")).toString(QStringLiteral("chat"));
     const bool active = req.params.value(QStringLiteral("active")).toBool(true);
-    const QString source =
-        QStringLiteral("desktop:") + QString::number(reinterpret_cast<quintptr>(client), 16);
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+    const QString source = (human ? QStringLiteral("desktop:") : QStringLiteral("engine:")) +
+                           QString::number(reinterpret_cast<quintptr>(client), 16);
     if (active) {
         m_widgetLeases.touch(scope, kind, source);
-        if (kind == QStringLiteral("mirror"))
+        if (human && kind == QStringLiteral("mirror"))
             wakeDesktopForViewer(scope);
     } else {
         m_widgetLeases.clear(scope, source);

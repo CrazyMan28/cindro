@@ -1502,6 +1502,7 @@ private:
     // port/bearer reservation is kept so the next turn re-provisions it identically.
     QTimer *m_deskIdleTimer = nullptr;
     void sweepIdleDesktops();
+    QStringList desktopViewerScopes() const;
     void updateDesktopProtection();
     QString botViewingSession(const QString &botId);
     QHash<QString, int> m_deviceDesktopViewers;
