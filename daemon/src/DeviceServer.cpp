@@ -198,6 +198,7 @@ bool DeviceServer::start()
                 // E19.09: the phone picks the channel + face from these
                 msg.data.insert(QStringLiteral("urgency"), n.value(QStringLiteral("urgency")).toString());
                 msg.data.insert(QStringLiteral("agent"), n.value(QStringLiteral("agent")).toString());
+                msg.data.insert(QStringLiteral("bot_id"), n.value(QStringLiteral("bot_id")).toString());
                 const QJsonObject face = n.value(QStringLiteral("face")).toObject();
                 msg.data.insert(QStringLiteral("face_body"), face.value(QStringLiteral("body")).toString());
                 msg.data.insert(QStringLiteral("face_colour"), face.value(QStringLiteral("colour")).toString());
