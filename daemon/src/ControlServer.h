@@ -20,6 +20,7 @@
 #include "jarvis/MemoryStore.h"
 #include "jarvis/ContextCompiler.h"
 #include "jarvis/ApiBrain.h"
+#include "jarvis/CodexAppServerBrain.h"
 #include "jarvis/NotifyService.h"
 #include "jarvis/PairingManager.h"
 #include "jarvis/PluginRegistry.h"
@@ -1648,6 +1649,10 @@ private:
     QHash<QString, QString> m_handoff;
     QHash<QString, QString> m_lastUserText;
     QHash<QString, QString> m_turnAssistantText;
+    CodexAppServerBrain *chatgptAccount();
+    CodexAppServerBrain *m_chatgptAccount = nullptr;
+    QHash<QString, QList<ReplyCtx>> m_chatgptPending;
+    bool m_applyingReview = false; // review.approve replaying a proposal (never a param)
     QHash<QString, qint64> m_modeSignals; // signal -> until ms
     void initModes();
     ResolvedMode resolveMode(qint64 nowMs);

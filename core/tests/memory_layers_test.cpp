@@ -7,6 +7,7 @@
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTemporaryDir>
+#include <QElapsedTimer>
 #include <cstdio>
 
 using namespace jarvis;
@@ -313,6 +314,43 @@ int main(int argc, char **argv)
         }
         std::fprintf(stderr, "BENCH recall@5: fts=%d/%d hybrid=%d/%d\n", ftsHits, int(corpus.size()), hybHits, int(corpus.size()));
         check(hybHits >= ftsHits, "hybrid recall >= FTS-only baseline");
+    }
+
+    // ---- review fixes: compaction bounds, speed, provenance, no revive -------------
+    {
+        QJsonArray flood;
+        QString grep;
+        for (int i = 0; i < 400; ++i)
+            grep += QStringLiteral("src/file%1.cpp:%1: // TODO pending cleanup decided later\n").arg(i);
+        flood.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("tool")}, {QStringLiteral("content"), grep}});
+        flood.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("assistant")}, {QStringLiteral("content"), QStringLiteral("We decided to keep the cache.")}});
+        const CompactionResult a = Compactor::compact(flood, 6000);
+        check(a.digest.size() <= 6000 + 200 && a.digest.contains(QStringLiteral("We decided to keep the cache.")),
+              "tool output never becomes a decision; the digest stays bounded");
+        // nested compaction doesn't grow
+        QJsonArray again{QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                     {QStringLiteral("content"), QStringLiteral("[CONTEXT DIGEST — 9 earlier]\n") + a.digest}}};
+        for (int i = 0; i < 30; ++i)
+            again.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("assistant")}, {QStringLiteral("content"), QStringLiteral("We decided step %1.").arg(i)}});
+        const CompactionResult b = Compactor::compact(again, 6000);
+        check(b.digest.size() <= 6000 + 200 && b.decisions.count(QStringLiteral("We decided to keep the cache.")) == 1,
+              "re-compacting a digest keeps it bounded and deduped");
+        QString hex;
+        for (int i = 0; i < 12000; ++i)
+            hex += QStringLiteral("deadbeef%1 ").arg(i % 10);
+        QElapsedTimer t;
+        t.start();
+        Compactor::compact(QJsonArray{QJsonObject{{QStringLiteral("role"), QStringLiteral("assistant")}, {QStringLiteral("content"), hex}}}, 6000);
+        check(t.elapsed() < 500, "a 100 KB hex line compacts in well under a second");
+
+        MemoryWrite w;
+        w.kind = QStringLiteral("project");
+        const QString base = st.addTyped(QStringLiteral("Release train ships Fridays"), {}, w);
+        const QString byBot = st.supersede(base, QStringLiteral("Release train ships Thursdays"), {}, QStringLiteral("b_forge"), QString());
+        check(st.get(byBot)->provenance == QStringLiteral("model"), "a bot's correction is machine-written, not 'from you'");
+        st.add(QStringLiteral("Release train ships Fridays"), {}, base); // a re-pull of the old version
+        check(st.get(base)->state == QStringLiteral("superseded"), "re-adding an old id never revives a superseded fact");
+        check(st.get(byBot)->kind == QStringLiteral("project"), "…and the typed row keeps its kind");
     }
 
     // ---- #494 handoff -----------------------------------------------------------------
