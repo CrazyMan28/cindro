@@ -214,6 +214,14 @@ bool DeviceServer::start()
                 if (it.value().authed)
                     it.key()->sendTextMessage(text);
         });
+        // E21.02: the first-run chat continues on whichever device you pick up.
+        connect(m_control, &ControlServer::onboardingChanged, this, [this](const QJsonObject &st) {
+            const QString text = QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("v"), 1},
+                {QStringLiteral("event"), QStringLiteral("onboarding.changed")}, {QStringLiteral("data"), st}}).toJson(QJsonDocument::Compact));
+            for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it)
+                if (it.value().authed)
+                    it.key()->sendTextMessage(text);
+        });
         // E05.03: approval.resolved{by_device} to EVERY authed device, so a
         // second phone/laptop showing the same prompt marks it stale at once.
         connect(m_control, &ControlServer::approvalResolved, this, [this](const QJsonObject &ev) {
@@ -787,6 +795,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("auth.chatgpt.limits") ||
         method == QStringLiteral("ui.prefs.get") ||
         method == QStringLiteral("home.summary") || method == QStringLiteral("devices.status") ||
+        method == QStringLiteral("onboarding.get") ||
         method == QStringLiteral("memory.get") ||
         method == QStringLiteral("memory.revisions") ||
         method == QStringLiteral("memory.timeline") ||
@@ -1024,6 +1033,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("memory.list"),     QStringLiteral("memory.search"),
         QStringLiteral("ui.prefs.get"),    QStringLiteral("ui.prefs.set"),
         QStringLiteral("home.summary"),    QStringLiteral("devices.status"),
+        QStringLiteral("onboarding.get"),  QStringLiteral("onboarding.answer"), QStringLiteral("onboarding.reset"),
         QStringLiteral("memory.add"),      QStringLiteral("memory.remove"),
         QStringLiteral("auth.chatgpt.status"), QStringLiteral("auth.chatgpt.login"), QStringLiteral("auth.chatgpt.cancel"),
         QStringLiteral("auth.chatgpt.logout"), QStringLiteral("auth.chatgpt.limits"),
@@ -1309,6 +1319,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devWidgetUnpin(c, req);
     } else if (ControlServer::isUiMethod(m)) {
         resp = m_control->dispatchUi(req);
+    } else if (ControlServer::isOnboardingMethod(m)) {
+        resp = m_control->dispatchOnboarding(req); // E21.02: the phone continues the first-run chat
     } else if (ControlServer::isMemoryOrSkillMethod(m) || ControlServer::isMemoryV2Method(m)) {
         // Contract A v3 mirror: memory + skills share the SAME store as the
         // desktop, so the phone curates one coherent memory/skill world.
