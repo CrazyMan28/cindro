@@ -4,12 +4,20 @@
 //   - ensure ~/.config/jarvis exists,
 //   - load config.toml (or defaults),
 //   - ensure a 0600 control_token (32 random bytes hex via libsodium),
-//   - serve the Contract A control WebSocket on 127.0.0.1:<control_port>.
+//   - serve the Contract A control WebSocket on 127.0.0.1:<control_port>,
+//   - tell systemd READY=1 and ping WATCHDOG=1 from the event loop (E07.02).
+//
+// Offline audit tools (E07.01), no servers started:
+//   jarvisd --audit-verify [--db PATH] [--anchor-id N --anchor-hash H]
+//   jarvisd --audit-export OUT.jsonl [--db PATH]
 
 #include "ControlServer.h"
 #include "DeviceServer.h"
 
+#include "jarvis/AuditLog.h"
 #include "jarvis/Config.h"
+#include "jarvis/Redactor.h"
+#include "jarvis/SdNotify.h"
 
 #include <sodium.h>
 
@@ -17,6 +25,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
 #include <QLoggingCategory>
 
 #include <cstdio>
@@ -64,6 +73,37 @@ QString ensureControlToken()
     return QString::fromLatin1(token);
 }
 
+QString argValue(const QStringList &args, const QString &flag)
+{
+    const int i = args.indexOf(flag);
+    return (i >= 0 && i + 1 < args.size()) ? args.at(i + 1) : QString();
+}
+
+// --audit-verify / --audit-export: print a JSON verdict, exit 0 when the chain
+// verifies, 1 when it does not, 2 on usage/open errors.
+int runAuditCli(const QStringList &args)
+{
+    jarvis::AuditLog log;
+    if (!log.open(argValue(args, QStringLiteral("--db")), QStringLiteral("jarvisd-audit-cli"))) {
+        std::fprintf(stderr, "jarvisd: cannot open audit log: %s\n", qPrintable(log.lastError()));
+        return 2;
+    }
+    jarvis::AuditVerifyResult v;
+    if (args.contains(QStringLiteral("--audit-export"))) {
+        const QString out = argValue(args, QStringLiteral("--audit-export"));
+        if (out.isEmpty() || out.startsWith(QStringLiteral("--"))) {
+            std::fprintf(stderr, "usage: jarvisd --audit-export OUT.jsonl [--db PATH]\n");
+            return 2;
+        }
+        v = log.exportJsonlFile(out);
+    } else {
+        v = log.verify(argValue(args, QStringLiteral("--anchor-id")).toLongLong(),
+                       argValue(args, QStringLiteral("--anchor-hash")));
+    }
+    std::printf("%s\n", QJsonDocument(v.toJson()).toJson(QJsonDocument::Compact).constData());
+    return v.ok ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -71,6 +111,11 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("jarvisd"));
     QCoreApplication::setOrganizationName(QStringLiteral("jarvis"));
+
+    const QStringList args = app.arguments();
+    if (args.contains(QStringLiteral("--audit-verify")) ||
+        args.contains(QStringLiteral("--audit-export")))
+        return runAuditCli(args);
 
     if (sodium_init() < 0) {
         std::fprintf(stderr, "jarvisd: libsodium init failed\n");
@@ -86,6 +131,9 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "jarvisd: failed to obtain control token\n");
         return 1;
     }
+
+    // E07.01: the control token must never reach the audit log verbatim.
+    jarvis::Redactor::registerSecret(token);
 
     auto *server = new jarvis::ControlServer(config, token, &app);
     if (!server->start()) {
@@ -110,6 +158,17 @@ int main(int argc, char **argv)
                      qPrintable(jarvis::ControlServer::tailnetHost()),
                      config.devicePort);
     }
+
+    // E07.02: Type=notify readiness + WatchdogSec pings. The timer lives on
+    // this (main) thread, so a wedged event loop stops the pings and systemd
+    // restarts the daemon. No-op when not started by systemd.
+    auto *notifier = new jarvis::SdNotifier(&app);
+    notifier->ready(QStringLiteral("control WS on 127.0.0.1:%1").arg(config.controlPort));
+    if (notifier->intervalMs() > 0)
+        std::fprintf(stderr, "jarvisd: systemd watchdog ping every %lld ms\n",
+                     static_cast<long long>(notifier->intervalMs()));
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, notifier,
+                     [notifier] { notifier->stopping(); });
 
     return app.exec();
 }

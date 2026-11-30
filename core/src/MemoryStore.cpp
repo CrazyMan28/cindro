@@ -1,4 +1,5 @@
 #include "jarvis/MemoryStore.h"
+#include "jarvis/SchemaMigrator.h"
 #include "jarvis/FtsQuery.h"
 #include "jarvis/DataPaths.h"
 
@@ -205,81 +206,68 @@ bool MemoryStore::exec(const QString &sql, QString *err)
     return true;
 }
 
-bool MemoryStore::hasColumn(const QString &table, const QString &column)
-{
-    QSqlQuery q(m_db);
-    if (!q.exec(QStringLiteral("PRAGMA table_info(%1)").arg(table)))
-        return false;
-    while (q.next())
-        if (q.value(1).toString().compare(column, Qt::CaseInsensitive) == 0)
-            return true;
-    return false;
-}
-
 bool MemoryStore::migrate()
 {
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS memories ("
-            " id TEXT PRIMARY KEY,"
-            " text TEXT NOT NULL,"
-            " tags TEXT,"
-            " created INTEGER,"
-            " updated INTEGER)")))
-        return false;
-
-    // Additive scope columns (agent-scoped memory). Existing rows default to
-    // scope='global', entity_ref='' — untouched and recalled exactly as before.
-    if (!hasColumn(QStringLiteral("memories"), QStringLiteral("scope")))
-        exec(QStringLiteral("ALTER TABLE memories ADD COLUMN scope TEXT NOT NULL DEFAULT 'global'"));
-    if (!hasColumn(QStringLiteral("memories"), QStringLiteral("entity_ref")))
-        exec(QStringLiteral("ALTER TABLE memories ADD COLUMN entity_ref TEXT"));
-
-    // FTS5 virtual table mirroring text+tags. We keep it in sync manually (no
-    // external-content table) so the schema is robust across FTS5 builds.
-    if (!exec(QStringLiteral(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts"
-            " USING fts5(id UNINDEXED, text, tags)"))) {
-        // FTS5 missing is a hard failure for this provider — surface it.
-        return false;
-    }
-
-    // Knowledge graph (jarvis#70 phase 1): entities auto-extracted from memory
-    // text/tags, and directed links between graph nodes (memory or entity
-    // ids, distinguished by id prefix). Additive — the tables above are
-    // untouched, so existing callers (Android, desktop) see no change.
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS entities ("
-            " id TEXT PRIMARY KEY,"
-            " name TEXT NOT NULL,"
-            " type TEXT NOT NULL DEFAULT 'misc',"
-            " scope TEXT NOT NULL DEFAULT 'global',"
-            " project_ref TEXT,"
-            " created INTEGER,"
-            " updated INTEGER)")))
-        return false;
-    if (!exec(QStringLiteral(
-            "CREATE UNIQUE INDEX IF NOT EXISTS entities_name_type_idx"
-            " ON entities(name COLLATE NOCASE, type)")))
-        return false;
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS memory_links ("
-            " id TEXT PRIMARY KEY,"
-            " from_id TEXT NOT NULL,"
-            " from_type TEXT NOT NULL,"
-            " to_id TEXT NOT NULL,"
-            " to_type TEXT NOT NULL,"
-            " relation TEXT NOT NULL DEFAULT 'relates_to',"
-            " created INTEGER)")))
-        return false;
-    if (!exec(QStringLiteral(
-            "CREATE UNIQUE INDEX IF NOT EXISTS memory_links_edge_idx"
-            " ON memory_links(from_id, to_id, relation)")))
-        return false;
-    if (!exec(QStringLiteral(
-            "CREATE INDEX IF NOT EXISTS memory_links_to_idx ON memory_links(to_id)")))
-        return false;
-
-    return true;
+    // E06.01: versioned migrations (component "memory"). Step 1 = idempotent
+    // baseline that adopts any older jarvis.db shape; new changes go in step 2+.
+    SchemaMigrator mig(m_db, QStringLiteral("memory"));
+    mig.setBaselineProbeTable(QStringLiteral("memories"));
+    mig.addStep(1, QStringLiteral("baseline: memories(+scope,entity_ref), memories_fts, entities, memory_links"),
+                [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        if (!M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS memories ("
+                " id TEXT PRIMARY KEY,"
+                " text TEXT NOT NULL,"
+                " tags TEXT,"
+                " created INTEGER,"
+                " updated INTEGER)"), err))
+            return false;
+        // Additive scope columns (agent-scoped memory). Existing rows default to
+        // scope='global', entity_ref='' -- untouched and recalled exactly as before.
+        if (!M::addColumnIfMissing(db, QStringLiteral("memories"), QStringLiteral("scope"),
+                                   QStringLiteral("TEXT NOT NULL DEFAULT 'global'"), err) ||
+            !M::addColumnIfMissing(db, QStringLiteral("memories"), QStringLiteral("entity_ref"),
+                                   QStringLiteral("TEXT"), err))
+            return false;
+        // FTS5 virtual table mirroring text+tags, kept in sync manually (no
+        // external-content table). FTS5 missing is a hard failure here.
+        if (!M::exec(db, QStringLiteral(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts"
+                " USING fts5(id UNINDEXED, text, tags)"), err))
+            return false;
+        // Knowledge graph (jarvis#70 phase 1): entities + directed links.
+        return M::exec(db, QStringLiteral(
+                   "CREATE TABLE IF NOT EXISTS entities ("
+                   " id TEXT PRIMARY KEY,"
+                   " name TEXT NOT NULL,"
+                   " type TEXT NOT NULL DEFAULT 'misc',"
+                   " scope TEXT NOT NULL DEFAULT 'global',"
+                   " project_ref TEXT,"
+                   " created INTEGER,"
+                   " updated INTEGER)"), err) &&
+               M::exec(db, QStringLiteral(
+                   "CREATE UNIQUE INDEX IF NOT EXISTS entities_name_type_idx"
+                   " ON entities(name COLLATE NOCASE, type)"), err) &&
+               M::exec(db, QStringLiteral(
+                   "CREATE TABLE IF NOT EXISTS memory_links ("
+                   " id TEXT PRIMARY KEY,"
+                   " from_id TEXT NOT NULL,"
+                   " from_type TEXT NOT NULL,"
+                   " to_id TEXT NOT NULL,"
+                   " to_type TEXT NOT NULL,"
+                   " relation TEXT NOT NULL DEFAULT 'relates_to',"
+                   " created INTEGER)"), err) &&
+               M::exec(db, QStringLiteral(
+                   "CREATE UNIQUE INDEX IF NOT EXISTS memory_links_edge_idx"
+                   " ON memory_links(from_id, to_id, relation)"), err) &&
+               M::exec(db, QStringLiteral(
+                   "CREATE INDEX IF NOT EXISTS memory_links_to_idx ON memory_links(to_id)"), err);
+    });
+    const SchemaMigrator::Result r = mig.run();
+    if (!r.ok)
+        m_lastError = r.error;
+    return r.ok;
 }
 
 QString MemoryStore::add(const QString &text, const QStringList &tags, const QString &id,

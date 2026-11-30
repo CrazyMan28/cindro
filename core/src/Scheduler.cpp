@@ -1,4 +1,5 @@
 #include "jarvis/Scheduler.h"
+#include "jarvis/SchemaMigrator.h"
 #include "jarvis/DataPaths.h"
 
 #include <QDir>
@@ -302,42 +303,39 @@ bool Scheduler::exec(const QString &sql, QString *err)
     return true;
 }
 
-bool Scheduler::hasColumn(const QString &table, const QString &column)
-{
-    QSqlQuery q(m_db);
-    if (!q.exec(QStringLiteral("PRAGMA table_info(%1)").arg(table)))
-        return false;
-    while (q.next())
-        if (q.value(1).toString().compare(column, Qt::CaseInsensitive) == 0)
-            return true;
-    return false;
-}
-
 bool Scheduler::migrate()
 {
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS schedules ("
-            " id TEXT PRIMARY KEY,"
-            " name TEXT,"
-            " cron TEXT NOT NULL,"
-            " prompt TEXT NOT NULL,"
-            " brain TEXT,"
-            " model TEXT,"
-            " profile TEXT,"
-            " enabled INTEGER NOT NULL DEFAULT 1,"
-            " next_run INTEGER NOT NULL DEFAULT 0,"
-            " last_run INTEGER NOT NULL DEFAULT 0,"
-            " created INTEGER)")))
-        return false;
-    // Additive workflow columns (target ref, inbox report thread, webhook token).
-    // Existing schedule rows keep NULL/'' for all three — untouched.
-    if (!hasColumn(QStringLiteral("schedules"), QStringLiteral("target_ref")))
-        exec(QStringLiteral("ALTER TABLE schedules ADD COLUMN target_ref TEXT"));
-    if (!hasColumn(QStringLiteral("schedules"), QStringLiteral("report_thread")))
-        exec(QStringLiteral("ALTER TABLE schedules ADD COLUMN report_thread TEXT"));
-    if (!hasColumn(QStringLiteral("schedules"), QStringLiteral("webhook_token")))
-        exec(QStringLiteral("ALTER TABLE schedules ADD COLUMN webhook_token TEXT"));
-    return true;
+    // E06.01: versioned migrations (component "scheduler"); step 1 is the
+    // idempotent baseline that adopts older jarvis.db shapes.
+    SchemaMigrator mig(m_db, QStringLiteral("scheduler"));
+    mig.setBaselineProbeTable(QStringLiteral("schedules"));
+    mig.addStep(1, QStringLiteral("baseline: schedules(+target_ref,report_thread,webhook_token)"),
+                [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        if (!M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS schedules ("
+                " id TEXT PRIMARY KEY,"
+                " name TEXT,"
+                " cron TEXT NOT NULL,"
+                " prompt TEXT NOT NULL,"
+                " brain TEXT,"
+                " model TEXT,"
+                " profile TEXT,"
+                " enabled INTEGER NOT NULL DEFAULT 1,"
+                " next_run INTEGER NOT NULL DEFAULT 0,"
+                " last_run INTEGER NOT NULL DEFAULT 0,"
+                " created INTEGER)"), err))
+            return false;
+        // Additive workflow columns (target ref, inbox report thread, webhook
+        // token). Existing schedule rows keep NULL for all three.
+        return M::addColumnIfMissing(db, QStringLiteral("schedules"), QStringLiteral("target_ref"), QStringLiteral("TEXT"), err) &&
+               M::addColumnIfMissing(db, QStringLiteral("schedules"), QStringLiteral("report_thread"), QStringLiteral("TEXT"), err) &&
+               M::addColumnIfMissing(db, QStringLiteral("schedules"), QStringLiteral("webhook_token"), QStringLiteral("TEXT"), err);
+    });
+    const SchemaMigrator::Result r = mig.run();
+    if (!r.ok)
+        m_lastError = r.error;
+    return r.ok;
 }
 
 void Scheduler::start(int tickMs)
@@ -634,6 +632,8 @@ bool Scheduler::persistRunTimes(const QString &id, qint64 lastRun, qint64 nextRu
 
 int Scheduler::tick(const QDateTime &now)
 {
+    if (m_paused)
+        return 0;
     const qint64 nowMs = now.toMSecsSinceEpoch();
     int fired = 0;
 
@@ -660,6 +660,29 @@ int Scheduler::tick(const QDateTime &now)
         ++fired;
     }
     return fired;
+}
+
+int Scheduler::setPaused(bool paused, const QDateTime &now)
+{
+    const bool wasPaused = m_paused;
+    m_paused = paused;
+    if (paused || !wasPaused)
+        return 0;
+    // Resuming: skip (don't fire) everything that came due while paused.
+    int skipped = 0;
+    const qint64 nowMs = now.toMSecsSinceEpoch();
+    for (const ScheduleRow &r : list()) {
+        if (!r.enabled || r.nextRun <= 0 || r.nextRun > nowMs)
+            continue;
+        const CronSpec spec = CronSpec::parse(r.cron);
+        QDateTime next = spec.nextAfter(QDateTime::fromMSecsSinceEpoch(r.nextRun));
+        int guard = 0;
+        while (next.isValid() && next <= now && guard++ < 100000)
+            next = spec.nextAfter(next);
+        persistRunTimes(r.id, r.lastRun, next.isValid() ? next.toMSecsSinceEpoch() : 0);
+        ++skipped;
+    }
+    return skipped;
 }
 
 std::optional<QString> Scheduler::runNow(const QString &id, const QDateTime &now)

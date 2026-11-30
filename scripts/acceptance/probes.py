@@ -182,8 +182,105 @@ async def rule_survives_restart(ctx) -> None:
             pass
 
 
+# --- E07: audit chain, emergency stop, watchdog -------------------------------------------------
+
+async def audit_chain_verifies(ctx) -> None:
+    """The daemon's audit log is hash-chained (E07.01): audit.verify walks it and the newest rows
+    link prev_hash -> hash."""
+    v = await ctx.call("audit.verify")
+    _require(v.get("ok") is True, f"audit chain does not verify: {v}")
+    rows = (await ctx.call("audit.list", {"limit": 2})).get("entries", [])
+    if len(rows) == 2:
+        _require(rows[0].get("prev_hash") == rows[1].get("hash") and len(rows[0].get("hash", "")) == 64,
+                 f"newest audit rows are not chained: {rows}")
+
+
+async def emergency_status_reported(ctx) -> None:
+    """emergency.status answers from daemon state alone (no model): latch, queue and schedules."""
+    st = await ctx.call("emergency.status")
+    for k in ("engaged", "schedules_paused", "queue_paused", "busy_sessions"):
+        _require(k in st, f"emergency.status missing {k!r}")
+    _require(st["engaged"] == st["queue_paused"], f"queue pause does not follow the latch: {st}")
+
+
+async def _reconnect(ctx, timeout: float = 60.0) -> None:
+    from client import ControlClient  # local import: only the live run needs websockets
+    try:
+        await ctx.client.close()
+    except Exception:  # noqa: BLE001
+        pass
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            ctx.client = await ControlClient.connect(ctx.env)
+            return
+        except Exception:  # noqa: BLE001
+            if time.monotonic() > deadline:
+                raise CheckFailed(f"daemon did not come back within {timeout:.0f}s")
+            await asyncio.sleep(1.0)
+
+
+async def emergency_stop_survives_restart(ctx) -> None:
+    """E07.05 on a DISPOSABLE daemon: emergency.stop engages with no model, refuses new turns,
+    holds new queue work and schedules, and is still engaged after a restart; resume releases."""
+    queued = None
+    try:
+        r = await ctx.call("emergency.stop", {"reason": "acceptance: E07.05 probe"})
+        _require(r.get("engaged") is True and r.get("schedules_paused") is True, f"stop did not engage: {r}")
+        sid = await ctx.probe_session()
+        err = await ctx.expect_error("session.send", {"session_id": sid, "text": "hello"})
+        _require(err.get("code") == "emergency_stop", f"turn not refused while stopped: {err}")
+        queued = (await ctx.call("queue.add", {"title": "acceptance-estop", "prompt": "must stay queued",
+                                               "profile": "coder"})).get("id")
+        await asyncio.sleep(6.0)  # > one 5 s dispatcher tick
+        item = (await ctx.call("queue.get", {"id": queued})).get("item", {})
+        _require(item.get("status") == "pending", f"queue item ran while stopped: {item.get('status')}")
+        proc = subprocess.run(ctx.env["JARVIS_ACCEPT_RESTART_CMD"], shell=True, capture_output=True,
+                              text=True, timeout=120)
+        ctx.note("restart command", {"rc": proc.returncode, "stderr": proc.stderr[-300:]})
+        _require(proc.returncode == 0, f"restart command failed rc={proc.returncode}")
+        await _reconnect(ctx)
+        st = await ctx.call("emergency.status")
+        _require(st.get("engaged") is True and st.get("schedules_paused") is True,
+                 f"stop did not survive the restart: {st}")
+    finally:
+        # Cancel the held item BEFORE resuming so it never runs; remove only takes
+        # finished rows. Each step on its own so one failure can't skip the resume.
+        for method, params in (("queue.cancel", {"id": queued}), ("queue.remove", {"id": queued}),
+                               ("emergency.resume", {})):
+            if method.startswith("queue.") and not queued:
+                continue
+            try:
+                await ctx.call(method, params)
+            except Exception:  # noqa: BLE001
+                pass
+    st = await ctx.call("emergency.status")
+    _require(st.get("engaged") is False, f"resume did not release: {st}")
+
+
+async def watchdog_brings_daemon_back(ctx) -> None:
+    """E07.03: kill jarvisd (JARVIS_ACCEPT_KILL_CMD), run the no-LLM watchdog
+    (JARVIS_ACCEPT_WATCHDOG_CMD, e.g. "CINDRO_WATCHDOG_FAILS_BEFORE_RESTART=1 cindro-watchdog check"),
+    and prove the daemon answers again."""
+    before = await ctx.call("status.get")
+    kill = subprocess.run(ctx.env["JARVIS_ACCEPT_KILL_CMD"], shell=True, capture_output=True, text=True,
+                          timeout=60)
+    ctx.note("kill command", {"rc": kill.returncode})
+    await asyncio.sleep(1.0)
+    wd = subprocess.run(ctx.env["JARVIS_ACCEPT_WATCHDOG_CMD"], shell=True, capture_output=True, text=True,
+                        timeout=300)
+    ctx.note("watchdog", {"rc": wd.returncode, "log": wd.stderr[-400:]})
+    _require(wd.returncode == 0, f"watchdog failed rc={wd.returncode}")
+    await _reconnect(ctx)
+    r = await ctx.call("ping")
+    _require(r.get("pong") is True, "daemon did not answer after the watchdog ran")
+    after = await ctx.call("status.get")
+    ctx.note("versions", {"before": before.get("version"), "after": after.get("version")})
+
+
 # Env switches for checks that need more than a reachable daemon.
 NEEDS_BRAIN = ("JARVIS_ACCEPT_BRAIN",)            # a brain signed in on the daemon (a real turn)
 NEEDS_RESTART = ("JARVIS_ACCEPT_RESTART_CMD",)    # e.g. "systemctl --user restart jarvisd"
+NEEDS_WATCHDOG = ("JARVIS_ACCEPT_KILL_CMD", "JARVIS_ACCEPT_WATCHDOG_CMD")  # disposable daemons only
 
 __all__ = [n for n in dir() if not n.startswith("_") and n not in ("asyncio", "os", "subprocess", "time")]

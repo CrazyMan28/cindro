@@ -1,6 +1,7 @@
 #include "jarvis/SessionStore.h"
 #include "jarvis/DataPaths.h"
 #include "jarvis/FtsQuery.h"
+#include "jarvis/SchemaMigrator.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -139,108 +140,116 @@ bool SessionStore::exec(const QString &sql, QString *err)
 
 bool SessionStore::migrate()
 {
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS sessions ("
-            " id TEXT PRIMARY KEY,"
-            " title TEXT,"
-            " profile TEXT,"
-            " brain TEXT,"
-            " model TEXT,"
-            " thread_id TEXT,"
-            " state TEXT,"
-            " created INTEGER,"
-            " updated INTEGER)")))
-        return false;
-    // Subagent support migration: link a child session to its parent + record
-    // the custom-agent name it runs as. SQLite has no "ADD COLUMN IF NOT EXISTS";
-    // a duplicate-column error on an already-migrated DB is expected and ignored.
-    exec(QStringLiteral("ALTER TABLE sessions ADD COLUMN parent_session_id TEXT DEFAULT ''"));
-    exec(QStringLiteral("ALTER TABLE sessions ADD COLUMN agent TEXT DEFAULT ''"));
-    // Persistent goals / auto-continuation (jarvis#76 item 9) — additive, same
-    // ignore-duplicate-column pattern as above.
-    exec(QStringLiteral("ALTER TABLE sessions ADD COLUMN goals TEXT DEFAULT ''"));
-    exec(QStringLiteral("ALTER TABLE sessions ADD COLUMN continuation_count INTEGER DEFAULT 0"));
-    // Proxmox workload manager: a session fired by a schedule inherits that
-    // schedule's targetRef (e.g. "proxmox-<hostname>") so makeBrain() can route
-    // the api brain at the right remote MCP endpoint. Same ignore-duplicate-
-    // column pattern as the migrations above.
-    exec(QStringLiteral("ALTER TABLE sessions ADD COLUMN target_ref TEXT DEFAULT ''"));
+    // E06.01: versioned migrations (component "sessions"). Step 1 is the
+    // baseline and is idempotent, so a jarvis.db created by any older build --
+    // whichever subset of the old ad-hoc ALTER TABLEs it went through -- is
+    // brought to the current shape and adopted as version 1. Add new schema
+    // changes as step 2, 3, ... (one-shot, transactional), never by editing
+    // step 1.
+    SchemaMigrator mig(m_db, QStringLiteral("sessions"));
+    mig.setBaselineProbeTable(QStringLiteral("sessions"));
+    mig.addStep(1, QStringLiteral("baseline: sessions, events, mcp_servers, plugins, tasks, push_tokens"),
+                [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        if (!M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS sessions ("
+                " id TEXT PRIMARY KEY,"
+                " title TEXT,"
+                " profile TEXT,"
+                " brain TEXT,"
+                " model TEXT,"
+                " thread_id TEXT,"
+                " state TEXT,"
+                " created INTEGER,"
+                " updated INTEGER)"), err))
+            return false;
+        // Columns added over time by the old ad-hoc ALTERs (subagents,
+        // persistent goals, proxmox target_ref). Same names/defaults as before.
+        if (!M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("parent_session_id"), QStringLiteral("TEXT DEFAULT ''"), err) ||
+            !M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("agent"), QStringLiteral("TEXT DEFAULT ''"), err) ||
+            !M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("goals"), QStringLiteral("TEXT DEFAULT ''"), err) ||
+            !M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("continuation_count"), QStringLiteral("INTEGER DEFAULT 0"), err) ||
+            !M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("target_ref"), QStringLiteral("TEXT DEFAULT ''"), err))
+            return false;
 
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS events ("
-            " session_id TEXT,"
-            " seq INTEGER,"
-            " json TEXT,"
-            " ts INTEGER,"
-            " PRIMARY KEY(session_id, seq))")))
-        return false;
+        if (!M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS events ("
+                " session_id TEXT,"
+                " seq INTEGER,"
+                " json TEXT,"
+                " ts INTEGER,"
+                " PRIMARY KEY(session_id, seq))"), err))
+            return false;
+        if (!M::exec(db, QStringLiteral(
+                "CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, seq)"), err))
+            return false;
 
-    exec(QStringLiteral(
-        "CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, seq)"));
+        if (!M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS mcp_servers ("
+                " id TEXT PRIMARY KEY,"
+                " name TEXT,"
+                " transport TEXT,"
+                " endpoint TEXT,"
+                " token TEXT,"
+                " enabled INTEGER,"
+                " builtin INTEGER,"
+                " risk TEXT,"
+                " created INTEGER)"), err))
+            return false;
+        // Google-connectors framework: brain-injectable env-var map.
+        if (!M::addColumnIfMissing(db, QStringLiteral("mcp_servers"), QStringLiteral("env"), QStringLiteral("TEXT DEFAULT ''"), err))
+            return false;
+
+        if (!M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS plugins ("
+                " id TEXT PRIMARY KEY,"
+                " installed INTEGER,"
+                " enabled INTEGER,"
+                " verified INTEGER DEFAULT 0,"
+                " granted_perms TEXT DEFAULT '',"
+                " updated INTEGER)"), err))
+            return false;
+        // Wave 7: verification verdict + granted permissions.
+        if (!M::addColumnIfMissing(db, QStringLiteral("plugins"), QStringLiteral("verified"), QStringLiteral("INTEGER DEFAULT 0"), err) ||
+            !M::addColumnIfMissing(db, QStringLiteral("plugins"), QStringLiteral("granted_perms"), QStringLiteral("TEXT DEFAULT ''"), err))
+            return false;
+
+        // Contract C: queued tasks (task.queue / task.list).
+        if (!M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS tasks ("
+                " id TEXT PRIMARY KEY,"
+                " device_id TEXT,"
+                " text TEXT,"
+                " when_at INTEGER,"
+                " state TEXT,"
+                " session_id TEXT,"
+                " created INTEGER,"
+                " updated INTEGER)"), err))
+            return false;
+
+        // Contract C: per-device FCM push tokens (push.register).
+        return M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS push_tokens ("
+                " device_id TEXT PRIMARY KEY,"
+                " fcm_token TEXT,"
+                " updated INTEGER)"), err);
+    });
+    const SchemaMigrator::Result mr = mig.run();
+    if (!mr.ok) {
+        m_lastError = mr.error;
+        return false;
+    }
 
     // Cross-session full-text search (jarvis#76 item 1): FTS5 mirror of the
     // searchable text of each event, kept in sync manually like memories_fts.
-    // Soft-fail: if FTS5 is unavailable searchEvents() degrades to LIKE.
+    // Soft-fail: if FTS5 is unavailable searchEvents() degrades to LIKE, so it
+    // stays OUTSIDE the versioned steps (a build without FTS5 must not be stuck
+    // at a lower version forever).
     if (exec(QStringLiteral(
             "CREATE VIRTUAL TABLE IF NOT EXISTS events_fts"
             " USING fts5(session_id UNINDEXED, seq UNINDEXED, body)"))) {
         backfillEventsFts();
     }
-
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS mcp_servers ("
-            " id TEXT PRIMARY KEY,"
-            " name TEXT,"
-            " transport TEXT,"
-            " endpoint TEXT,"
-            " token TEXT,"
-            " enabled INTEGER,"
-            " builtin INTEGER,"
-            " risk TEXT,"
-            " created INTEGER)")))
-        return false;
-    // Google-connectors framework migration: add the brain-injectable env-var
-    // map column to an mcp_servers table created before it existed. SQLite has
-    // no "ADD COLUMN IF NOT EXISTS"; a duplicate-column error on an already-
-    // migrated DB is expected and ignored (like the plugins ALTERs below).
-    exec(QStringLiteral("ALTER TABLE mcp_servers ADD COLUMN env TEXT DEFAULT ''"));
-
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS plugins ("
-            " id TEXT PRIMARY KEY,"
-            " installed INTEGER,"
-            " enabled INTEGER,"
-            " verified INTEGER DEFAULT 0,"
-            " granted_perms TEXT DEFAULT '',"
-            " updated INTEGER)")))
-        return false;
-    // Wave 7 migration: add the verification verdict + granted-permissions
-    // columns to a plugins table created before they existed. SQLite has no
-    // "ADD COLUMN IF NOT EXISTS"; a duplicate-column error on an already-migrated
-    // DB is expected and ignored.
-    exec(QStringLiteral("ALTER TABLE plugins ADD COLUMN verified INTEGER DEFAULT 0"));
-    exec(QStringLiteral("ALTER TABLE plugins ADD COLUMN granted_perms TEXT DEFAULT ''"));
-
-    // Contract C: queued tasks (task.queue / task.list).
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS tasks ("
-            " id TEXT PRIMARY KEY,"
-            " device_id TEXT,"
-            " text TEXT,"
-            " when_at INTEGER,"
-            " state TEXT,"
-            " session_id TEXT,"
-            " created INTEGER,"
-            " updated INTEGER)")))
-        return false;
-
-    // Contract C: per-device FCM push tokens (push.register).
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS push_tokens ("
-            " device_id TEXT PRIMARY KEY,"
-            " fcm_token TEXT,"
-            " updated INTEGER)")))
-        return false;
 
     // Seed the built-in computer-use MCP server exactly once (idempotent).
     {

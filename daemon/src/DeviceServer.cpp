@@ -522,6 +522,10 @@ QString DeviceServer::tierFor(const QString &method)
         // Wave 8 ops reads.
         method == QStringLiteral("schedule.list") ||
         method == QStringLiteral("audit.list") ||
+        // E07: audit chain check/export + emergency-stop state are reads.
+        method == QStringLiteral("audit.verify") ||
+        method == QStringLiteral("audit.export") ||
+        method == QStringLiteral("emergency.status") ||
         // Trust-policy reads/previews (jarvis#71).
         method == QStringLiteral("policy.list") ||
         method == QStringLiteral("policy.test") ||
@@ -558,6 +562,9 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("queue.cancel") ||
         method == QStringLiteral("queue.remove") ||
         method == QStringLiteral("queue.set_priority") ||
+        // E07.05: stopping everything must be one tap -- never behind a
+        // biometric prompt. RESUMING is biometric (below).
+        method == QStringLiteral("emergency.stop") ||
         // Wave 8 ops actions that aren't security-sensitive (toggling/removing a
         // schedule). schedule.create is biometric (below).
         method == QStringLiteral("schedule.set_enabled") ||
@@ -631,7 +638,9 @@ QString DeviceServer::tierFor(const QString &method)
         // 2FA unlock: approving (or denying) a desktop sign-in REQUIRES a fresh
         // BiometricPrompt on the phone (the second factor) before it reaches here.
         method == QStringLiteral("auth.approve") ||
-        method == QStringLiteral("auth.deny"))
+        method == QStringLiteral("auth.deny") ||
+        // E07.05: re-enabling all automation after an emergency stop.
+        method == QStringLiteral("emergency.resume"))
         return QStringLiteral("biometric");
     return QStringLiteral("action");
 }
@@ -665,6 +674,10 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("schedule.list"),
         QStringLiteral("schedule.set_enabled"), QStringLiteral("schedule.remove"),
         QStringLiteral("audit.list"),
+        QStringLiteral("audit.verify"),    QStringLiteral("audit.export"),
+        // E07.05 emergency stop (stop = action tier, resume = biometric).
+        QStringLiteral("emergency.stop"),  QStringLiteral("emergency.resume"),
+        QStringLiteral("emergency.status"),
         // FULL Contract-C config surface: the phone can configure everything.
         QStringLiteral("settings.get"),    QStringLiteral("settings.set"),
         QStringLiteral("model.list"),
@@ -797,6 +810,10 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         // Contract A v3 mirror: memory + skills share the SAME store as the
         // desktop, so the phone curates one coherent memory/skill world.
         resp = m_control->dispatchMemoryOrSkill(req);
+    } else if (ControlServer::isEmergencyMethod(m)) {
+        // E07.05: the phone's "stop everything" works over this channel too, with
+        // the device id recorded in the audit line. Needs no model or provider.
+        resp = m_control->dispatchEmergencyMethod(req, QStringLiteral("device:") + c.deviceId);
     } else if (ControlServer::isQueueMethod(m)) {
         // Durable work queue (jarvis#76 item 7) — same handlers as the control
         // channel; tierFor gates reads vs actions.
@@ -993,6 +1010,10 @@ Response DeviceServer::devSessionSend(Conn &c, const Request &req)
         storeImages(sessionId, req.params.value(QStringLiteral("images")).toArray());
 
     QString err;
+    if (m_control->emergencyEngaged())
+        return Response::failure(req.id, QStringLiteral("emergency_stop"),
+                                 QStringLiteral("emergency stop is engaged; call "
+                                                "emergency.resume first"));
     if (!m_control->sendToSession(sessionId, text, images, &err))
         return Response::failure(req.id, QStringLiteral("no_session"), err);
 

@@ -147,6 +147,12 @@ add_library(jarvis-core STATIC
     # Truthful bot-face state mapping, used by session.list face_state (must match
     # core/CMakeLists.txt).
     ${CORE_DIR}/src/BotFaceState.cpp
+    # E06.01 schema migrations + E07 redaction/sd_notify/emergency stop (must
+    # match core/CMakeLists.txt; SdNotify compiles to a no-op on Windows).
+    ${CORE_DIR}/src/SchemaMigrator.cpp
+    ${CORE_DIR}/src/Redactor.cpp
+    ${CORE_DIR}/src/SdNotify.cpp
+    ${CORE_DIR}/src/EmergencyStop.cpp
     # Headers (AUTOMOC) — same set as core/CMakeLists.txt.
     ${CORE_DIR}/include/jarvis/Protocol.h
     ${CORE_DIR}/include/jarvis/Config.h
@@ -184,6 +190,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/include/jarvis/InjectionGuard.h
     ${CORE_DIR}/include/jarvis/NotifyService.h
     ${CORE_DIR}/include/jarvis/WidgetLeaseRegistry.h
+    ${CORE_DIR}/include/jarvis/SdNotify.h
 )
 
 target_include_directories(jarvis-core

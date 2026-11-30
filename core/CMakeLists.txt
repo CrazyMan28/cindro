@@ -101,6 +101,12 @@ add_library(jarvis-core STATIC
     # Truthful bot-face state mapping (E01.04): real agent signals -> one of
     # design/face-spec.json "states", rules applied first-match-wins. Pure.
     src/BotFaceState.cpp
+    # E06.01 versioned schema migrations for the jarvis.db stores.
+    src/SchemaMigrator.cpp
+    # E07: secret redaction (audit), sd_notify readiness/watchdog, emergency-stop latch.
+    src/Redactor.cpp
+    src/SdNotify.cpp
+    src/EmergencyStop.cpp
     # Headers listed so AUTOMOC processes the Q_OBJECT types (Brain, CodexBrain),
     # generating their staticMetaObject + vtable into this static lib.
     include/jarvis/Protocol.h
@@ -138,6 +144,7 @@ add_library(jarvis-core STATIC
     include/jarvis/InjectionGuard.h
     include/jarvis/NotifyService.h
     include/jarvis/WidgetLeaseRegistry.h
+    include/jarvis/SdNotify.h
 )
 
 target_include_directories(jarvis-core
@@ -306,6 +313,34 @@ add_test(NAME model_catalog_test COMMAND model_catalog_test)
 add_executable(kanban_store_test tests/kanban_store_test.cpp)
 target_link_libraries(kanban_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
 add_test(NAME kanban_store_test COMMAND kanban_store_test)
+
+# E06.01: schema_version + migration runner, legacy-schema fixtures adopted as
+# baseline, transactional rollback of a failing step.
+add_executable(schema_migrator_test tests/schema_migrator_test.cpp)
+target_link_libraries(schema_migrator_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+target_compile_definitions(schema_migrator_test PRIVATE
+    JARVIS_SOURCE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+add_test(NAME schema_migrator_test COMMAND schema_migrator_test)
+
+# E07.01: audit hash chain (tamper detection), redaction, JSONL export/verify.
+add_executable(audit_chain_test tests/audit_chain_test.cpp)
+target_link_libraries(audit_chain_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME audit_chain_test COMMAND audit_chain_test)
+
+# E07.01: secret redaction patterns.
+add_executable(redactor_test tests/redactor_test.cpp)
+target_link_libraries(redactor_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME redactor_test COMMAND redactor_test)
+
+# E07.02: sd_notify datagrams (READY/WATCHDOG) over a real AF_UNIX socket.
+add_executable(sd_notify_test tests/sd_notify_test.cpp)
+target_link_libraries(sd_notify_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME sd_notify_test COMMAND sd_notify_test)
+
+# E07.05: emergency-stop latch persistence (fail closed) + scheduler pause.
+add_executable(emergency_stop_test tests/emergency_stop_test.cpp)
+target_link_libraries(emergency_stop_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME emergency_stop_test COMMAND emergency_stop_test)
 
 # OsvAdvisory: npx/uvx package extraction + offline fail-open (no live OSV).
 add_executable(osv_advisory_test tests/osv_advisory_test.cpp)

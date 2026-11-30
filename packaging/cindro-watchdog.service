@@ -1,0 +1,11 @@
+[Unit]
+Description=Cindro watchdog check (jarvisd liveness, bounded restarts, alerts; no LLM)
+After=jarvisd.service
+
+[Service]
+Type=oneshot
+# The host may export a PYTHONPATH that breaks even stdlib-only scripts.
+Environment=PYTHONPATH=
+EnvironmentFile=-%h/.config/jarvis/watchdog.env
+ExecStart=%h/.local/bin/cindro-watchdog check
+TimeoutStartSec=300
