@@ -223,6 +223,24 @@ Window {
             Connections { target: Theme; function onOnboardingReplaysChanged() { onbLoader.dismissed = false; bridge.onboarding("onboarding.reset"); onbLoader.open = true } }
         }
 
+        // ---- M4 / E21.06: a laptop / PC finds and pairs with cindro-core -------
+        // Opens when this app has never reached a server and none is paired (a
+        // fresh laptop or PC install), from Settings, or with --page connect.
+        Loader {
+            id: connectLoader
+            anchors.fill: parent
+            z: 9998.5
+            property bool open: typeof startPageName !== "undefined" && startPageName === "connect"
+            active: open && WindowController.mode !== "dock"
+            sourceComponent: ConnectSetup { onFinished: connectLoader.open = false }
+            Timer {
+                interval: 6000
+                running: !bridge.everConnected && !bridge.remoteConfigured && !(typeof shotMode !== "undefined" && shotMode === true)
+                onTriggered: if (!bridge.everConnected && !bridge.remoteConfigured) connectLoader.open = true
+            }
+            Connections { target: Theme; function onConnectReplaysChanged() { connectLoader.open = true } }
+        }
+
         // ---- SetupWizard overlay (first-launch; below the LockGate) --------
         Loader {
             anchors.fill: parent

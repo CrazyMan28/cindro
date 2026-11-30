@@ -272,6 +272,11 @@ Item {
                     desc: "The connection and server checks from the first launch."
                     Btn { small: true; text: "Start"; onClicked: Theme.setupReplays++ }
                 }
+                Opt {
+                    title: "Connect this computer to a server"
+                    desc: "Find cindro-core on your tailnet, pair, and choose what bots may use here."
+                    Btn { small: true; text: "Start"; onClicked: Theme.connectReplays++ }
+                }
             }
         }
     }

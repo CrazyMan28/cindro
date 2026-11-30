@@ -67,6 +67,27 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "autostart"; Description: "Start the Cindro daemon when I sign in"; GroupDescription: "Startup:"
+; M4 / E21.06: "What may bots use on this PC?" Bots run on cindro-core; while this
+; PC is on, the server may borrow only what's ticked. The app's connect setup
+; pre-fills from these and saves them as this PC's lend settings when it pairs.
+Name: "lend_files"; Description: "Your files (folders you pick, synced both ways)"; GroupDescription: "What may bots use on this PC? (only while it's on; bots keep working on the server when it's off)"
+Name: "lend_apps"; Description: "Windows apps (in an isolated desktop, not your screen)"; GroupDescription: "What may bots use on this PC? (only while it's on; bots keep working on the server when it's off)"
+Name: "lend_claude"; Description: "Claude Code (runs on this PC only, never on the server)"; GroupDescription: "What may bots use on this PC? (only while it's on; bots keep working on the server when it's off)"
+Name: "lend_real"; Description: "Your real screen (asks every time; unticked = never)"; GroupDescription: "What may bots use on this PC? (only while it's on; bots keep working on the server when it's off)"
+
+[Dirs]
+Name: "{userappdata}\Cindro"
+
+[INI]
+; E21.06: read by the app (Bridge::lendDefaults) on its connect setup.
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "files"; String: "true"; Tasks: lend_files
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "files"; String: "false"; Tasks: not lend_files
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "desktop"; String: "true"; Tasks: lend_apps
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "desktop"; String: "false"; Tasks: not lend_apps
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "claude"; String: "true"; Tasks: lend_claude
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "claude"; String: "false"; Tasks: not lend_claude
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "real"; String: "ask"; Tasks: lend_real
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "real"; String: "never"; Tasks: not lend_real
 
 [Files]
 ; The whole staged payload (binaries + Qt runtime + engine folder + node server).

@@ -31,6 +31,7 @@ QtObject {
                                   && bridge.uiPrefs.track === false)
     property int bootReplays: 0
     property int setupReplays: 0
+    property int connectReplays: 0   // E21.06: Settings › Connect this computer to a server
     property int onboardingReplays: 0
     property bool reducedMotion: (typeof reducedMotionDefault !== "undefined" && reducedMotionDefault === true)
                                  || (typeof bridge !== "undefined" && bridge && bridge.uiPrefs
