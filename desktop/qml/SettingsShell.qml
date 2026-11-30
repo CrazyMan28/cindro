@@ -508,30 +508,15 @@ Item {
                 x: 36
                 width: Math.min(780, parent.width - 72)
                 spacing: 10
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: nyCol.implicitHeight + 36
-                    radius: 18; color: Tokens.s1; border.width: 1; border.color: Tokens.line
-                    ColumnLayout {
-                        id: nyCol
-                        x: 18; y: 18; width: parent.width - 36; spacing: 6
-                        RowLayout {
-                            spacing: 10
-                            Icon { name: set.meta(set.cur)[1]; size: 18; color: Tokens.mut }
-                            Text { text: "Not available yet"; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15; font.weight: Font.Medium }
-                        }
-                        Text {
-                            Layout.fillWidth: true; wrapMode: Text.Wrap
-                            color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 13; lineHeight: 1.4
-                            text: ({
+                NotYet {
+                    icon: set.meta(set.cur)[1]
+                    text: ({
                                 files: "Per-bot folders and two-way sync with the server workspace aren't wired yet.",
                                 usage: "Usage limits are enforced on the server; this panel for budgets and reserves isn't built yet.",
                                 modes: "Modes work from the mode chip; this panel for editing them isn't built yet.",
                                 security: "Emergency stop works from the title bar; the audit and revoke views aren't built yet.",
                                 backups: "Snapshots and restore tests aren't wired into the app yet."
                             })[set.cur] || "This panel isn't built yet."
-                        }
-                    }
                 }
             }
         }
