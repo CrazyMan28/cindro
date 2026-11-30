@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
+import "ModelSettings.js" as Models
 
 // M4 / E21.01: the first-run conversation, the prototype Onboarding() — no form
 // screens, just the main bot talking: look first (body + colour, live preview),
@@ -29,6 +30,39 @@ Rectangle {
     property var life: []
     // brief: team first (proposals from life), then the times
     property bool teamDecided: false
+    property var proposalModels: ({})
+    property var hireQueue: []
+    property bool hiring: false
+    property string hireError: ""
+    property string proposalName: ""
+    property var savedProposalModels: ({})
+
+    function hireNext() {
+        if (!hireQueue.length) {
+            hiring = false
+            teamDecided = true
+            return
+        }
+        var proposed = hireQueue[0]
+        var name = (proposed.identity || proposed).name
+        var existing = hired.find(b => b.name === name)
+        if (existing && proposalModels[name])
+            bridge.intelCall("profile.set", { profile: Object.assign({}, proposalModels[name], { role_key: "agent:" + existing.id }) })
+        else
+            bridge.teamCall("bots.hire", { bot: proposed.identity ? Object.assign({}, proposed, proposed.identity) : proposed })
+    }
+    function finishHire() {
+        hireQueue = hireQueue.slice(1)
+        hireNext()
+    }
+
+    ModelProfileSheet { id: executiveModel }
+    ModelProfileSheet {
+        id: proposedModel
+        onDraftAccepted: function(profile) {
+            onb.proposalModels = Object.assign({}, onb.proposalModels, { [onb.proposalName]: profile })
+        }
+    }
     property string qrSvg: ""
     // E21.04: the pair card notices the phone itself (devices.changed -> overview)
     property var phonesBefore: null   // phone ids when the QR appeared
@@ -144,10 +178,36 @@ Rectangle {
             if (ids.some(function (id) { return onb.phonesBefore.indexOf(id) < 0 })) onb.phonePaired = true
         }
         function onTeamResult(method, result, error) {
-            if (method === "bots.hire" && !error && result.bot && result.bot.id)
-                onb.hired = onb.hired.concat([{ id: result.bot.id, name: result.bot.name || (result.bot.identity || {}).name || "Bot" }])
+            if (method !== "bots.hire" || !onb.hiring) return
+            if (error || !result.bot || !result.bot.id) {
+                onb.hireError = error || "Could not hire this specialist."
+                onb.hiring = false
+                return
+            }
+            var name = result.bot.name || (result.bot.identity || {}).name || "Bot"
+            if (!onb.hired.some(bot => bot.id === result.bot.id))
+                onb.hired = onb.hired.concat([{ id: result.bot.id, name: name }])
+            var chosen = onb.proposalModels[name]
+            if (chosen)
+                bridge.intelCall("profile.set", { profile: Object.assign({}, chosen, { role_key: "agent:" + result.bot.id }) })
+            else onb.finishHire()
+        }
+        function onIntelChanged() {
+            if (!onb.demo && onb.stage === "look") bridge.onboarding("onboarding.get")
         }
         function onIntelResult(method, result, error) {
+            if (method === "profile.set" && onb.hiring) {
+                if (error) {
+                    onb.hireError = "The specialist was hired. Model settings were not saved: " + error
+                    onb.hiring = false
+                } else {
+                    var current = onb.hireQueue[0]
+                    var name = (current.identity || current).name
+                    onb.savedProposalModels = Object.assign({}, onb.savedProposalModels, { [name]: onb.proposalModels[name] })
+                    onb.finishHire()
+                }
+                return
+            }
             if (method.indexOf("connector.") !== 0 || onb.stage !== "connect") return
             if (method === "connector.list") { if (!error) onb.conns = result.connections || []; return }
             if (error) {
@@ -349,7 +409,15 @@ Rectangle {
                     }
                 }
             }
-            Btn { variant: "pri"; small: true; text: "This is me"; onClicked: onb.answer("look", { "body": onb.pickBody, "colour": onb.pickColour }) }
+            Flow {
+                Layout.fillWidth: true; spacing: 8
+                Btn { variant: "pri"; small: true; text: "This is me"; onClicked: onb.answer("look", { "body": onb.pickBody, "colour": onb.pickColour }) }
+                Btn {
+                    visible: !onb.demo; small: true; text: "Choose model"
+                    onClicked: executiveModel.openFor("agent:exec", onb.ex.name || "Executive", {},
+                                                     { body: onb.pickBody, colour: onb.pickColour }, false, false)
+                }
+            }
         }
     }
     Component {
@@ -608,22 +676,50 @@ Rectangle {
                         delegate: Rectangle {
                             required property var modelData
                             readonly property var idn: modelData.identity || modelData
-                            width: tRow.implicitWidth + 24; height: 60; radius: 14; color: Tokens.s1; border.width: 1; border.color: Tokens.line
+                            readonly property var modelProfile: onb.proposalModels[idn.name]
+                            width: tRow.implicitWidth + 24; height: tRow.implicitHeight + 20; radius: 14; color: Tokens.s1; border.width: 1; border.color: Tokens.line
                             RowLayout { id: tRow; anchors.centerIn: parent; spacing: 10
                                 BotFace { size: 40; bodyName: idn.body || "blob"; color: idn.colour || "#f4f4f5"; state: "happy" }
                                 ColumnLayout { spacing: 0
                                     Text { text: idn.name || ""; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
-                                    Text { text: idn.personality || ""; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; elide: Text.ElideRight; Layout.maximumWidth: 180 } }
+                                    Text { text: idn.personality || ""; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 11; elide: Text.ElideRight; Layout.maximumWidth: 180 }
+                                    Text {
+                                        visible: !!modelProfile; text: modelProfile ? Models.name(modelProfile.provider) + " · " + Models.modelLabel(modelProfile.model) : ""
+                                        color: Tokens.fg; font.pixelSize: 11; elide: Text.ElideRight; Layout.maximumWidth: 180
+                                    }
+                                    Btn {
+                                        visible: !onb.demo; small: true; text: "Choose model"; variant: "ghost"
+                                        enabledBtn: !onb.hiring
+                                        onClicked: {
+                                            onb.proposalName = idn.name
+                                            proposedModel.openFor("draft:" + idn.name, idn.name,
+                                                { profile: modelProfile || ({}) }, { body: idn.body, colour: idn.colour }, false, true)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 RowLayout {
                     spacing: 6
-                    Btn { variant: "pri"; small: true; text: "Hire them"
-                          onClicked: { if (!onb.demo) (onb.st.team_proposals || []).forEach(function (p) { bridge.teamCall("bots.hire", { "bot": p.identity ? Object.assign({}, p, p.identity) : p }) }); onb.teamDecided = true } }
-                    Btn { small: true; variant: "ghost"; text: "Not now"; onClicked: onb.teamDecided = true }
+                    Btn {
+                        variant: "pri"; small: true; text: onb.hiring ? "Hiring…" : "Hire them"; enabledBtn: !onb.hiring
+                        onClicked: {
+                            if (onb.demo) { onb.teamDecided = true; return }
+                            onb.hireError = ""
+                            onb.hireQueue = (onb.st.team_proposals || []).filter(p => {
+                                var name = (p.identity || p).name
+                                return !onb.hired.some(b => b.name === name)
+                                    || (onb.proposalModels[name] && onb.proposalModels[name] !== onb.savedProposalModels[name])
+                            })
+                            onb.hiring = true
+                            onb.hireNext()
+                        }
+                    }
+                    Btn { small: true; variant: "ghost"; text: "Not now"; enabledBtn: !onb.hiring; onClicked: onb.teamDecided = true }
                 }
+                Text { visible: !!onb.hireError; text: onb.hireError; color: Tokens.amber; Layout.fillWidth: true; wrapMode: Text.Wrap }
             }
             Flow {
                 visible: onb.teamDecided || (onb.st.team_proposals || []).length === 0

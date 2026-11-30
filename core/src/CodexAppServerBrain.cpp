@@ -1,4 +1,7 @@
 #include "jarvis/CodexAppServerBrain.h"
+#include "jarvis/CodexBrain.h"
+
+#include <utility>
 #include "jarvis/ControlTokens.h"
 
 #include <QJsonArray>
@@ -114,6 +117,8 @@ QStringList CodexAppServerBrain::buildArgs() const
     QStringList args;
     for (const QString &c : m_opts.configOverrides)
         args << QStringLiteral("-c") << c;
+    if (!m_opts.codexHome.isEmpty())
+        args << QStringLiteral("-c") << QStringLiteral("forced_login_method=\"chatgpt\"");
     args << QStringLiteral("app-server");
     return args;
 }
@@ -125,36 +130,54 @@ void CodexAppServerBrain::ensureStarted()
     m_proc = new QProcess(this);
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     ControlTokens::scrubChildEnvironment(env);
-    if (!m_opts.codexHome.isEmpty())
-        env.insert(QStringLiteral("CODEX_HOME"), m_opts.codexHome);
+    if (!m_opts.codexHome.isEmpty()) {
+        env.insert(QStringLiteral("CODEX_HOME"), CodexBrain::prepareIsolatedHome(m_opts.codexHome, false));
+        env.remove(QStringLiteral("OPENAI_API_KEY"));
+    }
     for (auto it = m_opts.extraEnv.cbegin(); it != m_opts.extraEnv.cend(); ++it)
         env.insert(it.key(), it.value());
     m_proc->setProcessEnvironment(env);
     if (!m_opts.cwd.isEmpty())
         m_proc->setWorkingDirectory(m_opts.cwd);
     connect(m_proc, &QProcess::readyReadStandardOutput, this, &CodexAppServerBrain::onStdout);
-    connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
-        if (m_proc && m_proc->state() == QProcess::NotRunning) {
-            emit event(sessionId(), NormalizedBrainEvent::error(QStringLiteral("codex app-server failed to start: ") + m_proc->errorString()));
-            finishTurn();
-        }
+    connect(m_proc, &QProcess::readyReadStandardError, this, [this] {
+        if (m_proc)
+            m_proc->readAllStandardError();
+    });
+    connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            processStopped(QStringLiteral("Codex app-server could not start: ") + m_proc->errorString());
     });
     connect(m_proc, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
-        // The server died mid-session: a later send restarts it and resumes the thread.
-        if (m_busy) {
-            emit event(sessionId(), NormalizedBrainEvent::error(QStringLiteral("codex app-server exited")));
-            finishTurn();
-        }
-        m_proc->deleteLater();
-        m_proc = nullptr;
-        m_initialized = false;
-        m_pending.clear();
+        processStopped(QStringLiteral("Codex app-server exited"));
     });
     m_proc->start(m_opts.program, buildArgs());
+    if (!m_proc)
+        return;
     request(QStringLiteral("initialize"),
             QJsonObject{{QStringLiteral("clientInfo"), QJsonObject{{QStringLiteral("name"), QStringLiteral("cindro")},
                                                                    {QStringLiteral("title"), QStringLiteral("Cindro")},
                                                                    {QStringLiteral("version"), QStringLiteral("1")}}}});
+}
+
+void CodexAppServerBrain::processStopped(const QString &error)
+{
+    m_proc->deleteLater();
+    m_proc = nullptr;
+    m_initialized = false;
+    m_threadRequested = false;
+    m_buf.clear();
+    const auto pending = std::exchange(m_pending, {});
+    const auto queued = std::exchange(m_accountQueue, {});
+    for (const QString &method : pending)
+        if (method.startsWith(QStringLiteral("account/")))
+            emit accountResult(method, QJsonObject(), error);
+    for (const auto &request : queued)
+        emit accountResult(request.first, QJsonObject(), error);
+    if (m_busy) {
+        emit event(sessionId(), NormalizedBrainEvent::error(error));
+        finishTurn();
+    }
 }
 
 qint64 CodexAppServerBrain::request(const QString &method, const QJsonObject &params)

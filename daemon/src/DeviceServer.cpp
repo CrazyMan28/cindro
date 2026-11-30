@@ -162,7 +162,11 @@ bool DeviceServer::start()
                 const auto row = m_control->devices().get(it.value().deviceId);
                 // E08.09: phones get the approval cards too (same card
                 // everywhere); every other admin event stays client-only.
-                const bool card = event == QStringLiteral("approval.requested");
+                const bool card = event == QStringLiteral("approval.requested")
+                    || event == QStringLiteral("profile.changed") || event == QStringLiteral("profile.test.result")
+                    || event == QStringLiteral("models.changed") || event == QStringLiteral("bots.changed")
+                    || event == QStringLiteral("auth.health") || event == QStringLiteral("auth.chatgpt.login")
+                    || event == QStringLiteral("usage.chatgpt.limits");
                 if (row && (row->role == QStringLiteral("client")
                             || (card && row->role == QStringLiteral("phone"))))
                     it.key()->sendTextMessage(payload);
@@ -833,7 +837,8 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("auth.health") || method == QStringLiteral("usage.summary") ||
         method == QStringLiteral("usage.by_agent") || method == QStringLiteral("usage.by_task") ||
         method == QStringLiteral("profile.list") || method == QStringLiteral("profile.get") ||
-        method == QStringLiteral("models.capabilities") || method == QStringLiteral("capacity.get") ||
+        method == QStringLiteral("models.overview") || method == QStringLiteral("auth.chatgpt.status") ||
+        method == QStringLiteral("auth.chatgpt.limits") || method == QStringLiteral("models.capabilities") || method == QStringLiteral("capacity.get") ||
         method == QStringLiteral("admission.queue") ||
         method == QStringLiteral("agents.running") ||
         method == QStringLiteral("agents.result") ||
@@ -975,7 +980,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("bots.identity.set") ||
         method == QStringLiteral("team.links.set") ||
         method == QStringLiteral("bots.hire") ||
-        method == QStringLiteral("profile.set") ||
+        method == QStringLiteral("profile.set") || method == QStringLiteral("profile.remove") ||
         method == QStringLiteral("capacity.set") ||
         method == QStringLiteral("review.approve") ||
         method == QStringLiteral("mode.rules.set") ||
@@ -1089,7 +1094,10 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("auth.health"), QStringLiteral("usage.summary"), QStringLiteral("usage.by_agent"),
         QStringLiteral("usage.by_task"), QStringLiteral("profile.list"), QStringLiteral("profile.get"),
         QStringLiteral("profile.set"), QStringLiteral("profile.remove"), QStringLiteral("profile.test"),
-        QStringLiteral("models.capabilities"), QStringLiteral("capacity.get"), QStringLiteral("capacity.set"),
+        QStringLiteral("models.overview"), QStringLiteral("models.capabilities"),
+        QStringLiteral("auth.chatgpt.status"), QStringLiteral("auth.chatgpt.login"), QStringLiteral("auth.chatgpt.cancel"),
+        QStringLiteral("auth.chatgpt.logout"), QStringLiteral("auth.chatgpt.limits"),
+        QStringLiteral("capacity.get"), QStringLiteral("capacity.set"),
         QStringLiteral("admission.queue"),
         // E15 proactive: briefings, check-ins, notifications (acked from the
         // phone), every rule pausable from the phone; E17 modes; E45 connections.

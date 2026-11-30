@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic
+import "ModelSettings.js" as Models
 
 // M4 / E18.07: the prototype BotPanel — one simple place for a bot: its face
 // (96, tracks the pointer), name, "role · state", Pin, and Activity / Tasks /
@@ -46,6 +47,7 @@ Rectangle {
             if (!ok && bp.choosingVoice) bp.voiceError = error
         }
         function onTeamChanged() { bp.load() }
+        function onIntelChanged() { if (bp.visible) bp.load() }
     }
     function togglePin() {
         var pins = (((bridge.uiPrefs || {}).pins) || []).slice()
@@ -53,6 +55,8 @@ Rectangle {
         if (i >= 0) pins.splice(i, 1); else pins.push(botId)
         bridge.setUiPrefs({ "pins": pins })
     }
+
+    ModelProfileSheet { id: brainEditor }
 
     Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: Tokens.line }
 
@@ -191,7 +195,14 @@ Rectangle {
                             text: bp.voiceError; color: Theme.danger; wrapMode: Text.WordWrap
                         }
                     }
-                    PRow { text: "Thinks with"; value: ((bp.panel.voice_brain || {}).brain || "—") + " on cindro-core"; clickable: false }
+                    PRow {
+                        readonly property var settings: bp.panel.voice_brain || ({})
+                        text: "Configure model"
+                        sub: Models.name(settings.provider) + " · " + Models.modelLabel(settings.model)
+                        chevron: true
+                        clickable: !!bp.bot.id && bp.bot.kind !== "worker" && bp.bot.archived !== true
+                        onClicked: brainEditor.openFor("agent:" + bp.botId, bp.bot.name, {}, bp.face, false, false)
+                    }
                     PRow { text: "Personality"; value: bp.ident.personality || bp.bot.personality || "—"; clickable: false }
                 }
                 // Tasks

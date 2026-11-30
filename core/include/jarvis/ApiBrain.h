@@ -60,6 +60,7 @@ public:
         // OpenAI-compatible dialect (jarvis#76 item 11).
         QString provider;
         QString model;
+        QString effort;
         QString apiKey;      // bearer / x-api-key (empty for ollama)
         // Credential pool (jarvis#76 item 5): when non-empty, requests use
         // pool[m_keyIndex] and an HTTP 429 rotates to the next key before the

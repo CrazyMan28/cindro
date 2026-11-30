@@ -117,6 +117,7 @@ public:
     std::optional<WorkItem> get(const QString &id);
     // status filter empty = all; newest first.
     QVector<WorkItem> list(const QString &status = QString(), int limit = 200);
+    int pendingCount();
 
     bool updateStatus(const QString &id, const QString &status,
                       const QString &sessionId = QString(),

@@ -39,6 +39,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.protocol.Bot
+import com.cindro.app.ui.brains.BotModelSheet
+import com.cindro.app.ui.brains.modelName
+import com.cindro.app.ui.brains.providerName
 import com.cindro.app.ui.design.DesignTokens
 import com.cindro.app.ui.face.BotFace
 import com.google.gson.JsonArray
@@ -184,10 +187,22 @@ fun BotPanelDialog(
     onSay: (String) -> Unit,
     onUnpin: (() -> Unit)? = null,
 ) {
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = DesignTokens.s1) {
-        BotPanelSheet(repo, bot, { onDismiss(); onOpenComputer(it) }, { onDismiss(); onOpenApp() },
-            { onDismiss(); onSay(it) }, onUnpin)
+    var showModel by remember(bot.id) { mutableStateOf(false) }
+    if (showModel) {
+        BotModelSheet(repo, bot.id, bot.name, onDismiss = onDismiss)
+    } else {
+        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = DesignTokens.s1) {
+            BotPanelSheet(
+                repo = repo,
+                b = bot,
+                onOpenComputer = { onDismiss(); onOpenComputer(it) },
+                onOpenApp = { onDismiss(); onOpenApp() },
+                onModel = { showModel = true },
+                onSay = { onDismiss(); onSay(it) },
+                onUnpin = onUnpin,
+            )
+        }
     }
 }
 
@@ -198,6 +213,7 @@ private fun BotPanelSheet(
     b: Bot,
     onOpenComputer: (String) -> Unit,
     onOpenApp: () -> Unit,
+    onModel: () -> Unit,
     onSay: (String) -> Unit,
     onUnpin: (() -> Unit)?,
 ) {
@@ -249,7 +265,9 @@ private fun BotPanelSheet(
                 SectionLabel("Voice & brain")
                 val vb = pp.o("voice_brain")
                 PanelRow("Voice", vb.s("voice").ifBlank { "Default" })
-                PanelRow("Thinks with", listOf(vb.s("brain"), vb.s("model")).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Server default" })
+                val provider = vb.s("provider").ifBlank { vb.s("brain") }
+                PanelRow("Configure model", providerName(provider) + " · " + modelName(vb.s("model")),
+                    chevron = true, onClick = onModel)
             }
             "tasks" -> {
                 val tasks = pp.a("tasks").mapNotNull { it.takeIf { it.isJsonObject }?.asJsonObject }
