@@ -50,6 +50,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # E19.08: a shippable Android change must bump versionCode + versionName.
+      - name: Version bumped (PRs)
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags --depth=200 origin "${{ github.base_ref }}"
+          git fetch --no-tags --deepen=200 origin "${{ github.head_ref }}" || true
+          scripts/check_android_version_bump.sh "origin/${{ github.base_ref }}"
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
