@@ -66,7 +66,8 @@ class ExtensionBridge:
         self._ws: Optional[WebSocket] = None
         self._pending: dict[str, asyncio.Future] = {}
         self._send_lock = asyncio.Lock()
-        self._launch_lock = asyncio.Lock()
+        self._launch_task: asyncio.Task | None = None
+        self._retry_launch_at = 0.0
         self._ready = asyncio.Event()
         self.hello: dict = {}
         self._command_count = 0
@@ -81,6 +82,7 @@ class ExtensionBridge:
         if managed_browser.enabled():
             offers = ws.scope.get("subprotocols", ())
             permitted = (len(offers) == 2 and offers[0] == "cindro-browser-v1" and
+                         ws.headers.get("origin") == managed_browser.extension_origin() and
                          offers[1].startswith("token.") and managed_browser.accepts_token(offers[1][6:]))
             subprotocol = "cindro-browser-v1"
         else:
@@ -129,12 +131,24 @@ class ExtensionBridge:
                 fut.set_exception(BridgeNotConnected(NOT_CONNECTED))
         self._pending.clear()
 
+    async def _launch_browser(self) -> str | None:
+        try:
+            await managed_browser.wait_for_connection(self._ready)
+            return None
+        except (RuntimeError, ValueError) as exc:
+            self._retry_launch_at = asyncio.get_running_loop().time() + 5
+            return str(exc)
+
     async def send_command(self, method: str, params: Optional[dict] = None,
                            timeout: Optional[float] = None) -> Any:
         if self._ws is None and managed_browser.enabled():
-            async with self._launch_lock:
-                if self._ws is None:
-                    await managed_browser.wait_for_connection(self._ready)
+            if self._launch_task is None or (
+                self._launch_task.done() and asyncio.get_running_loop().time() >= self._retry_launch_at
+            ):
+                self._launch_task = asyncio.create_task(self._launch_browser())
+            issue = await asyncio.shield(self._launch_task)
+            if issue:
+                raise RuntimeError(issue)
         ws = self._ws
         if ws is None:
             raise BridgeNotConnected(NOT_CONNECTED)
@@ -161,6 +175,8 @@ class ExtensionBridge:
             )
         finally:
             self._pending.pop(mid, None)
+            if fut.done() and not fut.cancelled():
+                fut.exception()  # an interrupted send may already have been failed by a disconnect
 
         if msg.get("error"):
             err = msg["error"]

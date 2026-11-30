@@ -61,7 +61,7 @@ def _managed_chromium_flags() -> list[str]:
             "--ozone-platform=wayland", "--disable-background-mode", "--restore-last-session"]
 
 
-def _isolate_browser_argv(argv: list[str]) -> list[str]:
+def _isolate_browser_argv(argv: list[str], *, managed_profile: bool = True) -> list[str]:
     """For an AGENT-desktop launch of a chromium-family browser, force a private
     --user-data-dir (+ skip first-run prompts) so it opens a FRESH instance inside
     the nested compositor instead of hijacking the user's real Chrome window."""
@@ -83,9 +83,9 @@ def _isolate_browser_argv(argv: list[str]) -> list[str]:
         return [argv[0], f"--user-data-dir={granted}", "--remote-debugging-port=0",
                 "--remote-allow-origins=http://127.0.0.1", "--no-first-run",
                 "--no-default-browser-check"] + argv[1:]
-    if managed:
+    if managed and managed_profile:
         return [argv[0], *_managed_chromium_flags(), *argv[1:]]
-    profile = _agent_profile_dir("chrome")
+    profile = Path(managed) / "other-browsers" / exe if managed else _agent_profile_dir("chrome")
     return [argv[0], f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", *argv[1:]]
 
 
@@ -202,14 +202,14 @@ def launch(app: str, wait_for_window: bool = True, timeout: float = 10.0,
     win_scope = info.kind if is_agent else "all"
     before = {w["id"] for w in windows.list_windows(win_scope) if "error" not in w}
 
-    if (is_agent and managed_browser.enabled() and not os.environ.get("JARVIS_BROWSER_PROFILE_DIR") and
-            any(hint in Path(argv[0]).name.lower() for hint in _CHROMIUM_HINTS)):
+    managed = is_agent and managed_browser.enabled()
+    if managed and not os.environ.get("JARVIS_BROWSER_PROFILE_DIR") and managed_browser.owns_program(argv[0]):
         argv = managed_browser.launch(argv[1:] or ["about:blank"])
         unit = None
     elif is_agent:
         # Confine single-instance browsers to a private profile so they open in
         # the nested desktop instead of hijacking the user's real browser window.
-        argv = _isolate_browser_argv(argv)
+        argv = _isolate_browser_argv(argv, managed_profile=not managed)
         # Launch INTO the nested compositor: `swaymsg exec` spawns the process as
         # a child of the nested sway, which inherits that sway's WAYLAND_DISPLAY
         # so the window maps on HEADLESS-1 (never the host seat). systemd-run with

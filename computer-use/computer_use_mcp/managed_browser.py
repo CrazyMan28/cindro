@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import os
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 def enabled() -> bool:
@@ -29,6 +32,14 @@ def _extension_dir() -> Path:
     return Path(os.environ["JARVIS_AGENT_RUNTIME_DIR"]) / "desktop-browser"
 
 
+def extension_origin() -> str:
+    # Chromium's ID for an unpacked extension without a manifest key is
+    # the first 128 bits of SHA-256 over its canonical path, encoded a–p.
+    digest = hashlib.sha256(os.fsencode(_extension_dir().resolve())).hexdigest()[:32]
+    extension_id = digest.translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
+    return f"chrome-extension://{extension_id}"
+
+
 def _chromium_program() -> str:
     override = os.environ.get("JARVIS_AGENT_CHROMIUM_BIN")
     names = (override,) if override else ("chromium", "chromium-browser")
@@ -38,11 +49,32 @@ def _chromium_program() -> str:
     raise RuntimeError("The isolated desktop needs Chromium. Install it on cindro-core.")
 
 
+def owns_program(program: str) -> bool:
+    if not (resolved := shutil.which(program)):
+        return False
+    try:
+        return Path(resolved).resolve() == Path(_chromium_program()).resolve()
+    except RuntimeError:
+        return False
+
+
+def _valid_browser_argument(argument: str) -> bool:
+    if argument in {"--new-window", "--new-tab", "about:blank"}:
+        return True
+    try:
+        parsed = urlsplit(argument)
+        return (parsed.scheme in {"http", "https"} and bool(parsed.hostname) and
+                not any(ch.isspace() or ord(ch) < 32 for ch in argument))
+    except ValueError:
+        return False
+
+
 def _stage_extension() -> Path:
     target = _extension_dir()
     if not (target / "sessions.json").is_file():
         raise RuntimeError("The desktop browser pairing is unavailable")
-    source = Path(__file__).resolve().parents[1] / "extension"
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
+    source = base / "extension"
     # Keep registrations under daemon ownership. Bundle files are copied once
     # per compositor by the launch lock, before any browser can load them.
     if not (target / "manifest.json").is_file():
@@ -75,11 +107,8 @@ def launch(args: list[str] | None = None) -> list[str]:
 
     from computer_use_mcp.apps import _managed_chromium_flags
 
-    forbidden_flags = ("--load-extension", "--disable-extensions", "--disable-extensions-except",
-                       "--remote-debugging-port", "--remote-debugging-pipe", "--remote-allow-origins",
-                       "--user-data-dir", "--no-sandbox")
-    if args and any(arg.split("=", 1)[0] in forbidden_flags for arg in args):
-        raise ValueError("The bot desktop manages Chromium's profile, sandbox and bridge.")
+    if args and not all(_valid_browser_argument(arg) for arg in args):
+        raise ValueError("The bot desktop manages Chromium's options. Pass a web address or --new-window.")
     with (_extension_dir() / "launch.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args is None and _already_running():
@@ -88,7 +117,14 @@ def launch(args: list[str] | None = None) -> list[str]:
         argv = [_chromium_program(), *_managed_chromium_flags(), f"--load-extension={extension}",
                 *(args or ["about:blank"])]
         command = ["swaymsg", "-s", os.environ["JARVIS_AGENT_SWAYSOCK"], "exec", "--", shlex.join(argv)]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        environment = dict(os.environ)
+        if getattr(sys, "frozen", False):
+            original = environment.pop("LD_LIBRARY_PATH_ORIG", None)
+            if original is None:
+                environment.pop("LD_LIBRARY_PATH", None)
+            else:
+                environment["LD_LIBRARY_PATH"] = original
+        result = subprocess.run(command, capture_output=True, text=True, timeout=10, env=environment)
         if result.returncode != 0:
             raise RuntimeError(f"Chromium launch failed inside the bot desktop: {result.stderr.strip()}")
         deadline = time.monotonic() + 2

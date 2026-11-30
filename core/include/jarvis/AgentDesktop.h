@@ -69,6 +69,9 @@ public:
         // Repo root of the upgraded engine (…/computer-use). Defaults to the
         // sibling of the running daemon's source tree.
         QString engineDir;
+#ifdef Q_OS_LINUX
+        QString engineBinary;  // optional bundled engine executable
+#endif
         int basePort = 8810;        // first per-session engine port
         int width = 1600;
         int height = 1000;

@@ -54,8 +54,9 @@ async def test_managed_websocket_requires_separate_pairing_token(configured_brow
     monkeypatch.setattr(browser_bridge.auth, "ws_ok", lambda _: True)
 
     class Connection:
-        def __init__(self, *offers):
+        def __init__(self, *offers, origin=None):
             self.scope = {"subprotocols": offers}
+            self.headers = {"origin": origin or managed_browser.extension_origin()}
             self.closed = self.accepted = None
 
         async def close(self, code):
@@ -76,6 +77,10 @@ async def test_managed_websocket_requires_separate_pairing_token(configured_brow
     await bridge.handle(wrong)
     assert wrong.closed == 4401
 
+    misplaced = Connection("cindro-browser-v1", f"token.{token}", origin="https://host.example")
+    await bridge.handle(misplaced)
+    assert misplaced.closed == 4401
+
     paired = Connection("cindro-browser-v1", f"token.{token}")
     await bridge.handle(paired)
     assert paired.accepted == "cindro-browser-v1"
@@ -91,3 +96,33 @@ async def test_managed_websocket_requires_separate_pairing_token(configured_brow
     with pytest.raises(browser_bridge.BridgeNotConnected):
         await bridge.send_command("tabs.list")
     assert entered.is_set()
+
+
+@pytest.mark.anyio
+async def test_browser_launch_failure_is_shared_and_retried_after_cooldown(configured_browser, monkeypatch):
+    monkeypatch.setattr(managed_browser, "enabled", lambda: True)
+    could_finish = asyncio.Event()
+    starts = 0
+
+    async def fail(_):
+        nonlocal starts
+        starts += 1
+        await could_finish.wait()
+        raise RuntimeError("browser unavailable")
+
+    monkeypatch.setattr(managed_browser, "wait_for_connection", fail)
+    bridge = browser_bridge.ExtensionBridge()
+    first = asyncio.create_task(bridge.send_command("tabs.list"))
+    second = asyncio.create_task(bridge.send_command("page.screenshot"))
+    await asyncio.sleep(0)
+    could_finish.set()
+    for call in (first, second):
+        with pytest.raises(RuntimeError, match="browser unavailable"):
+            await call
+    with pytest.raises(RuntimeError, match="browser unavailable"):
+        await bridge.send_command("tabs.list")
+    assert starts == 1
+    bridge._retry_launch_at = 0
+    with pytest.raises(RuntimeError, match="browser unavailable"):
+        await bridge.send_command("tabs.list")
+    assert starts == 2
