@@ -200,6 +200,14 @@ bool DeviceServer::start()
                     m_control->fcm()->send(t.fcmToken, msg);
             }
         });
+        // E18.01: interface prefs follow the user to every device.
+        connect(m_control, &ControlServer::uiPrefsChanged, this, [this](const QJsonObject &prefs) {
+            const QString text = QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("v"), 1},
+                {QStringLiteral("event"), QStringLiteral("ui.prefs.changed")}, {QStringLiteral("data"), prefs}}).toJson(QJsonDocument::Compact));
+            for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it)
+                if (it.value().authed)
+                    it.key()->sendTextMessage(text);
+        });
         // E05.03: approval.resolved{by_device} to EVERY authed device, so a
         // second phone/laptop showing the same prompt marks it stale at once.
         connect(m_control, &ControlServer::approvalResolved, this, [this](const QJsonObject &ev) {
@@ -769,6 +777,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("task.route") ||
         method == QStringLiteral("memory.list") ||
         method == QStringLiteral("memory.search") ||
+        method == QStringLiteral("ui.prefs.get") ||
         method == QStringLiteral("memory.get") ||
         method == QStringLiteral("memory.revisions") ||
         method == QStringLiteral("memory.timeline") ||
@@ -987,6 +996,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("mirror.start"),    QStringLiteral("mirror.stop"),
         // Contract A v3 mirrored to the phone: memory + self-authored skills.
         QStringLiteral("memory.list"),     QStringLiteral("memory.search"),
+        QStringLiteral("ui.prefs.get"),    QStringLiteral("ui.prefs.set"),
         QStringLiteral("memory.add"),      QStringLiteral("memory.remove"),
         // E16 layered memory on the phone (parity).
         QStringLiteral("memory.get"),
@@ -1268,6 +1278,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devWidgetPin(c, req);
     } else if (m == QStringLiteral("widget.unpin")) {
         resp = devWidgetUnpin(c, req);
+    } else if (ControlServer::isUiMethod(m)) {
+        resp = m_control->dispatchUi(req);
     } else if (ControlServer::isMemoryOrSkillMethod(m) || ControlServer::isMemoryV2Method(m)) {
         // Contract A v3 mirror: memory + skills share the SAME store as the
         // desktop, so the phone curates one coherent memory/skill world.

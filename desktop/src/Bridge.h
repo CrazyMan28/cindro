@@ -49,6 +49,8 @@ class Bridge : public QObject
     // E05.05: messages typed while the server is unreachable, held on this device
     // and sent once (same request_id) after reconnecting.
     Q_PROPERTY(int outboxCount READ outboxCount NOTIFY outboxChanged)
+    // M4 / E18.01: interface prefs kept on the server, synced across devices.
+    Q_PROPERTY(QVariantMap uiPrefs READ uiPrefs NOTIFY uiPrefsChanged)
     // E43.03: connected to a REMOTE cindro-core as a paired client (device key),
     // and the title-bar label "Streaming from cindro-core · 23 ms".
     Q_PROPERTY(bool remote READ isRemote NOTIFY serverChanged)
@@ -503,6 +505,11 @@ public:
     // E14: profiles / usage / capacity / admission / capabilities / auth health
     // -> intelResult(method, result, error).
     Q_INVOKABLE void intelCall(const QString &method, const QVariantMap &params = {});
+    // E18.01: patch the interface prefs (detail, screens, motion, boot, pins).
+    Q_INVOKABLE void setUiPrefs(const QVariantMap &patch);
+    // the effective Simple/Detailed level for one screen (override > global)
+    Q_INVOKABLE QString detailFor(const QString &screen) const;
+    QVariantMap uiPrefs() const { return m_uiPrefs; }
     // E45.07: connect Google for the server from this computer's browser.
     Q_INVOKABLE void connectGoogle(const QStringList &services, const QString &clientId = QString(),
                                    const QString &clientSecret = QString());
@@ -790,6 +797,7 @@ signals:
     void teamResult(const QString &method, const QVariantMap &result, const QString &error);
     void teamChanged();
     void intelResult(const QString &method, const QVariantMap &result, const QString &error);
+    void uiPrefsChanged();
     void intelChanged();
     void connectedChanged();
     void serverChanged();
@@ -1446,4 +1454,6 @@ private:
 
     // ---- Notifications ------------------------------------------------------
     bool m_notify = true;               // mirror of settings.notifications.enabled
+    QVariantMap m_uiPrefs;
+    void applyUiPrefs(const QVariantMap &prefs);
 };

@@ -918,6 +918,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handleUpdateApply(req);
     else if (isMemoryV2Method(m))
         resp = dispatchMemoryV2(req); // E16 (memory.* v2, history.expand, context.budget, session.switch_brain)
+    else if (isUiMethod(m))
+        resp = dispatchUi(req); // E18.01
     else if (isMemoryOrSkillMethod(m))
         resp = dispatchMemoryOrSkill(req);
     else if (isOpsMethod(m))
