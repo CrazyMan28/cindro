@@ -170,6 +170,9 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/SecurityStores.cpp # M2 E11
     ${CORE_DIR}/src/Judge.cpp          # M2 E09
     ${CORE_DIR}/src/VaultStore.cpp     # M2 E12
+    ${CORE_DIR}/src/TeamStore.cpp      # M3 E13
+    ${CORE_DIR}/src/ToolLabeler.cpp    # M3 E13
+    ${CORE_DIR}/src/Intelligence.cpp   # M3 E14
     ${CORE_DIR}/src/PolicyStore.cpp   # M2 E08 (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/ClientOutbox.cpp   # M1 E05 (must match core/CMakeLists.txt)
     # Headers (AUTOMOC) — same set as core/CMakeLists.txt.
@@ -247,6 +250,7 @@ target_compile_definitions(jarvis-core PUBLIC
 qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/main.cpp
     ${DAEMON_DIR}/src/ControlServer.cpp
+    ${DAEMON_DIR}/src/ControlServerTeam.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
     ${DAEMON_DIR}/src/ControlServer.h
     ${DAEMON_DIR}/src/DeviceServer.h

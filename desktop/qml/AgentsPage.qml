@@ -71,6 +71,12 @@ Item {
             }
         }
 
+        // ---- E13: the team (executive + specialists; workers in Detailed) ----
+        TeamRoster {
+            Layout.fillWidth: true
+            onOpenChat: (sessionId, name) => page.runAgent(sessionId, name)
+        }
+
         // ---- empty state ---------------------------------------------------
         Item {
             Layout.fillWidth: true

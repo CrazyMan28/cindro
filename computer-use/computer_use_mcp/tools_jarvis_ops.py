@@ -308,6 +308,75 @@ def register(mcp: FastMCP) -> None:
         except Exception as exc:  # noqa: BLE001
             return _err(exc)
 
+    # ---- E13 THE TEAM: inbox + roster -----------------------------------------
+    def _sid() -> str:
+        return os.environ.get("JARVIS_AGENT_SESSION", "")
+
+    @mcp.tool()
+    def inbox_send(to: str, body: str, kind: str = "msg", thread: str = "", dedupe_key: str = "") -> str:
+        """Message a teammate bot (by id or name), or "user". kind: msg | status |
+        escalation (always goes to the executive and the user) | deferral | result.
+        You may message your parent, your own workers, the executive, or bots the
+        user linked you with. Reuse `thread` to keep a conversation together;
+        `dedupe_key` makes a retried send arrive only once."""
+        try:
+            return json.dumps(daemon_client.call("inbox.send", {
+                "to": to, "body": body, "kind": kind, "thread": thread,
+                "dedupe_key": dedupe_key, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def inbox_read(state: str = "", thread: str = "", limit: int = 50) -> str:
+        """Your inbox (state: queued | delivered | acked, or all), or one thread."""
+        try:
+            if thread:
+                return json.dumps(daemon_client.call("inbox.thread", {"thread": thread, "session_id": _sid()}))
+            return json.dumps(daemon_client.call("inbox.list", {"state": state, "limit": limit, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def inbox_ack(id: int) -> str:
+        """Acknowledge an inbox message once you've handled it."""
+        try:
+            return json.dumps(daemon_client.call("inbox.ack", {"id": id, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def team_list() -> str:
+        """The team: the executive and its specialists (id, name, kind, stage,
+        face, what each is doing). Workers are not listed."""
+        try:
+            return json.dumps(daemon_client.call("bots.list", {"session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def team_hire(name: str, personality: str = "", system_prompt: str = "", colour: str = "") -> str:
+        """Executive only: PROPOSE a new permanent specialist. The user approves it
+        with a fingerprint; it starts supervised (every change asks). Specialists
+        can't hire — they spawn temporary workers with agent_start instead."""
+        try:
+            return json.dumps(daemon_client.call("bots.hire", {
+                "bot": {"name": name, "identity": {"name": name, "personality": personality,
+                                                   "colour": colour or "#9AA0A6"}},
+                "agent_def": {"description": personality, "system_prompt": system_prompt} if system_prompt else {},
+                "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def priority_hold(target: str, reason: str, scope: str = "*", minutes: int = 60) -> str:
+        """Ask a teammate to defer conflicting work while yours has priority. Both
+        of you get a message about the deferral."""
+        try:
+            return json.dumps(daemon_client.call("ledger.hold", {
+                "target": target, "reason": reason, "scope": scope, "minutes": minutes, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
     # ---- SEND A FILE TO THE USER -------------------------------------------
     @mcp.tool()
     def send_file(path: str = "", b64: str = "", name: str = "") -> str:

@@ -1,0 +1,832 @@
+// E13 — the team: bot identities, specialists/workers, standing sessions,
+// durable agent inboxes with ACLs, priority holds, tool activity labels and
+// per-tool detail records, the bot panel. See docs/redesign/TEAM_DESIGN.md.
+
+#include "ControlServer.h"
+
+#include "jarvis/Brain.h"
+#include "jarvis/Config.h"
+#include "jarvis/DataPaths.h"
+#include "jarvis/PolicyEngine.h"
+#include "jarvis/ToolLabeler.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QRegularExpression>
+#include <QTimer>
+
+namespace jarvis {
+
+namespace {
+constexpr int kWorkerCap = 3;
+bool isHumanActor(const QString &a) { return a == QStringLiteral("admin") || a.startsWith(QStringLiteral("device:")); }
+QString str(const QJsonObject &o, const char *k) { return o.value(QString::fromLatin1(k)).toString(); }
+} // namespace
+
+bool ControlServer::isTeamMethod(const QString &m)
+{
+    return m.startsWith(QStringLiteral("bots.")) || m.startsWith(QStringLiteral("inbox."))
+           || m.startsWith(QStringLiteral("ledger.")) || m.startsWith(QStringLiteral("team."));
+}
+
+void ControlServer::initTeam()
+{
+    if (!m_team.open(dataDir() + QStringLiteral("/team.db"))) {
+        qWarning("jarvisd: team store unavailable: %s", qPrintable(m_team.lastError()));
+        return;
+    }
+    m_team.ensureExecutive();
+    // Existing AGENT.md agents become specialists (they were already in use, so
+    // they keep the normal policy: trusted). Bots hired from now on start supervised.
+    QSet<QString> templates;
+    for (const auto &[slug, v] : m_team.held(QStringLiteral("worker_template")))
+        templates.insert(slug);
+    for (const AgentRow &a : m_agents.list()) {
+        const QString slug = AgentStore::slug(a.fm.name);
+        if (m_team.bot(slug) || templates.contains(slug))
+            continue;
+        BotRow b;
+        b.slug = slug;
+        b.name = a.fm.name;
+        b.kind = QStringLiteral("specialist");
+        b.parentId = QStringLiteral("exec");
+        b.colour = a.fm.color.isEmpty() ? QStringLiteral("#9AA0A6") : a.fm.color;
+        b.personality = a.fm.description.left(160);
+        b.stage = QStringLiteral("trusted");
+        m_team.upsertBot(b);
+    }
+    // Server mode: never mirror agents into the server user's ~/.claude/agents.
+    if (m_config.isServer())
+        m_agents.setMirrorToCli(false);
+    for (const auto &[bot, v] : m_team.held(QStringLiteral("hidden_suggestions")))
+        for (const QJsonValue &x : v.value(QStringLiteral("ids")).toArray())
+            m_hiddenSuggestions[bot] << x.toString();
+    restoreHeldQueues();
+    auto *t = new QTimer(this);
+    t->setInterval(2000);
+    connect(t, &QTimer::timeout, this, [this] {
+        syncHeldQueues();
+        deliverInbox();
+    });
+    t->start();
+}
+
+QString ControlServer::botOf(const QString &sid)
+{
+    if (sid.isEmpty() || !m_team.isOpen())
+        return QString();
+    return m_team.botForSession(sid);
+}
+
+std::optional<BotRow> ControlServer::botRowOf(const QString &sid)
+{
+    const QString id = botOf(sid);
+    return id.isEmpty() ? std::nullopt : m_team.bot(id);
+}
+
+void ControlServer::bindSessionBot(const QString &sid, const QString &agentName, const QString &parentSid)
+{
+    if (!m_team.isOpen())
+        return;
+    if (!parentSid.isEmpty()) {
+        // A dispatched child = a temporary WORKER of the parent's bot.
+        const auto parent = botRowOf(parentSid);
+        BotRow w;
+        w.kind = QStringLiteral("worker");
+        w.parentId = parent ? parent->id : QStringLiteral("exec");
+        w.name = agentName.isEmpty() ? QStringLiteral("worker") : agentName;
+        w.slug = AgentStore::slug(agentName);
+        w.body = QStringLiteral("blob");
+        w.colour = parent ? parent->colour : QStringLiteral("#9AA0A6");
+        w.stage = parent ? parent->stage : QStringLiteral("supervised"); // never higher than its parent
+        w.trustDomain = parent ? parent->trustDomain : QStringLiteral("personal");
+        w.memoryScope = parent ? parent->memoryScope : QStringLiteral("bot:exec"); // reads the parent's memory
+        w.id = TeamStore::newBotId();
+        m_team.upsertBot(w);
+        m_team.bindSession(sid, w.id, QStringLiteral("worker"));
+        return;
+    }
+    std::optional<BotRow> b;
+    if (!agentName.isEmpty())
+        b = m_team.bot(AgentStore::slug(agentName));
+    const QString role = m_creatingStandingFor.isEmpty() ? QStringLiteral("chat") : QStringLiteral("standing");
+    m_team.bindSession(sid, b ? b->id : (m_creatingStandingFor.isEmpty() ? QStringLiteral("exec") : m_creatingStandingFor), role);
+}
+
+QString ControlServer::ensureStanding(const QString &botId, QString *err)
+{
+    const auto b = m_team.bot(botId);
+    if (!b || b->archived || b->kind == QStringLiteral("worker")) {
+        if (err)
+            *err = QStringLiteral("only an active executive or specialist has a standing session");
+        return QString();
+    }
+    const QString existing = m_team.standingSession(b->id);
+    if (!existing.isEmpty() && m_store.get(existing))
+        return existing;
+    QString profile = QStringLiteral("coder");
+    if (!b->slug.isEmpty())
+        if (auto def = m_agents.get(b->slug); def && !def->fm.profile.isEmpty())
+            profile = def->fm.profile;
+    m_creatingStandingFor = b->id;
+    const QString sid = createSession(profile, QString(), QString(), b->workspaceRoot, b->name, err,
+                                      QStringLiteral("agent"), QString(), b->kind == QStringLiteral("executive") ? QString() : b->slug);
+    m_creatingStandingFor.clear();
+    if (!sid.isEmpty())
+        m_team.bindSession(sid, b->id, QStringLiteral("standing"));
+    return sid;
+}
+
+// Who may message whom (TEAM_DESIGN §5): parent <-> child, anyone <-> the
+// executive, or an explicit link the user made. The user may message anyone.
+QString ControlServer::inboxRefusal(const QString &from, const QString &to)
+{
+    if (from == QStringLiteral("user") || from == QStringLiteral("system"))
+        return QString();
+    if (to == QStringLiteral("user") || to == QStringLiteral("exec") || from == QStringLiteral("exec"))
+        return QString();
+    const auto f = m_team.bot(from), t = m_team.bot(to);
+    if (!f || !t)
+        return QStringLiteral("unknown bot");
+    if (t->archived)
+        return QStringLiteral("that bot is archived");
+    if (f->parentId == t->id || t->parentId == f->id)
+        return QString();
+    if (m_team.linked(f->id, t->id))
+        return QString();
+    return QStringLiteral("%1 and %2 aren't linked — ask the user to link them").arg(f->name, t->name);
+}
+
+void ControlServer::deliverInbox()
+{
+    if (!m_team.isOpen() || m_emergency.isEngaged())
+        return;
+    for (const InboxMessage &m : m_team.queued(100)) {
+        if (m.toAgent == QStringLiteral("user")) {
+            // Escalations / messages for the user: the surfaces show them.
+            if (!m_team.markDelivered(m.id))
+                continue;
+            broadcastAdminEvent(QStringLiteral("inbox.message"), m.toJson());
+            m_notify.notify(QStringLiteral("Message from %1").arg(m_team.bot(m.from) ? m_team.bot(m.from)->name : m.from),
+                            m.body.left(200));
+            continue;
+        }
+        QString target = m.toSession;
+        if (target.isEmpty()) {
+            QString err;
+            target = ensureStanding(m.toAgent, &err);
+            if (target.isEmpty())
+                continue; // archived / unknown: stays queued (visible in inbox.list)
+        }
+        Brain *brain = m_brains.value(target, nullptr);
+        if (brain && brain->isBusy())
+            continue; // delivered when the session is idle
+        // Marked delivered BEFORE the inject: a restart never delivers it twice.
+        if (!m_team.markDelivered(m.id))
+            continue;
+        const auto from = m_team.bot(m.from);
+        const QString fromName = m.from == QStringLiteral("user") ? QStringLiteral("the user")
+                                 : from                           ? from->name
+                                                                  : m.from;
+        const QString text = QStringLiteral("[INBOX · %1 from %2%3 · message %4]\n%5\n\n(Reply with inbox_send to %6%7; "
+                                            "acknowledge with inbox_ack %4.)")
+                                 .arg(m.kind, fromName, m.thread.isEmpty() ? QString() : QStringLiteral(" · thread ") + m.thread)
+                                 .arg(m.id)
+                                 .arg(m.body, m.from, m.thread.isEmpty() ? QString() : QStringLiteral(" in thread ") + m.thread);
+        QString err;
+        if (!sendToSession(target, text, {}, &err))
+            qWarning("jarvisd: inbox %lld -> %s failed: %s", m.id, qPrintable(target), qPrintable(err));
+        broadcastAdminEvent(QStringLiteral("inbox.delivered"), m.toJson());
+    }
+}
+
+void ControlServer::syncHeldQueues()
+{
+    if (!m_team.isOpen())
+        return;
+    // Held follow-up turns + subagent wakes survive a restart (E13.03).
+    QSet<QString> turns, wakes;
+    for (auto it = m_pendingTurns.cbegin(); it != m_pendingTurns.cend(); ++it) {
+        turns.insert(it.key());
+        if (!m_heldSyncedTurns.contains(it.key()) || m_heldTurnText.value(it.key()) != it->text) {
+            m_team.putHeld(QStringLiteral("pending_turn"), it.key(),
+                           QJsonObject{{QStringLiteral("text"), it->text},
+                                       {QStringLiteral("images"), QJsonArray::fromStringList(it->images)}});
+            m_heldTurnText.insert(it.key(), it->text);
+        }
+    }
+    for (const QString &k : std::as_const(m_heldSyncedTurns))
+        if (!turns.contains(k)) {
+            m_team.dropHeld(QStringLiteral("pending_turn"), k);
+            m_heldTurnText.remove(k);
+        }
+    for (auto it = m_subagentPendingWake.cbegin(); it != m_subagentPendingWake.cend(); ++it) {
+        wakes.insert(it.key());
+        if (!m_heldSyncedWakes.contains(it.key()))
+            m_team.putHeld(QStringLiteral("subagent_wake"), it.key(), QJsonObject{{QStringLiteral("parent"), it.value()}});
+    }
+    for (const QString &k : std::as_const(m_heldSyncedWakes))
+        if (!wakes.contains(k))
+            m_team.dropHeld(QStringLiteral("subagent_wake"), k);
+    m_heldSyncedTurns = turns;
+    m_heldSyncedWakes = wakes;
+}
+
+void ControlServer::restoreHeldQueues()
+{
+    for (const auto &[child, v] : m_team.held(QStringLiteral("subagent_wake"))) {
+        m_subagentPendingWake.insert(child, v.value(QStringLiteral("parent")).toString());
+        m_heldSyncedWakes.insert(child);
+    }
+    const auto turns = m_team.held(QStringLiteral("pending_turn"));
+    if (turns.isEmpty())
+        return;
+    // Deliver each held turn exactly once: dropped from the store first.
+    QTimer::singleShot(3000, this, [this, turns] {
+        for (const auto &[sid, v] : turns) {
+            m_team.dropHeld(QStringLiteral("pending_turn"), sid);
+            if (!m_store.get(sid))
+                continue;
+            QStringList images;
+            for (const QJsonValue &x : v.value(QStringLiteral("images")).toArray())
+                images << x.toString();
+            QString err;
+            sendToSession(sid, v.value(QStringLiteral("text")).toString(), images, &err);
+        }
+    });
+}
+
+QJsonObject ControlServer::botFaceJson(const BotRow &b)
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QString state = QStringLiteral("idle");
+    if (b.kind == QStringLiteral("executive")) {
+        state = executiveFaceState();
+    } else {
+        static const QStringList urgency = {QStringLiteral("alert"), QStringLiteral("blocked"), QStringLiteral("working"),
+                                            QStringLiteral("talking"), QStringLiteral("thinking"), QStringLiteral("listening"),
+                                            QStringLiteral("surprised"), QStringLiteral("happy"), QStringLiteral("idle"),
+                                            QStringLiteral("sleeping")};
+        int best = urgency.indexOf(QStringLiteral("idle"));
+        for (const QString &sid : m_team.sessionsForBot(b.id).mid(0, 20)) {
+            const int i = urgency.indexOf(faceStateFor(sid, now));
+            if (i >= 0)
+                best = qMin(best, i);
+        }
+        state = urgency.value(best);
+    }
+    return QJsonObject{{QStringLiteral("body"), b.body}, {QStringLiteral("colour"), b.colour}, {QStringLiteral("state"), state}};
+}
+
+QJsonObject ControlServer::botPanel(const BotRow &b)
+{
+    // Everything here comes from the server; clients never invent panel data.
+    QJsonObject p;
+    p.insert(QStringLiteral("bot"), b.toJson());
+    p.insert(QStringLiteral("face"), botFaceJson(b));
+    const QStringList sids = m_team.sessionsForBot(b.id);
+    const QString standing = m_team.standingSession(b.id);
+    p.insert(QStringLiteral("standing_session_id"), standing);
+    // Current activity: the newest tool label in any of its sessions.
+    QJsonObject activity{{QStringLiteral("label"), QStringLiteral("Idle")}};
+    for (const QString &sid : sids)
+        if (Brain *br = m_brains.value(sid, nullptr); br && br->isBusy()) {
+            activity = QJsonObject{{QStringLiteral("label"), m_lastToolLabel.value(sid, QStringLiteral("Thinking"))},
+                                   {QStringLiteral("session_id"), sid}};
+            break;
+        }
+    p.insert(QStringLiteral("activity"), activity);
+    // Computer state + app (its own nested desktop when one is up).
+    QJsonObject computer{{QStringLiteral("state"), QStringLiteral("none")}};
+    for (const QString &sid : sids) {
+        const AgentDesktopInfo d = agentDesktopFor(sid);
+        if (d.up) {
+            computer = QJsonObject{{QStringLiteral("state"), QStringLiteral("awake")},
+                                   {QStringLiteral("session_id"), sid},
+                                   {QStringLiteral("app"), m_lastToolLabel.value(sid)}};
+            break;
+        }
+    }
+    p.insert(QStringLiteral("computer"), computer);
+    // Tasks: queue items its sessions run.
+    QJsonArray tasks;
+    const QSet<QString> sidSet(sids.cbegin(), sids.cend());
+    for (const WorkItem &w : m_kanban.list(QString(), 200))
+        if (!w.sessionId.isEmpty() && sidSet.contains(w.sessionId))
+            tasks.append(QJsonObject{{QStringLiteral("id"), w.id}, {QStringLiteral("title"), w.title},
+                                     {QStringLiteral("status"), w.status}});
+    p.insert(QStringLiteral("tasks"), tasks);
+    // Library: files (workspace root), memories (its private scope), skills.
+    QJsonObject lib;
+    QJsonArray files;
+    if (!b.workspaceRoot.isEmpty())
+        for (const QFileInfo &fi : QDir(b.workspaceRoot).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot,
+                                                                     QDir::Time).mid(0, 30))
+            files.append(QJsonObject{{QStringLiteral("name"), fi.fileName()}, {QStringLiteral("dir"), fi.isDir()}});
+    lib.insert(QStringLiteral("files"), files);
+    int mems = 0;
+    for (const MemoryRow &mr : m_memory.list(5000))
+        if ((mr.scope == QStringLiteral("agent") && mr.entityRef == b.id) || mr.tags.contains(b.memoryScope))
+            ++mems;
+    lib.insert(QStringLiteral("memories"), mems);
+    QJsonArray skills;
+    for (const SkillRow &s : m_skills.list())
+        skills.append(s.fm.name);
+    lib.insert(QStringLiteral("skills"), skills);
+    p.insert(QStringLiteral("library"), lib);
+    // Voice & brain.
+    QJsonObject vb;
+    if (auto row = m_store.get(standing.isEmpty() ? sids.value(0) : standing)) {
+        vb.insert(QStringLiteral("brain"), row->brain);
+        vb.insert(QStringLiteral("model"), row->model);
+    }
+    vb.insert(QStringLiteral("profile_ref"), b.profileRef);
+    vb.insert(QStringLiteral("voice"), m_settings.ttsVoice());
+    p.insert(QStringLiteral("voice_brain"), vb);
+    // Suggestions: real pending work for this bot (queued messages, its asks),
+    // minus those the user hid.
+    const QStringList hidden = m_hiddenSuggestions.value(b.id);
+    QJsonArray sugg;
+    for (const InboxMessage &m : m_team.messages(b.id, QStringLiteral("queued"), 10)) {
+        const QString id = QStringLiteral("msg-%1").arg(m.id);
+        if (!hidden.contains(id))
+            sugg.append(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("kind"), QStringLiteral("message")},
+                                    {QStringLiteral("text"), QStringLiteral("Read a %1 from %2").arg(m.kind, m.from)}});
+    }
+    for (auto it = m_pendingApprovals.cbegin(); it != m_pendingApprovals.cend(); ++it)
+        if (sidSet.contains(it->sessionId) && !hidden.contains(it.key()))
+            sugg.append(QJsonObject{{QStringLiteral("id"), it.key()}, {QStringLiteral("kind"), QStringLiteral("approval")},
+                                    {QStringLiteral("text"), it->question.left(160)}});
+    p.insert(QStringLiteral("suggestions"), sugg);
+    return p;
+}
+
+// The acting bot: the engine acts for its own session's bot; a human names one.
+QString ControlServer::callerBot(const QJsonObject &p)
+{
+    if (isHumanActor(currentActor()))
+        return QStringLiteral("user");
+    const QString b = botOf(str(p, "session_id"));
+    return b.isEmpty() ? QStringLiteral("exec") : b;
+}
+
+void ControlServer::applyTeamApproval(const QJsonObject &action, const QString &approvalId)
+{
+    const QString op = str(action, "op");
+    if (op == QStringLiteral("hire")) {
+        BotRow b = BotRow::fromJson(action.value(QStringLiteral("bot")).toObject());
+        b.kind = QStringLiteral("specialist");
+        b.parentId = QStringLiteral("exec");
+        b.archived = false;
+        if (b.stage != QStringLiteral("observe"))
+            b.stage = QStringLiteral("supervised"); // new hires never start trusted
+        const QJsonObject def = action.value(QStringLiteral("agent_def")).toObject();
+        if (!def.isEmpty()) {
+            m_agents.create(b.name, str(def, "description"), str(def, "when_to_use"), str(def, "system_prompt"),
+                            str(def, "brain"), str(def, "model"), str(def, "profile"), {}, b.colour);
+            b.slug = AgentStore::slug(b.name);
+        }
+        m_team.upsertBot(b);
+        m_audit.record(QStringLiteral("bots.hire"), true, QStringLiteral("high"),
+                       QStringLiteral("hired %1 (%2) from approval %3").arg(b.name, b.stage, approvalId));
+        broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), b.id}});
+    } else if (op == QStringLiteral("stage")) {
+        if (auto b = m_team.bot(str(action, "id"))) {
+            b->stage = str(action, "stage");
+            m_team.upsertBot(*b);
+            m_audit.record(QStringLiteral("bots.stage"), true, QStringLiteral("high"),
+                           QStringLiteral("%1 -> %2 (approval %3)").arg(b->name, b->stage, approvalId));
+            broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), b->id}});
+        }
+    }
+}
+
+QString ControlServer::askTeamApproval(const QString &sid, const QString &question, const QJsonObject &action,
+                                       const QString &tool)
+{
+    CanonicalAction a;
+    a.tool = tool;
+    a.actor = QStringLiteral("you");
+    a.actorKind = QStringLiteral("user");
+    a.args = action;
+    Decision d;
+    d.decision = QStringLiteral("ask");
+    d.reason = question;
+    d.policyRev = m_policy.rev();
+    const QJsonObject payload{{QStringLiteral("team_action"), action},
+                              {QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                                                      {QStringLiteral("action_hash"), a.hash()},
+                                                                      {QStringLiteral("actor"), a.actor},
+                                                                      {QStringLiteral("policy_rev"), d.policyRev}}},
+                              {QStringLiteral("card"), PolicyEngine::approvalCard(a, d, QStringLiteral("medium"))}};
+    return registerAsk(QStringLiteral("ask"), QStringLiteral("team"), sid, question,
+                       QJsonArray{QStringLiteral("Approve"), QStringLiteral("Deny")}, QStringLiteral("medium"), payload,
+                       24LL * 3600 * 1000);
+}
+
+// E13.09: specialists proposed from the life-interview answers (deterministic,
+// keyword-driven; the user picks which to hire during onboarding).
+QJsonArray ControlServer::proposeSpecialists(const QString &answers)
+{
+    struct Role {
+        const char *name, *body, *colour, *personality, *keywords, *why;
+    };
+    static const Role roles[] = {
+        {"Forge", "star", "#F28B50", "Focused engineer who ships with tests", "code|repo|github|program|develop|bug|app|game|software",
+         "you write software"},
+        {"Scholar", "flower", "#8AB4F8", "Patient tutor who tracks every deadline", "school|class|homework|exam|study|course|canvas|assignment",
+         "you have classes and assignments"},
+        {"Ledger", "circle", "#81C995", "Careful bookkeeper", "money|budget|bill|invoice|tax|finance|bank|pay",
+         "you track money and bills"},
+        {"Herald", "drop", "#FDD663", "Brief, polite correspondent", "email|mail|inbox|message|reply|newsletter",
+         "you handle a lot of email"},
+        {"Warden", "clover", "#C58AF9", "Calm operator who keeps servers healthy", "server|proxmox|homelab|vm|network|docker|backup|nas",
+         "you run servers or a homelab"},
+        {"Atlas", "cloud", "#78D9EC", "Organised planner", "travel|trip|flight|event|calendar|meeting|schedule|plan",
+         "you plan trips, events and meetings"},
+        {"Vital", "blob", "#F28B82", "Encouraging coach", "gym|workout|health|run|diet|sleep|fitness",
+         "you care about health and fitness"},
+    };
+    QJsonArray out;
+    const QString low = answers.toLower();
+    for (const Role &r : roles) {
+        const QRegularExpression rx(QStringLiteral("\\b(%1)").arg(QString::fromLatin1(r.keywords)));
+        const auto m = rx.match(low);
+        if (!m.hasMatch())
+            continue;
+        out.append(QJsonObject{{QStringLiteral("name"), QString::fromLatin1(r.name)},
+                               {QStringLiteral("identity"), QJsonObject{{QStringLiteral("name"), QString::fromLatin1(r.name)},
+                                                                        {QStringLiteral("body"), QString::fromLatin1(r.body)},
+                                                                        {QStringLiteral("colour"), QString::fromLatin1(r.colour)},
+                                                                        {QStringLiteral("personality"), QString::fromLatin1(r.personality)}}},
+                               {QStringLiteral("why"), QStringLiteral("Because %1 (you said “%2”)")
+                                                           .arg(QString::fromLatin1(r.why), m.captured(1))},
+                               {QStringLiteral("stage"), QStringLiteral("supervised")}});
+    }
+    return out;
+}
+
+void ControlServer::annotateToolEvent(const QString &sid, NormalizedBrainEvent &ev)
+{
+    using K = NormalizedBrainEvent::Kind;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QString cid = ev.fields.value(QStringLiteral("call_id")).toString();
+    if (ev.kind == K::ToolCall) {
+        const QString name = ev.fields.value(QStringLiteral("name")).toString();
+        const QString label = ToolLabeler::label(name, ev.fields.value(QStringLiteral("args")).toObject());
+        if (!ev.fields.contains(QStringLiteral("label")))
+            ev.fields.insert(QStringLiteral("label"), label);
+        m_lastToolLabel.insert(sid, label);
+        if (!cid.isEmpty())
+            m_toolCallStart.insert(sid + QLatin1Char('|') + cid, qMakePair(now, name));
+        return;
+    }
+    if (ev.kind == K::ToolResult) {
+        // E13.10: the per-tool detail record — policy layer + rule IDs, route +
+        // reason, duration, model/provider, evidence refs (tokens ride on usage).
+        const auto start = m_toolCallStart.take(sid + QLatin1Char('|') + cid);
+        const QString name = ev.fields.value(QStringLiteral("name")).toString(start.second);
+        QJsonObject detail;
+        if (start.first > 0)
+            detail.insert(QStringLiteral("duration_ms"), now - start.first);
+        const QString bare = name.section(QStringLiteral("__"), -1).section(QLatin1Char('.'), -1);
+        const QList<QJsonObject> recent = m_recentDecisions.value(sid);
+        for (auto it = recent.crbegin(); it != recent.crend(); ++it) {
+            const QString t = it->value(QStringLiteral("tool")).toString();
+            if (!bare.isEmpty() && (t.endsWith(bare) || t.section(QLatin1Char('.'), -1) == bare)) {
+                detail.insert(QStringLiteral("policy"), *it);
+                break;
+            }
+        }
+        if (!detail.contains(QStringLiteral("policy")))
+            detail.insert(QStringLiteral("policy"),
+                          QJsonObject{{QStringLiteral("layer"), QStringLiteral("brain")},
+                                      {QStringLiteral("note"), QStringLiteral("decided inside the brain's own tool loop")}});
+        if (auto row = m_store.get(sid)) {
+            detail.insert(QStringLiteral("model"), row->model);
+            detail.insert(QStringLiteral("provider"), row->brain);
+            detail.insert(QStringLiteral("route"), QJsonObject{{QStringLiteral("brain"), row->brain},
+                                                               {QStringLiteral("reason"), m_routeReason.value(sid, QStringLiteral("session default"))}});
+        }
+        detail.insert(QStringLiteral("tokens"), m_sessionTokens.value(sid));
+        detail.insert(QStringLiteral("evidence"), QJsonArray{QStringLiteral("event:%1/%2").arg(sid, cid)});
+        ev.fields.insert(QStringLiteral("detail"), detail);
+        if (!ev.fields.contains(QStringLiteral("label")) && !name.isEmpty())
+            ev.fields.insert(QStringLiteral("label"), ToolLabeler::label(name));
+        return;
+    }
+    if (ev.kind == K::Usage) {
+        QJsonObject t = m_sessionTokens.value(sid);
+        for (const char *k : {"input_tokens", "output_tokens"}) {
+            const QString key = QString::fromLatin1(k);
+            t.insert(key, t.value(key).toInteger() + ev.fields.value(key).toInteger());
+        }
+        m_sessionTokens.insert(sid, t);
+    }
+    if (ev.kind == K::Final)
+        m_lastToolLabel.remove(sid);
+}
+
+void ControlServer::noteDecisionForDetail(const QString &sid, const CanonicalAction &a, const Decision &d)
+{
+    if (sid.isEmpty())
+        return;
+    QList<QJsonObject> &l = m_recentDecisions[sid];
+    l.append(QJsonObject{{QStringLiteral("tool"), a.tool},
+                         {QStringLiteral("decision"), d.decision},
+                         {QStringLiteral("layer"), d.layer},
+                         {QStringLiteral("rule_ids"), QJsonArray::fromStringList(d.ruleIds)},
+                         {QStringLiteral("policy_rev"), d.policyRev}});
+    while (l.size() > 12)
+        l.removeFirst();
+}
+
+Response ControlServer::dispatchTeam(const Request &req)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    const bool human = isHumanActor(currentActor());
+    if (!m_team.isOpen())
+        return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("team store unavailable"));
+    auto fail = [&](const QString &c, const QString &w) { return Response::failure(req.id, c, w); };
+    auto ok = [&](const QJsonObject &o) { return Response::success(req.id, o); };
+    static const QSet<QString> agentAllowed = {
+        QStringLiteral("bots.list"), QStringLiteral("bots.get"), QStringLiteral("bots.panel"), QStringLiteral("bots.propose"),
+        QStringLiteral("bots.hire"), QStringLiteral("inbox.send"), QStringLiteral("inbox.list"), QStringLiteral("inbox.ack"),
+        QStringLiteral("inbox.threads"), QStringLiteral("inbox.thread"), QStringLiteral("ledger.list"), QStringLiteral("ledger.hold"),
+        QStringLiteral("ledger.release"), QStringLiteral("team.links.list")};
+    if (!human && !agentAllowed.contains(m))
+        return fail(QStringLiteral("forbidden"), QStringLiteral("forbidden: %1 is the user's").arg(m));
+
+    if (m == QStringLiteral("bots.list")) {
+        QJsonArray arr;
+        const bool detailed = p.value(QStringLiteral("detailed")).toBool(); // workers only in Detailed
+        for (const BotRow &b : m_team.bots(p.value(QStringLiteral("archived")).toBool(), detailed)) {
+            QJsonObject o = b.toJson();
+            o.insert(QStringLiteral("face"), botFaceJson(b));
+            o.insert(QStringLiteral("standing_session_id"), m_team.standingSession(b.id));
+            arr.append(o);
+        }
+        return ok(QJsonObject{{QStringLiteral("bots"), arr}});
+    }
+    if (m == QStringLiteral("bots.get") || m == QStringLiteral("bots.panel")) {
+        const auto b = m_team.bot(str(p, "id"));
+        if (!b)
+            return fail(QStringLiteral("not_found"), QStringLiteral("no such bot"));
+        if (m == QStringLiteral("bots.panel"))
+            return ok(botPanel(*b));
+        QJsonObject o = b->toJson();
+        o.insert(QStringLiteral("face"), botFaceJson(*b));
+        o.insert(QStringLiteral("sessions"), QJsonArray::fromStringList(m_team.sessionsForBot(b->id)));
+        return ok(o);
+    }
+    if (m == QStringLiteral("bots.identity.set")) {
+        auto b = m_team.bot(str(p, "id"));
+        if (!b)
+            return fail(QStringLiteral("not_found"), QStringLiteral("no such bot"));
+        const QJsonObject id = p.value(QStringLiteral("identity")).toObject();
+        if (id.contains(QStringLiteral("name")) && !str(id, "name").trimmed().isEmpty())
+            b->name = str(id, "name").trimmed(); // the id stays: history, memory and grants stay linked
+        if (id.contains(QStringLiteral("body")))
+            b->body = str(id, "body");
+        if (id.contains(QStringLiteral("colour")))
+            b->colour = str(id, "colour");
+        if (id.contains(QStringLiteral("personality")))
+            b->personality = str(id, "personality").left(240);
+        for (const char *k : {"workspace_root", "profile_ref", "trust_domain"})
+            if (p.contains(QString::fromLatin1(k))) {
+                const QString v = str(p, k);
+                if (QByteArray(k) == "workspace_root")
+                    b->workspaceRoot = v;
+                else if (QByteArray(k) == "profile_ref")
+                    b->profileRef = v;
+                else
+                    b->trustDomain = v;
+            }
+        m_team.upsertBot(*b);
+        broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), b->id}});
+        return ok(b->toJson());
+    }
+    if (m == QStringLiteral("bots.propose")) {
+        // E13.09: from the life interview's answers.
+        return ok(QJsonObject{{QStringLiteral("proposals"), proposeSpecialists(str(p, "answers"))}});
+    }
+    if (m == QStringLiteral("bots.hire")) {
+        // E13.02: the user hires directly; the executive (or a specialist) can
+        // only PROPOSE — that becomes a fingerprint approval. Workers can't.
+        BotRow b = BotRow::fromJson(p.value(QStringLiteral("bot")).toObject());
+        if (b.name.trimmed().isEmpty())
+            return fail(QStringLiteral("bad_request"), QStringLiteral("a bot needs a name"));
+        b.id.clear();
+        b.stage = str(p.value(QStringLiteral("bot")).toObject(), "stage") == QStringLiteral("observe") ? QStringLiteral("observe")
+                                                                                                    : QStringLiteral("supervised");
+        const QJsonObject action{{QStringLiteral("op"), QStringLiteral("hire")},
+                                 {QStringLiteral("bot"), b.toJson()},
+                                 {QStringLiteral("agent_def"), p.value(QStringLiteral("agent_def")).toObject()}};
+        if (human) {
+            applyTeamApproval(action, QStringLiteral("direct"));
+            const auto hired = m_team.bot(b.name);
+            return ok(QJsonObject{{QStringLiteral("bot"), hired ? hired->toJson() : QJsonObject()}});
+        }
+        const QString caller = callerBot(p);
+        const auto cb = m_team.bot(caller);
+        if (!cb || cb->kind == QStringLiteral("worker"))
+            return fail(QStringLiteral("forbidden"), QStringLiteral("workers can't hire; only the executive proposes specialists"));
+        if (cb->kind != QStringLiteral("executive"))
+            return fail(QStringLiteral("forbidden"),
+                        QStringLiteral("a specialist can only spawn temporary workers (agent_start); ask the executive"));
+        const QString aid = askTeamApproval(str(p, "session_id"),
+                                            QStringLiteral("Hire a new specialist “%1” (%2)? It starts %3.")
+                                                .arg(b.name, b.personality.isEmpty() ? QStringLiteral("no description") : b.personality, b.stage),
+                                            action, QStringLiteral("bots.hire"));
+        return ok(QJsonObject{{QStringLiteral("approval_id"), aid}, {QStringLiteral("state"), QStringLiteral("needs_approval")}});
+    }
+    if (m == QStringLiteral("bots.archive") || m == QStringLiteral("bots.restore")) {
+        const auto b = m_team.bot(str(p, "id"));
+        if (!b)
+            return fail(QStringLiteral("not_found"), QStringLiteral("no such bot"));
+        const bool arch = m == QStringLiteral("bots.archive");
+        if (!m_team.setArchived(b->id, arch))
+            return fail(QStringLiteral("bad_request"), QStringLiteral("the executive can't be archived"));
+        if (arch) {
+            // Archive lifecycle (TEAM_DESIGN §9): grants revoked; memories stay.
+            m_policy.revokeAgentGroup(b->slug.isEmpty() ? b->name : b->slug, QStringLiteral("*"));
+        }
+        m_audit.record(m, true, QStringLiteral("medium"), b->name);
+        broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), b->id}});
+        return ok(QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("bots.stage.set")) {
+        // Raising a stage needs a fingerprint; lowering is immediate.
+        auto b = m_team.bot(str(p, "id"));
+        const QString stage = str(p, "stage");
+        static const QStringList order = {QStringLiteral("observe"), QStringLiteral("supervised"), QStringLiteral("trusted")};
+        if (!b || !order.contains(stage))
+            return fail(QStringLiteral("bad_request"), QStringLiteral("stage must be observe, supervised or trusted"));
+        if (order.indexOf(stage) <= order.indexOf(b->stage)) {
+            b->stage = stage;
+            m_team.upsertBot(*b);
+            return ok(QJsonObject{{QStringLiteral("stage"), stage}});
+        }
+        const QString aid = askTeamApproval(QString(), QStringLiteral("Raise %1 to %2?").arg(b->name, stage),
+                                            QJsonObject{{QStringLiteral("op"), QStringLiteral("stage")},
+                                                        {QStringLiteral("id"), b->id},
+                                                        {QStringLiteral("stage"), stage}},
+                                            QStringLiteral("bots.stage.set"));
+        return ok(QJsonObject{{QStringLiteral("approval_id"), aid}, {QStringLiteral("state"), QStringLiteral("needs_approval")}});
+    }
+    if (m == QStringLiteral("bots.standing")) {
+        // E13.06: one canonical chat per permanent bot.
+        QString err;
+        const QString sid = ensureStanding(str(p, "id"), &err);
+        if (sid.isEmpty())
+            return fail(QStringLiteral("bad_request"), err);
+        return ok(QJsonObject{{QStringLiteral("session_id"), sid}});
+    }
+    if (m == QStringLiteral("bots.suggestion.hide")) {
+        QStringList &h = m_hiddenSuggestions[str(p, "id")];
+        h << str(p, "suggestion_id");
+        m_team.putHeld(QStringLiteral("hidden_suggestions"), str(p, "id"),
+                       QJsonObject{{QStringLiteral("ids"), QJsonArray::fromStringList(h)}});
+        return ok(QJsonObject{{QStringLiteral("ok"), true}});
+    }
+
+    // ---- inbox ---------------------------------------------------------------------
+    if (m == QStringLiteral("inbox.send")) {
+        const QString from = human ? QStringLiteral("user") : callerBot(p);
+        QString to = str(p, "to");
+        if (const auto t = m_team.bot(to))
+            to = t->id;
+        else if (to != QStringLiteral("user"))
+            return fail(QStringLiteral("not_found"), QStringLiteral("no such bot"));
+        QString kind = str(p, "kind").isEmpty() ? QStringLiteral("msg") : str(p, "kind");
+        static const QStringList kinds = {QStringLiteral("msg"), QStringLiteral("status"), QStringLiteral("escalation"),
+                                          QStringLiteral("deferral"), QStringLiteral("result")};
+        if (!kinds.contains(kind))
+            return fail(QStringLiteral("bad_request"), QStringLiteral("kind must be msg|status|escalation|deferral|result"));
+        if (kind == QStringLiteral("escalation"))
+            to = QStringLiteral("exec"); // escalations always go to the executive (and the user sees them)
+        if (const QString why = inboxRefusal(from, to); !why.isEmpty())
+            return fail(QStringLiteral("forbidden"), why);
+        InboxMessage msg;
+        msg.toAgent = to;
+        msg.from = from;
+        msg.thread = str(p, "thread").isEmpty() ? QStringLiteral("t-%1").arg(QDateTime::currentMSecsSinceEpoch()) : str(p, "thread");
+        msg.kind = kind;
+        msg.body = str(p, "body").left(8000);
+        msg.dedupeKey = str(p, "dedupe_key");
+        if (msg.body.trimmed().isEmpty())
+            return fail(QStringLiteral("bad_request"), QStringLiteral("body is required"));
+        bool dup = false;
+        const qint64 id = m_team.send(msg, &dup);
+        if (!id)
+            return dup ? ok(QJsonObject{{QStringLiteral("duplicate"), true}})
+                       : fail(QStringLiteral("unavailable"), m_team.lastError());
+        if (kind == QStringLiteral("escalation")) {
+            InboxMessage u = msg;
+            u.toAgent = QStringLiteral("user");
+            u.dedupeKey = msg.dedupeKey.isEmpty() ? QString() : msg.dedupeKey + QStringLiteral(":user");
+            m_team.send(u);
+        }
+        QTimer::singleShot(0, this, [this] { deliverInbox(); });
+        return ok(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("thread"), msg.thread}});
+    }
+    if (m == QStringLiteral("inbox.list")) {
+        const QString who = human ? (str(p, "agent").isEmpty() ? QStringLiteral("user") : str(p, "agent")) : callerBot(p);
+        QJsonArray arr;
+        for (const InboxMessage &x : m_team.messages(who, str(p, "state"), p.value(QStringLiteral("limit")).toInt(100)))
+            arr.append(x.toJson());
+        return ok(QJsonObject{{QStringLiteral("messages"), arr}});
+    }
+    if (m == QStringLiteral("inbox.ack")) {
+        const QString who = human ? QString() : callerBot(p);
+        return ok(QJsonObject{{QStringLiteral("ok"), m_team.ack(p.value(QStringLiteral("id")).toInteger(), who)}});
+    }
+    if (m == QStringLiteral("inbox.threads")) {
+        const QString who = human ? (str(p, "agent").isEmpty() ? QStringLiteral("exec") : str(p, "agent")) : callerBot(p);
+        return ok(QJsonObject{{QStringLiteral("threads"), m_team.threads(who)}});
+    }
+    if (m == QStringLiteral("inbox.thread")) {
+        const QString who = human ? QString() : callerBot(p);
+        QJsonArray arr;
+        for (const InboxMessage &x : m_team.thread(str(p, "thread")))
+            if (who.isEmpty() || x.toAgent == who || x.from == who)
+                arr.append(x.toJson());
+        return ok(QJsonObject{{QStringLiteral("messages"), arr}});
+    }
+
+    // ---- links (user only) -------------------------------------------------------
+    if (m == QStringLiteral("team.links.set")) {
+        const bool on = p.value(QStringLiteral("linked")).toBool(true);
+        const auto a = m_team.bot(str(p, "a")), b = m_team.bot(str(p, "b"));
+        if (!a || !b)
+            return fail(QStringLiteral("not_found"), QStringLiteral("no such bot"));
+        const bool r = on ? m_team.link(a->id, b->id) : m_team.unlink(a->id, b->id);
+        m_audit.record(m, r, QStringLiteral("medium"), QStringLiteral("%1 %2 %3").arg(a->name, on ? "<->" : "x", b->name));
+        return ok(QJsonObject{{QStringLiteral("ok"), r}});
+    }
+    if (m == QStringLiteral("team.links.list"))
+        return ok(QJsonObject{{QStringLiteral("links"), m_team.links()}});
+
+    // ---- priority ledger (E13.05) --------------------------------------------------
+    if (m == QStringLiteral("ledger.hold")) {
+        PriorityHold h;
+        h.requester = human ? QStringLiteral("user") : callerBot(p);
+        const auto t = m_team.bot(str(p, "target"));
+        if (!t)
+            return fail(QStringLiteral("not_found"), QStringLiteral("no such bot"));
+        h.target = t->id;
+        h.scope = str(p, "scope");
+        h.until = QDateTime::currentMSecsSinceEpoch() + qBound(60, p.value(QStringLiteral("minutes")).toInt(60), 24 * 60) * 60000LL;
+        h.reason = str(p, "reason").left(240);
+        const qint64 id = m_team.hold(h);
+        // The deferral is visible to BOTH bots: a deferral to the target and a
+        // status to the requester (when it is a bot).
+        const auto req2 = m_team.bot(h.requester);
+        InboxMessage d;
+        d.toAgent = h.target;
+        d.from = h.requester == QStringLiteral("user") ? QStringLiteral("user") : h.requester;
+        d.kind = QStringLiteral("deferral");
+        d.thread = QStringLiteral("hold-%1").arg(id);
+        d.body = QStringLiteral("Defer work on %1 until %2: %3 has priority (%4).")
+                     .arg(h.scope.isEmpty() ? QStringLiteral("everything") : h.scope,
+                          QDateTime::fromMSecsSinceEpoch(h.until).toString(QStringLiteral("HH:mm")),
+                          req2 ? req2->name : QStringLiteral("the user"), h.reason);
+        d.dedupeKey = QStringLiteral("hold-%1-target").arg(id);
+        m_team.send(d);
+        if (req2) {
+            InboxMessage s = d;
+            s.toAgent = req2->id;
+            s.from = QStringLiteral("system");
+            s.kind = QStringLiteral("status");
+            s.body = QStringLiteral("%1 was told to defer: %2").arg(t->name, d.body);
+            s.dedupeKey = QStringLiteral("hold-%1-requester").arg(id);
+            m_team.send(s);
+        }
+        QTimer::singleShot(0, this, [this] { deliverInbox(); });
+        return ok(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("until"), h.until}});
+    }
+    if (m == QStringLiteral("ledger.list")) {
+        QJsonArray arr;
+        for (const PriorityHold &h : m_team.holds(str(p, "target")))
+            arr.append(h.toJson());
+        return ok(QJsonObject{{QStringLiteral("holds"), arr}});
+    }
+    if (m == QStringLiteral("ledger.release")) {
+        const qint64 id = p.value(QStringLiteral("id")).toInteger();
+        if (!human) {
+            const QString me = callerBot(p);
+            bool mine = false;
+            for (const PriorityHold &h : m_team.holds())
+                mine |= h.id == id && h.requester == me;
+            if (!mine)
+                return fail(QStringLiteral("forbidden"), QStringLiteral("only the requester or the user releases a hold"));
+        }
+        return ok(QJsonObject{{QStringLiteral("ok"), m_team.release(id)}});
+    }
+    return fail(QStringLiteral("unknown_method"), m);
+}
+
+} // namespace jarvis

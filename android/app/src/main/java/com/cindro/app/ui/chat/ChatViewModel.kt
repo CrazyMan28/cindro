@@ -39,6 +39,8 @@ data class ChatUiState(
      *  different one starts a New chat instead). Loaded once, best-effort. */
     val brain: String? = null,
     val model: String? = null,
+    /** E13.10: Detailed chat (shared with desktop's toggle semantics). */
+    val detailed: Boolean = false,
 )
 
 /**
@@ -463,6 +465,7 @@ class ChatViewModel(
                         name = ev.name ?: "tool",
                         argsJson = ev.argsJson,
                         server = ev.server,
+                        label = ev.label,
                     ),
                 )
             }
@@ -540,6 +543,8 @@ class ChatViewModel(
         }
     }
 
+    fun toggleDetailed() = _uiState.update { it.copy(detailed = !it.detailed) }
+
     private fun mergeToolResult(ev: BrainEvent) {
         val callId = ev.callId ?: return
         val images = extractImages(ev.output)
@@ -547,7 +552,8 @@ class ChatViewModel(
             val existing = st.items.indexOfFirst { it is ChatItem.ToolCall && it.id == callId }
             if (existing >= 0) {
                 val tc = st.items[existing] as ChatItem.ToolCall
-                val updated = tc.copy(output = ev.output, ok = ev.bool("ok") ?: true, images = images)
+                val updated = tc.copy(output = ev.output, ok = ev.bool("ok") ?: true, images = images,
+                                      label = tc.label ?: ev.label, detail = ev.detailRows)
                 st.copy(items = st.items.toMutableList().apply { set(existing, updated) })
             } else {
                 // Orphan result (no preceding call) — codex reports a completed call
@@ -562,6 +568,8 @@ class ChatViewModel(
                         ok = ev.bool("ok") ?: true,
                         images = images,
                         server = ev.server,
+                        label = ev.label,
+                        detail = ev.detailRows,
                     ),
                 )
             }

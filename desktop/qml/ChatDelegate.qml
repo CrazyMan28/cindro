@@ -348,11 +348,21 @@ Item {
                         color: del.ok ? Theme.success : Theme.danger
                         font.pixelSize: 14; font.weight: Font.Bold
                     }
+                    // Simple: the server's human label ("Checking your schedule").
+                    // Detailed: the label plus the real tool name.
                     Text {
+                        visible: (toolCard.td.l || "").length > 0
+                        text: toolCard.td.l || ""
+                        color: Theme.text
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+                    Text {
+                        visible: Theme.detailedChat || (toolCard.td.l || "").length === 0
                         text: del.toolName
                         color: Theme.accentBright
                         font.family: Theme.fontMono
-                        font.pixelSize: 12
+                        font.pixelSize: (toolCard.td.l || "").length > 0 ? 10 : 12
                         font.weight: Font.Medium
                     }
                     Text {
@@ -376,6 +386,44 @@ Item {
                         text: toolCard.expanded ? "▴" : "▾"
                         color: Theme.textFaint
                         font.pixelSize: 11
+                    }
+                }
+
+                // ---- Detailed: the per-tool record (E13.10) ----
+                GridLayout {
+                    readonly property var rec: toolCard.td.x || null
+                    visible: Theme.detailedChat && rec !== null
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: 10
+                    rowSpacing: 2
+                    Repeater {
+                        model: {
+                            var x = toolCard.td.x || null
+                            if (!x) return []
+                            var pol = x.policy || {}
+                            var rules = (pol.rule_ids || []).join(", ")
+                            var tok = x.tokens || {}
+                            return [
+                                ["POLICY", (pol.decision ? pol.decision + " · " : "") + (pol.layer || "—") + (rules ? " · " + rules : "")],
+                                ["ROUTE", ((x.route || {}).brain || "—") + " · " + ((x.route || {}).reason || "")],
+                                ["TIME", x.duration_ms !== undefined ? (x.duration_ms + " ms") : "—"],
+                                ["MODEL", (x.provider || "—") + " · " + (x.model || "default")],
+                                ["TOKENS", (tok.input_tokens || 0) + " in · " + (tok.output_tokens || 0) + " out"],
+                                ["EVIDENCE", (x.evidence || []).join(", ")]
+                            ].reduce(function (a, r) { return a.concat(r) }, [])
+                        }
+                        delegate: Text {
+                            required property var modelData
+                            required property int index
+                            text: modelData
+                            color: index % 2 === 0 ? Theme.accent : Theme.textFaint
+                            font.family: index % 2 === 0 ? Theme.fontDisplay : Theme.fontMono
+                            font.pixelSize: index % 2 === 0 ? 8 : 10
+                            font.letterSpacing: index % 2 === 0 ? Theme.trackMid : 0
+                            Layout.fillWidth: index % 2 === 1
+                            elide: Text.ElideRight
+                        }
                     }
                 }
 

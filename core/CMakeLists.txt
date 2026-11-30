@@ -44,6 +44,9 @@ add_library(jarvis-core STATIC
     src/Judge.cpp
     # E12 model-blind vault + browser profiles.
     src/VaultStore.cpp
+    src/TeamStore.cpp
+    src/ToolLabeler.cpp
+    src/Intelligence.cpp
     src/RecoveryPin.cpp
     src/Config.cpp
     # E44.01 admin vs engine control tokens (admin/admin_token vs control_token).
@@ -378,6 +381,18 @@ target_link_libraries(policy_engine_test PRIVATE jarvis-core Qt6::Core)
 target_compile_definitions(policy_engine_test PRIVATE
     JARVIS_SOURCE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
 add_test(NAME policy_engine_test COMMAND policy_engine_test)
+
+# M3 E13: the team (bots, inboxes, links, holds) + tool activity labels
+add_executable(team_store_test tests/team_store_test.cpp)
+target_link_libraries(team_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+target_compile_definitions(team_store_test PRIVATE
+    JARVIS_SOURCE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+add_test(NAME team_store_test COMMAND team_store_test)
+
+# M3 E14: model profiles, capabilities, usage ledger, admission controller
+add_executable(intelligence_test tests/intelligence_test.cpp)
+target_link_libraries(intelligence_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME intelligence_test COMMAND intelligence_test)
 # E08.11 negative test pack (injection, confused deputy, path escape, schema
 # change, lost connectivity, delegation, direct CLI bypass).
 add_executable(policy_negative_test tests/policy_negative_test.cpp)

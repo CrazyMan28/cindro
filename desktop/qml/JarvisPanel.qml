@@ -376,7 +376,8 @@ Item {
                 "kind": "tool", "role": "tool",
                 "text": JSON.stringify({
                     i: ev.args !== undefined ? JSON.stringify(ev.args, null, 2) : "",
-                    o: "", d: false, s: ev.server !== undefined ? ("" + ev.server) : ""
+                    o: "", d: false, s: ev.server !== undefined ? ("" + ev.server) : "",
+                    l: ev.label !== undefined ? ("" + ev.label) : ""
                 }),
                 "callId": ev.call_id !== undefined ? ev.call_id : "",
                 "toolName": ev.name !== undefined ? ev.name : "tool",
@@ -402,6 +403,8 @@ Item {
                         d.o = outp; d.d = true
                         if ((!d.i || d.i.length === 0) && inp.length > 0) d.i = inp
                         if ((!d.s || d.s.length === 0) && srv.length > 0) d.s = srv
+                        if (ev.detail !== undefined) d.x = ev.detail
+                        if ((!d.l || d.l.length === 0) && ev.label !== undefined) d.l = "" + ev.label
                         chatModel.setProperty(ti, "text", JSON.stringify(d))
                         chatModel.setProperty(ti, "ok", okv)
                         if (nm.length > 0 && (row.toolName === "" || row.toolName === "tool"))
@@ -414,7 +417,9 @@ Item {
             if (!merged) {
                 chatModel.append({
                     "kind": "tool", "role": "tool",
-                    "text": JSON.stringify({ i: inp, o: outp, d: true, s: srv }),
+                    "text": JSON.stringify({ i: inp, o: outp, d: true, s: srv,
+                                             l: ev.label !== undefined ? "" + ev.label : "",
+                                             x: ev.detail !== undefined ? ev.detail : null }),
                     "callId": cid, "toolName": nm.length > 0 ? nm : "result",
                     "approvalId": "", "risk": "", "ok": okv, "streaming": false
                 })
@@ -519,7 +524,8 @@ Item {
                 var cid = ev.call_id !== undefined ? "" + ev.call_id : ""
                 rows.push(mk("tool", "tool", JSON.stringify({
                     i: ev.args !== undefined ? JSON.stringify(ev.args, null, 2) : "",
-                    o: "", d: false, s: ev.server !== undefined ? "" + ev.server : "" }),
+                    o: "", d: false, s: ev.server !== undefined ? "" + ev.server : "",
+                    l: ev.label !== undefined ? "" + ev.label : "" }),
                     { "callId": cid, "toolName": ev.name !== undefined ? "" + ev.name : "tool" }))
                 if (cid.length > 0) byCall[cid] = rows.length - 1
                 break
@@ -538,12 +544,16 @@ Item {
                     d.o = outp; d.d = true
                     if ((!d.i || d.i.length === 0) && inp.length > 0) d.i = inp
                     if ((!d.s || d.s.length === 0) && srv.length > 0) d.s = srv
+                    if (ev.detail !== undefined) d.x = ev.detail
+                    if ((!d.l || d.l.length === 0) && ev.label !== undefined) d.l = "" + ev.label
                     rows[at].text = JSON.stringify(d)
                     rows[at].ok = ev.ok !== false
                     if (nm.length > 0 && (rows[at].toolName === "" || rows[at].toolName === "tool"))
                         rows[at].toolName = nm
                 } else {
-                    rows.push(mk("tool", "tool", JSON.stringify({ i: inp, o: outp, d: true, s: srv }),
+                    rows.push(mk("tool", "tool", JSON.stringify({ i: inp, o: outp, d: true, s: srv,
+                                                                  l: ev.label !== undefined ? "" + ev.label : "",
+                                                                  x: ev.detail !== undefined ? ev.detail : null }),
                                  { "callId": rcid, "toolName": nm.length > 0 ? nm : "result",
                                    "ok": ev.ok !== false }))
                 }
@@ -1059,6 +1069,32 @@ Item {
 
             // (The "working" indicator — spinning Jarvis orb + rotating funny phrase —
             // now lives in the chat transcript footer, beside where the reply appears.)
+
+            // E13.10 Simple / Detailed: Detailed shows tool names and each tool's
+            // policy, route, time, model, tokens and evidence.
+            Rectangle {
+                Layout.alignment: Qt.AlignVCenter
+                radius: Theme.radiusXs
+                implicitWidth: detLbl.implicitWidth + 18
+                implicitHeight: 26
+                color: Theme.detailedChat ? Theme.accentDim : Theme.surfaceDeep
+                border.width: 1
+                border.color: Theme.detailedChat ? Theme.accent : Theme.hairlineSoft
+                Text {
+                    id: detLbl
+                    anchors.centerIn: parent
+                    text: Theme.detailedChat ? "DETAILED" : "SIMPLE"
+                    color: Theme.detailedChat ? Theme.accentBright : Theme.textMuted
+                    font.family: Theme.fontDisplay
+                    font.pixelSize: 9
+                    font.letterSpacing: Theme.trackMid
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: Theme.detailedChat = !Theme.detailedChat
+                }
+            }
 
             Item { Layout.fillWidth: true }
 

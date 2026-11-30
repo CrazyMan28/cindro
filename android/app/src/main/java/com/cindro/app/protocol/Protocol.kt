@@ -93,6 +93,11 @@ data class BrainEvent(val kind: String, val fields: JsonObject) {
     val patch: String? get() = str("patch")
     val message: String? get() = str("message")
     val argsJson: String? get() = obj("args")?.toString()
+    /** E13.07: the server's human activity label ("Checking your schedule"). */
+    val label: String? get() = str("label")
+    /** E13.10: the per-tool detail record, flattened to (label, value) rows. */
+    val detailRows: List<Pair<String, String>>
+        get() = fields.get("detail")?.takeIf { it.isJsonObject }?.asJsonObject?.let { toolDetailRows(it) } ?: emptyList()
 
     companion object {
         /** Parse the inner `ev` object of a session.event frame. */
@@ -282,4 +287,26 @@ object Params {
         }
         return o
     }
+}
+
+
+/** E13.10: policy layer + rule IDs, route + reason, duration, model/provider,
+ *  tokens, evidence refs — the six rows Detailed chat shows (same as desktop). */
+fun toolDetailRows(d: JsonObject): List<Pair<String, String>> {
+    fun JsonObject.s(k: String): String =
+        get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+    fun JsonObject.o(k: String): JsonObject = get(k)?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
+    val pol = d.o("policy")
+    val rules = pol.get("rule_ids")?.takeIf { it.isJsonArray }?.asJsonArray?.joinToString(", ") { it.asString }.orEmpty()
+    val route = d.o("route")
+    val tok = d.o("tokens")
+    val ev = d.get("evidence")?.takeIf { it.isJsonArray }?.asJsonArray?.joinToString(", ") { it.asString }.orEmpty()
+    return listOf(
+        "Policy" to listOf(pol.s("decision"), pol.s("layer").ifBlank { "—" }, rules).filter { it.isNotBlank() }.joinToString(" · "),
+        "Route" to "${route.s("brain").ifBlank { "—" }} · ${route.s("reason")}",
+        "Time" to (d.get("duration_ms")?.takeIf { it.isJsonPrimitive }?.let { "${it.asLong} ms" } ?: "—"),
+        "Model" to "${d.s("provider").ifBlank { "—" }} · ${d.s("model").ifBlank { "default" }}",
+        "Tokens" to "${tok.s("input_tokens").ifBlank { "0" }} in · ${tok.s("output_tokens").ifBlank { "0" }} out",
+        "Evidence" to ev,
+    )
 }

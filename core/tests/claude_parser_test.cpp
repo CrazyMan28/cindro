@@ -154,6 +154,16 @@ int main(int argc, char **argv)
               "tool_result is_error=true maps to ok=false with string content");
     }
 
+    // E14.03: rate_limit_event -> a usage event carrying the reported reset.
+    {
+        const auto ev = jarvis::parseClaudeStream({QByteArray(
+            R"({"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1796000000,"rateLimitType":"five_hour"}})")});
+        check(ev.size() == 1 && ev.first().kind == NormalizedBrainEvent::Kind::Usage, "rate_limit_event -> usage");
+        const QJsonObject rl = ev.isEmpty() ? QJsonObject() : ev.first().fields.value(QStringLiteral("rate_limit")).toObject();
+        check(rl.value(QStringLiteral("resets_at")).toDouble() == 1796000000000.0, "reset converted to ms");
+        check(rl.value(QStringLiteral("source")).toString() == QStringLiteral("reported"), "labelled reported");
+    }
+
     if (g_failures) {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);
         return 1;

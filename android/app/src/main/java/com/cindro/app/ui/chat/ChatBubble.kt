@@ -525,14 +525,26 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
                         tint = JarvisPalette.Success, modifier = Modifier.size(18.dp),
                     )
                 }
-                Text(
-                    text = "  ${item.name}" +
-                        (item.server?.takeIf { it.isNotBlank() }?.let { "  · $it" } ?: ""),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = JarvisPalette.TextPrimary,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f),
-                )
+                // Simple: the server's label; Detailed: label + the real tool name.
+                val detailed = LocalDetailedChat.current
+                val lbl = item.label?.takeIf { it.isNotBlank() }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "  " + (lbl ?: item.name) +
+                            (if (lbl == null) item.server?.takeIf { it.isNotBlank() }?.let { "  · $it" } ?: "" else ""),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = JarvisPalette.TextPrimary,
+                        maxLines = 1,
+                    )
+                    if (detailed && lbl != null) {
+                        Text(
+                            text = "  ${item.name}" + (item.server?.takeIf { it.isNotBlank() }?.let { "  · $it" } ?: ""),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = JarvisPalette.TextSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 Text(
                     text = if (running) "running…" else if (item.ok == false) "failed" else "done",
                     style = MaterialTheme.typography.labelSmall,
@@ -544,6 +556,17 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
                     tint = JarvisPalette.TextSecondary,
                     modifier = Modifier.size(20.dp).rotate(if (expanded) 180f else 0f),
                 )
+            }
+            if (LocalDetailedChat.current && item.detail.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                item.detail.forEach { (k, v) ->
+                    Row {
+                        Text(k.uppercase(), style = MaterialTheme.typography.labelSmall,
+                            color = JarvisPalette.Accent, modifier = Modifier.width(72.dp))
+                        Text(v, style = MaterialTheme.typography.labelSmall,
+                            color = JarvisPalette.TextSecondary, maxLines = 2)
+                    }
+                }
             }
             AnimatedVisibility(visible = expanded) {
                 Column {

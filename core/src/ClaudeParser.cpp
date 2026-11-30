@@ -160,7 +160,25 @@ QList<NormalizedBrainEvent> parseClaudeLine(const QByteArray &line)
         return out;
     }
 
-    // rate_limit_event, stream_event, control_response, etc.: nothing.
+    if (type == QStringLiteral("rate_limit_event")) {
+        // E14.03: the CLI REPORTS its subscription window. Carried as a usage
+        // event with no tokens and a rate_limit block (resets_at in unix ms).
+        const QJsonObject info = obj.value(QStringLiteral("rate_limit_info")).toObject();
+        if (!info.isEmpty()) {
+            qint64 reset = qint64(info.value(QStringLiteral("resetsAt")).toDouble());
+            if (reset > 0 && reset < 100000000000LL)
+                reset *= 1000; // seconds -> ms
+            out.push_back(NormalizedBrainEvent::usage(QJsonObject{
+                {QStringLiteral("rate_limit"),
+                 QJsonObject{{QStringLiteral("status"), info.value(QStringLiteral("status")).toString()},
+                             {QStringLiteral("resets_at"), reset},
+                             {QStringLiteral("type"), info.value(QStringLiteral("rateLimitType")).toString()},
+                             {QStringLiteral("source"), QStringLiteral("reported")}}}}));
+        }
+        return out;
+    }
+
+    // stream_event, control_response, etc.: nothing.
     return out;
 }
 

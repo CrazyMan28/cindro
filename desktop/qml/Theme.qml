@@ -20,6 +20,8 @@ QtObject {
     // Honour reduced motion (tokens.motion.reducedMotion): no loops, no tricks.
     // BotFace reads this. main.cpp seeds it (`reducedMotionDefault` context property)
     // from `--reduced-motion` or CINDRO_REDUCED_MOTION=1; settings may flip it.
+    // E13.10: Detailed chat (tool names + the per-tool detail record) vs Simple.
+    property bool detailedChat: false
     property bool reducedMotion: typeof reducedMotionDefault !== "undefined" && reducedMotionDefault === true
 
     // ---- Base / background -------------------------------------------------

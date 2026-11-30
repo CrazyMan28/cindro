@@ -41,6 +41,10 @@ Item {
     property string phoneSid: ""                   // Twilio Account SID (secret)
     property string phoneAuth: ""                  // Twilio Auth Token (secret)
     property string phoneFrom: ""                  // Twilio From Number
+    // E13.09: the life interview -> specialist proposals (hired on Finish).
+    property string lifeAnswers: ""
+    property var proposals: []                     // [{name, identity, why, stage}]
+    property var hireNames: ({})                   // name -> true when picked
 
     function load() {
         if (!bridge || !bridge.connected) return
@@ -65,6 +69,14 @@ Item {
                                   ? s.permission_level : "medium"
             wiz.autoUpdate = (s.auto_update === undefined) ? true : (s.auto_update === true)
             voiceCombo.syncFromState()
+        }
+        function onTeamResult(method, result, error) {
+            if (method === "bots.propose" && error.length === 0) {
+                wiz.proposals = result.proposals || []
+                var h = {}
+                for (var i = 0; i < wiz.proposals.length; i++) h[wiz.proposals[i].name] = true
+                wiz.hireNames = h
+            }
         }
         function onVoicesListed(voices) {
             wiz.voiceList = voices !== undefined ? voices : []
@@ -121,6 +133,12 @@ Item {
             if (wiz.phoneAuth.trim().length > 0) pp["twilio_auth_token"]  = wiz.phoneAuth.trim()
             if (wiz.phoneFrom.trim().length > 0) pp["twilio_from_number"] = wiz.phoneFrom.trim()
             if (Object.keys(pp).length > 0) bridge.phoneConfigSet(pp)
+            // E13.09: hire the specialists the user kept (they start supervised).
+            for (var pi = 0; pi < wiz.proposals.length; pi++) {
+                var pr = wiz.proposals[pi]
+                if (wiz.hireNames[pr.name] === true)
+                    bridge.teamCall("bots.hire", { "bot": { "name": pr.name, "identity": pr.identity, "stage": "supervised" } })
+            }
         }
         wiz.finished()
     }
@@ -259,6 +277,78 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: "Saved as a memory so I can address you by name. Optional — leave blank to skip."
+                        color: Theme.textFaint
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
+                    Rectangle { Layout.fillWidth: true; height: 1; color: Theme.hairlineSoft; Layout.topMargin: 4 }
+                    Text {
+                        text: "What fills your week? (school, coding, a homelab, email, money…)"
+                        color: Theme.text
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                    }
+                    Widgets.StyledField {
+                        id: lifeField
+                        Layout.fillWidth: true
+                        text: wiz.lifeAnswers
+                        placeholder: "e.g. I'm in school, I code games on GitHub and run a homelab"
+                        onTextChanged: { wiz.lifeAnswers = text; proposeTimer.restart() }
+                    }
+                    Timer {
+                        id: proposeTimer
+                        interval: 600
+                        onTriggered: if (bridge && bridge.connected && wiz.lifeAnswers.trim().length > 3)
+                                         bridge.teamCall("bots.propose", { "answers": wiz.lifeAnswers })
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        visible: wiz.proposals.length > 0
+                        Repeater {
+                            model: wiz.proposals
+                            delegate: Rectangle {
+                                id: chip
+                                required property var modelData
+                                readonly property bool on: wiz.hireNames[modelData.name] === true
+                                radius: Theme.radiusXs
+                                implicitWidth: chipRow.implicitWidth + 16
+                                implicitHeight: 34
+                                color: on ? Theme.accentDim : Theme.surfaceDeep
+                                border.width: 1
+                                border.color: on ? Theme.accent : Theme.hairlineSoft
+                                RowLayout {
+                                    id: chipRow
+                                    anchors.centerIn: parent
+                                    spacing: 6
+                                    BotFace {
+                                        size: 20
+                                        still: true
+                                        bodyName: (chip.modelData.identity || {}).body || "blob"
+                                        color: (chip.modelData.identity || {}).colour || "#f4f4f5"
+                                    }
+                                    Text { text: chip.modelData.name; color: Theme.text; font.pixelSize: 12 }
+                                }
+                                ToolTip.visible: chipMouse.containsMouse
+                                ToolTip.text: chip.modelData.why || ""
+                                MouseArea {
+                                    id: chipMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    onClicked: {
+                                        var h = Object.assign({}, wiz.hireNames)
+                                        h[chip.modelData.name] = !chip.on
+                                        wiz.hireNames = h
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        visible: wiz.proposals.length > 0
+                        Layout.fillWidth: true
+                        text: "I'll add these specialists to your team. They start supervised: every change asks you first. Tap to drop one."
                         color: Theme.textFaint
                         font.family: Theme.fontSans
                         font.pixelSize: 11

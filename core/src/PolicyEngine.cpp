@@ -487,6 +487,11 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     for (const PolicyRule &r : ctx.rules)
         if (r.layer == QStringLiteral("ask") && ruleMatches(r, a, ctx.nowMs))
             return make(a, ctx, "ask", "mandatory_ask", r.note.isEmpty() ? QStringLiteral("You asked to approve this") : r.note, r.id);
+    // E13.12: a newly hired bot is supervised — every change asks.
+    if (!isRequest && mutation && !isUser && a.stage == QStringLiteral("supervised"))
+        return make(a, ctx, "ask", "mandatory_ask",
+                    QStringLiteral("This bot is new (supervised): every change needs your OK"),
+                    QStringLiteral("STAGE-SUPERVISED"));
     if (ctx.unattended && !ctx.standingAuthorized && mutation && !isUser)
         return make(a, ctx, "ask", "mandatory_ask",
                     QStringLiteral("Unattended job without a standing authorization: changes need your OK"),

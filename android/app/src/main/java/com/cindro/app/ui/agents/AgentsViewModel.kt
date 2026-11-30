@@ -24,7 +24,7 @@ data class AgentsUiState(
 )
 
 /** agents.list/get/create/remove + agents.dispatch from the phone. */
-class AgentsViewModel(private val repo: JarvisRepository) : ViewModel() {
+class AgentsViewModel(val repo: JarvisRepository) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AgentsUiState())
     val uiState: StateFlow<AgentsUiState> = _uiState.asStateFlow()

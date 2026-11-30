@@ -1955,6 +1955,16 @@ void Bridge::taskList()
     request(QStringLiteral("task.list"), QVariantMap{{QStringLiteral("limit"), 200}});
 }
 
+void Bridge::teamCall(const QString &method, const QVariantMap &params)
+{
+    if (!(method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
+          || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team.")))) {
+        emit teamResult(method, {}, QStringLiteral("not a team method"));
+        return;
+    }
+    request(method, params);
+}
+
 void Bridge::policyCall(const QString &method, const QVariantMap &params)
 {
     static const QStringList allowed = {
@@ -4378,6 +4388,14 @@ void Bridge::onTextMessageReceived(const QString &message)
     // E09.07: cindro-core asks this laptop's Claude CLI to judge one action
     // (tool-less, one shot). The answer goes back as judge.result; any failure
     // simply never answers (the server times out and fails closed -> ask).
+    {
+        const QString evn = obj.value(QStringLiteral("event")).toString();
+        if (evn == QStringLiteral("bots.changed") || evn == QStringLiteral("inbox.message")
+            || evn == QStringLiteral("inbox.delivered")) {
+            emit teamChanged();
+            return;
+        }
+    }
     if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("judge.request")) {
         const QJsonObject d = obj.value(QStringLiteral("data")).toObject();
         const QString rid = d.value(QStringLiteral("request_id")).toString();
@@ -4532,6 +4550,13 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     if (!ok) {
         const QString msg = error.value(QStringLiteral("message")).toString();
         const QString code = error.value(QStringLiteral("code")).toString();
+        if (method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
+            || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team."))) {
+            emit teamResult(method, {}, code == QStringLiteral("unknown_method")
+                                            ? QStringLiteral("This server has no team support yet.")
+                                            : msg);
+            return;
+        }
         // E08.10: Policy Studio errors show on the page, never as a chat toast.
         if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
             || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
@@ -5282,6 +5307,9 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         loadRecoveryPinStatus();
     } else if (method == QStringLiteral("task.list")) {
         emit tasksListed(result.value(QStringLiteral("tasks")).toList());
+    } else if (method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
+               || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team."))) {
+        emit teamResult(method, result, QString());
     } else if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
                || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
                || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))) {

@@ -26,6 +26,8 @@ public:
         QString sandboxMode = QStringLiteral("workspace-write"); // --sandbox
         QString profile = QStringLiteral("coder");    // "coder" | "coworker"
         QString program = QStringLiteral("codex");     // executable name/path
+        // E14.01: model_reasoning_effort from the bot's profile (default = the old "high").
+        QString effort = QStringLiteral("high");
         // When true, the brain is expected to DRIVE the computer-use MCP (i.e.
         // call MCP tools) headless. codex 0.135 AUTO-CANCELS MCP tool calls
         // ("user cancelled MCP tool call") under any sandbox other than

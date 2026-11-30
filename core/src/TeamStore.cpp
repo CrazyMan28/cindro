@@ -1,0 +1,586 @@
+#include "jarvis/TeamStore.h"
+#include "jarvis/DataPaths.h"
+#include "jarvis/SchemaMigrator.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QRandomGenerator>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QVariant>
+
+namespace jarvis {
+
+namespace {
+qint64 now() { return QDateTime::currentMSecsSinceEpoch(); }
+
+constexpr const char *kBotCols =
+    "id,slug,kind,parent_id,name,body,colour,personality,memory_scope,workspace_root,"
+    "profile_ref,trust_domain,stage,archived,created,updated";
+constexpr const char *kMsgCols =
+    "id,to_agent,to_session,from_agent,thread,kind,body,dedupe_key,state,created,delivered_at,acked_at";
+
+BotRow botFrom(const QSqlQuery &q)
+{
+    BotRow b;
+    b.id = q.value(0).toString();
+    b.slug = q.value(1).toString();
+    b.kind = q.value(2).toString();
+    b.parentId = q.value(3).toString();
+    b.name = q.value(4).toString();
+    b.body = q.value(5).toString();
+    b.colour = q.value(6).toString();
+    b.personality = q.value(7).toString();
+    b.memoryScope = q.value(8).toString();
+    b.workspaceRoot = q.value(9).toString();
+    b.profileRef = q.value(10).toString();
+    b.trustDomain = q.value(11).toString();
+    b.stage = q.value(12).toString();
+    b.archived = q.value(13).toInt() != 0;
+    b.created = q.value(14).toLongLong();
+    b.updated = q.value(15).toLongLong();
+    return b;
+}
+
+InboxMessage msgFrom(const QSqlQuery &q)
+{
+    InboxMessage m;
+    m.id = q.value(0).toLongLong();
+    m.toAgent = q.value(1).toString();
+    m.toSession = q.value(2).toString();
+    m.from = q.value(3).toString();
+    m.thread = q.value(4).toString();
+    m.kind = q.value(5).toString();
+    m.body = q.value(6).toString();
+    m.dedupeKey = q.value(7).toString();
+    m.state = q.value(8).toString();
+    m.created = q.value(9).toLongLong();
+    m.deliveredAt = q.value(10).toLongLong();
+    m.ackedAt = q.value(11).toLongLong();
+    return m;
+}
+} // namespace
+
+QJsonObject BotRow::toJson() const
+{
+    return QJsonObject{{QStringLiteral("id"), id},
+                       {QStringLiteral("slug"), slug},
+                       {QStringLiteral("kind"), kind},
+                       {QStringLiteral("parent_id"), parentId},
+                       {QStringLiteral("name"), name},
+                       {QStringLiteral("identity"), QJsonObject{{QStringLiteral("name"), name},
+                                                                {QStringLiteral("body"), body},
+                                                                {QStringLiteral("colour"), colour},
+                                                                {QStringLiteral("personality"), personality}}},
+                       {QStringLiteral("memory_scope"), memoryScope},
+                       {QStringLiteral("workspace_root"), workspaceRoot},
+                       {QStringLiteral("profile_ref"), profileRef},
+                       {QStringLiteral("trust_domain"), trustDomain},
+                       {QStringLiteral("stage"), stage},
+                       {QStringLiteral("archived"), archived},
+                       {QStringLiteral("created"), created},
+                       {QStringLiteral("updated"), updated}};
+}
+
+BotRow BotRow::fromJson(const QJsonObject &o)
+{
+    BotRow b;
+    const QJsonObject id = o.value(QStringLiteral("identity")).toObject();
+    auto s = [&](const char *k, const QString &def = QString()) {
+        const QString key = QString::fromLatin1(k);
+        if (id.contains(key))
+            return id.value(key).toString(def);
+        return o.value(key).toString(def);
+    };
+    b.id = o.value(QStringLiteral("id")).toString();
+    b.slug = o.value(QStringLiteral("slug")).toString();
+    b.kind = o.value(QStringLiteral("kind")).toString(QStringLiteral("specialist"));
+    b.parentId = o.value(QStringLiteral("parent_id")).toString();
+    b.name = s("name");
+    b.body = s("body", QStringLiteral("blob"));
+    b.colour = s("colour", QStringLiteral("#9AA0A6"));
+    b.personality = s("personality");
+    b.memoryScope = o.value(QStringLiteral("memory_scope")).toString();
+    b.workspaceRoot = o.value(QStringLiteral("workspace_root")).toString();
+    b.profileRef = o.value(QStringLiteral("profile_ref")).toString();
+    b.trustDomain = o.value(QStringLiteral("trust_domain")).toString(QStringLiteral("personal"));
+    b.stage = o.value(QStringLiteral("stage")).toString(QStringLiteral("supervised"));
+    b.archived = o.value(QStringLiteral("archived")).toBool();
+    return b;
+}
+
+QJsonObject InboxMessage::toJson() const
+{
+    QJsonObject o{{QStringLiteral("id"), id},
+                  {QStringLiteral("to_agent"), toAgent},
+                  {QStringLiteral("to_session"), toSession},
+                  {QStringLiteral("from"), from},
+                  {QStringLiteral("thread"), thread},
+                  {QStringLiteral("kind"), kind},
+                  {QStringLiteral("body"), body},
+                  {QStringLiteral("state"), state},
+                  {QStringLiteral("created"), created}};
+    if (deliveredAt)
+        o.insert(QStringLiteral("delivered_at"), deliveredAt);
+    if (ackedAt)
+        o.insert(QStringLiteral("acked_at"), ackedAt);
+    return o;
+}
+
+QJsonObject PriorityHold::toJson() const
+{
+    return QJsonObject{{QStringLiteral("id"), id},           {QStringLiteral("requester"), requester},
+                       {QStringLiteral("target"), target},   {QStringLiteral("scope"), scope},
+                       {QStringLiteral("until"), until},     {QStringLiteral("reason"), reason}};
+}
+
+TeamStore::~TeamStore() { close(); }
+
+bool TeamStore::open(const QString &dbPath, const QString &connectionName)
+{
+    const QString path = dbPath.isEmpty() ? dataDir() + QStringLiteral("/team.db") : dbPath;
+    QDir dir = QFileInfo(path).absoluteDir();
+    if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
+        m_lastError = QStringLiteral("failed to create db directory: ") + dir.absolutePath();
+        return false;
+    }
+    m_connectionName = connectionName;
+    if (QSqlDatabase::contains(m_connectionName))
+        QSqlDatabase::removeDatabase(m_connectionName);
+    m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
+    m_db.setDatabaseName(path);
+    if (!m_db.open()) {
+        m_lastError = m_db.lastError().text();
+        return false;
+    }
+    QSqlQuery(m_db).exec(QStringLiteral("PRAGMA journal_mode=WAL"));
+    QSqlQuery(m_db).exec(QStringLiteral("PRAGMA busy_timeout=3000"));
+    return migrate();
+}
+
+bool TeamStore::isOpen() const { return m_db.isValid() && m_db.isOpen(); }
+
+void TeamStore::close()
+{
+    if (m_db.isOpen())
+        m_db.close();
+    m_db = QSqlDatabase();
+    if (!m_connectionName.isEmpty() && QSqlDatabase::contains(m_connectionName)) {
+        QSqlDatabase::removeDatabase(m_connectionName);
+        m_connectionName.clear();
+    }
+}
+
+bool TeamStore::migrate()
+{
+    SchemaMigrator mig(m_db, QStringLiteral("team"));
+    mig.setBaselineProbeTable(QStringLiteral("bots"));
+    mig.addStep(1, QStringLiteral("baseline: bots, session_bots, agent_messages, agent_links, priority_holds, held"), QStringList{
+        QStringLiteral("CREATE TABLE IF NOT EXISTS bots ("
+                       " id TEXT PRIMARY KEY, slug TEXT DEFAULT '', kind TEXT NOT NULL, parent_id TEXT DEFAULT '',"
+                       " name TEXT NOT NULL, body TEXT DEFAULT 'blob', colour TEXT DEFAULT '', personality TEXT DEFAULT '',"
+                       " memory_scope TEXT DEFAULT '', workspace_root TEXT DEFAULT '', profile_ref TEXT DEFAULT '',"
+                       " trust_domain TEXT DEFAULT 'personal', stage TEXT DEFAULT 'supervised',"
+                       " archived INTEGER DEFAULT 0, created INTEGER, updated INTEGER)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_bots_slug ON bots(slug)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS session_bots ("
+                       " session_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, role TEXT NOT NULL, created INTEGER)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_session_bots_agent ON session_bots(agent_id, role)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS agent_messages ("
+                       " id INTEGER PRIMARY KEY AUTOINCREMENT, to_agent TEXT DEFAULT '', to_session TEXT DEFAULT '',"
+                       " from_agent TEXT NOT NULL, thread TEXT DEFAULT '', kind TEXT NOT NULL, body TEXT NOT NULL,"
+                       " dedupe_key TEXT UNIQUE, state TEXT NOT NULL DEFAULT 'queued',"
+                       " created INTEGER, delivered_at INTEGER DEFAULT 0, acked_at INTEGER DEFAULT 0)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_msgs_to ON agent_messages(to_agent, state)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_msgs_state ON agent_messages(state, id)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS agent_links (a TEXT NOT NULL, b TEXT NOT NULL, created INTEGER,"
+                       " PRIMARY KEY(a, b))"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS priority_holds ("
+                       " id INTEGER PRIMARY KEY AUTOINCREMENT, requester TEXT NOT NULL, target TEXT NOT NULL,"
+                       " scope TEXT DEFAULT '*', until INTEGER NOT NULL, reason TEXT DEFAULT '', created INTEGER)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS held (kind TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,"
+                       " PRIMARY KEY(kind, key))"),
+    });
+    const SchemaMigrator::Result r = mig.run();
+    if (!r.ok)
+        m_lastError = r.error;
+    return r.ok;
+}
+
+QString TeamStore::newBotId()
+{
+    QByteArray rnd(8, Qt::Uninitialized);
+    for (char &c : rnd)
+        c = char(QRandomGenerator::system()->bounded(256));
+    return QStringLiteral("b_") + QString::fromLatin1(rnd.toHex());
+}
+
+BotRow TeamStore::ensureExecutive()
+{
+    if (auto e = bot(QStringLiteral("exec")))
+        return *e;
+    BotRow b;
+    b.id = QStringLiteral("exec");
+    b.kind = QStringLiteral("executive");
+    b.name = QStringLiteral("Cindro");
+    b.body = QStringLiteral("blob");
+    b.colour = QStringLiteral("#E8EAED");
+    b.personality = QStringLiteral("Calm, direct chief of staff who keeps the whole picture");
+    b.memoryScope = QStringLiteral("bot:exec");
+    b.stage = QStringLiteral("trusted"); // the executive still uses its own grant row (no blanket power)
+    upsertBot(b);
+    return bot(QStringLiteral("exec")).value_or(b);
+}
+
+bool TeamStore::upsertBot(const BotRow &in)
+{
+    BotRow b = in;
+    if (b.id.isEmpty())
+        b.id = newBotId();
+    if (b.memoryScope.isEmpty())
+        b.memoryScope = QStringLiteral("bot:") + b.id;
+    const auto prev = bot(b.id);
+    b.created = prev ? prev->created : now();
+    b.updated = now();
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT OR REPLACE INTO bots (%1) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+                  .arg(QLatin1String(kBotCols)));
+    for (const QVariant &v : {QVariant(b.id), QVariant(b.slug), QVariant(b.kind), QVariant(b.parentId),
+                              QVariant(b.name), QVariant(b.body), QVariant(b.colour), QVariant(b.personality),
+                              QVariant(b.memoryScope), QVariant(b.workspaceRoot), QVariant(b.profileRef),
+                              QVariant(b.trustDomain), QVariant(b.stage), QVariant(b.archived ? 1 : 0),
+                              QVariant(b.created), QVariant(b.updated)})
+        q.addBindValue(v);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+std::optional<BotRow> TeamStore::bot(const QString &idOrSlug)
+{
+    if (idOrSlug.isEmpty())
+        return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM bots WHERE id=? OR (slug<>'' AND slug=?) OR name=? "
+                             "ORDER BY (id=?) DESC, archived ASC LIMIT 1")
+                  .arg(QLatin1String(kBotCols)));
+    q.addBindValue(idOrSlug);
+    q.addBindValue(idOrSlug);
+    q.addBindValue(idOrSlug);
+    q.addBindValue(idOrSlug);
+    if (q.exec() && q.next())
+        return botFrom(q);
+    return std::nullopt;
+}
+
+QVector<BotRow> TeamStore::bots(bool includeArchived, bool includeWorkers)
+{
+    QVector<BotRow> out;
+    QSqlQuery q(m_db);
+    q.exec(QStringLiteral("SELECT %1 FROM bots ORDER BY (kind='executive') DESC, created ASC")
+               .arg(QLatin1String(kBotCols)));
+    while (q.next()) {
+        BotRow b = botFrom(q);
+        if ((!includeArchived && b.archived) || (!includeWorkers && b.kind == QStringLiteral("worker")))
+            continue;
+        out << b;
+    }
+    return out;
+}
+
+bool TeamStore::setArchived(const QString &id, bool archived)
+{
+    auto b = bot(id);
+    if (!b || b->kind == QStringLiteral("executive"))
+        return false;
+    b->archived = archived;
+    return upsertBot(*b);
+}
+
+int TeamStore::activeWorkers(const QString &parentId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT COUNT(*) FROM bots WHERE kind='worker' AND parent_id=? AND archived=0"));
+    q.addBindValue(parentId);
+    return q.exec() && q.next() ? q.value(0).toInt() : 0;
+}
+
+bool TeamStore::bindSession(const QString &sessionId, const QString &botId, const QString &role)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT OR REPLACE INTO session_bots (session_id, agent_id, role, created) VALUES (?,?,?,?)"));
+    q.addBindValue(sessionId);
+    q.addBindValue(botId);
+    q.addBindValue(role);
+    q.addBindValue(now());
+    return q.exec();
+}
+
+QString TeamStore::botForSession(const QString &sessionId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT agent_id FROM session_bots WHERE session_id=?"));
+    q.addBindValue(sessionId);
+    return q.exec() && q.next() ? q.value(0).toString() : QString();
+}
+
+QString TeamStore::roleForSession(const QString &sessionId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT role FROM session_bots WHERE session_id=?"));
+    q.addBindValue(sessionId);
+    return q.exec() && q.next() ? q.value(0).toString() : QString();
+}
+
+QString TeamStore::standingSession(const QString &botId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT session_id FROM session_bots WHERE agent_id=? AND role='standing' ORDER BY created DESC LIMIT 1"));
+    q.addBindValue(botId);
+    return q.exec() && q.next() ? q.value(0).toString() : QString();
+}
+
+QStringList TeamStore::sessionsForBot(const QString &botId)
+{
+    QStringList out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT session_id FROM session_bots WHERE agent_id=? ORDER BY created DESC"));
+    q.addBindValue(botId);
+    if (q.exec())
+        while (q.next())
+            out << q.value(0).toString();
+    return out;
+}
+
+qint64 TeamStore::send(const InboxMessage &m, bool *duplicate)
+{
+    if (duplicate)
+        *duplicate = false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT INTO agent_messages (to_agent,to_session,from_agent,thread,kind,body,dedupe_key,state,created)"
+                             " VALUES (?,?,?,?,?,?,?,'queued',?)"));
+    q.addBindValue(m.toAgent);
+    q.addBindValue(m.toSession);
+    q.addBindValue(m.from);
+    q.addBindValue(m.thread);
+    q.addBindValue(m.kind);
+    q.addBindValue(m.body);
+    q.addBindValue(m.dedupeKey.isEmpty() ? QVariant() : QVariant(m.dedupeKey)); // NULLs never collide
+    q.addBindValue(now());
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        if (duplicate && m_lastError.contains(QStringLiteral("UNIQUE"), Qt::CaseInsensitive))
+            *duplicate = true;
+        return 0;
+    }
+    return q.lastInsertId().toLongLong();
+}
+
+QVector<InboxMessage> TeamStore::messages(const QString &toAgent, const QString &state, int limit)
+{
+    QVector<InboxMessage> out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM agent_messages WHERE to_agent=?%2 ORDER BY id DESC LIMIT ?")
+                  .arg(QLatin1String(kMsgCols), state.isEmpty() ? QString() : QStringLiteral(" AND state=?")));
+    q.addBindValue(toAgent);
+    if (!state.isEmpty())
+        q.addBindValue(state);
+    q.addBindValue(limit);
+    if (q.exec())
+        while (q.next())
+            out << msgFrom(q);
+    return out;
+}
+
+QVector<InboxMessage> TeamStore::messagesForSession(const QString &sessionId, const QString &state)
+{
+    QVector<InboxMessage> out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM agent_messages WHERE to_session=? AND state=? ORDER BY id ASC")
+                  .arg(QLatin1String(kMsgCols)));
+    q.addBindValue(sessionId);
+    q.addBindValue(state);
+    if (q.exec())
+        while (q.next())
+            out << msgFrom(q);
+    return out;
+}
+
+QVector<InboxMessage> TeamStore::queued(int limit)
+{
+    QVector<InboxMessage> out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM agent_messages WHERE state='queued' ORDER BY id ASC LIMIT ?")
+                  .arg(QLatin1String(kMsgCols)));
+    q.addBindValue(limit);
+    if (q.exec())
+        while (q.next())
+            out << msgFrom(q);
+    return out;
+}
+
+QVector<InboxMessage> TeamStore::thread(const QString &t)
+{
+    QVector<InboxMessage> out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM agent_messages WHERE thread=? ORDER BY id ASC").arg(QLatin1String(kMsgCols)));
+    q.addBindValue(t);
+    if (q.exec())
+        while (q.next())
+            out << msgFrom(q);
+    return out;
+}
+
+QJsonArray TeamStore::threads(const QString &agent)
+{
+    QJsonArray out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT thread, COUNT(*), MAX(id), SUM(state='queued') FROM agent_messages"
+                             " WHERE thread<>'' AND (to_agent=? OR from_agent=?) GROUP BY thread ORDER BY MAX(id) DESC"));
+    q.addBindValue(agent);
+    q.addBindValue(agent);
+    if (q.exec())
+        while (q.next())
+            out.append(QJsonObject{{QStringLiteral("thread"), q.value(0).toString()},
+                                   {QStringLiteral("messages"), q.value(1).toInt()},
+                                   {QStringLiteral("last_id"), q.value(2).toLongLong()},
+                                   {QStringLiteral("queued"), q.value(3).toInt()}});
+    return out;
+}
+
+bool TeamStore::markDelivered(qint64 id)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE agent_messages SET state='delivered', delivered_at=? WHERE id=? AND state='queued'"));
+    q.addBindValue(now());
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
+bool TeamStore::ack(qint64 id, const QString &byAgent)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE agent_messages SET state='acked', acked_at=? WHERE id=? AND state<>'acked'%1")
+                  .arg(byAgent.isEmpty() ? QString() : QStringLiteral(" AND to_agent=?")));
+    q.addBindValue(now());
+    q.addBindValue(id);
+    if (!byAgent.isEmpty())
+        q.addBindValue(byAgent);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
+bool TeamStore::link(const QString &a, const QString &b)
+{
+    if (a.isEmpty() || b.isEmpty() || a == b)
+        return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT OR IGNORE INTO agent_links (a, b, created) VALUES (?,?,?)"));
+    q.addBindValue(qMin(a, b));
+    q.addBindValue(qMax(a, b));
+    q.addBindValue(now());
+    return q.exec();
+}
+
+bool TeamStore::unlink(const QString &a, const QString &b)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("DELETE FROM agent_links WHERE a=? AND b=?"));
+    q.addBindValue(qMin(a, b));
+    q.addBindValue(qMax(a, b));
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+bool TeamStore::linked(const QString &a, const QString &b)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM agent_links WHERE a=? AND b=?"));
+    q.addBindValue(qMin(a, b));
+    q.addBindValue(qMax(a, b));
+    return q.exec() && q.next();
+}
+
+QJsonArray TeamStore::links()
+{
+    QJsonArray out;
+    QSqlQuery q(m_db);
+    q.exec(QStringLiteral("SELECT a, b, created FROM agent_links ORDER BY created"));
+    while (q.next())
+        out.append(QJsonObject{{QStringLiteral("a"), q.value(0).toString()},
+                               {QStringLiteral("b"), q.value(1).toString()},
+                               {QStringLiteral("created"), q.value(2).toLongLong()}});
+    return out;
+}
+
+qint64 TeamStore::hold(const PriorityHold &h)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT INTO priority_holds (requester, target, scope, until, reason, created) VALUES (?,?,?,?,?,?)"));
+    q.addBindValue(h.requester);
+    q.addBindValue(h.target);
+    q.addBindValue(h.scope.isEmpty() ? QStringLiteral("*") : h.scope);
+    q.addBindValue(h.until);
+    q.addBindValue(h.reason);
+    q.addBindValue(now());
+    return q.exec() ? q.lastInsertId().toLongLong() : 0;
+}
+
+bool TeamStore::release(qint64 id)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("DELETE FROM priority_holds WHERE id=?"));
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+QVector<PriorityHold> TeamStore::holds(const QString &target, qint64 nowMs)
+{
+    QVector<PriorityHold> out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT id, requester, target, scope, until, reason FROM priority_holds"
+                             " WHERE until>?%1 ORDER BY id").arg(target.isEmpty() ? QString() : QStringLiteral(" AND target=?")));
+    q.addBindValue(nowMs > 0 ? nowMs : now());
+    if (!target.isEmpty())
+        q.addBindValue(target);
+    if (q.exec())
+        while (q.next())
+            out << PriorityHold{q.value(0).toLongLong(), q.value(1).toString(), q.value(2).toString(),
+                                q.value(3).toString(),   q.value(4).toLongLong(), q.value(5).toString()};
+    return out;
+}
+
+void TeamStore::putHeld(const QString &kind, const QString &key, const QJsonObject &value)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT OR REPLACE INTO held (kind, key, value) VALUES (?,?,?)"));
+    q.addBindValue(kind);
+    q.addBindValue(key);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact)));
+    q.exec();
+}
+
+void TeamStore::dropHeld(const QString &kind, const QString &key)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("DELETE FROM held WHERE kind=? AND key=?"));
+    q.addBindValue(kind);
+    q.addBindValue(key);
+    q.exec();
+}
+
+QVector<QPair<QString, QJsonObject>> TeamStore::held(const QString &kind)
+{
+    QVector<QPair<QString, QJsonObject>> out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT key, value FROM held WHERE kind=?"));
+    q.addBindValue(kind);
+    if (q.exec())
+        while (q.next())
+            out << qMakePair(q.value(0).toString(), QJsonDocument::fromJson(q.value(1).toString().toUtf8()).object());
+    return out;
+}
+
+} // namespace jarvis

@@ -749,6 +749,12 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("skills.list_archived") ||
         method == QStringLiteral("agents.list") ||
         method == QStringLiteral("agents.get") ||
+        // E13 team reads.
+        method == QStringLiteral("bots.list") || method == QStringLiteral("bots.get") ||
+        method == QStringLiteral("bots.panel") || method == QStringLiteral("bots.propose") ||
+        method == QStringLiteral("inbox.list") || method == QStringLiteral("inbox.threads") ||
+        method == QStringLiteral("inbox.thread") || method == QStringLiteral("ledger.list") ||
+        method == QStringLiteral("team.links.list") ||
         method == QStringLiteral("agents.running") ||
         method == QStringLiteral("agents.result") ||
         // Wave 8 ops reads.
@@ -930,6 +936,16 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("agents.create"),   QStringLiteral("agents.remove"),
         QStringLiteral("agents.dispatch"), QStringLiteral("agents.running"),
         QStringLiteral("agents.result"),
+        // E13 the team: roster, panel, standing chats, inbox, stages (raising a
+        // stage is itself a fingerprint approval), links, priority holds.
+        QStringLiteral("bots.list"), QStringLiteral("bots.get"), QStringLiteral("bots.panel"),
+        QStringLiteral("bots.propose"), QStringLiteral("bots.hire"), QStringLiteral("bots.identity.set"),
+        QStringLiteral("bots.archive"), QStringLiteral("bots.restore"), QStringLiteral("bots.stage.set"),
+        QStringLiteral("bots.standing"), QStringLiteral("bots.suggestion.hide"),
+        QStringLiteral("inbox.send"), QStringLiteral("inbox.list"), QStringLiteral("inbox.ack"),
+        QStringLiteral("inbox.threads"), QStringLiteral("inbox.thread"),
+        QStringLiteral("team.links.set"), QStringLiteral("team.links.list"),
+        QStringLiteral("ledger.hold"), QStringLiteral("ledger.list"), QStringLiteral("ledger.release"),
         // Wave 8 co-worker ops mirrored to the phone: scheduler and the audit
         // log. schedule.create/schedule.update are biometric (editing a job is
         // equivalent risk to creating one — see tierFor() above).

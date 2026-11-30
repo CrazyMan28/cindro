@@ -635,6 +635,30 @@ class JarvisRepository(
 
     // --- agents (custom subagents) -----------------------------------------
 
+    // ---- E13 the team -------------------------------------------------------------
+    suspend fun listBots(detailed: Boolean): List<com.cindro.app.protocol.Bot> {
+        val r = client.request("bots.list", Params.of("detailed" to detailed)).orThrow()
+        return r.getAsJsonArray("bots")?.toObjects()?.map(com.cindro.app.protocol.Bot::from) ?: emptyList()
+    }
+
+    suspend fun botPanel(id: String): com.cindro.app.protocol.BotPanel =
+        com.cindro.app.protocol.BotPanel.from(client.request("bots.panel", Params.of("id" to id)).orThrow())
+
+    suspend fun botStanding(id: String): String =
+        client.request("bots.standing", Params.of("id" to id)).orThrow().get("session_id")?.asString.orEmpty()
+
+    suspend fun botStage(id: String, stage: String): String? =
+        client.request("bots.stage.set", Params.of("id" to id, "stage" to stage)).orThrow()
+            .get("approval_id")?.takeIf { it.isJsonPrimitive }?.asString
+
+    suspend fun botArchive(id: String, archive: Boolean) {
+        client.request(if (archive) "bots.archive" else "bots.restore", Params.of("id" to id)).orThrow()
+    }
+
+    suspend fun hideSuggestion(bot: String, id: String) {
+        client.request("bots.suggestion.hide", Params.of("id" to bot, "suggestion_id" to id)).orThrow()
+    }
+
     suspend fun listAgents(): List<Agent> {
         val r = client.request("agents.list").orThrow()
         return r.getAsJsonArray("agents")?.toObjects()?.map(Agent::from) ?: emptyList()
