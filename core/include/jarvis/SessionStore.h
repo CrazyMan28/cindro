@@ -151,6 +151,7 @@ public:
     QString standingSession(const QString &botId);
     QString standingBot(const QString &sessionId);
     bool adoptStandingSession(const QString &botId, const QString &sessionId);
+    bool promoteExecutiveSession(const QString &sessionId);
     std::optional<SessionRow> get(const QString &id);
     QVector<SessionRow> list();
     bool updateState(const QString &id, const QString &state);

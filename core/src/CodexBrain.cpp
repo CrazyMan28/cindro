@@ -1,5 +1,8 @@
 #include "jarvis/CodexBrain.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
+
 #include "jarvis/CliResolve.h"
 #include "jarvis/CodexParser.h"
 #include "jarvis/ControlTokens.h"
@@ -102,12 +105,14 @@ QString CodexBrain::sandboxForProfile(const QString &profile)
 
 QStringList CodexBrain::nativeExecOverrides(const Options &o)
 {
-    const bool unconfined = o.driveMcp || o.sandboxMode == QStringLiteral("danger-full-access");
-    if (!unconfined || o.nativeExec)
-        return {};
-    return {QStringLiteral("features.shell_tool=false"),
-            QStringLiteral("include_apply_patch_tool=false"),
-            QStringLiteral("features.unified_exec=false")};
+    QStringList overrides{QStringLiteral("features.apps=false"),
+                          QStringLiteral("features.plugins=false"),
+                          QStringLiteral("web_search=\"disabled\"")};
+    if (!o.nativeExec || o.sandboxMode == QStringLiteral("read-only"))
+        overrides << QStringLiteral("features.shell_tool=false")
+                  << QStringLiteral("include_apply_patch_tool=false")
+                  << QStringLiteral("features.unified_exec=false");
+    return overrides;
 }
 
 CodexBrain::CodexBrain(Options opts, QObject *parent)
@@ -115,13 +120,6 @@ CodexBrain::CodexBrain(Options opts, QObject *parent)
 {
     if (m_opts.sandboxMode.isEmpty())
         m_opts.sandboxMode = sandboxForProfile(m_opts.profile);
-    // Driving the computer-use MCP headless requires danger-full-access; any
-    // narrower sandbox makes codex auto-cancel every MCP tool call. The caller
-    // (daemon) only ever sets driveMcp for a coworker+agent session that drives
-    // the agent's OWN isolated nested desktop, so this never loosens access to
-    // the user's real machine.
-    if (m_opts.driveMcp)
-        m_opts.sandboxMode = QStringLiteral("danger-full-access");
     // Resume an existing conversation (e.g. after a daemon restart re-spawned
     // this brain for a session that already has a codex thread) instead of
     // starting cold — the resume branch in buildArgs() fires as soon as
@@ -168,27 +166,22 @@ QStringList CodexBrain::buildArgs(const QString &prompt, const QStringList &imag
     // Verified gpt-5.5 still resolves via auth.json under the isolated home.
     args << QStringLiteral("--ignore-user-config");
     if (resuming) {
-        // `codex exec resume` does NOT accept --sandbox or -C (it keeps the
-        // resumed session's cwd). When driving the computer-use MCP, bypass
-        // approvals+sandbox — the resume-supported equivalent of
-        // `--sandbox danger-full-access -c approval_policy=never` — so codex
-        // doesn't auto-cancel MCP tool calls headless.
-        if (m_opts.driveMcp)
-            args << QStringLiteral("--dangerously-bypass-approvals-and-sandbox");
+        // The resume subcommand takes sandbox_mode through configuration.
+        args << QStringLiteral("-c") << QStringLiteral("sandbox_mode=\"%1\"").arg(m_opts.sandboxMode);
     } else {
-        // First turn: the sandbox mode constrains writes; danger-full-access is
-        // forced by the ctor when driving (codex auto-cancels MCP calls otherwise).
         args << QStringLiteral("--sandbox") << m_opts.sandboxMode;
-        // `codex exec` has NO -a/--ask-for-approval flag, so approval_policy MUST
-        // go through `-c`.
-        if (m_opts.driveMcp)
-            args << QStringLiteral("-c") << QStringLiteral("approval_policy=\"never\"");
         if (!m_opts.cwd.isEmpty())
             args << QStringLiteral("-C") << m_opts.cwd;
     }
-    // E08.04: never danger-full-access together with an ungated native shell.
+    if (m_opts.driveMcp)
+        args << QStringLiteral("-c") << QStringLiteral("approval_policy=\"never\"");
     for (const QString &o : nativeExecOverrides(m_opts))
         args << QStringLiteral("-c") << o;
+    if (!m_botInstructions.isEmpty()) {
+        const QByteArray encoded = QJsonDocument(QJsonArray{m_botInstructions}).toJson(QJsonDocument::Compact);
+        args << QStringLiteral("-c") << QStringLiteral("developer_instructions=") +
+            QString::fromUtf8(encoded.mid(1, encoded.size() - 2));
+    }
     if (!m_opts.model.isEmpty())
         args << QStringLiteral("-m") << m_opts.model;
     // Default to the deepest reasoning effort Codex's config schema supports.
@@ -258,7 +251,7 @@ void CodexBrain::send(const QString &text, const QStringList &images)
     // reach the user's global MCP servers / real desktop). Without the bearers,
     // codex starts the HTTP MCP server with no Authorization header and the engine
     // rejects every tool call.
-    const QString isoHome = prepareIsolatedHome(m_opts.codexHome);
+    const QString isoHome = prepareIsolatedHome(m_opts.codexHome, false);
     {
         // E44.01: a brain never inherits an admin control credential.
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();

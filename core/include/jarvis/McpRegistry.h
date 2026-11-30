@@ -38,6 +38,7 @@ struct McpCallResult {
     bool ok = false;
     QString content;  // concatenated text content items from the result
     QString error;    // JSON-RPC error message / isError content / transport error
+    QJsonArray items; // native MCP content, including images
 };
 
 // The codex `-c mcp_servers.<key>...` overrides PLUS the bearer-token env vars

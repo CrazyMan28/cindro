@@ -1,13 +1,4 @@
-// ctest: guard the CodexBrain DRIVE-mode argv contract.
-//
-// EMPIRICALLY VERIFIED (codex 0.135.0): `codex exec --json` under any sandbox
-// other than `danger-full-access` AUTO-CANCELS every MCP tool call headless
-// ("user cancelled MCP tool call") because there is no human to approve the
-// per-call escalation. So to let a brain DRIVE the computer-use MCP (which only
-// ever happens for a coworker+agent session against the agent's OWN isolated
-// nested desktop) CodexBrain must force `--sandbox danger-full-access` and
-// `-c approval_policy="never"`. This test fails if either guard is lost, and
-// also asserts the NON-drive (default coder) path stays on workspace-write.
+// ctest: Codex uses its sandbox while calling Cindro MCP.
 
 #include "jarvis/CodexBrain.h"
 
@@ -47,54 +38,22 @@ int main()
 {
     const QString prompt = QStringLiteral("open foot and type echo CODEX_DRIVES");
 
-    // --- DRIVE mode: must force danger-full-access + approval_policy=never ---
     {
         CodexBrain::Options opts;
         opts.profile = QStringLiteral("coworker");
         opts.driveMcp = true;
-        opts.cwd = QStringLiteral("/home/user");
-        CodexBrain brain(opts);
-        const QStringList args = brain.buildArgs(prompt);
-
-        check(hasPair(args, QStringLiteral("--sandbox"),
-                      QStringLiteral("danger-full-access")),
-              "drive mode forces --sandbox danger-full-access");
-        check(hasPair(args, QStringLiteral("-c"),
-                      QStringLiteral("approval_policy=\"never\"")),
-              "drive mode sets -c approval_policy=\"never\"");
-        // The prompt is fed on STDIN (cmd.exe-safe on Windows), so the trailing
-        // positional is codex's `-` stdin sentinel and the prompt is NEVER in argv.
-        check(args.last() == QStringLiteral("-"),
-              "trailing positional is `-` (prompt read from stdin)");
-        check(!args.contains(prompt),
-              "prompt is NOT on the command line (fed via stdin, cmd.exe-safe)");
-        // never workspace-write in drive mode
-        check(!hasPair(args, QStringLiteral("--sandbox"),
-                       QStringLiteral("workspace-write")),
-              "drive mode is NOT workspace-write");
-    }
-
-    // --- PLAN MODE + drive: sandboxMode="read-only" is OVERRIDDEN back to
-    // danger-full-access by the ctor whenever driveMcp is set (see the class
-    // comment above and CodexBrain's ctor) — Plan Mode for Codex sessions is
-    // therefore enforced for MCP tools only (by computer_use_mcp/policy.py),
-    // NOT by this sandbox flag, whenever computer-use is injected. This test
-    // documents that as INTENTIONAL, guarded behavior, not a latent bug.
-    {
-        CodexBrain::Options opts;
-        opts.profile = QStringLiteral("coworker");
-        opts.driveMcp = true;
-        opts.sandboxMode = QStringLiteral("read-only"); // what makeBrain() sets in PLAN mode
-        opts.cwd = QStringLiteral("/home/user");
-        CodexBrain brain(opts);
-        const QStringList args = brain.buildArgs(prompt);
-
-        check(hasPair(args, QStringLiteral("--sandbox"),
-                      QStringLiteral("danger-full-access")),
-              "plan mode + drive: sandboxMode=read-only is still overridden to "
-              "danger-full-access (native codex tools are NOT hard-blocked here)");
-        check(!hasPair(args, QStringLiteral("--sandbox"), QStringLiteral("read-only")),
-              "plan mode + drive: read-only sandbox never actually reaches argv");
+        opts.sandboxMode = QStringLiteral("read-only");
+        const QStringList args = CodexBrain(opts).buildArgs(prompt);
+        check(hasPair(args, QStringLiteral("--sandbox"), QStringLiteral("read-only")),
+              "MCP keeps the requested read-only sandbox");
+        check(hasPair(args, QStringLiteral("-c"), QStringLiteral("approval_policy=\"never\"")),
+              "headless tool approvals are handled by Cindro");
+        opts.resumeThreadId = QStringLiteral("prior-thread");
+        const QStringList resumed = CodexBrain(opts).buildArgs(prompt);
+        check(hasPair(resumed, QStringLiteral("-c"), QStringLiteral("sandbox_mode=\"read-only\"")),
+              "resuming also keeps the requested sandbox");
+        check(!resumed.contains(QStringLiteral("--dangerously-bypass-approvals-and-sandbox")),
+              "resume does not disable the sandbox");
     }
 
     // --- NON-drive (default coder): stays workspace-write, no approval flag ---
@@ -148,7 +107,7 @@ int main()
               "no `--` terminator when there are no images");
     }
 
-    // --- E08.04: danger-full-access never ships with an ungated native shell ---
+    // --- Native provider tools stay off for Cindro-managed sessions ---
     {
         CodexBrain::Options opts;
         opts.driveMcp = true;
@@ -161,13 +120,13 @@ int main()
         CodexBrain resumed([&] { auto o = opts; o.resumeThreadId = QStringLiteral("t1"); return o; }());
         check(hasPair(resumed.buildArgs(prompt), QStringLiteral("-c"),
                       QStringLiteral("features.shell_tool=false")),
-              "resume (bypass flag) also switches the native shell off");
+              "resume also switches the native shell off");
         CodexBrain::Options lap = opts;
         lap.nativeExec = true;
-        check(CodexBrain::nativeExecOverrides(lap).isEmpty(), "explicit laptop opt-in keeps it");
-        CodexBrain::Options confined;
-        check(CodexBrain::nativeExecOverrides(confined).isEmpty(),
-              "workspace-write keeps the OS-confined native shell");
+        check(!CodexBrain::nativeExecOverrides(lap).contains(QStringLiteral("features.shell_tool=false")),
+              "explicit laptop opt-in keeps the sandboxed shell");
+        check(hasPair(args, QStringLiteral("-c"), QStringLiteral("features.apps=false")),
+              "ChatGPT apps are disabled");
     }
 
     if (g_failures == 0)

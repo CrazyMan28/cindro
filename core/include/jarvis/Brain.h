@@ -48,6 +48,10 @@ public:
     // silently drops text an earlier call already set.
     virtual void setSystemPromptAppend(const QString &text) { Q_UNUSED(text); }
 
+    // The daemon resolves the current bot before each turn. Adapters deliver
+    // these instructions through their system/developer channel.
+    virtual void setBotInstructions(const QString &text) { m_botInstructions = text; }
+
     // True while a turn is in flight.
     virtual bool isBusy() const = 0;
 
@@ -59,6 +63,7 @@ signals:
 
 protected:
     QString m_sessionId;
+    QString m_botInstructions;
 };
 
 } // namespace jarvis

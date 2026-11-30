@@ -8,6 +8,7 @@
 #include "jarvis/Config.h"
 #include "jarvis/DataPaths.h"
 #include "jarvis/PolicyEngine.h"
+#include "jarvis/Redactor.h"
 #include "jarvis/ToolLabeler.h"
 
 #include <QDateTime>
@@ -141,6 +142,11 @@ QString ControlServer::ensureStanding(const QString &botId, QString *err)
         if (err)
             *err = QStringLiteral("only an active executive or specialist has a standing session");
         return QString();
+    }
+    if (b->kind == QStringLiteral("executive")) {
+        const QString setup = str(onboardingState(), "session_id");
+        if (!setup.isEmpty())
+            return setup;
     }
     const QString existing = m_store.standingSession(b->id);
     if (!existing.isEmpty())
@@ -397,11 +403,77 @@ QString ControlServer::callerBot(const QJsonObject &p)
     return botOf(str(p, "session_id"));
 }
 
+bool ControlServer::gatewayTeamAllowed(const SessionRow &row)
+{
+    return !isExecutiveSetup(row) && row.standingBotId == QStringLiteral("exec") &&
+           m_store.standingSession(QStringLiteral("exec")) == row.id;
+}
+
+Response ControlServer::dispatchBrainTeam(const QString &sid, const QString &tool, const QJsonObject &args)
+{
+    const auto invalid = [](const QString &message) {
+        return Response::failure(0, QStringLiteral("bad_request"), message);
+    };
+    if (tool == QStringLiteral("list_bots") && args.isEmpty())
+        return dispatchTeam({0, QStringLiteral("bots.list"), {}});
+    const auto validate = [&](const QStringList &fields) {
+        for (auto it = args.constBegin(); it != args.constEnd(); ++it)
+            if (!fields.contains(it.key()) || !it.value().isString() || Redactor::redact(it.value().toString()) != it.value().toString() ||
+                MemoryStore::looksLikeCredential(it.value().toString()))
+                return false;
+        return true;
+    };
+    const QString personality = str(args, "personality").trimmed();
+    if (personality.size() > 240)
+        return invalid(QStringLiteral("Keep the personality under 240 characters."));
+    if (tool == QStringLiteral("propose_specialist")) {
+        const QString name = str(args, "name").trimmed();
+        const QString duties = str(args, "responsibilities").trimmed();
+        if (!validate({QStringLiteral("name"), QStringLiteral("personality"), QStringLiteral("responsibilities")}) ||
+            name.isEmpty() || name.size() > 40 || name.contains(QLatin1Char('\n')) ||
+            duties.isEmpty() || duties.size() > 4000)
+            return invalid(QStringLiteral("Choose a name (up to 40 characters) and responsibilities (up to 4,000 characters)."));
+        const QString slug = AgentStore::slug(name);
+        if (slug.isEmpty() || m_team.bot(name) || m_team.bot(slug) || m_agents.get(slug))
+            return invalid(QStringLiteral("Choose a unique specialist name."));
+        const QJsonObject bot{{QStringLiteral("name"), name}, {QStringLiteral("personality"), personality}};
+        const QJsonObject definition{{QStringLiteral("description"), personality},
+                                     {QStringLiteral("system_prompt"), duties},
+                                     {QStringLiteral("profile"), QStringLiteral("coder")}};
+        return dispatchTeam({0, QStringLiteral("bots.hire"), {{QStringLiteral("session_id"), sid},
+                             {QStringLiteral("bot"), bot}, {QStringLiteral("agent_def"), definition}}});
+    }
+    if (tool == QStringLiteral("configure_specialist")) {
+        if (!validate({QStringLiteral("id"), QStringLiteral("personality")}) ||
+            !args.contains(QStringLiteral("personality")))
+            return invalid(QStringLiteral("Supply the specialist's ID and new personality."));
+        const auto bot = m_team.bot(str(args, "id"));
+        if (!bot || bot->archived || bot->kind != QStringLiteral("specialist"))
+            return invalid(QStringLiteral("Choose an active specialist."));
+        const QJsonObject action{{QStringLiteral("op"), QStringLiteral("specialist_identity")},
+            {QStringLiteral("id"), bot->id}, {QStringLiteral("personality"), personality}};
+        const QString aid = askTeamApproval(sid, QStringLiteral("Update %1's personality to “%2”?").arg(bot->name, personality),
+                                           action, QStringLiteral("bots.identity.set"));
+        if (aid.isEmpty())
+            return Response::failure(0, QStringLiteral("approval_unavailable"), QStringLiteral("The approval could not be queued."));
+        return Response::success(0, {{QStringLiteral("approval_id"), aid},
+                                    {QStringLiteral("state"), QStringLiteral("needs_approval")}});
+    }
+    return invalid(QStringLiteral("Unknown team tool or invalid arguments."));
+}
+
 void ControlServer::applyTeamApproval(const QJsonObject &action, const QString &approvalId)
 {
     const QString op = str(action, "op");
     if (op == QStringLiteral("hire")) {
         BotRow b = BotRow::fromJson(action.value(QStringLiteral("bot")).toObject());
+        const bool fromBrain = action.value(QStringLiteral("brain_proposal")).toBool();
+        const QString slug = AgentStore::slug(b.name);
+        if (fromBrain && (m_team.bot(b.name) || m_team.bot(slug) || m_agents.get(slug))) {
+            m_audit.record(QStringLiteral("bots.hire"), false, QStringLiteral("medium"),
+                           QStringLiteral("The specialist name is already in use (approval %1)").arg(approvalId));
+            return;
+        }
         b.kind = QStringLiteral("specialist");
         b.parentId = QStringLiteral("exec");
         b.archived = false;
@@ -409,15 +481,35 @@ void ControlServer::applyTeamApproval(const QJsonObject &action, const QString &
             b.stage = QStringLiteral("supervised"); // new hires never start trusted
         const QJsonObject def = action.value(QStringLiteral("agent_def")).toObject();
         if (!def.isEmpty()) {
-            m_agents.create(b.name, str(def, "description"), str(def, "when_to_use"), str(def, "system_prompt"),
-                            str(def, "brain"), str(def, "model"), str(def, "profile"), {}, b.colour);
-            b.slug = AgentStore::slug(b.name);
+            if (m_agents.create(b.name, str(def, "description"), str(def, "when_to_use"), str(def, "system_prompt"),
+                                str(def, "brain"), str(def, "model"), str(def, "profile"), {}, b.colour).isEmpty()) {
+                m_audit.record(QStringLiteral("bots.hire"), false, QStringLiteral("medium"), m_agents.lastError());
+                return;
+            }
+            b.slug = slug;
         }
-        m_team.upsertBot(b);
+        if (b.id.isEmpty())
+            b.id = TeamStore::newBotId();
+        if (!m_team.upsertBot(b)) {
+            if (fromBrain && !def.isEmpty())
+                m_agents.remove(slug);
+            m_audit.record(QStringLiteral("bots.hire"), false, QStringLiteral("medium"), m_team.lastError());
+            return;
+        }
         schedulePhoneIdentitySync();
         m_audit.record(QStringLiteral("bots.hire"), true, QStringLiteral("high"),
                        QStringLiteral("hired %1 (%2) from approval %3").arg(b.name, b.stage, approvalId));
         broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), b.id}});
+    } else if (op == QStringLiteral("specialist_identity")) {
+        auto bot = m_team.bot(str(action, "id"));
+        if (!bot || bot->archived || bot->kind != QStringLiteral("specialist"))
+            return;
+        bot->personality = str(action, "personality");
+        if (!m_team.upsertBot(*bot))
+            return;
+        m_audit.record(QStringLiteral("bots.identity.set"), true, QStringLiteral("medium"),
+                       QStringLiteral("%1 (approval %2)").arg(bot->name, approvalId));
+        broadcastAdminEvent(QStringLiteral("bots.changed"), {{QStringLiteral("id"), bot->id}});
     } else if (op == QStringLiteral("stage")) {
         if (auto b = m_team.bot(str(action, "id"))) {
             b->stage = str(action, "stage");
@@ -687,6 +779,7 @@ Response ControlServer::dispatchTeam(const Request &req)
                 b.trustDomain = QStringLiteral("personal");
         }
         const QJsonObject action{{QStringLiteral("op"), QStringLiteral("hire")},
+                                 {QStringLiteral("brain_proposal"), !human},
                                  {QStringLiteral("bot"), b.toJson()},
                                  {QStringLiteral("agent_def"), p.value(QStringLiteral("agent_def")).toObject()}};
         if (human) {
@@ -706,6 +799,8 @@ Response ControlServer::dispatchTeam(const Request &req)
                                                 .arg(b.name, b.personality.isEmpty() ? QStringLiteral("no description") : b.personality, b.stage,
                                                      b.trustDomain),
                                             action, QStringLiteral("bots.hire"));
+        if (aid.isEmpty())
+            return fail(QStringLiteral("approval_unavailable"), QStringLiteral("The approval could not be queued."));
         return ok(QJsonObject{{QStringLiteral("approval_id"), aid}, {QStringLiteral("state"), QStringLiteral("needs_approval")}});
     }
     if (m == QStringLiteral("bots.archive") || m == QStringLiteral("bots.restore")) {

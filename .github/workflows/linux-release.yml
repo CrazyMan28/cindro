@@ -185,6 +185,9 @@ jobs:
         image: ["debian:trixie", "fedora:44"]
     container:
       image: ${{ matrix.image }}
+      # Fedora's Sway executable carries cap_sys_nice. Keep it in the test
+      # container's bounding set while denying privilege elevation as in the unit.
+      options: --cap-add SYS_NICE --security-opt no-new-privileges
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

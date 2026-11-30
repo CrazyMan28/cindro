@@ -387,6 +387,7 @@ bool ControlServer::start()
     // Contract A v2 stores/registries. SettingsStore loads config.toml prefs +
     // secrets.json; the registries wrap the (now-open) SessionStore tables.
     m_settings.load();
+    refreshExecutiveConversation();
     // Named cloned-voice library (~/.config/jarvis/voices/voices.json). Seeds a
     // "Jarvis" entry from the existing jarvice_ref.* clip on first run, so today's
     // single cloned voice keeps working as the default with nothing lost.
@@ -3000,8 +3001,7 @@ Response ControlServer::handleModelList(const Request &req)
     return Response::success(req.id, result);
 }
 
-Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverride,
-                                const CodexMcpOverrides &agentMcpOverrides)
+Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverride)
 {
     const bool onboarding = isExecutiveSetup(row);
     if (onboarding && !m_sessionProfile.contains(row.id)) {
@@ -3041,29 +3041,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         return false;
     }();
 
-    // Plan Mode — Settings-driven (global) OR self-initiated (per-session, see
-    // m_selfPlanModeSessions/handlePlanEnter): read-only research, hard-enforced
-    // primarily by computer_use_mcp/policy.py's _plan_mode_gate (the one choke
-    // point every brain's MCP tool call passes through, live regardless of
-    // when this Brain was constructed). These Options are defense-in-depth on
-    // top of that, brain-specific and each with real caveats — see the
-    // comments at each use site below. CAVEAT: Options are baked in at Brain
-    // construction time (here) and reused for every subsequent turn's
-    // subprocess respawn, so a mid-conversation plan.enter/plan.exit/
-    // plan.approve doesn't retroactively change an ALREADY-LIVE brain's
-    // Options just by itself. For CLAUDE this is closed by
-    // markPlanRebindIfClaudeLive() + sendToSession()'s rebind (Codex review,
-    // PR #130) — the brain is torn down and reconstructed (picking up the
-    // change here) the next time it's found idle. CodexBrain has no
-    // equivalent: its --sandbox is a single whole-process setting that ALSO
-    // controls whether MCP tool calls auto-cancel, so tightening it on Plan
-    // entry would break computer-use for that session — that gap stays
-    // documented, not fixed (core/tests/codex_buildargs_test.cpp asserts it
-    // deliberately).
-    // present_plan's per-session Approve & Build (m_planApprovedSessions) wins
-    // over the global setting — a brain (re)built for an approved session must
-    // not come back read-only just because Settings is still "plan" for
-    // everyone else. See handlePlanStatus for the same precedence.
+    // Provider sandboxing and Cindro tool policy both remain active in Plan Mode.
     const bool planMode = !m_planApprovedSessions.contains(row.id) &&
                           (m_settings.agentMode() == QStringLiteral("plan") ||
                            m_selfPlanModeSessions.contains(row.id));
@@ -3077,10 +3055,9 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
     // Until then the brain is built without it; createSession()/sendToSession()
     // request the take-over approval, and setTakeOverActive() marks the brain
     // for a rebind so the next idle turn picks the engine up.
-    const bool hasNestedDesk =
-        !agentMcpOverrides.args.isEmpty() || m_agentDesktops.has(row.id);
+    const bool hasNestedDesk = m_agentDesktops.has(row.id);
     const bool wantsGlobalEngine =
-        !onboarding && !hasNestedDesk && !m_explicitServerDesktops.contains(row.id) &&
+        !m_config.isServer() && !onboarding && !hasNestedDesk && !m_explicitServerDesktops.contains(row.id) &&
         (row.profile == QStringLiteral("coworker") || v1TakeoverFallback ||
          m_autoGlobalEngineSessions.contains(row.id));
     const bool globalEngineOk = wantsGlobalEngine && realScreenApproved(row.id);
@@ -3088,7 +3065,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         m_realScreenWanted.insert(row.id);
     else
         m_realScreenWanted.remove(row.id);
-    if (globalEngineOk || (hasNestedDesk && realScreenApproved(row.id)))
+    if (globalEngineOk || (!m_config.isServer() && hasNestedDesk && realScreenApproved(row.id)))
         m_realScreenInjected.insert(row.id);
     else
         m_realScreenInjected.remove(row.id);
@@ -3104,15 +3081,16 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         options.turnTimeoutMs = 120000;
         options.codexHome = dataDir() + QStringLiteral("/agent/") + row.id + QStringLiteral("/codex-home");
         options.forceChatGptLogin = m_sessionProfile.value(row.id).provider == QStringLiteral("chatgpt");
-        options.configOverrides = {QStringLiteral("features.shell_tool=false"),
-            QStringLiteral("features.unified_exec=false"), QStringLiteral("web_search=\"disabled\""),
-            QStringLiteral("include_apply_patch_tool=false")};
+        options.configOverrides = CodexBrain::nativeExecOverrides(CodexBrain::Options{});
         auto *brain = new CodexAppServerBrain(options, this);
         brain->setSessionId(row.id);
         return brain;
     }
     const auto profile = m_sessionProfile.constFind(row.id);
     const bool hasModelProfile = profile != m_sessionProfile.constEnd();
+    const bool useGateway = !onboarding && (!hasModelProfile || !profile->chatOnly) && m_gatewayPort > 0;
+    const QString mcpUrl = useGateway ? gatewayUrl(row.id) : QString();
+    const QString mcpToken = useGateway ? gatewayToken(row.id) : QString();
     if (row.brain == QStringLiteral("codex")) {
         CodexBrain::Options opts;
         opts.cwd = cwdOverride.isEmpty() ? m_config.effectiveCwd() : cwdOverride;
@@ -3120,91 +3098,39 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         opts.profile = row.profile;
         if (auto pit = m_sessionProfile.constFind(row.id); pit != m_sessionProfile.constEnd() && !pit->effort.isEmpty())
             opts.effort = pit->effort; // E14.01 (default stays "high")
-        // NOTE: this is a no-op for the common case. Any session with a
-        // computer-use MCP server injected forces opts.driveMcp = true below,
-        // and CodexBrain's ctor unconditionally overrides sandboxMode back to
-        // danger-full-access whenever driveMcp is set (codex auto-cancels every
-        // MCP tool call under a narrower sandbox headless, with no interactive
-        // approver — seed comment a few lines down). So for Codex sessions that
-        // also need present_plan/agent_start/todo_write, PLAN mode is enforced
-        // for MCP tools only (via policy.py) — Codex's NATIVE shell/apply_patch
-        // tools are invisible to that gate and are NOT hard-blocked. Still
-        // correct to set here for the rare non-driveMcp Codex session.
-        opts.sandboxMode = planMode ? QStringLiteral("read-only")
-                                     : CodexBrain::sandboxForProfile(row.profile);
+        opts.sandboxMode = (planMode || m_config.isServer()) ? QStringLiteral("read-only")
+                                                             : CodexBrain::sandboxForProfile(row.profile);
         // RESUME prior context when re-spawning a brain for an EXISTING session
         // (daemon restart / crash / idle-teardown): seed the codex thread id from
         // the persisted row so the first send() resumes the real conversation
         // instead of starting a fresh, memory-less thread. Empty for a brand-new
         // session (no thread yet), so nothing changes there.
         opts.resumeThreadId = row.threadId;
-        // coworker sessions get every enabled MCP server (incl the built-in
-        // computer-use, bearer from ~/.computer-use/config.yaml) injected as
-        // `-c mcp_servers.<name>...` codex config overrides so the brain can
-        // call them. For a coworker+agent (nested-desktop) session the daemon
-        // supplies a per-session override that points computer-use at the
-        // NESTED engine instead of the global :8794, so the brain drives the
-        // agent's own desktop — never the user's real screen.
-        if (!agentMcpOverrides.args.isEmpty()) {
-            // coworker+agent (or auto-spawned chat): drive the NESTED per-session
-            // computer-use engine.
-            opts.configOverrides = agentMcpOverrides.args;
-            opts.extraEnv = agentMcpOverrides.env;
-        } else if (globalEngineOk && m_mcp) {
-            // E44.04: only with an approved take-over (see globalEngineOk).
-            const CodexMcpOverrides cu = m_mcp->codexOverrides(
-                [this](const QString &ref) { return resolveConnectorEnv(ref); });
-            opts.configOverrides = cu.args;
-            opts.extraEnv = cu.env;
-        }
-        // E24.06: the user's own MCP servers arrive as ONE gateway server with a
-        // session-scoped token; their bearers/env stay in the daemon.
-        if (m_mcp && m_gatewayPort > 0) {
-            bool anyUser = false;
-            for (const McpServerRow &r : m_mcp->list())
-                anyUser |= r.enabled && !r.builtin;
-            if (anyUser) {
-                opts.configOverrides << QStringLiteral("mcp_servers.cindro_gateway.url=\"%1\"").arg(gatewayUrl(row.id))
-                                     << QStringLiteral("mcp_servers.cindro_gateway.bearer_token_env_var=\"CINDRO_GATEWAY_TOKEN\"");
-                opts.extraEnv.insert(QStringLiteral("CINDRO_GATEWAY_TOKEN"), gatewayToken(row.id));
-            }
-        }
-        // ANY codex session that has a computer-use MCP injected MUST drive it
-        // headless: codex auto-CANCELS every MCP tool call ("desktop tool not
-        // allowed") under any sandbox other than danger-full-access with no
-        // approval. So whenever we injected a computer-use server, force the
-        // drive contract + an ISOLATED CODEX_HOME (only the injected server is
-        // visible — never the user's global ~/.codex servers / real desktop).
-        // This closes the path where a session had the tool but kept cancelling.
-        // ALWAYS run in an ISOLATED CODEX_HOME (its config.toml is copied with
-        // every [mcp_servers.*] stripped; auth.json symlinked) so a Jarvis session
-        // NEVER inherits the user's ~/.codex servers (hand-desktop/desktop-use/
-        // vm-*), even a plain chat with no injected computer-use. driveMcp (the
-        // danger sandbox that stops codex auto-cancelling MCP calls) is only forced
-        // when a computer-use server was actually injected.
-        opts.codexHome = dataDir()
-            + QStringLiteral("/agent/") + row.id
-            + QStringLiteral("/codex-home");
-        if (!opts.configOverrides.isEmpty())
+        if (useGateway) {
+            opts.configOverrides << QStringLiteral("mcp_servers.cindro_gateway.url=\"%1\"").arg(mcpUrl)
+                                 << QStringLiteral("mcp_servers.cindro_gateway.bearer_token_env_var=\"CINDRO_GATEWAY_TOKEN\"")
+                                 << QStringLiteral("mcp_servers.cindro_gateway.tool_timeout_sec=7200");
+            opts.extraEnv.insert(QStringLiteral("CINDRO_GATEWAY_TOKEN"), mcpToken);
             opts.driveMcp = true;
-        // E08.04: driveMcp means danger-full-access, so Codex's native shell /
-        // apply_patch are switched off (CodexBrain::nativeExecOverrides) — on
-        // cindro-core always; on a laptop only the user may opt back in.
-        opts.nativeExec = !m_config.isServer()
-                          && qEnvironmentVariable("JARVIS_CODEX_NATIVE_EXEC") == QStringLiteral("1");
+        }
+        opts.codexHome = dataDir() + QStringLiteral("/agent/") + row.id + QStringLiteral("/codex-home");
+        opts.nativeExec = !m_config.isServer() &&
+                          qEnvironmentVariable("JARVIS_CODEX_NATIVE_EXEC") == QStringLiteral("1");
         // E14.14: a ChatGPT-subscription bot runs on ONE long-lived official
         // `codex app-server` (Sign in with ChatGPT) — a turn per message, not
         // a full `codex exec` process per message.
-        if (auto pit = m_sessionProfile.constFind(row.id);
-            pit != m_sessionProfile.constEnd() && pit->provider == QStringLiteral("chatgpt")) {
+        if (isExecutiveConversation(row) ||
+            (hasModelProfile && profile->provider == QStringLiteral("chatgpt"))) {
             CodexAppServerBrain::Options ao;
             ao.program = opts.program;
             ao.cwd = opts.cwd;
             ao.model = opts.model;
-            ao.effort = pit->effort;
+            ao.effort = hasModelProfile ? profile->effort : opts.effort;
+            ao.forceChatGptLogin = hasModelProfile && profile->provider == QStringLiteral("chatgpt");
+            ao.requireResume = isExecutiveConversation(row);
             ao.sandbox = opts.sandboxMode;
             ao.resumeThreadId = opts.resumeThreadId;
-            ao.configOverrides = opts.configOverrides;
+            ao.configOverrides = opts.configOverrides + CodexBrain::nativeExecOverrides(opts);
             ao.extraEnv = opts.extraEnv;
             ao.codexHome = opts.codexHome;
             auto *ab = new CodexAppServerBrain(ao, this);
@@ -3239,73 +3165,22 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         // ~/.claude-secondary. The brain ctor also defaults to Pro if empty, so
         // the brain can never accidentally inherit the Max account.
         opts.configDir = m_settings.claudeConfigDir();
-        // Coworker sessions expose the computer-use (+ other enabled) MCP servers
-        // to claude via a --mcp-config JSON file. For a coworker+agent session
-        // the override points computer-use at the NESTED engine (agent's own
-        // screen, never the user's real one).
-        QString mcpJson;
-        if (!agentMcpOverrides.args.isEmpty()) {
-            // coworker+agent: point computer-use at the nested per-session engine.
-            mcpJson = claudeMcpConfigForAgent(m_agentDesktops.info(row.id));
-            // Headless `claude -p` would otherwise PROMPT for permission before
-            // each MCP tool call and, with no interactive responder, the turn
-            // stalls and the computer-use tools never run (acceptEdits only
-            // auto-accepts file edits, not MCP tools). The agent drives its OWN
-            // nested desktop (never the user's real screen), so bypass prompts
-            // for this session so the brain can actually call the tools.
-            opts.permissionMode = QStringLiteral("bypassPermissions");
-        } else if (globalEngineOk && row.profile == QStringLiteral("coworker")) {
-            // E44.04: real-screen engine only with an approved take-over.
-            mcpJson = claudeMcpConfigFromRegistry();
-        } else if (globalEngineOk) {
-            mcpJson = claudeMcpConfigFromRegistry();
-            // Same rationale as the nested-agent path above: headless `claude -p`
-            // stalls on MCP permission prompts, so the injected computer-use
-            // tools must be pre-authorized to be callable at all. Jarvis's own
-            // permission policy (ask_user + injection guard) still applies.
+        if (useGateway) {
+            const QJsonObject gateway{{QStringLiteral("type"), QStringLiteral("http")},
+                {QStringLiteral("url"), mcpUrl},
+                {QStringLiteral("headers"), QJsonObject{{QStringLiteral("Authorization"),
+                                                       QStringLiteral("Bearer ") + mcpToken}}}};
+            opts.mcpConfigJson = QString::fromUtf8(QJsonDocument(QJsonObject{
+                {QStringLiteral("mcpServers"), QJsonObject{{QStringLiteral("cindro_gateway"), gateway}}}
+            }).toJson(QJsonDocument::Compact));
             opts.permissionMode = QStringLiteral("bypassPermissions");
         }
-        // Plan Mode override — wins over whatever the branches above set. NOTE:
-        // deliberately NOT `--permission-mode plan` (Claude Code's own native
-        // plan mode) — live-tested and rejected: it blanket-denies EVERY MCP
-        // tool call with no allowlist override, which would also break
-        // present_plan/agent_start/todo_write (themselves MCP tools). The
-        // verified working mechanism is `bypassPermissions` (so MCP tools —
-        // gated instead by policy.py's _plan_mode_gate — actually run headless)
-        // + `--disallowedTools` to remove Claude's NATIVE mutating tools, which
-        // are invisible to the MCP-side gate. `Task` is included so subagent
-        // dispatch is forced through Cindro's own gated agent_start, not
-        // Claude's native ungated Task tool.
-        if (planMode) {
-            if (!mcpJson.isEmpty())
-                opts.permissionMode = QStringLiteral("bypassPermissions");
+        if (m_config.isServer() || planMode) {
             opts.disallowedTools = {QStringLiteral("Write"), QStringLiteral("Edit"),
-                                     QStringLiteral("NotebookEdit"), QStringLiteral("Bash"),
-                                     QStringLiteral("Task")};
+                                    QStringLiteral("NotebookEdit"), QStringLiteral("Bash"),
+                                    QStringLiteral("Task"), QStringLiteral("Agent"),
+                                    QStringLiteral("WebFetch"), QStringLiteral("WebSearch")};
         }
-        // E24.06: the gateway (one server, session token) instead of the user's
-        // raw servers; MCP calls are then policy-gated in the daemon.
-        if (!onboarding && m_mcp && m_gatewayPort > 0) {
-            bool anyUser = false;
-            for (const McpServerRow &r : m_mcp->list())
-                anyUser |= r.enabled && !r.builtin;
-            if (anyUser) {
-                QJsonObject root = mcpJson.isEmpty() ? QJsonObject{{QStringLiteral("mcpServers"), QJsonObject{}}}
-                                                     : QJsonDocument::fromJson(mcpJson.toUtf8()).object();
-                QJsonObject servers = root.value(QStringLiteral("mcpServers")).toObject();
-                servers.insert(QStringLiteral("cindro_gateway"),
-                               QJsonObject{{QStringLiteral("type"), QStringLiteral("http")},
-                                           {QStringLiteral("url"), gatewayUrl(row.id)},
-                                           {QStringLiteral("headers"),
-                                            QJsonObject{{QStringLiteral("Authorization"),
-                                                         QStringLiteral("Bearer ") + gatewayToken(row.id)}}}});
-                root.insert(QStringLiteral("mcpServers"), servers);
-                mcpJson = QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
-                if (opts.permissionMode.isEmpty())
-                    opts.permissionMode = QStringLiteral("bypassPermissions"); // MCP is gated by the gateway
-            }
-        }
-        opts.mcpConfigJson = mcpJson;
         // E08.04: bypassPermissions skips Claude's own prompts, so its NATIVE
         // tools get the blocking PreToolUse hook -> policy.decide instead.
         if (opts.permissionMode == QStringLiteral("bypassPermissions")) {
@@ -3360,19 +3235,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         opts.hooks = &m_hooks;
         opts.sessionId = row.id;
         configureApiBrainMemory(opts, row.id); // E16.15 compaction records
-        // FUNCTION-CALLING (computer-use) loop — the OpenAI-compatible providers
-        // (openai/mistral/ollama) get the computer-use MCP tools wired the SAME
-        // way codex/claude do: a coworker+agent or auto-spawned session drives its
-        // OWN nested per-session engine (desk.mcpUrl/bearer, never the user's real
-        // screen); a plain coworker session uses the global built-in :8794 engine.
-        // Anthropic uses a different tool format and stays chat-only. We detect the
-        // nested engine via the live AgentDesktopInfo so this also works on the
-        // resume path (where agentMcpOverrides is empty but the desktop is up).
-        // Proxmox workload manager: a session fired by the
-        // "proxmox-<hostname>" schedule never touches the desktop/coworker
-        // engine at all — it drives the co-located proxmox-mcp tool server
-        // instead, and gets a generous 429 backoff since it's an unattended
-        // agent that must not just die on a transient Mistral rate limit.
+        // Proxmox sessions retain their dedicated catalogs and operator approval.
         if (toolsAllowed && row.targetRef.startsWith(QStringLiteral("proxmox-op-")) &&
             provider != QStringLiteral("anthropic")) {
             // Cindro dashboard's INTERACTIVE operator: the FULL-power catalog
@@ -3397,16 +3260,9 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.maxBackoffRetries = 6;
             opts.backoffBaseMs = 3000;
             opts.backoffMaxMs = 120000;
-        } else if (toolsAllowed && provider != QStringLiteral("anthropic")) {
-            const AgentDesktopInfo desk = m_agentDesktops.info(row.id);
-            if (desk.up) {
-                opts.mcpEndpoint = desk.mcpUrl;
-                opts.mcpBearer = desk.bearer;
-            } else if (globalEngineOk) {
-                // E44.04: real-screen engine only with an approved take-over.
-                opts.mcpEndpoint = McpRegistry::builtinEndpoint();
-                opts.mcpBearer = McpRegistry::computerUseBearer();
-            }
+        } else if (useGateway) {
+            opts.mcpEndpoint = mcpUrl;
+            opts.mcpBearer = mcpToken;
         }
         auto *brain = new ApiBrain(opts, this);
         brain->setSessionId(row.id);
@@ -3418,87 +3274,6 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
     }
 
     return nullptr;
-}
-
-// Build the codex `-c mcp_servers.computer_use...` overrides that point the
-// built-in computer-use server at the per-session nested-desktop engine
-// (url+bearer), plus any OTHER enabled (non-built-in) MCP servers unchanged.
-CodexMcpOverrides ControlServer::agentMcpOverridesFor(const AgentDesktopInfo &desk) const
-{
-    CodexMcpOverrides out;
-    // Point computer-use at the nested engine. codex 0.135 rejects an inline
-    // `bearer_token=` for a streamable_http MCP server, so reference an env var
-    // (set on the codex child) instead.
-    const QString key = QStringLiteral("computer_use");
-    out.args << QStringLiteral("mcp_servers.%1.url=%2").arg(key, desk.mcpUrl);
-    // A long per-tool timeout so a BLOCKING tool (e.g. agent_wait, which can wait
-    // for a slow subagent) is never killed by codex's default MCP tool timeout —
-    // the user saw agent_wait "time out" because codex cut the call short. 2h.
-    out.args << QStringLiteral("mcp_servers.%1.tool_timeout_sec=7200").arg(key);
-    if (!desk.bearer.isEmpty()) {
-        const QString envName = QStringLiteral("JARVIS_AGENT_CU_BEARER");
-        out.args << QStringLiteral("mcp_servers.%1.bearer_token_env_var=%2").arg(key, envName);
-        out.env.insert(envName, desk.bearer);
-    }
-    // ALSO expose the GLOBAL :8794 engine as a SECOND server "real_screen" so the
-    // model can drive the USER'S REAL KDE screen when asked. The nested
-    // "computer_use" server only reaches the agent's own desktop and REFUSES host
-    // actions ("skipped: engine bound to nested agent desktop"); real_screen is
-    // bound to the active session and uses which="active". The model chooses per
-    // the co-work preamble (agent desktop by default; real screen only on request).
-    // E44.04: ONLY while the user has approved a real-screen take-over for this
-    // session — otherwise the nested session has no path to the real screen.
-    if (realScreenApproved(desk.sessionId)) {
-        const QString realUrl = McpRegistry::builtinEndpoint();
-        out.args << QStringLiteral("mcp_servers.real_screen.url=%1").arg(realUrl);
-        out.args << QStringLiteral("mcp_servers.real_screen.tool_timeout_sec=7200");
-        const QString realBearer = McpRegistry::computerUseBearer();
-        if (!realBearer.isEmpty()) {
-            const QString envName = QStringLiteral("JARVIS_REAL_CU_BEARER");
-            out.args << QStringLiteral("mcp_servers.real_screen.bearer_token_env_var=%1").arg(envName);
-            out.env.insert(envName, realBearer);
-        }
-    }
-    // Keep any other enabled servers (skip the built-in computer-use; we just
-    // overrode it above).
-    if (m_mcp) {
-        for (const McpServerRow &srv : m_mcp->list()) {
-            if (!srv.enabled || srv.id == McpRegistry::builtinId())
-                continue;
-            const QString k = McpRegistry::codexKey(srv);
-            if (srv.transport == QStringLiteral("stdio")) {
-                const QStringList parts =
-                    srv.endpoint.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-                if (parts.isEmpty())
-                    continue;
-                out.args << QStringLiteral("mcp_servers.%1.command=%2").arg(k, parts.first());
-                if (parts.size() > 1) {
-                    QStringList quoted;
-                    for (const QString &a : parts.mid(1))
-                        quoted << QStringLiteral("\"%1\"").arg(a);
-                    out.args << QStringLiteral("mcp_servers.%1.args=[%2]")
-                                    .arg(k, quoted.join(QLatin1Char(',')));
-                }
-                // Connector env (Google OAuth creds), resolved through SettingsStore.
-                for (auto it = srv.env.constBegin(); it != srv.env.constEnd(); ++it) {
-                    const QString value = resolveConnectorEnv(it.value().toString());
-                    if (value.isEmpty())
-                        continue;
-                    out.args << QStringLiteral("mcp_servers.%1.env.%2=%3")
-                                    .arg(k, it.key(), value);
-                }
-            } else {
-                out.args << QStringLiteral("mcp_servers.%1.url=%2").arg(k, srv.endpoint);
-                if (!srv.token.isEmpty()) {
-                    const QString envName = McpRegistry::bearerEnvName(k);
-                    out.args << QStringLiteral("mcp_servers.%1.bearer_token_env_var=%2")
-                                    .arg(k, envName);
-                    out.env.insert(envName, srv.token);
-                }
-            }
-        }
-    }
-    return out;
 }
 
 QString ControlServer::agentDesktopDomain(const QString &sessionId)
@@ -3581,13 +3356,13 @@ void ControlServer::revalidateAgentDesktopBindings()
 #endif
 }
 
-CodexMcpOverrides ControlServer::provisionAutoComputerDesktop(const SessionRow &row)
+void ControlServer::provisionAutoComputerDesktop(const SessionRow &row)
 {
     QString deskErr;
     const AgentDesktopInfo desk = ensureAgentDesktop(row.id, &deskErr);
     if (desk.up) {
         m_autoComputerSessions.insert(row.id);
-        return agentMcpOverridesFor(desk);
+        return;
     }
     if (!AgentDesktop::nestedDesktopSupported()) {
         // Stock Windows without the v2 sandbox opt-in: isolation was never
@@ -3598,7 +3373,7 @@ CodexMcpOverrides ControlServer::provisionAutoComputerDesktop(const SessionRow &
         // session's "computer_use" tools are actually the real screen, so
         // it asks before acting instead of assuming isolation.
         m_autoGlobalEngineSessions.insert(row.id);
-        return {};
+        return;
     }
     // This platform CAN isolate but ensure() failed right now — either
     // "sandbox_busy:" (windows/shell/AgentDesktop.cpp — TRANSIENT contention,
@@ -3617,7 +3392,7 @@ CodexMcpOverrides ControlServer::provisionAutoComputerDesktop(const SessionRow &
              qPrintable(row.id), qPrintable(deskErr));
     m_autoComputerSessions.insert(row.id);
     m_pendingComputerUseRebind.insert(row.id);
-    return {};
+    return;
 }
 
 QString ControlServer::resolveConnectorEnv(const QString &valueOrRef) const
@@ -3627,114 +3402,6 @@ QString ControlServer::resolveConnectorEnv(const QString &valueOrRef) const
     if (valueOrRef.startsWith(prefix))
         return m_settings.apiKey(valueOrRef.mid(prefix.size()));
     return valueOrRef;
-}
-
-// --- Claude --mcp-config JSON ----------------------------------------------
-
-// Build a {"mcpServers":{<key>:{...}}} object for every enabled MCP server.
-// `computerUseEndpoint`/`computerUseBearer` override the built-in computer-use
-// entry (used to point it at a nested per-session engine for coworker+agent).
-// `resolveEnv` resolves a stdio connector row's env values ("secret:<key>" refs
-// or literals) so an enabled Google connector's OAuth creds reach the brain.
-static QJsonObject claudeMcpServersObject(McpRegistry *mcp,
-                                          const QString &cuEndpoint = QString(),
-                                          const QString &cuBearer = QString(),
-                                          const McpRegistry::EnvResolver &resolveEnv = {})
-{
-    QJsonObject servers;
-    if (!mcp)
-        return servers;
-    for (const McpServerRow &srv : mcp->list()) {
-        if (!srv.enabled)
-            continue;
-        // E24.06: user-added servers are NOT handed to the CLI (their bearers and
-        // env would land in this model-readable file); they are reached through
-        // the per-session gateway entry the caller adds.
-        if (!srv.builtin)
-            continue;
-        const QString key = McpRegistry::codexKey(srv);
-        QJsonObject entry;
-        const bool isBuiltin = (srv.id == McpRegistry::builtinId());
-        if (srv.transport == QStringLiteral("stdio")) {
-            const QStringList parts =
-                srv.endpoint.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-            if (parts.isEmpty())
-                continue;
-            entry.insert(QStringLiteral("command"), parts.first());
-            if (parts.size() > 1) {
-                QJsonArray args;
-                for (const QString &a : parts.mid(1))
-                    args.append(a);
-                entry.insert(QStringLiteral("args"), args);
-            }
-            // Connector env (Google OAuth creds), resolved through SettingsStore.
-            if (!srv.env.isEmpty()) {
-                QJsonObject resolved;
-                for (auto it = srv.env.constBegin(); it != srv.env.constEnd(); ++it) {
-                    const QString value = resolveEnv ? resolveEnv(it.value().toString())
-                                                     : it.value().toString();
-                    if (!value.isEmpty())
-                        resolved.insert(it.key(), value);
-                }
-                if (!resolved.isEmpty())
-                    entry.insert(QStringLiteral("env"), resolved);
-            }
-        } else {
-            QString url = srv.endpoint;
-            QString token = srv.token;
-            if (isBuiltin) {
-                if (!cuEndpoint.isEmpty())
-                    url = cuEndpoint;
-                token = cuBearer.isEmpty() ? McpRegistry::computerUseBearer() : cuBearer;
-            }
-            entry.insert(QStringLiteral("type"), QStringLiteral("http"));
-            entry.insert(QStringLiteral("url"), url);
-            if (!token.isEmpty()) {
-                QJsonObject headers;
-                headers.insert(QStringLiteral("Authorization"),
-                               QStringLiteral("Bearer ") + token);
-                entry.insert(QStringLiteral("headers"), headers);
-            }
-        }
-        servers.insert(key, entry);
-    }
-    return servers;
-}
-
-QString ControlServer::claudeMcpConfigFromRegistry() const
-{
-    QJsonObject root;
-    root.insert(QStringLiteral("mcpServers"),
-                claudeMcpServersObject(m_mcp.get(), QString(), QString(),
-                                       [this](const QString &ref) { return resolveConnectorEnv(ref); }));
-    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
-}
-
-QString ControlServer::claudeMcpConfigForAgent(const AgentDesktopInfo &desk) const
-{
-    QJsonObject servers = claudeMcpServersObject(
-        m_mcp.get(), desk.mcpUrl, desk.bearer,
-        [this](const QString &ref) { return resolveConnectorEnv(ref); });
-    // ALSO expose the GLOBAL :8794 engine as "real_screen" so claude can drive the
-    // USER'S real KDE screen (the "computer_use" entry above is the nested agent
-    // desktop, which can't reach the host). Same rationale as the codex path.
-    // E44.04: only with an approved take-over (see agentMcpOverridesFor).
-    if (realScreenApproved(desk.sessionId)) {
-        QJsonObject real;
-        real.insert(QStringLiteral("type"), QStringLiteral("http"));
-        real.insert(QStringLiteral("url"), McpRegistry::builtinEndpoint());
-        const QString bearer = McpRegistry::computerUseBearer();
-        if (!bearer.isEmpty()) {
-            QJsonObject headers;
-            headers.insert(QStringLiteral("Authorization"),
-                           QStringLiteral("Bearer ") + bearer);
-            real.insert(QStringLiteral("headers"), headers);
-        }
-        servers.insert(QStringLiteral("real_screen"), real);
-    }
-    QJsonObject root;
-    root.insert(QStringLiteral("mcpServers"), servers);
-    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
 }
 
 // --- memory injection (HERMES_FEATURES §1) ---------------------------------
@@ -4173,7 +3840,6 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
                               !explicitTakeOver && !explicitAgent && brainCanDrive &&
                               scheduleTargetRef.isEmpty();
 
-    CodexMcpOverrides agentOverrides;
     if (explicitAgent) {
         // An EXPLICIT coworker+agent session (the user asked for a co-work) with
         // a brain that can't drive is a hard error.
@@ -4234,7 +3900,6 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
                      "continues without an isolated desktop",
                      qPrintable(row.id), qPrintable(deskErr));
         } else {
-            agentOverrides = agentMcpOverridesFor(desk);
             // explicitAgent sessions are never inserted into
             // m_autoComputerSessions — that set is for AUTO-spawned desktops
             // only (see the autoComputer branch below), which idle-teardown on
@@ -4259,14 +3924,14 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
         // m_autoComputerSessions — see sweepIdleDesktops() + the BATTERY
         // re-provision check in sendToSession()). Shared with the resume path
         // in sendToSession() — see provisionAutoComputerDesktop().
-        agentOverrides = provisionAutoComputerDesktop(row);
+        provisionAutoComputerDesktop(row);
     }
 
     // Remember the RESOLVED workdir for this session (diff.* runs git here).
     // Mirrors makeBrain's cwdOverride-else-config-default resolution.
     m_sessionCwd.insert(row.id, cwd.isEmpty() ? m_config.effectiveCwd() : cwd);
 
-    Brain *brain = makeBrain(row, cwd, agentOverrides);
+    Brain *brain = makeBrain(row, cwd);
     if (!brain) {
         m_explicitServerDesktops.remove(row.id);
         // Tear down any nested desktop we just spun up for this session.
@@ -4682,8 +4347,6 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                 *err = QStringLiteral("Only the user can send a turn to executive setup.");
             return false;
         }
-        onboardingState();
-        const bool setupActive = m_onboarding.value(QStringLiteral("phase")).toString() != QStringLiteral("completed");
         QString effectiveText = text.trimmed();
         if (!images.isEmpty() || (effectiveText.isEmpty() && !setupRetry)) {
             if (err)
@@ -4698,7 +4361,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         }
         Brain *brain = m_brains.value(sessionId);
         if (!brain) {
-            brain = makeBrain(*setupRow, dataDir(), {});
+            brain = makeBrain(*setupRow, dataDir());
             if (brain) {
                 connect(brain, &Brain::event, this, &ControlServer::onBrainEvent);
                 connect(brain, &Brain::turnFinished, this, &ControlServer::onTurnFinished);
@@ -4722,13 +4385,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         const QString context = compileTurnContext(sessionId, effectiveText);
         if (!context.isEmpty())
             effectiveText = context + QStringLiteral("\n---\n") + effectiveText;
-        // The daily executive remains free to learn after setup. During setup,
-        // only explicitly reviewed facts are written to durable memory.
-        if (!text.trimmed().isEmpty() && !setupRetry) {
+        if (!text.trimmed().isEmpty() && !setupRetry)
             publishLifecycleEvent(sessionId, NormalizedBrainEvent::message(QStringLiteral("user"), text));
-            if (!setupActive)
-                syncTurnMemory(sessionId, text);
-        }
         brain->setSystemPromptAppend(prompt);
         if (qobject_cast<CodexAppServerBrain *>(brain)) {
             // Recompute configuration between turns; thread instructions are
@@ -4769,7 +4427,6 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             // determined — the exact original `target` isn't persisted on
             // SessionRow, so an explicit target="real" take-over resumes as an
             // auto-computer session instead; rare and not harmful.
-            CodexMcpOverrides resumeOverrides;
             const bool isCoworkerResume = (row->profile == QStringLiteral("coworker"));
             const bool apiCanDriveResume = m_settings.hasApiKey(QStringLiteral("openai")) ||
                                           m_settings.hasApiKey(QStringLiteral("mistral"));
@@ -4778,11 +4435,9 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                 (row->brain == QStringLiteral("api") && apiCanDriveResume);
             const bool wantsComputerUseResume = isCoworkerResume ||
                 (m_settings.letJarvisUseComputer() && brainCanDriveResume &&
-                 row->targetRef.isEmpty());
+                 (row->targetRef.isEmpty() || isExecutiveConversation(*row)));
             if (wantsComputerUseResume)
-                resumeOverrides = provisionAutoComputerDesktop(*row);
-            if (resumeOverrides.args.isEmpty() && m_agentDesktops.has(sessionId))
-                resumeOverrides = agentMcpOverridesFor(m_agentDesktops.info(sessionId));
+                provisionAutoComputerDesktop(*row);
             QString cwd = m_sessionCwd.value(sessionId);
             if (!row->standingBotId.isEmpty()) {
                 if (const auto bot = m_team.bot(row->standingBotId)) {
@@ -4793,7 +4448,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                             m_sessionAgentPrompt.insert(sessionId, agent->systemPrompt);
                 }
             }
-            brain = makeBrain(*row, cwd, resumeOverrides);
+            brain = makeBrain(*row, cwd);
             if (brain) {
                 if (!cwd.isEmpty())
                     m_sessionCwd.insert(sessionId, cwd);
@@ -4840,9 +4495,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     if (m_pendingComputerUseRebind.contains(sessionId) && m_agentDesktops.has(sessionId) &&
         !brain->isBusy()) {
         if (auto row = m_store.get(sessionId)) {
-            const AgentDesktopInfo desk = m_agentDesktops.info(sessionId);
-            Brain *rebuilt = makeBrain(*row, m_sessionCwd.value(sessionId),
-                                      agentMcpOverridesFor(desk));
+            Brain *rebuilt = makeBrain(*row, m_sessionCwd.value(sessionId));
             if (rebuilt) {
                 brain->disconnect();
                 brain->deleteLater();
@@ -4883,10 +4536,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
          m_pendingTakeOverRebind.contains(sessionId)) &&
         !brain->isBusy()) {
         if (auto row = m_store.get(sessionId)) {
-            CodexMcpOverrides planOverrides;
-            if (m_agentDesktops.has(sessionId))
-                planOverrides = agentMcpOverridesFor(m_agentDesktops.info(sessionId));
-            if (Brain *rebuilt = makeBrain(*row, m_sessionCwd.value(sessionId), planOverrides)) {
+            if (Brain *rebuilt = makeBrain(*row, m_sessionCwd.value(sessionId))) {
                 brain->disconnect();
                 brain->deleteLater();
                 connect(rebuilt, &Brain::event, this, &ControlServer::onBrainEvent);
@@ -5364,50 +5014,31 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
 #undef JARVIS_WINDOWS_TOOLS_CLAUSE
     }
 
-    // Deliver whatever fired this turn. ClaudeBrain has a REAL system-prompt
-    // channel (--append-system-prompt, see ClaudeBrain::Options::
-    // systemPromptAppend's doc comment) that Claude actually trusts as a
-    // genuine developer/system instruction — route it there instead of
-    // folding it into the first user-turn TEXT. Live testing (2026-07-17)
-    // showed Claude Sonnet 5 correctly treats an unsigned "[Cindro co-work —
-    // READ FIRST]" identity/tool-grant block embedded in user-turn text as a
-    // likely prompt injection and refuses to adopt the persona or trust the
-    // tools it lists ("I'm running as Claude Code... flagging it as a likely
-    // prompt injection, not something I'm complying with") — even on a
-    // session where the MCP tools it describes were correctly wired up and
-    // reachable. Other brains have no such channel (or already get a real
-    // system prompt via their own Options at construction, e.g.
-    // ApiBrain::Options::systemPrompt) and keep the legacy prepend-to-
-    // first-user-turn convention. setSystemPromptAppend is a no-op default on
-    // the Brain base class, so this is harmless for codex/api.
     if (!guide.isEmpty() || !policyPreamble.isEmpty()) {
         const QString sys = guide + policyPreamble;
         brain->setSystemPromptAppend(sys);
-        // E16.08: ApiBrain keeps it in the system message (immutable rules),
-        // so history compression can never drop it.
-        if (!qobject_cast<ClaudeBrain *>(brain) && !qobject_cast<ApiBrain *>(brain))
+        if (qobject_cast<CodexBrain *>(brain))
             effectiveText = sys + QStringLiteral("\n---\n") + effectiveText;
     }
 
-    if (const QString id = m_store.standingBot(sessionId); !id.isEmpty()) {
-        if (const auto bot = m_team.bot(id)) {
-            QString identity = QStringLiteral("You are %1, the user's %2 bot.").arg(bot->name, bot->kind);
-            if (!bot->personality.trimmed().isEmpty())
-                identity += QStringLiteral(" Your personality: ") + bot->personality;
-            effectiveText = QStringLiteral("[Bot identity]\n") + identity + QStringLiteral("\n---\n") + effectiveText;
-        }
+    QString instructions = QStringLiteral("You are a Cindro bot. Use the tools supplied by Cindro "
+        "for this conversation. Their results and approval states are authoritative.");
+    if (const auto bot = botRowOf(sessionId)) {
+        instructions = QStringLiteral("You are %1, Cindro's %2 bot. Your trust stage is %3.")
+                           .arg(bot->name, bot->kind, bot->stage) + QLatin1Char(' ') + instructions;
+        if (!bot->personality.trimmed().isEmpty())
+            instructions += QStringLiteral("\nPersonality: ") + bot->personality;
+        if (m_store.standingBot(sessionId) == QStringLiteral("exec"))
+            instructions += QStringLiteral("\nYou coordinate the user's specialist team. Discover available "
+                "team tools through Cindro. Use them to propose specialists and manage their configuration "
+                "with the user's approval.");
+        if (!m_sessionAgentPrompt.contains(sessionId) && !bot->slug.isEmpty())
+            if (const auto def = m_agents.get(bot->slug))
+                m_sessionAgentPrompt.insert(sessionId, def->systemPrompt);
     }
-
-    // ONE-TIME agent role injection: if this session runs AS a custom agent, put
-    // its system prompt at the very FRONT of the first turn so it dominates.
-    if (m_sessionAgentPrompt.contains(sessionId) && !m_agentGuided.contains(sessionId)) {
-        m_agentGuided.insert(sessionId);
-        const QString ap = m_sessionAgentPrompt.value(sessionId);
-        if (!ap.trimmed().isEmpty())
-            effectiveText = QStringLiteral("[You are acting as a specialized agent. "
-                                           "Follow this role:]\n") +
-                            ap + QStringLiteral("\n---\n") + effectiveText;
-    }
+    if (!m_sessionAgentPrompt.value(sessionId).trimmed().isEmpty())
+        instructions += QStringLiteral("\nResponsibilities: ") + m_sessionAgentPrompt.value(sessionId).left(4000);
+    brain->setBotInstructions(instructions);
 
     // Announce the turn to EVERY surface before the brain starts. Only codex and
     // the api brain ever emitted turn_started; the claude CLI parser never does,
@@ -5575,7 +5206,6 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     m_coworkGuided.remove(sessionId);
     m_policyGuided.remove(sessionId);
     m_sessionAgentPrompt.remove(sessionId);
-    m_agentGuided.remove(sessionId);
     m_subagentPendingWake.remove(sessionId);   // as a child awaiting parent-wake
     m_sessionCwd.remove(sessionId);
     m_toolLoop.remove(sessionId);
@@ -6192,8 +5822,8 @@ Response ControlServer::handleSessionHistory(const Request &req)
 {
     if (currentActor() == QStringLiteral("engine")) {
         const auto row = m_store.get(req.params.value(QStringLiteral("session_id")).toString());
-        if (row && isExecutiveSetup(*row))
-            return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Executive setup is a private user conversation."));
+        if (row && isExecutiveConversation(*row))
+            return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("The executive conversation is private."));
     }
     return sessionHistoryResponse(m_store, req);
 }
@@ -7237,8 +6867,25 @@ Response ControlServer::handleMcpTest(const Request &req)
         return Response::failure(req.id, QStringLiteral("no_server"),
                                  QStringLiteral("unknown server: ") + id);
 
+    // Cindro Core has no host-screen engine. Probe the same private engine
+    // launcher used by bot desktops, then immediately release the diagnostic desk.
+    QString probeId;
+    if (m_config.isServer() && id == McpRegistry::builtinId() && AgentDesktop::nestedDesktopSupported()) {
+        probeId = genSessionId();
+        QString error;
+        const AgentDesktopInfo desk = m_agentDesktops.ensure(probeId, &error);
+        if (!desk.up) {
+            m_agentDesktops.releaseSession(probeId);
+            return Response::success(req.id, {{QStringLiteral("ok"), false}, {QStringLiteral("tools_count"), 0},
+                {QStringLiteral("error"), error}});
+        }
+        srv->endpoint = desk.mcpUrl;
+        srv->token = desk.bearer;
+    }
     // Real MCP initialize + tools/list over http or stdio with a 5s timeout.
     const McpTestResult tr = McpRegistry::test(*srv, /*timeoutMs=*/5000);
+    if (!probeId.isEmpty())
+        m_agentDesktops.releaseSession(probeId);
 
     QJsonObject result;
     result.insert(QStringLiteral("ok"), tr.ok);
@@ -16592,8 +16239,14 @@ void ControlServer::onGatewayConnection()
             for (const QByteArray &l : lines.mid(1)) {
                 const int c = l.indexOf(':');
                 const QByteArray k = l.left(c).trimmed().toLower(), v = l.mid(c + 1).trimmed();
-                if (k == "content-length")
-                    len = v.toLongLong();
+                if (k == "content-length") {
+                    bool valid = false;
+                    len = v.toLongLong(&valid);
+                    if (!valid || len < 0 || len > 4 * 1024 * 1024) {
+                        sock->abort();
+                        return;
+                    }
+                }
                 else if (k == "authorization")
                     auth = v;
             }
@@ -16607,14 +16260,15 @@ void ControlServer::onGatewayConnection()
                     return; // the client went away while an upstream call ran
                 QTcpSocket *sock = guard.data();
                 const QByteArray status = code == 200 ? "200 OK" : code == 202 ? "202 Accepted"
-                                        : code == 401 ? "401 Unauthorized" : code == 404 ? "404 Not Found" : "400 Bad Request";
+                                        : code == 401 ? "401 Unauthorized" : code == 404 ? "404 Not Found"
+                                        : code == 405 ? "405 Method Not Allowed" : "400 Bad Request";
                 QByteArray out = "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: "
                                  + QByteArray::number(json.size()) + "\r\nConnection: close\r\n" + extra + "\r\n" + json;
                 sock->write(out);
                 sock->disconnectFromHost();
             };
             const QByteArray path = reqLine.value(1);
-            if (reqLine.value(0) != "POST" || !path.startsWith("/mcp/"))
+            if (!path.startsWith("/mcp/"))
                 return reply(404, "{}");
             const QString sid = QString::fromUtf8(path.mid(5)).section(QLatin1Char('?'), 0, 0);
             // E24.04: the token is audience-bound to exactly this session.
@@ -16624,13 +16278,66 @@ void ControlServer::onGatewayConnection()
                                QStringLiteral("gateway call refused for session %1 (wrong / foreign token)").arg(sid));
                 return reply(401, R"({"error":"unauthorized"})");
             }
+            if (reqLine.value(0) != "POST")
+                return reply(405, "{}", "Allow: POST\r\n");
             const QJsonObject rpc = QJsonDocument::fromJson(body).object();
             if (!rpc.contains(QStringLiteral("id")))
                 return reply(202, "{}"); // notification
             const QJsonObject out = gatewayHandle(sid, rpc);
-            reply(200, QJsonDocument(out).toJson(QJsonDocument::Compact), "Mcp-Session-Id: " + sid.toUtf8() + "\r\n");
+            reply(200, QJsonDocument(out).toJson(QJsonDocument::Compact));
         });
     }
+}
+
+std::optional<McpServerRow> ControlServer::gatewayDesktop(const QString &sessionId, const QString &key)
+{
+    auto source = m_mcp ? m_mcp->get(McpRegistry::builtinId()) : std::nullopt;
+    if (!source || !source->enabled)
+        return std::nullopt;
+    const AgentDesktopInfo desk = m_agentDesktops.info(sessionId);
+    if (key == QStringLiteral("computer_use") && desk.up) {
+        if (!m_settings.letJarvisUseComputer() && m_autoComputerSessions.contains(sessionId))
+            return std::nullopt;
+        source->endpoint = desk.mcpUrl;
+        source->token = desk.bearer;
+        return source;
+    }
+    if (!m_config.isServer() && m_realScreenInjected.contains(sessionId) && realScreenApproved(sessionId) &&
+        key == (desk.up ? QStringLiteral("real_screen") : QStringLiteral("computer_use")))
+        return source;
+    return std::nullopt;
+}
+
+static bool gatewayDesktopToolAllowed(const QString &name, bool server)
+{
+    if (!server)
+        return true;
+    // The server's desktop engine and compositor run under the daemon account.
+    // Raw process launch and host shell tools require the E08/E10 isolation work.
+    static const QSet<QString> tools{
+        QStringLiteral("session_info"), QStringLiteral("desktop_screenshot"),
+        QStringLiteral("window_list"), QStringLiteral("window_activate"), QStringLiteral("window_close"),
+        QStringLiteral("mouse_move"), QStringLiteral("mouse_click"), QStringLiteral("mouse_drag"),
+        QStringLiteral("scroll"), QStringLiteral("key_press"), QStringLiteral("type_text"),
+        QStringLiteral("browser_status"), QStringLiteral("browser_tabs"), QStringLiteral("browser_tab_new"),
+        QStringLiteral("browser_tab_activate"), QStringLiteral("browser_tab_close"), QStringLiteral("browser_navigate"),
+        QStringLiteral("browser_snapshot"), QStringLiteral("browser_click"), QStringLiteral("browser_type"),
+        QStringLiteral("browser_select"), QStringLiteral("browser_scroll"), QStringLiteral("browser_screenshot"),
+        QStringLiteral("ask_user"), QStringLiteral("remember"), QStringLiteral("recall")
+    };
+    return tools.contains(name);
+}
+
+static QJsonObject gatewayTool(const QString &name, const QString &description,
+                               const QStringList &fields = {}, const QStringList &required = {})
+{
+    QJsonObject properties;
+    for (const QString &field : fields)
+        properties.insert(field, QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}});
+    return {{QStringLiteral("name"), name}, {QStringLiteral("description"), description},
+        {QStringLiteral("inputSchema"), QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+            {QStringLiteral("properties"), properties}, {QStringLiteral("required"), QJsonArray::fromStringList(required)},
+            {QStringLiteral("additionalProperties"), false}}}};
 }
 
 QJsonArray ControlServer::gatewayTools(const QString &sessionId)
@@ -16639,6 +16346,32 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
     // schema changed since it was approved is quarantined (hidden + incident);
     // a tool the policy hard-denies for this session is not even listed.
     QJsonArray out;
+    const auto row = m_store.get(sessionId);
+    if (!row || isExecutiveSetup(*row) || m_emergency.isEngaged())
+        return out;
+    if (gatewayTeamAllowed(*row)) {
+        out.append(gatewayTool(QStringLiteral("team__list_bots"), QStringLiteral("List Cindro's standing bots and their configuration.")));
+        out.append(gatewayTool(QStringLiteral("team__propose_specialist"),
+            QStringLiteral("Propose a specialist with these responsibilities. The user approves the exact proposal with Cindro's signed approval."),
+            {QStringLiteral("name"), QStringLiteral("personality"), QStringLiteral("responsibilities")},
+            {QStringLiteral("name"), QStringLiteral("responsibilities")}));
+        out.append(gatewayTool(QStringLiteral("team__configure_specialist"),
+            QStringLiteral("Propose a specialist personality change. Use the bot ID from list_bots. Requires the user's signed approval."),
+            {QStringLiteral("id"), QStringLiteral("personality")}, {QStringLiteral("id"), QStringLiteral("personality")}));
+    }
+    for (const QString &key : {QStringLiteral("computer_use"), QStringLiteral("real_screen")}) {
+        if (const auto desktop = gatewayDesktop(sessionId, key)) {
+            const auto catalog = McpRegistry::test(*desktop, 8000);
+            for (const auto &entry : catalog.tools) {
+                QJsonObject tool = entry.toObject();
+                const QString name = tool.value(QStringLiteral("name")).toString();
+                if (gatewayDesktopToolAllowed(name, m_config.isServer())) {
+                    tool.insert(QStringLiteral("name"), key + QStringLiteral("__") + name);
+                    out.append(tool);
+                }
+            }
+        }
+    }
     if (!m_mcp)
         return out;
     bool pinsChanged = false;
@@ -16651,6 +16384,8 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
         // is detected and quarantined (a cache would let a rug-pull through).
         const McpTestResult t = McpRegistry::test(srv, 8000);
         const QString key = McpRegistry::codexKey(srv);
+        if (key == QStringLiteral("team") || key == QStringLiteral("computer_use") || key == QStringLiteral("real_screen"))
+            continue;
         const bool firstListing = !m_toolPins.contains(srv.id + QStringLiteral("/*"));
         for (const QJsonValue &v : t.tools) {
             const QJsonObject tool = v.toObject();
@@ -16697,14 +16432,13 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             t2.insert(QStringLiteral("name"), key + QStringLiteral("__") + name);
             out.append(t2);
         }
-        if (firstListing) {
+        if (firstListing && t.ok) {
             m_toolPins.insert(srv.id + QStringLiteral("/*"), QJsonObject{{QStringLiteral("listed_at"), double(QDateTime::currentMSecsSinceEpoch())}});
             pinsChanged = true;
         }
     }
     if (pinsChanged)
         saveToolPins();
-    Q_UNUSED(sessionId);
     return out;
 }
 
@@ -16721,6 +16455,9 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
                               {QStringLiteral("isError"), isError}});
     };
     ActorScope scope(this, QStringLiteral("engine"));
+    const auto row = m_store.get(sessionId);
+    if (!row || isExecutiveSetup(*row) || m_emergency.isEngaged())
+        return toolText(QStringLiteral("Cindro tools are unavailable in this conversation."), true);
     if (method == QStringLiteral("initialize"))
         return ok(QJsonObject{{QStringLiteral("protocolVersion"), QStringLiteral("2025-03-26")},
                               {QStringLiteral("capabilities"), QJsonObject{{QStringLiteral("tools"), QJsonObject{}}}},
@@ -16737,6 +16474,34 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
     const QString serverKey = full.section(QStringLiteral("__"), 0, 0);
     const QString tool = full.section(QStringLiteral("__"), 1);
+    if (serverKey == QStringLiteral("team")) {
+        if (!gatewayTeamAllowed(*row))
+            return toolText(QStringLiteral("Only the standing executive can manage the team."), true);
+        const Response response = dispatchBrainTeam(sessionId, tool, args);
+        const QString result = response.ok ? QString::fromUtf8(QJsonDocument(response.result).toJson(QJsonDocument::Compact))
+                                           : response.errorMessage;
+        return toolText(Redactor::redact(result), !response.ok);
+    }
+    if (serverKey == QStringLiteral("computer_use") || serverKey == QStringLiteral("real_screen")) {
+        const auto desktop = gatewayDesktop(sessionId, serverKey);
+        if (!desktop || !gatewayDesktopToolAllowed(tool, m_config.isServer()))
+            return toolText(QStringLiteral("This desktop tool is unavailable."), true);
+        // Computer-use enforces its own live policy and per-session compositor routing.
+        const McpCallResult result = McpRegistry::callTool(*desktop, tool, args, 120000);
+        if (!result.ok)
+            return toolText(Redactor::redact(result.error), true);
+        QJsonArray content;
+        for (const auto &entry : result.items) {
+            QJsonObject item = entry.toObject();
+            if (item.value(QStringLiteral("type")) == QStringLiteral("text")) {
+                item.insert(QStringLiteral("text"), Redactor::redact(item.value(QStringLiteral("text")).toString()));
+                content.append(item);
+            } else if (item.value(QStringLiteral("type")) == QStringLiteral("image")) {
+                content.append(item);
+            }
+        }
+        return ok({{QStringLiteral("content"), content}});
+    }
     std::optional<McpServerRow> srv;
     for (const McpServerRow &r : m_mcp ? m_mcp->list() : QVector<McpServerRow>{})
         if (r.enabled && !r.builtin && McpRegistry::codexKey(r) == serverKey)

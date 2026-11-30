@@ -125,7 +125,7 @@ void ClaudeBrain::clearSystemPromptFile()
 QString ClaudeBrain::writeSystemPromptFile()
 {
     clearSystemPromptFile(); // never leave the previous turn's file behind
-    if (m_opts.systemPromptAppend.isEmpty())
+    if (m_opts.systemPromptAppend.isEmpty() && m_botInstructions.isEmpty())
         return QString();
 
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
@@ -148,7 +148,7 @@ QString ClaudeBrain::writeSystemPromptFile()
         QFile::remove(path);
         return QString();
     }
-    const QByteArray payload = m_opts.systemPromptAppend.toUtf8();
+    const QByteArray payload = (m_botInstructions + QStringLiteral("\n\n") + m_opts.systemPromptAppend).trimmed().toUtf8();
     const bool ok = f.write(payload) == payload.size();
     f.close();
     if (!ok) {
@@ -233,7 +233,7 @@ QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &ima
     // fallback for the (unexpected) case where the temp file can't be written —
     // dropping the text instead would make Claude treat its own identity/tool grants
     // as an unsigned injection and refuse them.
-    if (!m_opts.systemPromptAppend.isEmpty()) {
+    if (!m_opts.systemPromptAppend.isEmpty() || !m_botInstructions.isEmpty()) {
         const QString sysPath = writeSystemPromptFile();
         if (!sysPath.isEmpty()) {
             args << QStringLiteral("--append-system-prompt-file") << sysPath;
@@ -241,7 +241,8 @@ QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &ima
             qWarning() << "ClaudeBrain: cannot write system-prompt temp file;"
                        << "falling back to the inline flag (may overflow the command"
                        << "line on Windows)";
-            args << QStringLiteral("--append-system-prompt") << m_opts.systemPromptAppend;
+            args << QStringLiteral("--append-system-prompt")
+                 << (m_botInstructions + QStringLiteral("\n\n") + m_opts.systemPromptAppend).trimmed();
         }
     } else {
         clearSystemPromptFile();

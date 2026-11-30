@@ -96,9 +96,24 @@ bool secureSetupDevice(const std::optional<DeviceRow> &row)
 }
 } // namespace
 
-bool ControlServer::isExecutiveSetup(const SessionRow &row)
+bool ControlServer::isExecutiveConversation(const SessionRow &row)
 {
     return row.targetRef == kSetup;
+}
+
+bool ControlServer::isExecutiveSetup(const SessionRow &row) const
+{
+    return isExecutiveConversation(row) &&
+           (str(m_onboarding, "session_id") != row.id || str(m_onboarding, "phase") != QStringLiteral("completed"));
+}
+
+void ControlServer::refreshExecutiveConversation()
+{
+    const QJsonObject state = onboardingState();
+    const QString sid = str(state, "session_id");
+    if (str(state, "phase") == QStringLiteral("completed") && !sid.isEmpty() &&
+        !m_store.promoteExecutiveSession(sid))
+        qWarning("jarvisd: could not restore the executive's standing conversation");
 }
 
 void ControlServer::seedOnboardingSkill()
@@ -164,7 +179,7 @@ QJsonObject ControlServer::onboardingState()
             {QStringLiteral("face"), botFaceJson(*exec)}, {QStringLiteral("personality"), exec->personality},
             {QStringLiteral("voice_id"), exec->voiceId}});
     const QString sid = str(state, "session_id");
-    if (const auto row = m_store.get(sid); row && isExecutiveSetup(*row)) {
+    if (const auto row = m_store.get(sid); row && isExecutiveConversation(*row)) {
         const Brain *brain = m_brains.value(sid);
         state.insert(QStringLiteral("busy"), brain && brain->isBusy());
         state.insert(QStringLiteral("session_state"), row->state);
@@ -365,9 +380,6 @@ QString ControlServer::onboardingPrompt(const SessionRow &row)
     context.insert(QStringLiteral("user_name"), m_settings.userName());
     if (const auto executive = m_team.bot(kExec); executive && !executive->personality.isEmpty())
         context.insert(QStringLiteral("personality"), executive->personality);
-    if (str(state, "phase") == QStringLiteral("completed"))
-        return QStringLiteral("You are the user's personal executive. Setup is finished. Answer normally, using this configuration as data. Settings changes require the user controls.\n%1")
-            .arg(QString::fromUtf8(json(context)));
     QString error;
     const QString skill = m_skills.invoke(kSetup, {}, {}, &error);
     if (skill.isEmpty())
@@ -735,21 +747,42 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
         method == QStringLiteral("onboarding.finish")) {
         if (method == QStringLiteral("onboarding.finish") && !row)
             return fail(QStringLiteral("not_started"), QStringLiteral("Wake the executive first."));
-        if (method == QStringLiteral("onboarding.finish")) {
-            next.insert(QStringLiteral("phase"), QStringLiteral("completed"));
-            auto result = save(next);
-            if (result.ok) {
-                m_settings.setSetupComplete(true);
-                m_settings.saveConfig();
-            }
-            return result;
+        const bool finish = method == QStringLiteral("onboarding.finish");
+        const bool changingAccess = row && (finish != (phase == QStringLiteral("completed")));
+        if (changingAccess) {
+            if (const Brain *brain = m_brains.value(sid); brain && brain->isBusy())
+                return fail(QStringLiteral("busy"), QStringLiteral("Wait for the current response or stop it."));
         }
-        next.insert(QStringLiteral("phase"), method == QStringLiteral("onboarding.suspend") ? QStringLiteral("suspended")
-                     : row ? QStringLiteral("active") : QStringLiteral("appearance"));
+        if (finish && !m_store.promoteExecutiveSession(sid))
+            return fail(QStringLiteral("store_error"), QStringLiteral("Could not keep the executive conversation."));
+        next.insert(QStringLiteral("phase"), finish ? QStringLiteral("completed")
+                    : method == QStringLiteral("onboarding.suspend") ? QStringLiteral("suspended")
+                    : row ? QStringLiteral("active") : QStringLiteral("appearance"));
+        if (changingAccess) {
+            if (!saveOnboarding(next))
+                return fail(QStringLiteral("store_error"), QStringLiteral("Could not save onboarding on cindro-core."));
+            if (Brain *brain = m_brains.take(sid)) {
+                brain->disconnect(this);
+                brain->deleteLater();
+            }
+            m_policyGuided.remove(sid);
+            m_coworkGuided.remove(sid);
+            if (!finish) {
+                m_gatewayTokens.remove(m_gatewayTokenBySession.take(sid));
+                if (m_takeOverActive.contains(sid))
+                    setTakeOverActive(sid, false);
+                m_agentDesktops.teardown(sid);
+                m_autoComputerSessions.remove(sid);
+            }
+            m_settings.setSetupComplete(finish);
+            m_settings.saveConfig();
+            publishOnboarding();
+            return ok();
+        }
         return save(next);
     }
     if (method == QStringLiteral("onboarding.retry")) {
-        if (!row)
+        if (!row || !isExecutiveSetup(*row))
             return fail(QStringLiteral("not_started"), QStringLiteral("Wake the executive first."));
         if (const Brain *brain = m_brains.value(sid); brain && brain->isBusy())
             return fail(QStringLiteral("busy"), QStringLiteral("Wait for the current response or stop it."));
@@ -773,7 +806,7 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
         const bool start = method == QStringLiteral("onboarding.start");
         if (start && row)
             return ok();
-        if (!start && !row)
+        if (!start && (!row || !isExecutiveSetup(*row)))
             return fail(QStringLiteral("not_started"), QStringLiteral("Wake the executive first."));
         if (const Brain *brain = m_brains.value(sid); brain && brain->isBusy())
             return fail(QStringLiteral("busy"), QStringLiteral("Wait for the current response or stop it."));
@@ -803,13 +836,14 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
             // If interrupted after creating the durable row and before writing
             // the setup document, recover that row instead of creating another.
             for (const SessionRow &existing : m_store.list())
-                if (isExecutiveSetup(existing)) {
+                if (isExecutiveConversation(existing)) {
                     sessionId = existing.id;
                     break;
                 }
             if (sessionId.isEmpty())
                 sessionId = createSession(QStringLiteral("coder"), profile->brainName(), profile->model, {},
-                    QStringLiteral("Executive setup"), &error, {}, {}, {}, {}, kSetup, false, {}, true);
+                    QStringLiteral("Executive setup"), &error, {}, {}, {}, {}, kSetup, false,
+                    m_store.standingSession(kExec).isEmpty() ? kExec : QString(), true);
             if (sessionId.isEmpty())
                 return fail(QStringLiteral("session_error"), error);
         }
@@ -831,6 +865,10 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
         if (!result.ok)
             return result;
         m_sessionProfile.insert(sessionId, *profile);
+        QJsonObject profiles = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
+        profiles.insert(sessionId, profile->toJson());
+        m_memSettings.insert(QStringLiteral("session_profiles"), profiles);
+        saveMemorySettings();
         m_ctxMeter.remove(sessionId);
         ModelProfile executiveProfile = m_modelProfiles.resolve(QStringLiteral("exec"), QStringLiteral("executive"))
             .value_or(ModelProfile{});

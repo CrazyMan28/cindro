@@ -554,10 +554,9 @@ int ApiBrain::pruneToolImages(QJsonArray &history, int keepLatest, bool removeAl
 
 QString ApiBrain::systemText() const
 {
-    if (m_opts.immutableRules.trimmed().isEmpty())
-        return m_opts.systemPrompt;
-    return m_opts.systemPrompt.isEmpty() ? m_opts.immutableRules
-                                         : m_opts.systemPrompt + QStringLiteral("\n\n") + m_opts.immutableRules;
+    QStringList blocks{m_botInstructions, m_opts.systemPrompt, m_opts.immutableRules};
+    blocks.removeAll(QString());
+    return blocks.join(QStringLiteral("\n\n"));
 }
 
 QJsonArray ApiBrain::historyFromTranscript(const QJsonArray &transcript)

@@ -223,8 +223,9 @@ QJsonObject CodexAppServerBrain::threadParams() const
         tp.insert(QStringLiteral("cwd"), m_opts.cwd);
     if (!m_opts.model.isEmpty())
         tp.insert(QStringLiteral("model"), m_opts.model);
-    if (!m_devInstructions.isEmpty())
-        tp.insert(QStringLiteral("developerInstructions"), m_devInstructions);
+    const QString instructions = m_botInstructions + QStringLiteral("\n\n") + m_devInstructions;
+    if (!instructions.trimmed().isEmpty())
+        tp.insert(QStringLiteral("developerInstructions"), instructions.trimmed());
     return tp;
 }
 
@@ -293,6 +294,21 @@ void CodexAppServerBrain::setSystemPromptAppend(const QString &text)
     if (text.isEmpty())
         return;
     m_devInstructions += (m_devInstructions.isEmpty() ? QString() : QStringLiteral("\n\n")) + text;
+}
+
+void CodexAppServerBrain::setBotInstructions(const QString &text)
+{
+    if (m_botInstructions == text)
+        return;
+    Brain::setBotInstructions(text);
+    if (m_proc && !m_busy) {
+        // Thread instructions are set at start/resume, not turn/start.
+        // Reopen the existing provider thread with the changed bot identity.
+        m_proc->disconnect(this);
+        m_proc->kill();
+        m_proc->waitForFinished(2000);
+        processStopped(QStringLiteral("Cindro bot instructions changed"));
+    }
 }
 
 void CodexAppServerBrain::onStdout()

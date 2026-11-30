@@ -329,6 +329,27 @@ QString SessionStore::standingSession(const QString &botId)
     return q.exec() && q.next() ? q.value(0).toString() : QString();
 }
 
+bool SessionStore::promoteExecutiveSession(const QString &sessionId)
+{
+    if (standingSession(QStringLiteral("exec")) == sessionId)
+        return true;
+    if (!m_db.transaction()) {
+        m_lastError = m_db.lastError().text();
+        return false;
+    }
+    QSqlQuery q(m_db);
+    if (q.exec(QStringLiteral("UPDATE sessions SET standing_bot_id=NULL WHERE standing_bot_id='exec'"))) {
+        q.prepare(QStringLiteral("UPDATE sessions SET standing_bot_id='exec' WHERE id=?"
+                                 " AND target_ref='executive-onboarding' AND standing_bot_id IS NULL"));
+        q.addBindValue(sessionId);
+        if (q.exec() && q.numRowsAffected() == 1 && m_db.commit())
+            return true;
+    }
+    m_lastError = q.lastError().isValid() ? q.lastError().text() : m_db.lastError().text();
+    m_db.rollback();
+    return false;
+}
+
 QString SessionStore::standingBot(const QString &sessionId)
 {
     QSqlQuery q(m_db);
