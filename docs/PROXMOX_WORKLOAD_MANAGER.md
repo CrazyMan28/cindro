@@ -202,7 +202,7 @@ opted into per-session).
 systemd user on `127.0.0.1:8802`. It lists QEMU VMs and LXC containers visible to
 its Proxmox API token and reads current CPU and memory usage through HTTPS.
 
-On the inventory host, set up the service once you have approved its scope:
+On cindro-core, set up the service once you have approved its scope:
 
 1. In Proxmox, create a dedicated API user and a privilege-separated token. Give
    the user and token a custom role with `VM.Audit` on the VM or pool paths that
@@ -214,11 +214,17 @@ On the inventory host, set up the service once you have approved its scope:
    Save the CA that signed the PVE endpoint certificate as `inventory-ca.pem` in
    the same directory. In `inventory.env`, set `PROXMOX_INVENTORY_URL` to the
    endpoint's `https://<certificate-hostname>:8006/api2/json` URL.
-3. Install the unit from `proxmox-mcp/packaging/`, reload systemd and start
-   `proxmox-inventory.service`. With the MCP bearer, call `proxmox_inventory`
-   at `http://127.0.0.1:8802/mcp`. Check that the results contain the authorized
-   guests and omit one outside the token's scope. Confirm that its tool list
-   contains only `proxmox_inventory`.
+3. From a checkout containing the inventory package, as the host administrator
+   run `python3 -m venv /opt/cindro-inventory/.venv` and then
+   `/opt/cindro-inventory/.venv/bin/pip install ./proxmox-mcp`. Install the unit
+   from `proxmox-mcp/packaging/`, reload systemd and start
+   `proxmox-inventory.service`.
+4. Give jarvisd a copy of the MCP bearer in `admin/proxmox_inventory_token`
+   under its configuration directory, owned by its service user with mode
+   `0600`. Call `proxmox.inventory` from an authenticated Cindro app. Verify that
+   the results include the authorized guests and omit a guest outside the token's
+   scope. The inventory-only MCP service exposes port 8802 on loopback and
+   accepts the bearer in the `Authorization` header.
 
 The existing workload-manager and operator services retain their current
 configuration and are independent of the inventory service.

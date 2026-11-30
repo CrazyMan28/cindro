@@ -41,7 +41,7 @@ async def auth_middleware(request: Request, call_next):
     path = request.url.path
     if path == "/health" or request.method == "OPTIONS":
         return await call_next(request)
-    if not auth.request_ok(request):
+    if not auth.request_ok(request, allow_query=not INVENTORY_ONLY):
         return JSONResponse(status_code=401,
                             content={"error": "Unauthorized",
                                      "message": "Invalid or missing bearer token"})
@@ -64,7 +64,7 @@ def main() -> None:
         raise SystemExit("Proxmox inventory MCP must bind to loopback")
     config.get_bearer_token()  # generate + persist on first start
     print(f"proxmox-mcp v{__version__} starting on {h}:{p}/mcp")
-    uvicorn.run(app, host=h, port=p, log_level="info")
+    uvicorn.run(app, host=h, port=p, log_level="info", access_log=not INVENTORY_ONLY)
 
 
 if __name__ == "__main__":

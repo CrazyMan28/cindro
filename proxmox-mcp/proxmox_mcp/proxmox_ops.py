@@ -42,7 +42,7 @@ class Inventory:
         if not valid:
             raise InventoryError("inventory URL must be an HTTPS Proxmox /api2/json endpoint")
         if (not isinstance(token_id, str) or not isinstance(secret, str)
-                or not re.fullmatch(r"[^@!\s=]+@[^@!\s=]+![A-Za-z0-9_-]+", token_id)
+                or not re.fullmatch(r"[^@!\s=]+@[^@!\s=]+![A-Za-z0-9_.-]+", token_id)
                 or not re.fullmatch(r"[A-Za-z0-9_-]+", secret)):
             raise InventoryError("invalid Proxmox inventory token file")
         try:
