@@ -101,6 +101,12 @@ class DeviceClient(
 
     /** E04.05/E04.07: a device came online / went offline / changed what it lends. */
     // E18.01: the server's interface prefs (detail, screens, motion, boot, pins)
+    // M4 / E19.10: approvals still waiting on you (the Home tab badge)
+    private val pendingIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val _pendingApprovalCount = MutableStateFlow(0)
+    val pendingApprovalCount: StateFlow<Int> = _pendingApprovalCount.asStateFlow()
+    private fun pendingChanged() { _pendingApprovalCount.value = pendingIds.size }
+
     private val _uiPrefs = MutableStateFlow<JsonObject?>(null)
     val uiPrefs: StateFlow<JsonObject?> = _uiPrefs.asStateFlow()
     fun setUiPrefs(p: JsonObject) { _uiPrefs.value = p }
@@ -302,17 +308,20 @@ class DeviceClient(
                 return
             }
             com.cindro.app.protocol.ApprovalCardEvent.from(obj)?.let {
+                pendingIds.add(it.approvalId); pendingChanged()
                 _approvalCards.tryEmit(it)
                 return
             }
             // E10.04: on reconnect the daemon pushes every still-pending approval once.
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "approval.pending") {
-                com.cindro.app.protocol.ApprovalCardEvent.fromPending(obj).forEach { _approvalCards.tryEmit(it) }
+                val all = com.cindro.app.protocol.ApprovalCardEvent.fromPending(obj)
+                pendingIds.clear(); all.forEach { pendingIds.add(it.approvalId) }; pendingChanged()
+                all.forEach { _approvalCards.tryEmit(it) }
                 return
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "approval.resolved") {
                 obj.getAsJsonObject("data")?.get("approval_id")?.takeIf { it.isJsonPrimitive }?.asString
-                    ?.let { _approvalResolved.tryEmit(it) }
+                    ?.let { pendingIds.remove(it); pendingChanged(); _approvalResolved.tryEmit(it) }
                 // fall through: the session stream may also use it
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "ui.prefs.changed") {
