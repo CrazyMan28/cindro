@@ -859,10 +859,12 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("approval.pending") ||
         method == QStringLiteral("killswitch.list") || method == QStringLiteral("incidents.list") ||
         method == QStringLiteral("domains.list") || method == QStringLiteral("snapshot.list") ||
-        method == QStringLiteral("device.approval_key.challenge"))
+        method == QStringLiteral("device.approval_key.challenge") ||
+        method == QStringLiteral("recovery_pin.status"))
         return QStringLiteral("read");
     // E10.01: proven by the keys' own signatures (+ pairing window / old key / PIN).
     if (method == QStringLiteral("device.approval_key.register") ||
+        method == QStringLiteral("recovery_pin.set") || // E21.05 phone setup
         method == QStringLiteral("killswitch.clear") || method == QStringLiteral("domains.set") ||
         method == QStringLiteral("domains.clear") || method == QStringLiteral("snapshot.restore"))
         return QStringLiteral("biometric");
@@ -1034,6 +1036,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("ui.prefs.get"),    QStringLiteral("ui.prefs.set"),
         QStringLiteral("home.summary"),    QStringLiteral("devices.status"),
         QStringLiteral("onboarding.get"),  QStringLiteral("onboarding.answer"), QStringLiteral("onboarding.reset"),
+        QStringLiteral("recovery_pin.status"), QStringLiteral("recovery_pin.set"),
         QStringLiteral("memory.add"),      QStringLiteral("memory.remove"),
         QStringLiteral("auth.chatgpt.status"), QStringLiteral("auth.chatgpt.login"), QStringLiteral("auth.chatgpt.cancel"),
         QStringLiteral("auth.chatgpt.logout"), QStringLiteral("auth.chatgpt.limits"),
@@ -1259,6 +1262,9 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = m_control->devicesOverviewResponse(req);
     } else if (m == QStringLiteral("devices.lend.get") || m == QStringLiteral("devices.lend.set")) {
         resp = m_control->lendResponse(req);
+    } else if (m == QStringLiteral("recovery_pin.status") || m == QStringLiteral("recovery_pin.set")) {
+        // E21.05: never auth.pin — the phone is the second factor, not the PIN.
+        resp = m_control->recoveryPinResponse(req);
     } else if (m == QStringLiteral("session.search")) {
         resp = devSessionSearch(req);
     } else if (m == QStringLiteral("session.set_goals")) {

@@ -129,3 +129,15 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
 - **Not connected.** With no server, pages say "cindro-core isn't reachable". They never show sample data, which is only shown with `--demo`.
 - **No dead controls.** Every visible control does something real. Inbox decisions call `review.approve` and `review.reject`.
 - **CI.** `demo_pages_smoke` loads every page and fails on any QML error.
+
+## E21.05 Phone setup after pairing (Android)
+
+- **Order.** This follows the prototype's SetupPhone: paired, notifications (plus full-screen alerts on API 34+), keep awake (battery exemption), fingerprint approvals, recovery PIN, "What may bots use here?", then the executive's chat on the server.
+- **Optional steps.** Every step can be skipped with "Later" and redone from Settings.
+- **Resuming.** The step reached is stored, so a restart picks up there. Phones paired before this version never see the flow.
+- **Recovery PIN from the phone.** The phone can call `recovery_pin.status` (read tier) and `recovery_pin.set` (biometric tier).
+  - Changing an existing PIN still needs the current one.
+  - `auth.pin` stays off the device channel, because the phone is the second factor.
+- **Phone lend categories.** These are notifications, location, calendar, messages, calls, camera and files. Each is off, ask or on, and each starts at "ask".
+- **Pair stage.** When the server's first-run chat is waiting at "pair", finishing phone setup answers that stage, so the desktop chat moves on.
+- **Default assistant.** This step waits for E34.

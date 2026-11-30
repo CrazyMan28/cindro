@@ -85,7 +85,9 @@ class MainActivity : FragmentActivity() {
 
         // E10.01: once connected, a paired phone without approval keys sets them up
         // (one fingerprint prompt + one PIN prompt). Without them it cannot approve.
-        if ((application as JarvisApp).pairingStore.isPaired && !com.cindro.app.security.ApprovalKeys.exists("bio")) {
+        // During first-run setup PhoneSetupFlow does this as its own step (E21.05).
+        if ((application as JarvisApp).pairingStore.isPaired && (application as JarvisApp).pairingStore.setupDone &&
+            !com.cindro.app.security.ApprovalKeys.exists("bio")) {
             val repo = (application as JarvisApp).repository
             lifecycleScope.launch {
                 repo.connectionState.first { it == com.cindro.app.net.DeviceClient.State.CONNECTED }
