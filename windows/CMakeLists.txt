@@ -121,6 +121,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/AuthChallengeStore.cpp
     ${CORE_DIR}/src/FcmSender.cpp
     ${SHELL_DIR}/AgentDesktop.cpp            # COPY (nested-Sway -> Windows Sandbox v2)
+    ${CORE_DIR}/src/WorkspaceRegistry.cpp
     ${RELAY_DIR}/ReverseTunnel.cpp           # v2 gap #2 reverse tunnel (host side)
     ${RELAY_DIR}/ReverseTunnel.h
     ${CORE_DIR}/src/VoiceService.cpp

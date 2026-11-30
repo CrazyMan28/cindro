@@ -36,6 +36,7 @@
 #include "jarvis/Judge.h"
 #include "jarvis/VaultStore.h"
 #include "jarvis/TeamStore.h"
+#include "jarvis/WorkspaceRegistry.h"
 #include "jarvis/Intelligence.h"
 #include "jarvis/Proactive.h"
 #include "jarvis/ConnectorBroker.h"
@@ -1635,6 +1636,9 @@ public:
     static bool isWorkspaceMethod(const QString &m);
     Response dispatchWorkspace(const Request &req);
     QString botWorkspaceRoot(const QString &botId);
+    std::optional<WorkspaceRoot> primaryWorkspace(const QString &botId, QString *error = nullptr);
+    bool applyWorkspaceApproval(const QJsonObject &action, const QString &approvalId, QString *error);
+    WorkspaceRegistry m_workspaces;
     struct WsSha { qint64 size = 0; qint64 mtime = 0; QString sha; };
     QHash<QString, WsSha> m_wsShaCache;          // abs path -> last hash (workspace.manifest)
     QString cachedSha(const QString &abs, const QFileInfo &fi);
