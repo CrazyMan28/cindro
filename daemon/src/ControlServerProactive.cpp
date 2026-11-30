@@ -191,16 +191,28 @@ void ControlServer::deliverNotifications()
     for (const Notification &n : m_proactive.due(now, 50)) {
         if (!m_proactive.markSent(n.id, now))
             continue;
-        emit notifyEvent(n.toJson()); // DeviceServer: notify.event frame + FCM
-        broadcastAdminEvent(QStringLiteral("notify.event"), n.toJson());
+        const QJsonObject j = notificationJson(n);
+        emit notifyEvent(j); // DeviceServer: notify.event frame + FCM
+        broadcastAdminEvent(QStringLiteral("notify.event"), j);
     }
+}
+
+// E19.09: the notification plus the sending bot's face, so phones draw the
+// bot's own face as the notification icon (not always the executive's).
+QJsonObject ControlServer::notificationJson(const Notification &n)
+{
+    QJsonObject j = n.toJson();
+    if (m_team.isOpen() && !n.agent.isEmpty())
+        if (const auto b = m_team.bot(n.agent))
+            j.insert(QStringLiteral("face"), botFaceJson(*b));
+    return j;
 }
 
 QJsonArray ControlServer::notificationsForReplay()
 {
     QJsonArray a;
     for (const Notification &n : m_proactive.unacked(100))
-        a.append(n.toJson());
+        a.append(notificationJson(n));
     return a;
 }
 

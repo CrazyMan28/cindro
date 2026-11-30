@@ -144,6 +144,22 @@ class JarvisConnectionService : Service() {
                 if (seen.add(c.approvalId)) JarvisNotifier.notifyApproval(applicationContext, c)
             }
         }
+        // E19.09: routed notifications (live or replayed on reconnect): show once
+        // per server id, then ack so the server stops replaying it.
+        scope.launch {
+            app.repository.notifyEvents.collect { n ->
+                if (!app.pairingStore.notificationsEnabled) return@collect
+                fun str(k: String) = n.get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                val id = n.get("id")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+                val face = n.getAsJsonObject("face")
+                JarvisNotifier.notifyRouted(applicationContext, id, str("urgency"), str("title"), str("body"),
+                    n.getAsJsonObject("payload")?.get("session_id")?.takeIf { it.isJsonPrimitive }?.asString,
+                    face?.get("body")?.asString, face?.get("colour")?.asString)
+                if (id > 0) runCatching {
+                    app.repository.rpc("notify.ack", com.google.gson.JsonObject().apply { addProperty("id", id) })
+                }
+            }
+        }
         scope.launch {
             app.repository.approvalResolved.collect { id -> JarvisNotifier.cancelApproval(applicationContext, id) }
         }
