@@ -1,5 +1,7 @@
 #include "jarvis/WidgetLeaseRegistry.h"
 
+#include <algorithm>
+
 #include "jarvis/DataPaths.h"
 #include <QDateTime>
 #include <QDir>
@@ -116,7 +118,8 @@ int WidgetLeaseRegistry::sweep(qint64 ttlMs, qint64 nowMs)
     return removed;
 }
 
-QStringList WidgetLeaseRegistry::activeScopes(qint64 ttlMs, qint64 nowMs) const
+QStringList WidgetLeaseRegistry::activeScopes(qint64 ttlMs, qint64 nowMs,
+                                               const QStringList &sourcePrefixes) const
 {
     if (nowMs < 0)
         nowMs = QDateTime::currentMSecsSinceEpoch();
@@ -130,6 +133,11 @@ QStringList WidgetLeaseRegistry::activeScopes(qint64 ttlMs, qint64 nowMs) const
         const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
         f.close();
         const qint64 ts = qint64(o.value(QStringLiteral("ts")).toDouble());
+        const QString source = o.value(QStringLiteral("source")).toString();
+        if (!sourcePrefixes.isEmpty() &&
+            std::none_of(sourcePrefixes.cbegin(), sourcePrefixes.cend(),
+                         [&](const QString &prefix) { return source.startsWith(prefix); }))
+            continue;
         if (nowMs - ts <= ttlMs) {
             const QString scope = o.value(QStringLiteral("scope")).toString();
             if (!scope.isEmpty() && !scopes.contains(scope))

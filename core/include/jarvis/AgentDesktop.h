@@ -33,6 +33,7 @@
 #include <QString>
 #include <QStringList>
 #ifdef Q_OS_LINUX
+#include "jarvis/DesktopPool.h"
 #include <QSet>
 #endif
 #include <map>
@@ -57,6 +58,7 @@ struct AgentDesktopInfo {
     qint64 enginePid = 0;       // engine (uv) pid
     int width = 1600;
     int height = 1000;
+    bool suspended = false;     // retains its compositor and open windows
     bool up = false;            // nested sway + engine both health-checked up
 
     QJsonObject toJson() const; // omits bearer
@@ -98,6 +100,10 @@ public:
     // Engines remain session-bound for policy evaluation and approval attribution.
     AgentDesktopInfo ensureForBot(const QString &sessionId, const QString &botId,
                                   const QString &trustDomain, QString *err = nullptr);
+    void setActiveLimit(int limit) { m_pool.setLimit(limit); }
+    void setProtectedSessions(const QStringList &sessions, bool protectAll = false);
+    bool suspendSession(const QString &sessionId);
+    void touchSession(const QString &sessionId);
 #endif
 
     // The live info for a session (up=false default if none).
@@ -148,6 +154,9 @@ private:
         QString runtimeDir;
         QString confPath;
         QString profileDir;
+        QByteArray scope;
+        bool suspended = false;
+        bool freeze(bool on);
         QMap<int, QString> browserPairings;
         bool writeBrowserPairings() const;
         QString waylandDisplay;
@@ -180,6 +189,9 @@ private:
     bool waitForHeadlessOutput(const Compositor &compositor, int timeoutMs);
     AgentDesktopInfo ensureDesktop(const QString &sessionId, const QString &botId,
                                    const QString &trustDomain, QString *err);
+    bool reserveActiveSlot(const QString &ownerKey);
+    DesktopPool m_pool;
+    QSet<QString> m_protectedOwners;
 #endif
     // Poll GET <base>/health (bearer) until 200 or timeout.
     bool waitForEngineHealth(const Desk &d, int timeoutMs);

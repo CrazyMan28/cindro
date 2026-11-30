@@ -96,7 +96,10 @@ Item {
         } else if (currentIndex === 3) {                             // Computer (Full)
             // Watching the agent desktop = a viewer of this session, so the daemon's
             // idle-teardown keeps the nested desktop alive while it's on screen.
-            bridge.setPageViewing(bridge.sessionId, "mirror")
+            bridge.setPageViewing(bridge.coworkerSessionId.length ? bridge.coworkerSessionId : bridge.sessionId,
+                                  "mirror")
+        } else if (currentIndex === 4) {                             // Browser
+            bridge.setPageViewing(bridge.coworkerSessionId, "mirror")
         } else if (currentIndex === 0 || currentIndex === 5 || currentIndex === 6) { // Home / Canvas / Widgets
             bridge.setPageViewing("all", "canvas")
             bridge.replayAllWidgets()
@@ -122,8 +125,12 @@ Item {
     Connections {
         target: bridge
         function onSessionIdChanged() {
-            if (shell.currentIndex === 1)
-                bridge.setPageViewing(bridge.sessionId, "chat")
+            if (shell.currentIndex === 1 || shell.currentIndex === 3)
+                shell.updateWidgetViewing()
+        }
+        function onCoworkerSessionIdChanged() {
+            if (shell.currentIndex === 3 || shell.currentIndex === 4)
+                shell.updateWidgetViewing()
         }
     }
 
