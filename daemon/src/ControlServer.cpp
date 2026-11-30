@@ -1113,6 +1113,7 @@ bool ControlServer::isAuthorityMutation(const QString &m)
         QStringLiteral("update.apply"),
         QStringLiteral("proxmoxop.policy_set"),
         QStringLiteral("workspace.request_root"), QStringLiteral("workspace.grant.request"),
+        QStringLiteral("workspace.map_device"),
         QStringLiteral("workspace.folder.set"),
     };
     return set.contains(m);
@@ -5391,6 +5392,8 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
     // never needs one. Voice can never approve (it cannot produce a proof).
     m_lastApprovalScope.clear();
     if (decision == QStringLiteral("allow") || decision == QStringLiteral("always")) {
+        if (m_emergency.isEngaged() && m_pendingApprovals.value(approvalId).payload.contains(QStringLiteral("workspace_action")))
+            return fail(QStringLiteral("emergency_stopped"), QStringLiteral("resume Cindro before applying a workspace grant"));
         if (auto pend = m_pendingApprovals.constFind(approvalId);
             pend != m_pendingApprovals.constEnd() && !sessionId.isEmpty() && pend->sessionId != sessionId
             && !approvalId.startsWith(QStringLiteral("ask-")) && !approvalId.startsWith(QStringLiteral("plan-"))
@@ -5451,6 +5454,10 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         }
         const PendingApproval pa = it.value();
         m_pendingApprovals.erase(it); // single-use
+        QString workspaceError;
+        const bool workspaceApplied = !allow || !pa.payload.contains(QStringLiteral("workspace_action")) ||
+            applyWorkspaceApproval(pa.payload.value(QStringLiteral("workspace_action")).toObject(), approvalId,
+                                   &workspaceError);
         ResolvedApproval ra;
         ra.decision = allow ? QStringLiteral("allow") : QStringLiteral("deny");
         ra.kind = pa.kind;
@@ -5459,7 +5466,7 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         ra.at = now;
         ra.by = currentActor();
         m_resolvedApprovals.insert(approvalId, ra);
-        m_audit.record(QStringLiteral("approval.") + pa.kind, allow, QStringLiteral("high"),
+        m_audit.record(QStringLiteral("approval.") + pa.kind, allow && workspaceApplied, QStringLiteral("high"),
                        QStringLiteral("%1 %2 (%3) by %4")
                            .arg(allow ? QStringLiteral("allowed") : QStringLiteral("denied"),
                                 pa.askKind, pa.question.left(80), currentActor()),
@@ -5469,7 +5476,11 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         ev.insert(QStringLiteral("decision"), ra.decision);
         ev.insert(QStringLiteral("session_id"), pa.sessionId);
         ev.insert(QStringLiteral("by_device"), ra.by);
+        if (!workspaceApplied)
+            ev.insert(QStringLiteral("apply_error"), workspaceError);
         announceApprovalResolved(ev);
+        if (!workspaceApplied)
+            return fail(QStringLiteral("workspace_apply_failed"), workspaceError);
         if (pa.kind == QStringLiteral("plan") && allow && !pa.sessionId.isEmpty()) {
             // present_plan "Approve & Build": the DAEMON grants the per-session
             // override (what plan.exit + plan.approve used to do from the engine).
@@ -5503,8 +5514,6 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         }
         if (allow && pa.payload.contains(QStringLiteral("team_action")))
             applyTeamApproval(pa.payload.value(QStringLiteral("team_action")).toObject(), approvalId);
-        if (allow && pa.payload.contains(QStringLiteral("workspace_action")))
-            applyWorkspaceApproval(pa.payload.value(QStringLiteral("workspace_action")).toObject(), approvalId);
         if (pa.kind == QStringLiteral("install") && allow) {
             // Replay the held mcp.add / plugins.install with this approval.
             Request replay;

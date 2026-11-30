@@ -1637,7 +1637,7 @@ public:
     Response dispatchWorkspace(const Request &req);
     QString botWorkspaceRoot(const QString &botId);
     std::optional<WorkspaceRoot> primaryWorkspace(const QString &botId, QString *error = nullptr);
-    void applyWorkspaceApproval(const QJsonObject &action, const QString &approvalId);
+    bool applyWorkspaceApproval(const QJsonObject &action, const QString &approvalId, QString *error);
     WorkspaceRegistry m_workspaces;
     struct WsSha { qint64 size = 0; qint64 mtime = 0; QString sha; };
     QHash<QString, WsSha> m_wsShaCache;          // abs path -> last hash (workspace.manifest)

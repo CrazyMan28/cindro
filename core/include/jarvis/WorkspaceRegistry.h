@@ -37,6 +37,7 @@ public:
     bool addRoot(WorkspaceRoot root, QString *error = nullptr);
     bool setAccess(const QString &id, const QString &botId, WorkspaceAccess access,
                    QString *error = nullptr);
+    bool revokeShares(const QString &botId, QString *error = nullptr);
     bool setDevicePath(const QString &id, const QString &deviceId, const QString &path,
                        QString *error = nullptr);
 

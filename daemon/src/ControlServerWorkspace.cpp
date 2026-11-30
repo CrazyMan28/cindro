@@ -52,6 +52,25 @@ WorkspaceAccess rootAccess(const WorkspaceRoot &root, const QString &bot)
     return root.owner == bot ? root.ownerAccess : root.shares.value(bot, WorkspaceAccess::None);
 }
 
+QString selectableRoot(const QString &path)
+{
+    const QFileInfo info(path);
+    const QString canonical = info.canonicalFilePath();
+    if (!info.isAbsolute() || !info.isDir() || info.isSymLink() || canonical.isEmpty() ||
+        QDir(canonical).isRoot())
+        return {};
+    // Daemon and engine state must never become a workspace. Block either
+    // containment direction, including a home directory that contains config.
+    for (const QString &protectedDir : {dataDir(), Config::configDir()}) {
+        const QString checked = QFileInfo(protectedDir).canonicalFilePath();
+        const QString protectedPath = checked.isEmpty() ? QDir::cleanPath(protectedDir) : checked;
+        if (canonical == protectedPath || canonical.startsWith(protectedPath + QLatin1Char('/')) ||
+            protectedPath.startsWith(canonical + QLatin1Char('/')))
+            return {};
+    }
+    return canonical;
+}
+
 bool safeRel(const QString &rel, QString *clean)
 {
     if (rel.isEmpty() || rel.startsWith(QLatin1Char('/')) || rel.startsWith(QLatin1Char('\\')) || rel.contains(QLatin1Char(':')))
@@ -126,7 +145,7 @@ QString ControlServer::botWorkspaceRoot(const QString &botId)
     return root ? root->serverPath : QString();
 }
 
-void ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QString &approvalId)
+bool ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QString &approvalId, QString *failure)
 {
     const QString owner = action.value(QStringLiteral("owner")).toString();
     const QString rootId = action.value(QStringLiteral("root_id")).toString();
@@ -137,18 +156,22 @@ void ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QStr
         error = QStringLiteral("workspace bot is no longer active");
     } else if (m_workspaces.open(&error)) {
         const QString op = action.value(QStringLiteral("op")).toString();
-        if (op == QStringLiteral("create")) {
+        if (op == QStringLiteral("create") || op == QStringLiteral("register")) {
             const QString path = action.value(QStringLiteral("server_path")).toString();
             const QString managedDir = dataDir() + QStringLiteral("/workspaces");
-            if (QFileInfo(managedDir).isSymLink() || path != QDir(managedDir).filePath(rootId) ||
-                QFileInfo(path).exists() || QFileInfo(path).isSymLink() || !QDir().mkpath(path)) {
-                error = QStringLiteral("could not create a new workspace directory");
+            const bool create = op == QStringLiteral("create");
+            const bool ready = create
+                ? !QFileInfo(managedDir).isSymLink() && path == QDir(managedDir).filePath(rootId) &&
+                  !QFileInfo(path).exists() && !QFileInfo(path).isSymLink() && QDir().mkpath(path)
+                : !path.isEmpty() && selectableRoot(path) == path;
+            if (!ready) {
+                error = QStringLiteral("workspace directory is unavailable or changed before approval");
             } else {
                 WorkspaceRoot root{rootId, owner, action.value(QStringLiteral("name")).toString(), path, {}, {}};
                 root.ownerAccess = WorkspaceRegistry::parseAccess(action.value(QStringLiteral("access")).toString())
                                        .value_or(WorkspaceAccess::Read);
                 applied = m_workspaces.addRoot(root, &error);
-                if (!applied)
+                if (!applied && create)
                     QDir().rmdir(path); // only the empty directory we just created
             }
         } else if (op == QStringLiteral("grant")) {
@@ -162,15 +185,27 @@ void ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QStr
                 applied = m_workspaces.setAccess(rootId, target, *access, &error);
             else
                 error = QStringLiteral("workspace or recipient changed before approval");
+        } else if (op == QStringLiteral("map")) {
+            const auto root = m_workspaces.root(rootId);
+            const QString device = action.value(QStringLiteral("device_id")).toString();
+            const QString path = action.value(QStringLiteral("path")).toString();
+            if (root && root->owner == owner && m_deviceReg.get(device) &&
+                root->devicePaths.value(device) == action.value(QStringLiteral("prior_path")).toString())
+                applied = m_workspaces.setDevicePath(rootId, device, path, &error);
+            else
+                error = QStringLiteral("the workspace or device mapping changed before approval");
         }
     }
     m_audit.record(QStringLiteral("workspace.approval.apply"), applied, QStringLiteral("high"),
                    applied ? rootId + QStringLiteral(" approved through ") + approvalId : error);
     QJsonObject event{{QStringLiteral("root_id"), rootId}, {QStringLiteral("approval_id"), approvalId},
                       {QStringLiteral("applied"), applied}};
-    if (!applied)
+    if (!applied) {
         event.insert(QStringLiteral("error"), error);
+        *failure = error;
+    }
     broadcastAdminEvent(QStringLiteral("workspace.roots.changed"), event);
+    return applied;
 }
 
 Response ControlServer::dispatchWorkspace(const Request &req)
@@ -185,7 +220,11 @@ Response ControlServer::dispatchWorkspace(const Request &req)
         return fail(QStringLiteral("unavailable"), error);
 
     const QString method = req.method;
-    const QString bot = p.value(QStringLiteral("bot")).toString();
+    const QString botSelector = p.value(QStringLiteral("bot")).toString();
+    const auto selectedBot = botSelector.isEmpty() ? std::nullopt : m_team.bot(botSelector);
+    if (!botSelector.isEmpty() && (!selectedBot || selectedBot->archived))
+        return fail(QStringLiteral("no_bot"), QStringLiteral("unknown or inactive bot"));
+    const QString bot = selectedBot ? selectedBot->id : QString();
     const QString rootId = p.value(QStringLiteral("root_id")).toString();
     if (method == QStringLiteral("workspace.list") || method == QStringLiteral("workspace.folder.get")) {
         QJsonObject folders;
@@ -204,7 +243,10 @@ Response ControlServer::dispatchWorkspace(const Request &req)
         return Response::success(req.id, {{QStringLiteral("roots"), roots}});
     }
 
-    if (method == QStringLiteral("workspace.request_root") || method == QStringLiteral("workspace.grant.request")) {
+    if (method == QStringLiteral("workspace.request_root") || method == QStringLiteral("workspace.grant.request") ||
+        method == QStringLiteral("workspace.map_device")) {
+        if (m_emergency.isEngaged())
+            return fail(QStringLiteral("emergency_stopped"), QStringLiteral("resume Cindro before requesting a workspace grant"));
         const auto owner = m_team.bot(bot);
         if (!owner || owner->archived || owner->kind == QStringLiteral("worker"))
             return fail(QStringLiteral("no_bot"), QStringLiteral("choose an active permanent bot"));
@@ -217,15 +259,36 @@ Response ControlServer::dispatchWorkspace(const Request &req)
         QString question;
         if (method == QStringLiteral("workspace.request_root")) {
             const QString name = p.value(QStringLiteral("name")).toString().simplified().left(80);
-            if (name.isEmpty() || *access == WorkspaceAccess::None || p.contains(QStringLiteral("server_path")))
-                return fail(QStringLiteral("bad_request"), QStringLiteral("choose a name and access for a managed folder"));
+            if (name.isEmpty() || *access == WorkspaceAccess::None)
+                return fail(QStringLiteral("bad_request"), QStringLiteral("choose a name and access for the folder"));
             const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-            action.insert(QStringLiteral("op"), QStringLiteral("create"));
+            const bool existing = p.contains(QStringLiteral("server_path"));
+            const QString path = existing ? selectableRoot(p.value(QStringLiteral("server_path")).toString())
+                                          : dataDir() + QStringLiteral("/workspaces/") + id;
+            if (path.isEmpty())
+                return fail(QStringLiteral("bad_path"), QStringLiteral("choose an existing directory outside Cindro state"));
+            action.insert(QStringLiteral("op"), existing ? QStringLiteral("register") : QStringLiteral("create"));
             action.insert(QStringLiteral("name"), name);
             action.insert(QStringLiteral("root_id"), id);
-            action.insert(QStringLiteral("server_path"), dataDir() + QStringLiteral("/workspaces/") + id);
-            question = QStringLiteral("Create folder “%1” for %2 with %3 access?")
-                       .arg(name, owner->name, WorkspaceRegistry::accessName(*access));
+            action.insert(QStringLiteral("server_path"), path);
+            question = existing ? QStringLiteral("Give %1 %2 access to %3?").arg(owner->name, WorkspaceRegistry::accessName(*access), path)
+                                : QStringLiteral("Create folder “%1” for %2 with %3 access?")
+                                      .arg(name, owner->name, WorkspaceRegistry::accessName(*access));
+        } else if (method == QStringLiteral("workspace.map_device")) {
+            const auto root = m_workspaces.root(rootId);
+            const QString deviceId = p.value(QStringLiteral("device_id")).toString();
+            const QString path = p.value(QStringLiteral("path")).toString();
+            const auto device = m_deviceReg.get(deviceId);
+            if (!root || root->owner != owner->id || !device ||
+                (!path.isEmpty() && !WorkspaceRegistry::validDevicePath(path)))
+                return fail(QStringLiteral("bad_mapping"), QStringLiteral("choose an owned root, a paired device and an absolute path"));
+            action.insert(QStringLiteral("op"), QStringLiteral("map"));
+            action.insert(QStringLiteral("root_id"), rootId);
+            action.insert(QStringLiteral("device_id"), deviceId);
+            action.insert(QStringLiteral("path"), path);
+            action.insert(QStringLiteral("prior_path"), root->devicePaths.value(deviceId));
+            question = path.isEmpty() ? QStringLiteral("Remove the mapping for “%1” on device %2?").arg(root->name, deviceId)
+                                      : QStringLiteral("Map “%1” to %2 on device %3?").arg(root->name, path, deviceId);
         } else {
             const auto root = m_workspaces.root(rootId);
             const auto recipient = m_team.bot(p.value(QStringLiteral("recipient")).toString());

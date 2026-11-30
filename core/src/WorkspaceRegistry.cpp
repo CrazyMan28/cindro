@@ -8,6 +8,8 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 
+#include <algorithm>
+
 namespace jarvis {
 namespace {
 
@@ -26,8 +28,8 @@ bool validId(const QString &id)
 
 bool validDeviceId(const QString &id)
 {
-    static const QRegularExpression pattern(QStringLiteral("\\A[A-Za-z0-9_.:-]{1,160}\\z"));
-    return pattern.match(id).hasMatch();
+    return !id.trimmed().isEmpty() && id.size() <= 160 &&
+           std::none_of(id.cbegin(), id.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
 }
 
 WorkspaceAccess accessFor(const WorkspaceRoot &root, const QString &botId)
@@ -183,6 +185,17 @@ bool WorkspaceRegistry::setAccess(const QString &id, const QString &botId, Works
     return save(updated, error);
 }
 
+bool WorkspaceRegistry::revokeShares(const QString &botId, QString *error)
+{
+    if (!m_open || !validId(botId))
+        return fail(error, QStringLiteral("workspace registry unavailable or bot invalid"));
+    auto updated = m_roots;
+    bool changed = false;
+    for (auto &root : updated)
+        changed |= root.shares.remove(botId) != 0;
+    return !changed || save(updated, error);
+}
+
 bool WorkspaceRegistry::setDevicePath(const QString &id, const QString &deviceId, const QString &path,
                                       QString *error)
 {
@@ -241,8 +254,10 @@ bool WorkspaceRegistry::validDevicePath(const QString &path)
         return false;
     const QString portable = QString(path).replace(QLatin1Char('\\'), QLatin1Char('/'));
     static const QRegularExpression drive(QStringLiteral("\\A[A-Za-z]:/[^/].*\\z"));
-    if ((!portable.startsWith(QLatin1Char('/')) || portable.startsWith(QStringLiteral("//")) ||
-         portable.size() == 1) && !drive.match(portable).hasMatch())
+    static const QRegularExpression network(QStringLiteral("\\A//[^/]+/[^/]+(?:/.*)?\\z"));
+    const bool local = portable.startsWith(QLatin1Char('/')) && !portable.startsWith(QStringLiteral("//")) &&
+                       portable.size() > 1;
+    if (!local && !drive.match(portable).hasMatch() && !network.match(portable).hasMatch())
         return false;
     return !portable.split(QLatin1Char('/')).contains(QStringLiteral(".."));
 }

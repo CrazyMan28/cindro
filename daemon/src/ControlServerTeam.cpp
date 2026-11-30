@@ -669,6 +669,11 @@ Response ControlServer::dispatchTeam(const Request &req)
         if (!b)
             return fail(QStringLiteral("not_found"), QStringLiteral("no such bot"));
         const bool arch = m == QStringLiteral("bots.archive");
+        if (arch && b->kind != QStringLiteral("executive")) {
+            QString error;
+            if (!m_workspaces.open(&error) || !m_workspaces.revokeShares(b->id, &error))
+                return fail(QStringLiteral("workspace_unavailable"), error);
+        }
         if (!m_team.setArchived(b->id, arch))
             return fail(QStringLiteral("bad_request"), QStringLiteral("the executive can't be archived"));
         if (arch) {

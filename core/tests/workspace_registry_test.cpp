@@ -48,6 +48,8 @@ int main(int argc, char **argv)
     check(registry.setDevicePath("root-main", "dual-linux", "/home/me/Main", &error), "set Linux mapping");
     check(registry.setDevicePath("root-main", "dual-windows", "C:/Users/me/Main", &error), "set Windows mapping");
     check(!registry.setDevicePath("root-main", "bad", "../outside", &error), "reject relative device path");
+    check(registry.setDevicePath("root-main", QStringLiteral("Léa’s laptop:win"),
+                                 QStringLiteral("//nas/projects/Main"), &error), "preserve a legacy Unicode UNC mapping");
 
     WorkspaceRegistry reopened(path);
     check(reopened.open(&error), "open existing registry");
@@ -55,7 +57,9 @@ int main(int argc, char **argv)
     check(record && record->devicePaths.value("dual-linux") == "/home/me/Main" &&
               record->devicePaths.value("dual-windows") == "C:/Users/me/Main", "persist per-device mappings");
     check(reopened.rootsFor("bot-b").size() == 1, "listing enforces persisted access");
-    check(reopened.setAccess("root-main", "bot-b", WorkspaceAccess::None, &error), "revoke share");
+    check(record && record->devicePaths.value(QStringLiteral("Léa’s laptop:win")) == "//nas/projects/Main",
+          "the legacy UNC mapping survives a reload");
+    check(reopened.revokeShares("bot-b", &error), "revoke shares on archive");
     check(reopened.rootsFor("bot-b").isEmpty(), "revocation takes effect immediately");
     return failures != 0;
 }
