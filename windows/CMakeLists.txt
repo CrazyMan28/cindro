@@ -262,6 +262,7 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/ControlServerConnectors.cpp
     ${DAEMON_DIR}/src/ControlServerModes.cpp
     ${DAEMON_DIR}/src/ControlServerUi.cpp
+    ${DAEMON_DIR}/src/ControlServerOnboarding.cpp
     ${DAEMON_DIR}/src/ControlServerMemory.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
     ${DAEMON_DIR}/src/ControlServer.h

@@ -372,6 +372,7 @@ public:
 signals:
     // E18.01: the interface prefs changed (every device mirrors them)
     void uiPrefsChanged(const QJsonObject &prefs);
+    void onboardingChanged(const QJsonObject &state); // E21.02 -> device channel
     // E15.05: a routed notification is due -> DeviceServer sends notify.event + FCM.
     void notifyEvent(const QJsonObject &notification);
     void deviceKilled(const QString &deviceId); // E11.02: close its sockets (not a revoke)
@@ -1618,6 +1619,12 @@ private:
 public:
     static bool isUiMethod(const QString &m);
     Response dispatchUi(const Request &req);
+    // E21.02: the first-run conversation's resumable state (ControlServerOnboarding.cpp)
+    static bool isOnboardingMethod(const QString &m);
+    Response dispatchOnboarding(const Request &req);
+    QJsonObject onboardingState();
+    void saveOnboarding();
+    QJsonObject m_onboarding;
     QJsonObject uiPrefs();
 private:
     QJsonObject m_uiPrefs;
