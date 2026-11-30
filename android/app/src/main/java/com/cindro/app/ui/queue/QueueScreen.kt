@@ -49,7 +49,7 @@ fun QueueScreen(viewModel: QueueViewModel, onOpenDrawer: () -> Unit) {
         containerColor = JarvisPalette.Background,
         topBar = {
             TopAppBar(
-                title = { Text("Queue") },
+                title = { Text("Tasks") },
                 navigationIcon = {
                     IconButton(onClick = onOpenDrawer) {
                         Icon(Icons.Filled.Menu, contentDescription = "Open menu")
@@ -76,7 +76,7 @@ fun QueueScreen(viewModel: QueueViewModel, onOpenDrawer: () -> Unit) {
                     value = draft,
                     onValueChange = { draft = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("Queue a task for Cindro…") },
+                    placeholder = { Text("Describe a task — say “on my laptop” to place it") },
                     maxLines = 3,
                 )
                 Spacer(Modifier.height(0.dp))
@@ -87,7 +87,7 @@ fun QueueScreen(viewModel: QueueViewModel, onOpenDrawer: () -> Unit) {
                     if (state.queueing) {
                         CircularProgressIndicator(Modifier.height(18.dp), strokeWidth = 2.dp, color = JarvisPalette.Accent)
                     } else {
-                        Text("Queue")
+                        Text("Add")
                     }
                 }
             }
@@ -107,7 +107,7 @@ fun QueueScreen(viewModel: QueueViewModel, onOpenDrawer: () -> Unit) {
 
                     state.tasks.isEmpty() ->
                         Text(
-                            "Nothing queued.",
+                            "No tasks.",
                             color = JarvisPalette.TextSecondary,
                             modifier = Modifier.align(Alignment.Center),
                         )
@@ -116,7 +116,7 @@ fun QueueScreen(viewModel: QueueViewModel, onOpenDrawer: () -> Unit) {
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(state.tasks, key = { it.id }) { TaskRow(it) }
+                        items(state.tasks, key = { it.id }) { TaskRow(it, viewModel) }
                     }
                 }
             }
@@ -124,19 +124,70 @@ fun QueueScreen(viewModel: QueueViewModel, onOpenDrawer: () -> Unit) {
     }
 }
 
+private fun stateLabel(st: String): String = when (st) {
+    "pending", "queued" -> "Ready"
+    "running" -> "Running"
+    "waiting" -> "Waiting for a device"
+    "held" -> "On hold"
+    "blocked" -> "Blocked"
+    "error" -> "Failed"
+    "done" -> "Done"
+    "cancelled" -> "Cancelled"
+    else -> st
+}
+
+private fun typeLabel(t: String): String = when (t) {
+    "user" -> "YOU ASKED"
+    "side_effect" -> "SIDE EFFECT"
+    else -> "BOT'S OWN"
+}
+
 @Composable
-private fun TaskRow(task: QueuedTask) {
+private fun TaskRow(task: QueuedTask, vm: QueueViewModel) {
+    val st = task.status.ifEmpty { task.state ?: "queued" }
     GlowCard(modifier = Modifier.fillMaxWidth()) {
         Column {
-            Text(task.text, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    task.title.ifEmpty { task.text },
+                    color = JarvisPalette.TextPrimary,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                )
+                Text(
+                    typeLabel(task.type),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (task.type == "side_effect") JarvisPalette.Warning else JarvisPalette.TextSecondary,
+                )
+            }
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Filled.Schedule, contentDescription = null, tint = JarvisPalette.TextSecondary, modifier = Modifier.height(14.dp))
-                Text(
-                    text = (task.state ?: "queued").uppercase(),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = JarvisPalette.TextSecondary,
-                )
+                Text(stateLabel(st), style = MaterialTheme.typography.labelLarge, color = JarvisPalette.TextSecondary)
+            }
+            // E06.11: where it runs, and why — on every task.
+            val where = task.whereLabel.ifEmpty { if (task.location.isEmpty()) "cindro-core" else task.location }
+            Text(
+                "Runs on: $where" + (if (task.reason.isNotEmpty()) " · ${task.reason}" else "") +
+                    (if (task.attempt > 1) " · attempt ${task.attempt}" else ""),
+                style = MaterialTheme.typography.bodySmall,
+                color = JarvisPalette.TextSecondary,
+            )
+            if (task.result.isNotEmpty()) {
+                Text(task.result, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary, maxLines = 3)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (st in setOf("pending", "queued", "running", "waiting")) TextButton(onClick = { vm.action("hold", task.id) }) { Text("Hold") }
+                if (st == "held") TextButton(onClick = { vm.action("resume", task.id) }) { Text("Resume") }
+                if (st in setOf("error", "cancelled", "blocked")) TextButton(onClick = { vm.action("retry", task.id) }) { Text("Retry") }
+                if (st in setOf("pending", "queued", "held", "waiting", "error", "blocked")) {
+                    val toServer = task.affinity != "server"
+                    TextButton(onClick = { vm.reassign(task.id, if (toServer) "server" else "") }) {
+                        Text(if (toServer) "Run on server" else "Run anywhere")
+                    }
+                }
+                if (task.isOpen) TextButton(onClick = { vm.action("cancel", task.id) }) { Text("Cancel", color = JarvisPalette.Error) }
             }
         }
     }

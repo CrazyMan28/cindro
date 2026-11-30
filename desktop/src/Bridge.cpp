@@ -1695,6 +1695,39 @@ void Bridge::auditList(int limit)
     request(QStringLiteral("audit.list"), params);
 }
 
+// ---- E06.10 Tasks -----------------------------------------------------------
+
+void Bridge::taskList()
+{
+    request(QStringLiteral("task.list"), QVariantMap{{QStringLiteral("limit"), 200}});
+}
+
+void Bridge::taskAction(const QString &action, const QString &id)
+{
+    static const QStringList allowed = {QStringLiteral("hold"), QStringLiteral("resume"),
+                                        QStringLiteral("retry"), QStringLiteral("cancel")};
+    if (!allowed.contains(action) || id.isEmpty())
+        return;
+    request(QStringLiteral("task.") + action, QVariantMap{{QStringLiteral("id"), id}});
+}
+
+void Bridge::taskReassign(const QString &id, const QString &affinity)
+{
+    request(QStringLiteral("task.reassign"),
+            QVariantMap{{QStringLiteral("id"), id}, {QStringLiteral("device_affinity"), affinity}});
+}
+
+void Bridge::taskCreate(const QString &title, const QString &prompt)
+{
+    if (prompt.trimmed().isEmpty())
+        return;
+    // Placement comes from the words in the prompt (E06.11) — no target picker.
+    // request_id: a double-click or a reconnect replay creates ONE task (E05.02).
+    request(QStringLiteral("task.create"),
+            QVariantMap{{QStringLiteral("title"), title}, {QStringLiteral("prompt"), prompt},
+                        {QStringLiteral("request_id"), jarvis::ClientOutbox::newRequestId()}});
+}
+
 // ---- Diff review actions ---------------------------------------------------
 
 void Bridge::diffStage(const QString &path)
@@ -4131,6 +4164,16 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     if (!ok) {
         const QString msg = error.value(QStringLiteral("message")).toString();
         const QString code = error.value(QStringLiteral("code")).toString();
+        // E06.10: a refused task action (bad_state, an older daemon) shows on the
+        // Tasks page and the list re-syncs; never a chat error toast.
+        if (method.startsWith(QStringLiteral("task."))) {
+            emit taskActionFailed(code == QStringLiteral("unknown_method")
+                                      ? QStringLiteral("This server has no task fabric yet.")
+                                      : msg);
+            if (method != QStringLiteral("task.list"))
+                taskList();
+            return;
+        }
         if (method == QStringLiteral("session.history")) {
             if (ctx.startsWith(QStringLiteral("__older__:")))
                 setHistoryPaging(m_historyHasMore, false, m_historyOldestSeq);
@@ -4244,6 +4287,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                 emit auditListed(QVariantList());
                 return;
             }
+
             if (method.startsWith(QStringLiteral("diff."))) {
                 emit diffActionResult(method.mid(5), ctx, false,
                                       QStringLiteral("not available yet"));
@@ -4809,6 +4853,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit proxmoxPingedRemoveResult(ctx, true, QString());
     } else if (method == QStringLiteral("audit.list")) {
         emit auditListed(result.value(QStringLiteral("entries")).toList());
+    } else if (method == QStringLiteral("task.list")) {
+        emit tasksListed(result.value(QStringLiteral("tasks")).toList());
+    } else if (method.startsWith(QStringLiteral("task."))) {
+        taskList(); // any task mutation: show the new state
+
     } else if (method == QStringLiteral("diff.stage")
                || method == QStringLiteral("diff.revert")
                || method == QStringLiteral("diff.commit")

@@ -256,6 +256,17 @@ class JarvisRepository(
         client.request("session.delete", Params.of("session_id" to sessionId)).orThrow()
     }
 
+    /** E06.10: hold | resume | retry | cancel on a task of the fabric. */
+    suspend fun taskAction(action: String, id: String) {
+        require(action in setOf("hold", "resume", "retry", "cancel")) { "bad task action" }
+        client.request("task.$action", Params.of("id" to id)).orThrow()
+    }
+
+    /** E06.10: pin a task to a device ("" = anywhere, "server", "laptop"). */
+    suspend fun taskReassign(id: String, affinity: String) {
+        client.request("task.reassign", Params.of("id" to id, "device_affinity" to affinity)).orThrow()
+    }
+
     suspend fun queueTask(text: String, whenAt: Long? = null) {
         client.request("task.queue", Params.of("text" to text, "when" to whenAt)).orThrow()
     }

@@ -44,7 +44,7 @@ fun MoreScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val entries = listOf(
         MoreEntry("skills", "Skills", "Browse + invoke Cindro skills", Icons.Filled.AutoAwesome),
         MoreEntry("agents", "Agents", "Define + dispatch custom subagents", Icons.Filled.SmartToy),
-        MoreEntry("queue", "Queue", "Schedule tasks for Cindro", Icons.Filled.Schedule),
+        MoreEntry("queue", "Tasks", "Work the bots are doing or waiting to do", Icons.Filled.Schedule),
         MoreEntry("mcp", "MCP servers", "Add, test, enable MCP tools", Icons.Filled.Hub),
         MoreEntry("plugins", "Plugins", "Install from the catalog", Icons.Filled.Extension),
         MoreEntry("memory", "Memory", "What Cindro remembers", Icons.Filled.Psychology),

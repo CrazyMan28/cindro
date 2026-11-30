@@ -459,6 +459,15 @@ public:
     //   {ts,tool,ok,risk,summary}.
     Q_INVOKABLE void auditList(int limit = 100);
 
+    // ---- E06.10 Tasks (durable task fabric) ---------------------------------
+    // task.list -> tasksListed(QVariantList of task objects).
+    Q_INVOKABLE void taskList();
+    // action: hold | resume | retry | cancel. Refreshes the list after.
+    Q_INVOKABLE void taskAction(const QString &action, const QString &id);
+    // affinity: "" (any) | server | laptop | phone
+    Q_INVOKABLE void taskReassign(const QString &id, const QString &affinity);
+    Q_INVOKABLE void taskCreate(const QString &title, const QString &prompt);
+
     // ---- Diff review actions (chat diff panel) -----------------------------
     // diff.stage / diff.commit / diff.revert / diff.open_pr {path?,message?} for the
     // active session. Best-effort: the daemon/brain may not implement these yet, so
@@ -901,6 +910,8 @@ signals:
 
     // ---- Audit results ------------------------------------------------------
     void auditListed(const QVariantList &entries);
+    void tasksListed(const QVariantList &tasks);
+    void taskActionFailed(const QString &message);
 
     // ---- Diff review results ------------------------------------------------
     void diffActionResult(const QString &action, const QString &path,
