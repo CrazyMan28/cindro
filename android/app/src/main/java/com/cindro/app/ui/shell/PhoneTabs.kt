@@ -199,11 +199,20 @@ fun InboxTab(repo: JarvisRepository, onOpenBot: (String) -> Unit) {
 
 /** Search tab: the palette on the phone — searches memories and chats, and asks. */
 @Composable
-fun SearchTab(repo: JarvisRepository, onAsk: (String) -> Unit, onOpenSession: (String) -> Unit) {
+fun SearchTab(
+    repo: JarvisRepository,
+    onAsk: (String) -> Unit,
+    onOpenBot: (String) -> Unit,
+    onOpenSession: (String) -> Unit,
+) {
     var q by remember { mutableStateOf("") }
     var mems by remember { mutableStateOf<List<com.cindro.app.protocol.MemoryEntry>>(emptyList()) }
     var chats by remember { mutableStateOf<List<com.cindro.app.protocol.Session>>(emptyList()) }
-    LaunchedEffect(Unit) { runCatching { withContext(Dispatchers.IO) { repo.listSessions() } }.onSuccess { chats = it } }
+    var bots by remember { mutableStateOf<List<com.cindro.app.protocol.Bot>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        runCatching { withContext(Dispatchers.IO) { repo.listBots(false) } }.onSuccess { bots = it }
+        runCatching { withContext(Dispatchers.IO) { repo.listSessions() } }.onSuccess { chats = it }
+    }
     LaunchedEffect(q) {
         if (q.trim().length < 2) { mems = emptyList(); return@LaunchedEffect }
         delay(250)
@@ -229,15 +238,24 @@ fun SearchTab(repo: JarvisRepository, onAsk: (String) -> Unit, onOpenSession: (S
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (q.isNotBlank()) {
                 item { Label("Ask") }
-                item { RowCard("Ask Cindro: “${q.trim()}”", "Starts a chat with your question") { onAsk(q.trim()) } }
+                item { RowCard("Ask Cindro: “${q.trim()}”", "Ask in Cindro’s conversation") { onAsk(q.trim()) } }
             }
             if (mems.isNotEmpty()) {
                 item { Label("Memories") }
                 items(mems) { m -> RowCard(m.content, m.kind) }
             }
-            val hits = chats.filter { q.isBlank() || (it.title ?: "").contains(q.trim(), ignoreCase = true) }.take(if (q.isBlank()) 5 else 8)
+            val matchingBots = bots.filter { q.isBlank() || it.name.contains(q.trim(), ignoreCase = true) }
+            if (matchingBots.isNotEmpty()) {
+                item { Label("Bots") }
+                items(matchingBots, key = { it.id }) { b ->
+                    RowCard(b.name, if (b.kind == "executive") "Executive" else "Specialist") { onOpenBot(b.id) }
+                }
+            }
+            val hits = if (q.isBlank()) emptyList() else chats.filter {
+                it.standingBotId.isNullOrBlank() && it.parentSessionId.isNullOrBlank() && (it.title ?: "").contains(q.trim(), ignoreCase = true)
+            }.take(8)
             if (hits.isNotEmpty()) {
-                item { Label(if (q.isBlank()) "Recent chats" else "Chats") }
+                item { Label("Past transcripts") }
                 items(hits) { s -> RowCard(s.title ?: "Untitled chat", s.brain ?: "") { onOpenSession(s.id) } }
             }
             item { Spacer(Modifier.height(24.dp)) }

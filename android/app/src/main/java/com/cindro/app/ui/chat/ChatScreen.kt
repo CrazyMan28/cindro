@@ -12,6 +12,9 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,7 +42,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeOff
@@ -108,7 +112,10 @@ private val DefaultBubblePlacementSpec: FiniteAnimationSpec<IntOffset> =
 fun ChatScreen(
     viewModel: ChatViewModel,
     activity: FragmentActivity,
-    onOpenDrawer: () -> Unit,
+    onBack: () -> Unit,
+    bot: com.cindro.app.protocol.Bot? = null,
+    onOpenPanel: (() -> Unit)? = null,
+    readOnly: Boolean = false,
     autoStartVoice: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -196,8 +203,9 @@ fun ChatScreen(
 
     // Auto-scroll to the newest item; also follows streaming text growth while busy.
     val lastText = (state.items.lastOrNull() as? ChatItem.Message)?.text
-    LaunchedEffect(state.items.size, state.busy, lastText) {
-        if (state.items.isNotEmpty()) listState.animateScrollToItem(state.items.lastIndex)
+    val newestId = state.items.lastOrNull()?.id
+    LaunchedEffect(newestId, state.busy, lastText) {
+        if (state.items.isNotEmpty()) listState.animateScrollToItem(state.items.lastIndex + if (state.hasOlder) 1 else 0)
     }
 
     Scaffold(
@@ -206,6 +214,7 @@ fun ChatScreen(
             if (state.selecting) {
                 ChatSelectionBar(
                     count = state.selected.size,
+                    canDelete = !readOnly,
                     onClose = { viewModel.clearSelection() },
                     onCopy = {
                         copyToClipboard(context, selectedText(state))
@@ -215,22 +224,39 @@ fun ChatScreen(
                 )
             } else {
                 TopAppBar(
-                    title = {},
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (bot != null) {
+                                com.cindro.app.ui.face.BotFace(
+                                    body = bot.body, color = bot.colour, size = 32.dp,
+                                    state = if (state.busy) "working" else bot.faceState,
+                                )
+                            }
+                            Column {
+                                Text(bot?.name ?: if (readOnly) "Past transcript" else "Conversation", maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                                if (bot != null) Text(
+                                    if (bot.kind == "executive") "Executive" else "Specialist",
+                                    style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary,
+                                )
+                            }
+                        }
+                    },
                     navigationIcon = {
-                        HapticIconButton(onClick = onOpenDrawer) {
-                            Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+                        HapticIconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     },
                     actions = {
-                        androidx.compose.material3.TextButton(onClick = { viewModel.loadMemInfo(); showMemInfo = true }) {
-                            Text("CONTEXT", color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                        if (onOpenPanel != null) {
+                            HapticIconButton(onClick = onOpenPanel) {
+                                Icon(Icons.Filled.Tune, contentDescription = "Bot panel")
+                            }
                         }
-                        androidx.compose.material3.TextButton(onClick = viewModel::toggleDetailed) {
-                            Text(if (state.detailed) "DETAILED" else "SIMPLE",
-                                color = if (state.detailed) JarvisPalette.Accent else JarvisPalette.TextSecondary,
-                                style = MaterialTheme.typography.labelSmall)
+                        TextButton(onClick = viewModel::toggleDetailed) {
+                            Text(if (state.detailed) "Simple" else "Detailed", style = MaterialTheme.typography.labelSmall)
                         }
-                        if (state.busy) {
+                        if (state.busy && !readOnly) {
                             HapticIconButton(onClick = viewModel::cancel) {
                                 Icon(Icons.Filled.Stop, contentDescription = "Cancel turn", tint = JarvisPalette.Error)
                             }
@@ -257,6 +283,11 @@ fun ChatScreen(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (state.hasOlder) item(key = "older") {
+                    TextButton(onClick = viewModel::loadOlder, enabled = !state.loadingOlder) {
+                        Text(if (state.loadingOlder) "Loading history…" else "Load earlier messages")
+                    }
+                }
                 items(state.items, key = { it.id }) { item ->
                     // Each new bubble fades + slides in as it's added (and animates
                     // out of the way on delete) instead of just popping into place.
@@ -277,7 +308,7 @@ fun ChatScreen(
                             onApprove = { approval, decision ->
                                 // E10: Deny is immediate; any allow is signed with the
                                 // approval key behind the fingerprint (no fallbacks).
-                                viewModel.decideApproval(activity, approval, decision)
+                                if (!readOnly) viewModel.decideApproval(activity, approval, decision)
                             },
                             selecting = state.selecting,
                             selected = item.id in state.selected,
@@ -287,7 +318,8 @@ fun ChatScreen(
                                 else viewModel.startSelection(item.id)
                             },
                             onStreamReveal = viewModel::onStreamReveal,
-                            onWidgetAction = { action ->
+                            onWidgetAction = widget@{ action ->
+                                if (readOnly) return@widget
                                 val open = action.get("open")?.asString
                                 if (!open.isNullOrBlank() &&
                                     (open.startsWith("http://") || open.startsWith("https://"))
@@ -322,12 +354,14 @@ fun ChatScreen(
             // input to the top. The model chip lives HERE (part of the chat bar,
             // ChatGPT-style) rather than the top app bar.
             Column(Modifier.imePadding().navigationBarsPadding()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                if (!readOnly) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
                     ChatModelChip(
                         brain = state.brain,
                         model = state.model,
                         onClick = { showModelInfo = true },
                     )
+                    TextButton(onClick = { viewModel.loadMemInfo(); showMemInfo = true }) { Text("Context") }
                 }
                 state.error?.let { err ->
                     Surface(color = JarvisPalette.Error.copy(alpha = 0.15f), modifier = Modifier.fillMaxWidth()) {
@@ -363,7 +397,7 @@ fun ChatScreen(
                     }
                 }
 
-                InputRow(
+                if (!readOnly) InputRow(
                     draft = draft,
                     onDraftChange = {
                         draft = it
@@ -428,32 +462,31 @@ fun ChatScreen(
         }
     }
 
-    // Brain/model are fixed for a chat's whole lifetime (no daemon RPC to switch
-    // them mid-session) — this is an info card, not a picker. Start a New chat
-    // from the sidebar to pick a different one.
     if (showModelInfo) {
+        val models by viewModel.modelOptions.collectAsStateWithLifecycle()
+        var provider by remember { mutableStateOf(state.brain ?: "api") }
+        LaunchedEffect(provider) { viewModel.loadModels(provider) }
         AlertDialog(
             onDismissRequest = { showModelInfo = false },
             containerColor = JarvisPalette.Surface,
-            title = { Text("This chat's brain", color = JarvisPalette.TextPrimary) },
+            title = { Text("Conversation model") },
             text = {
-                Column {
-                    Text(
-                        (state.brain?.replaceFirstChar(Char::uppercase) ?: "Cindro default") +
-                            (state.model?.let { "  ·  $it" } ?: ""),
-                        color = JarvisPalette.Accent,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Brain and model are fixed for a chat's lifetime. Start a New chat from " +
-                            "the sidebar to pick a different one.",
-                        color = JarvisPalette.TextSecondary,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    Row {
+                        listOf("claude" to "Claude", "codex" to "Codex", "api" to "API").forEach { (key, label) ->
+                            TextButton(onClick = { provider = key }, enabled = key != provider) { Text(label) }
+                        }
+                    }
+                    models.forEach { model ->
+                        TextButton(enabled = !state.busy, onClick = {
+                            viewModel.switchModel(provider, model.id)
+                            showModelInfo = false
+                        }) { Text(model.label ?: model.id) }
+                    }
+                    if (models.isEmpty()) Text("No models available for this provider.")
                 }
             },
-            confirmButton = { TextButton(onClick = { showModelInfo = false }) { Text("Got it") } },
+            confirmButton = { TextButton(onClick = { showModelInfo = false }) { Text("Done") } },
         )
     }
 }
@@ -462,6 +495,7 @@ fun ChatScreen(
 @Composable
 private fun ChatSelectionBar(
     count: Int,
+    canDelete: Boolean,
     onClose: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
@@ -477,7 +511,7 @@ private fun ChatSelectionBar(
             HapticIconButton(onClick = onCopy) {
                 Icon(Icons.Filled.ContentCopy, contentDescription = "Copy", tint = JarvisPalette.Accent)
             }
-            HapticIconButton(onClick = onDelete) {
+            if (canDelete) HapticIconButton(onClick = onDelete) {
                 Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = JarvisPalette.Error)
             }
         },

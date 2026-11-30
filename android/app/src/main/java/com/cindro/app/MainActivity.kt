@@ -44,6 +44,7 @@ class MainActivity : FragmentActivity() {
 
     // Compose-observable deep-link holders, updated from whichever intent arrives.
     private val deepLinkSession = mutableStateOf<String?>(null)
+    private val deepLinkBot = mutableStateOf<String?>(null)
     private val deepLinkWake = mutableStateOf(false)
     private val deepLinkAuth = mutableStateOf<String?>(null)
 
@@ -125,9 +126,11 @@ class MainActivity : FragmentActivity() {
                             activity = activity,
                             deepLinkSessionId = deepLinkSession.value,
                             deepLinkWake = deepLinkWake.value,
+                            deepLinkBotId = deepLinkBot.value,
                             deepLinkAuthChallenge = deepLinkAuth.value,
                             onDeepLinkConsumed = {
                                 deepLinkSession.value = null
+                                deepLinkBot.value = null
                                 deepLinkWake.value = false
                                 deepLinkAuth.value = null
                             },
@@ -172,6 +175,7 @@ class MainActivity : FragmentActivity() {
         if (!isTrustedDeepLinkSource()) return
         intent.getStringExtra(JarvisNotifier.EXTRA_SESSION_ID)
             ?.let { deepLinkSession.value = it }
+        deepLinkBot.value = intent.getStringExtra(JarvisNotifier.EXTRA_BOT_ID)
         if (intent.getBooleanExtra(WakeService.EXTRA_WAKE, false)) deepLinkWake.value = true
         // 2FA + fingerprint cross-device unlock: a tapped "Unlock Cindro" push carries
         // the challenge id; deep-link into the Approve screen.

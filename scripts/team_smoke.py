@@ -50,9 +50,17 @@ async def smoke(d):
     forge = (r.get("bot") or {})
     ok(forge.get("id", "").startswith("b_") and forge.get("stage") == "supervised", "a new hire starts supervised", r)
     fid = forge.get("id")
-    sa = await adm.call("bots.standing", {"id": fid})
+    # Distinct authenticated sockets open a bot that has no standing chat yet.
+    peers = [await control(d) for _ in range(6)]
+    opened = await asyncio.gather(*(peer.call("bots.standing", {"id": fid}) for peer in peers))
+    sa = opened[0]
     s_forge = sa.get("session_id")
     ok(bool(s_forge), "a standing session for the specialist", sa)
+    ok(all(row.get("session_id") == s_forge for row in opened),
+       "concurrent opens return the same conversation", opened)
+    listed = (await adm.call("session.list", {})).get("sessions", [])
+    ok([row["id"] for row in listed if row.get("standing_bot_id") == fid] == [s_forge],
+       "only one standing session was stored", listed)
     sb = await adm.call("bots.standing", {"id": fid})
     ok(sb.get("session_id") == s_forge, "…and only one (canonical chat)", sb)
     await adm.call("bots.identity.set", {"id": fid, "identity": {"name": "Anvil"}})
@@ -61,6 +69,7 @@ async def smoke(d):
 
     # ---- 2) hiring authority + stages -------------------------------------------------
     s_exec = (await adm.call("bots.standing", {"id": "exec"})).get("session_id")
+    ok(s_exec and s_exec != s_forge, "switching bots opens a different canonical conversation")
     r = await eng.call("bots.hire", {"bot": {"name": "Scholar"}, "session_id": s_exec})
     ok(r.get("state") == "needs_approval" and r.get("approval_id"), "the executive can only PROPOSE a specialist", r)
     hire_aid = r.get("approval_id")

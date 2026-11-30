@@ -25,7 +25,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
@@ -67,12 +67,11 @@ import com.cindro.app.ui.theme.JarvisPalette
 @Composable
 fun SessionsScreen(
     viewModel: SessionsViewModel,
-    onOpenSession: (String) -> Unit,
-    onOpenDrawer: () -> Unit,
+    onOpenSession: (com.cindro.app.protocol.Session) -> Unit,
+    onBack: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val conn by viewModel.connection.collectAsStateWithLifecycle()
-    var showCreate by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -111,13 +110,13 @@ fun SessionsScreen(
             } else {
                 TopAppBar(
                     title = {
-                        Text("Sessions",
+                        Text("Conversation archive",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold)
                     },
                     navigationIcon = {
-                        IconButton(onClick = onOpenDrawer) {
-                            Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     },
                     actions = {
@@ -136,17 +135,6 @@ fun SessionsScreen(
                         containerColor = JarvisPalette.Background,
                         titleContentColor = JarvisPalette.TextPrimary,
                     ),
-                )
-            }
-        },
-        floatingActionButton = {
-            if (!state.selecting) {
-                ExtendedFloatingActionButton(
-                    onClick = { showCreate = true },
-                    containerColor = JarvisPalette.Accent,
-                    contentColor = JarvisPalette.OnAccent,
-                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                    text = { Text("New") },
                 )
             }
         },
@@ -170,7 +158,7 @@ fun SessionsScreen(
                             selected = session.id in state.selected,
                             onClick = {
                                 if (state.selecting) viewModel.toggleSelection(session.id)
-                                else onOpenSession(session.id)
+                                else onOpenSession(session)
                             },
                             onLongClick = {
                                 if (state.selecting) viewModel.toggleSelection(session.id)
@@ -203,20 +191,7 @@ fun SessionsScreen(
         )
     }
 
-    if (showCreate) {
-        CreateSessionDialog(
-            creating = state.creating,
-            models = state.models,
-            onBrainChange = { viewModel.loadModels(it) },
-            onDismiss = { showCreate = false },
-            onCreate = { profile, brain, model ->
-                viewModel.createSession(profile, brain, model) { id ->
-                    showCreate = false
-                    onOpenSession(id)
-                }
-            },
-        )
-    }
+
 }
 
 private fun brainColor(brain: String?): Color = when (brain?.lowercase()) {

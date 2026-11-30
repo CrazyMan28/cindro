@@ -210,7 +210,14 @@ Window {
             property bool open: typeof startPageName !== "undefined" && startPageName === "onboarding"
             property bool dismissed: false
             active: open && WindowController.mode !== "dock"
-            sourceComponent: OnboardingChat { onFinished: { onbLoader.open = false; onbLoader.dismissed = true } }
+            sourceComponent: OnboardingChat {
+                onFinished: {
+                    if (stage === "done" && !demo)
+                        floatWin.panel.openBotChat("exec")
+                    onbLoader.open = false
+                    onbLoader.dismissed = true
+                }
+            }
             Connections {
                 target: bridge
                 function onConnectedChanged() { if (bridge.connected && !onbLoader.dismissed) bridge.onboarding("onboarding.get") }

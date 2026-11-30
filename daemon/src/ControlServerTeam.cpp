@@ -57,6 +57,23 @@ void ControlServer::initTeam()
         b.stage = QStringLiteral("trusted");
         m_team.upsertBot(b);
     }
+    // Adopt the newest surviving E13 standing session for each bot. Other
+    // transcripts keep their original session IDs, events and search index.
+    QSet<QString> migrated;
+    for (const auto &[id, value] : m_team.held(QStringLiteral("standing_migrated")))
+        if (value.value(QStringLiteral("done")).toBool())
+            migrated.insert(id);
+    for (const BotRow &b : m_team.bots(/*includeArchived=*/true, /*includeWorkers=*/false)) {
+        if (migrated.contains(b.id))
+            continue;
+        if (m_store.standingSession(b.id).isEmpty()) {
+            for (const QString &sid : m_team.legacyStandingSessions(b.id)) {
+                if (m_store.adoptStandingSession(b.id, sid))
+                    break;
+            }
+        }
+        m_team.putHeld(QStringLiteral("standing_migrated"), b.id, QJsonObject{{QStringLiteral("done"), true}});
+    }
     // Server mode: never mirror agents into the server user's ~/.claude/agents.
     if (m_config.isServer())
         m_agents.setMirrorToCli(false);
@@ -77,7 +94,8 @@ QString ControlServer::botOf(const QString &sid)
 {
     if (sid.isEmpty() || !m_team.isOpen())
         return QString();
-    return m_team.botForSession(sid);
+    const QString standing = m_store.standingBot(sid);
+    return standing.isEmpty() ? m_team.botForSession(sid) : standing;
 }
 
 std::optional<BotRow> ControlServer::botRowOf(const QString &sid)
@@ -86,7 +104,8 @@ std::optional<BotRow> ControlServer::botRowOf(const QString &sid)
     return id.isEmpty() ? std::nullopt : m_team.bot(id);
 }
 
-void ControlServer::bindSessionBot(const QString &sid, const QString &agentName, const QString &parentSid)
+void ControlServer::bindSessionBot(const QString &sid, const QString &agentName, const QString &parentSid,
+                                   const QString &standingBotId)
 {
     if (!m_team.isOpen())
         return;
@@ -111,8 +130,8 @@ void ControlServer::bindSessionBot(const QString &sid, const QString &agentName,
     std::optional<BotRow> b;
     if (!agentName.isEmpty())
         b = m_team.bot(AgentStore::slug(agentName));
-    const QString role = m_creatingStandingFor.isEmpty() ? QStringLiteral("chat") : QStringLiteral("standing");
-    m_team.bindSession(sid, b ? b->id : (m_creatingStandingFor.isEmpty() ? QStringLiteral("exec") : m_creatingStandingFor), role);
+    const QString botId = standingBotId.isEmpty() ? (b ? b->id : QStringLiteral("exec")) : standingBotId;
+    m_team.bindSession(sid, botId, standingBotId.isEmpty() ? QStringLiteral("chat") : QStringLiteral("standing"));
 }
 
 QString ControlServer::ensureStanding(const QString &botId, QString *err)
@@ -123,20 +142,19 @@ QString ControlServer::ensureStanding(const QString &botId, QString *err)
             *err = QStringLiteral("only an active executive or specialist has a standing session");
         return QString();
     }
-    const QString existing = m_team.standingSession(b->id);
-    if (!existing.isEmpty() && m_store.get(existing))
+    const QString existing = m_store.standingSession(b->id);
+    if (!existing.isEmpty())
         return existing;
     QString profile = QStringLiteral("coder");
     if (!b->slug.isEmpty())
         if (auto def = m_agents.get(b->slug); def && !def->fm.profile.isEmpty())
             profile = def->fm.profile;
-    m_creatingStandingFor = b->id;
-    const QString sid = createSession(profile, QString(), QString(), b->workspaceRoot, b->name, err,
-                                      QStringLiteral("agent"), QString(), b->kind == QStringLiteral("executive") ? QString() : b->slug);
-    m_creatingStandingFor.clear();
-    if (!sid.isEmpty())
-        m_team.bindSession(sid, b->id, QStringLiteral("standing"));
-    return sid;
+    const QString sid = createSession(profile, {}, {}, b->workspaceRoot, b->name, err, QStringLiteral("agent"), {},
+                                      b->kind == QStringLiteral("executive") ? QString() : b->slug,
+                                      {}, {}, false, b->id);
+    // The unique index arbitrates any overlapping inserts. A failed brain or
+    // desktop initialization also leaves the standing transcript available.
+    return sid.isEmpty() ? m_store.standingSession(b->id) : sid;
 }
 
 // Who may message whom (TEAM_DESIGN §5): parent <-> child, anyone <-> the
@@ -287,7 +305,7 @@ QJsonObject ControlServer::botPanel(const BotRow &b)
     p.insert(QStringLiteral("bot"), b.toJson());
     p.insert(QStringLiteral("face"), botFaceJson(b));
     const QStringList sids = m_team.sessionsForBot(b.id);
-    const QString standing = m_team.standingSession(b.id);
+    const QString standing = m_store.standingSession(b.id);
     p.insert(QStringLiteral("standing_session_id"), standing);
     // Current activity: the newest tool label in any of its sessions.
     QJsonObject activity{{QStringLiteral("label"), QStringLiteral("Idle")}};
@@ -570,7 +588,7 @@ Response ControlServer::dispatchTeam(const Request &req)
         for (const BotRow &b : m_team.bots(p.value(QStringLiteral("archived")).toBool(), detailed)) {
             QJsonObject o = b.toJson();
             o.insert(QStringLiteral("face"), botFaceJson(b));
-            o.insert(QStringLiteral("standing_session_id"), m_team.standingSession(b.id));
+            o.insert(QStringLiteral("standing_session_id"), m_store.standingSession(b.id));
             arr.append(o);
         }
         return ok(QJsonObject{{QStringLiteral("bots"), arr}});
@@ -709,7 +727,15 @@ Response ControlServer::dispatchTeam(const Request &req)
         const QString sid = ensureStanding(str(p, "id"), &err);
         if (sid.isEmpty())
             return fail(QStringLiteral("bad_request"), err);
-        return ok(QJsonObject{{QStringLiteral("session_id"), sid}});
+        const auto bot = m_team.bot(m_store.standingBot(sid));
+        QJsonObject result{{QStringLiteral("session_id"), sid}};
+        if (bot) {
+            QJsonObject identity = bot->toJson();
+            identity.insert(QStringLiteral("face"), botFaceJson(*bot));
+            result.insert(QStringLiteral("bot"), identity);
+            result.insert(QStringLiteral("bot_id"), bot->id);
+        }
+        return ok(result);
     }
     if (m == QStringLiteral("bots.suggestion.hide")) {
         QStringList &h = m_hiddenSuggestions[str(p, "id")];

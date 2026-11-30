@@ -41,6 +41,8 @@ struct SessionRow {
     qint64 created = 0; // unix ms
     qint64 updated = 0; // unix ms
 
+    QString standingBotId; // populated from the canonical mapping on reads
+
     QJsonObject toJson() const;
 };
 
@@ -145,7 +147,10 @@ public:
 
     // --- sessions ---------------------------------------------------------
     // Insert a new session row (created/updated stamped now). Returns false on error.
-    bool create(const SessionRow &row);
+    bool create(const SessionRow &row, const QString &standingBotId = {});
+    QString standingSession(const QString &botId);
+    QString standingBot(const QString &sessionId);
+    bool adoptStandingSession(const QString &botId, const QString &sessionId);
     std::optional<SessionRow> get(const QString &id);
     QVector<SessionRow> list();
     bool updateState(const QString &id, const QString &state);

@@ -835,6 +835,8 @@ Response ControlServer::dispatchMemoryV2(const Request &req)
         in.recentMessages = recent;
         const int window = TokenEstimator::contextWindow(to, s_(p, "model"));
         const QString pkg = buildHandoff(in, qBound(800, window / 20, 8000));
+        if (!m_store.updateBrain(sid, to, s_(p, "model")))
+            return fail(QStringLiteral("store_error"), m_store.lastError());
         if (Brain *b = m_brains.take(sid)) {
             b->cancel();
             b->deleteLater();
@@ -842,7 +844,10 @@ Response ControlServer::dispatchMemoryV2(const Request &req)
         m_policyGuided.remove(sid); // the new brain gets the rules again
         m_coworkGuided.remove(sid);
         m_agentGuided.remove(sid);
-        m_store.updateBrain(sid, to, s_(p, "model"));
+        m_sessionProfile.remove(sid);
+        QJsonObject profiles = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
+        profiles.remove(sid);
+        m_memSettings.insert(QStringLiteral("session_profiles"), profiles);
         QJsonObject epochs = m_memSettings.value(QStringLiteral("epochs")).toObject();
         epochs.insert(sid, epochs.value(sid).toInt() + 1);
         m_memSettings.insert(QStringLiteral("epochs"), epochs);

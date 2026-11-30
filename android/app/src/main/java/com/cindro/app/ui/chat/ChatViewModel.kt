@@ -34,13 +34,13 @@ data class ChatUiState(
     /** "/" command palette catalog (loaded lazily when the user types "/"). */
     val slashAgents: List<com.cindro.app.protocol.Agent> = emptyList(),
     val slashSkills: List<com.cindro.app.protocol.Skill> = emptyList(),
-    /** This session's brain/model, for the chat top-bar chip (read-only display —
-     *  there is no daemon RPC to switch brain/model on a live session; picking a
-     *  different one starts a New chat instead). Loaded once, best-effort. */
+    /** Current provider and model, also used for the image attachment gate. */
     val brain: String? = null,
     val model: String? = null,
     /** E13.10: Detailed chat (shared with desktop's toggle semantics). */
     val detailed: Boolean = false,
+    val hasOlder: Boolean = false,
+    val loadingOlder: Boolean = false,
 )
 
 /**
@@ -56,10 +56,15 @@ class ChatViewModel(
     private val appPrefs: AppPrefs,
     private val haptics: Haptics,
     sessionId: String,
+    private val serverEcho: Boolean = false,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(ChatUiState(sessionId = sessionId))
-    val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+    private val liveState = MutableStateFlow(ChatUiState(sessionId = sessionId))
+    private var replayState: MutableStateFlow<ChatUiState>? = null
+    private val _uiState get() = replayState ?: liveState
+    val uiState: StateFlow<ChatUiState> = liveState.asStateFlow()
+    private var lastSeenSeq = -1
+    private var beforeSeq: Int? = null
 
     /** Push-to-talk / TTS phase, surfaced to the mic button. */
     val voicePhase = voice.phase
@@ -162,13 +167,55 @@ class ChatViewModel(
 
     private fun loadHistory() {
         viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { repo.history(_uiState.value.sessionId) } }
-                .onSuccess { events -> events.forEach(::fold) }
+            runCatching { withContext(Dispatchers.IO) { repo.historyPage(_uiState.value.sessionId) } }
+                .onSuccess { page ->
+                    page.events.forEach(::fold)
+                    lastSeenSeq = page.lastSeq
+                    beforeSeq = page.beforeSeq
+                    _uiState.update { it.copy(hasOlder = beforeSeq != null, busy = page.state == "running") }
+                }
                 .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
             historyReplayed = true
             // Signal in BOTH outcomes so a failed history load can't wedge the live
             // stream forever.
             historyReady.complete(Unit)
+        }
+    }
+
+    fun loadOlder() {
+        val cursor = beforeSeq ?: return
+        if (_uiState.value.loadingOlder) return
+        _uiState.update { it.copy(loadingOlder = true) }
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.historyPage(_uiState.value.sessionId, cursor) } }
+                .onSuccess { page ->
+                    val older = renderOlder(page.events, cursor)
+                    beforeSeq = page.beforeSeq
+                    _uiState.update { it.copy(items = older + it.items, hasOlder = beforeSeq != null) }
+                }
+                .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
+            _uiState.update { it.copy(loadingOlder = false) }
+        }
+    }
+
+    // Fold synchronously into a scratch transcript so a history page can't
+    // finish an active turn or speak an old reply.
+    private fun renderOlder(events: List<BrainEvent>, cursor: Int): List<ChatItem> {
+        val oldThinking = currentThinkingId
+        val oldAssistant = lastAssistantText
+        val scratch = MutableStateFlow(ChatUiState(sessionId = liveState.value.sessionId))
+        replayState = scratch
+        currentThinkingId = null
+        lastAssistantText = null
+        try {
+            events.forEach(::fold)
+            return scratch.value.items.map {
+                if (it is ChatItem.ToolCall) it.copy(id = "$cursor:${it.id}") else it
+            }
+        } finally {
+            replayState = null
+            currentThinkingId = oldThinking
+            lastAssistantText = oldAssistant
         }
     }
 
@@ -179,7 +226,9 @@ class ChatViewModel(
             // buffers, then folds buffered events in order after the transcript loads.
             repo.eventsFor(_uiState.value.sessionId).collect { ev ->
                 if (!historyReady.isCompleted) historyReady.await()
-                fold(ev)
+                if (ev.seq >= 0 && ev.seq <= lastSeenSeq) return@collect
+                lastSeenSeq = maxOf(lastSeenSeq, ev.seq)
+                fold(ev.event)
             }
         }
         // Files Cindro sends (jarvis_send_file -> file.offer) land in THIS chat when
@@ -324,7 +373,7 @@ class ChatViewModel(
         haptics.send(appPrefs.hapticsEnabled)
 
         // Optimistic user bubble.
-        if (trimmed.isNotEmpty()) {
+        if (!serverEcho && trimmed.isNotEmpty()) {
             appendItem(ChatItem.Message(nextId(), role = "user", text = trimmed))
         }
         // Busy from the moment we send (Stop shows immediately), not only once the
@@ -431,9 +480,10 @@ class ChatViewModel(
     // --- event folding -----------------------------------------------------
 
     private fun fold(ev: BrainEvent) {
+        val live = historyReplayed && replayState == null
         // Any live, non-terminal event means the model is working — don't rely on
         // turn_started alone (older daemons never sent one for Claude brains).
-        if (historyReplayed && ev.kind != "final" && ev.kind != "error" && ev.kind != "usage"
+        if (live && ev.kind != "final" && ev.kind != "error" && ev.kind != "usage"
             && !_uiState.value.busy) {
             _uiState.update { it.copy(busy = true) }
         }
@@ -452,7 +502,7 @@ class ChatViewModel(
                 if (role != "user") lastAssistantText = ev.text
                 // Live assistant replies stream in with a typewriter reveal; the
                 // history replay (and user echoes) render fully at once.
-                val streaming = historyReplayed && role != "user"
+                val streaming = live && role != "user"
                 appendItem(
                     ChatItem.Message(
                         id = nextId(),
@@ -500,14 +550,14 @@ class ChatViewModel(
             }
             "final" -> {
                 freezeThinking()
-                finishStreaming(hapticComplete = historyReplayed && ev.bool("cancelled") != true)
+                finishStreaming(hapticComplete = live && ev.bool("cancelled") != true)
                 _uiState.update { it.copy(busy = false) }
                 // Speak the turn's final assistant message if read-back is on.
                 val reply = lastAssistantText
                 lastAssistantText = null
                 // final{cancelled:true} = the user hit Stop: don't read out a partial reply.
                 val cancelled = ev.bool("cancelled") == true
-                if (historyReplayed && !cancelled && voiceSettings.readBackEnabled && !reply.isNullOrBlank()) {
+                if (live && !cancelled && voiceSettings.readBackEnabled && !reply.isNullOrBlank()) {
                     viewModelScope.launch { voice.speak(reply, voiceSettings.ttsVoice) }
                 }
             }
@@ -545,6 +595,33 @@ class ChatViewModel(
             st.copy(items = st.items.map {
                 if (it is ChatItem.Thinking && it.id == id) it.copy(endedAtMs = now) else it
             })
+        }
+    }
+
+    private val _modelOptions = MutableStateFlow<List<com.cindro.app.protocol.ModelInfo>>(emptyList())
+    val modelOptions = _modelOptions.asStateFlow()
+    private var modelLoad: kotlinx.coroutines.Job? = null
+
+    fun loadModels(brain: String) {
+        modelLoad?.cancel()
+        _modelOptions.value = emptyList()
+        modelLoad = viewModelScope.launch {
+            try {
+                _modelOptions.value = repo.listModels(brain)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(error = e.message) }
+            }
+        }
+    }
+
+    fun switchModel(brain: String, model: String) {
+        viewModelScope.launch {
+            runCatching { repo.rpc("session.switch_brain", com.cindro.app.protocol.Params.of(
+                "session_id" to _uiState.value.sessionId, "brain" to brain, "model" to model,
+            )) }.onSuccess { loadSessionInfo() }
+                .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
         }
     }
 
@@ -683,7 +760,7 @@ class ChatViewModel(
     }
 
     companion object {
-        fun factory(app: JarvisApp, sessionId: String): ViewModelProvider.Factory =
+        fun factory(app: JarvisApp, sessionId: String, serverEcho: Boolean = false): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -694,6 +771,7 @@ class ChatViewModel(
                         appPrefs = app.appPrefs,
                         haptics = Haptics(app),
                         sessionId = sessionId,
+                        serverEcho = serverEcho,
                     ) as T
             }
     }

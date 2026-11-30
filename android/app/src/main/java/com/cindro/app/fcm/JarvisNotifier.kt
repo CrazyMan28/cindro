@@ -148,9 +148,11 @@ object JarvisNotifier {
      * a small persisted "seen" set drops the repeats. Returns true if it was new
      * (the caller acks it with notify.ack).
      */
+    const val EXTRA_BOT_ID = "cindro.bot_id"
+
     fun notifyRouted(
         context: Context, id: Long, urgency: String, title: String, body: String,
-        sessionId: String?, faceBody: String?, faceColour: String?,
+        sessionId: String?, faceBody: String?, faceColour: String?, botId: String? = null,
     ): Boolean {
         if (id <= 0 || title.isBlank()) return false
         if (!markSeen(context, id)) return false
@@ -163,6 +165,7 @@ object JarvisNotifier {
         val tapIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             sessionId?.takeIf { it.isNotBlank() }?.let { putExtra(EXTRA_SESSION_ID, it) }
+            botId?.takeIf { it.isNotBlank() }?.let { putExtra(EXTRA_BOT_ID, it) }
             putExtra(EXTRA_KIND, "notify")
         }
         val pending = PendingIntent.getActivity(context, id.hashCode(), tapIntent,

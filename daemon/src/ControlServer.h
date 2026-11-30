@@ -285,7 +285,8 @@ public:
                           const QString &agent = QString(),
                           const QString &agentPromptOverride = QString(),
                           const QString &scheduleTargetRef = QString(),
-                          bool inheritSelfPlanMode = false);
+                          bool inheritSelfPlanMode = false,
+                          const QString &standingBotId = {});
 
     // target="real" take-over: after a biometric approval the agent drives the
     // user's ACTIVE real session via the global :8794 engine. requestTakeOver
@@ -1533,7 +1534,6 @@ private:
 
     // ---- E13 the team (ControlServerTeam.cpp) ---------------------------------
     TeamStore m_team;
-    QString m_creatingStandingFor;                       // bot id while ensureStanding() creates its session
     QHash<QString, QString> m_lastToolLabel;             // session -> current activity label
     QHash<QString, QList<QJsonObject>> m_recentDecisions; // session -> recent policy decisions (detail record)
     QHash<QString, QPair<qint64, QString>> m_toolCallStart; // session|call -> (start ms, tool)
@@ -1544,7 +1544,8 @@ private:
     QHash<QString, QStringList> m_hiddenSuggestions;     // bot -> hidden suggestion ids
     void initTeam();
     Response dispatchTeam(const Request &req);
-    void bindSessionBot(const QString &sid, const QString &agentName, const QString &parentSid);
+    void bindSessionBot(const QString &sid, const QString &agentName, const QString &parentSid,
+                        const QString &standingBotId);
     QString botOf(const QString &sid);
     std::optional<BotRow> botRowOf(const QString &sid);
     QString ensureStanding(const QString &botId, QString *err = nullptr);
@@ -1576,7 +1577,8 @@ private:
     void saveCapabilities();
     void seedCapabilities();
     QString providerOf(const QString &sid);
-    std::optional<ModelProfile> profileForNewSession(const QString &agentName, const QString &parentSid);
+    std::optional<ModelProfile> profileForNewSession(const QString &agentName, const QString &parentSid,
+                                                      const QString &standingBotId);
     void noteUsage(const QString &sid, const NormalizedBrainEvent &ev);
     AdmissionState admissionState();
     AdmissionDecision admitWork(const QString &cls, const QString &bot, const QString &title,

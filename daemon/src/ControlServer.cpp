@@ -3909,7 +3909,8 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
                                      const QString &title, QString *err,
                                      const QString &target, const QString &parentSessionId,
                                      const QString &agent, const QString &agentPromptOverride,
-                                     const QString &scheduleTargetRef, bool inheritSelfPlanMode)
+                                     const QString &scheduleTargetRef, bool inheritSelfPlanMode,
+                                     const QString &standingBotId)
 {
     // Custom-agent (subagent) resolution: when this session runs AS an agent,
     // a DEFINED agent supplies its brain/model/profile + system prompt; but an
@@ -3937,7 +3938,7 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
 
     // E14.01: the bot's model profile (session -> agent -> role default). An
     // explicit brain/model from the caller still wins.
-    const std::optional<ModelProfile> mprof = profileForNewSession(agentName, parentSessionId);
+    const std::optional<ModelProfile> mprof = profileForNewSession(agentName, parentSessionId, standingBotId);
     if (mprof) {
         if (const QString why = m_caps.unsupportedReason(*mprof); !why.isEmpty()) {
             if (err)
@@ -4019,14 +4020,14 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
     row.created = QDateTime::currentMSecsSinceEpoch();
     row.updated = row.created;
 
-    if (!m_store.create(row)) {
+    if (!m_store.create(row, standingBotId)) {
         if (err)
             *err = m_store.lastError();
         return QString();
     }
 
     // E13: every session belongs to a bot (executive chat, a specialist, a worker).
-    bindSessionBot(row.id, agentName, parentSessionId);
+    bindSessionBot(row.id, agentName, parentSessionId, standingBotId);
 
     // Stash the agent's system prompt so sendToSession injects it on turn 1.
     if (!agentPrompt.trimmed().isEmpty())
@@ -4207,7 +4208,7 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
     // inside its parent chat's sub-agent tree. Fanning children out here raised
     // windows and pushed a "New session" notification to every phone PER dispatched
     // subagent (part of the jarvis#72 "chats keep popping out as subagents" mess).
-    if (row.parentSessionId.isEmpty()) {
+    if (row.parentSessionId.isEmpty() && standingBotId.isEmpty()) {
         broadcastSessionOpened(row.id, row.title);  // control-WS fan-out (desktop)
         emit sessionOpened(row.id, row.title);      // device-WS + FCM fan-out (phone)
     }
@@ -4594,7 +4595,16 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                  row->targetRef.isEmpty());
             if (wantsComputerUseResume)
                 resumeOverrides = provisionAutoComputerDesktop(*row);
-            brain = makeBrain(*row, QString(), resumeOverrides);
+            QString cwd;
+            if (!row->standingBotId.isEmpty()) {
+                if (const auto bot = m_team.bot(row->standingBotId)) {
+                    cwd = bot->workspaceRoot;
+                    if (!row->agent.isEmpty() && !m_sessionAgentPrompt.contains(sessionId))
+                        if (const auto agent = m_agents.get(bot->slug))
+                            m_sessionAgentPrompt.insert(sessionId, agent->systemPrompt);
+                }
+            }
+            brain = makeBrain(*row, cwd, resumeOverrides);
             if (brain) {
                 connect(brain, &Brain::event, this, &ControlServer::onBrainEvent);
                 connect(brain, &Brain::turnFinished, this, &ControlServer::onTurnFinished);
@@ -4787,8 +4797,14 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // Persist the USER's turn to history so it replays on reload. Brain events are
     // persisted via onBrainEvent; WITHOUT this the user's own message is never
     // stored, so a reopened session shows only the assistant's side.
-    m_store.appendEvent(sessionId,
-                        NormalizedBrainEvent::message(QStringLiteral("user"), text));
+    const QString visibleText = text.isEmpty() && !images.isEmpty()
+                                    ? QStringLiteral("Attached %1 image(s)").arg(images.size())
+                                    : text;
+    const auto userEvent = NormalizedBrainEvent::message(QStringLiteral("user"), visibleText);
+    if (m_store.standingBot(sessionId).isEmpty())
+        m_store.appendEvent(sessionId, userEvent);
+    else
+        publishLifecycleEvent(sessionId, userEvent);
 
     // Memory PREFETCH (HERMES_FEATURES §1): prepend a relevant-memory block so the
     // model has context. SKIPPED for a subagent — it must NOT inherit the main
@@ -5166,6 +5182,15 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         // so history compression can never drop it.
         if (!qobject_cast<ClaudeBrain *>(brain) && !qobject_cast<ApiBrain *>(brain))
             effectiveText = sys + QStringLiteral("\n---\n") + effectiveText;
+    }
+
+    if (const QString id = m_store.standingBot(sessionId); !id.isEmpty()) {
+        if (const auto bot = m_team.bot(id)) {
+            QString identity = QStringLiteral("You are %1, the user's %2 bot.").arg(bot->name, bot->kind);
+            if (!bot->personality.trimmed().isEmpty())
+                identity += QStringLiteral(" Your personality: ") + bot->personality;
+            effectiveText = QStringLiteral("[Bot identity]\n") + identity + QStringLiteral("\n---\n") + effectiveText;
+        }
     }
 
     // ONE-TIME agent role injection: if this session runs AS a custom agent, put
@@ -5993,6 +6018,7 @@ Response ControlServer::sessionHistoryResponse(SessionStore &store, const Reques
         result.insert(QStringLiteral("events"), events);
         result.insert(QStringLiteral("has_more"), page.hasMore);
         result.insert(QStringLiteral("oldest_seq"), page.oldestSeq);
+        result.insert(QStringLiteral("last_seq"), store.lastSeq(sessionId));
         result.insert(QStringLiteral("compact"), true);
         return Response::success(req.id, result);
     }
@@ -7742,7 +7768,7 @@ Response ControlServer::handleAgentDesktopInfo(const Request &req)
             if (m_agentDesktops.info(sid).up) { sessionId = sid; break; }
         }
         if (sessionId.isEmpty())
-            sessionId = m_team.standingSession(botId);
+            sessionId = m_store.standingSession(botId);
     }
     const AgentDesktopInfo desk = m_agentDesktops.info(sessionId);
     if (!desk.up)

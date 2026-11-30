@@ -47,8 +47,13 @@ Item {
     }
     function openPalette() { cmdPalette.show() }
     // open a bot's standing chat (the Bots page listens)
-    signal botRequested(string id)
-    function openBotChat(id) { if (id && id.length) botRequested(id) }
+    signal botRequested(string id, string message)
+    function openBotChat(id, message) {
+        if (id && id.length) {
+            go("bots")
+            botRequested(id, message || "")
+        }
+    }
     property int needsYouCount: 0
     // The NavRail/switch index of the Voice page (used by the --voice CLI flag in
     // Main.qml to boot straight onto it). Keep in sync with the page order in the
@@ -267,7 +272,7 @@ Item {
         onNavigate: function(idx) { shell.currentIndex = idx }
         onOpenSession: function(sid) { bridge.openSession(sid); shell.currentIndex = 1 }
         // E18.13: the palette asks too — the question lands in Cindro's chat
-        onAsk: function (text) { shell.go("bots"); shell.openBotChat("exec"); if (shell.chatPanel) shell.chatPanel.injectUser(text) }
+        onAsk: function (text) { shell.openBotChat("exec", text) }
         onOpenBot: function (id) { shell.go("bots"); shell.openBotChat(id) }
     }
 
@@ -282,16 +287,13 @@ Item {
                 bridge.openSession(sid)
                 shell.currentIndex = 1
             }
-            onNewChat: function() {
-                if (shell.chatPanel) shell.chatPanel.startNewChat()
-                shell.currentIndex = 1
-            }
+            onNewChat: shell.openBotChat("exec")
             onGoCanvas: function() { shell.currentIndex = 5 }
             onGoComputer: function() { shell.currentIndex = shell.computerIndex }
             onGoVoice: function() { shell.currentIndex = 2 }
             // M4 / E18.06
-            onTalk: function() { if (shell.chatPanel) shell.chatPanel.startNewChat(); shell.go("bots") }
-            onOpenBot: function(botId) { shell.go("bots") }
+            onTalk: shell.openBotChat("exec")
+            onOpenBot: function(botId) { shell.openBotChat(botId) }
             onGo: function(key) { shell.go(key) }
             onNeedsYouChanged: shell.needsYouCount = needsYou
             Component.onCompleted: shell.needsYouCount = needsYou
@@ -309,7 +311,8 @@ Item {
             onRequestAgents: shell.currentIndex = 11
             onRequestSkills: shell.currentIndex = 10
             // Inbox / Files / palette: open a bot's standing chat
-            Connections { target: shell; function onBotRequested(id) { botsPage.pick(id) } }
+            active: shell.currentIndex === 1
+            Connections { target: shell; function onBotRequested(id, message) { botsPage.pick(id, message) } }
         }
     }
     Component { id: voiceComp;    VoiceMode {} }
@@ -375,11 +378,7 @@ Item {
             }
             // "+ New chat": jump to Chat and start a fresh conversation (drops the
             // current session so the next send creates a new one).
-            onNewChat: function() {
-                if (shell.chatPanel)
-                    shell.chatPanel.startNewChat()
-                shell.currentIndex = 1
-            }
+            onNewChat: shell.openBotChat("exec")
         }
     }
     Component { id: phoneComp;    PhonePage {} }
@@ -390,7 +389,7 @@ Item {
     Component {
         id: inboxComp
         InboxPage {
-            onOpenBot: function (id) { shell.go("bots"); if (shell.chatPanel) Qt.callLater(function () { shell.openBotChat(id) }) }
+            onOpenBot: function (id) { shell.openBotChat(id) }
             onGo: function (key) { shell.go(key) }
         }
     }
@@ -398,7 +397,7 @@ Item {
     Component {
         id: filesComp
         FilesPage {
-            onAsk: function (botId, text) { shell.go("bots"); shell.openBotChat(botId); if (shell.chatPanel) shell.chatPanel.injectUser(text) }
+            onAsk: function (botId, text) { shell.openBotChat(botId, text) }
         }
     }
     Component { id: mcpComp;      McpPage {} }

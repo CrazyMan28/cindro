@@ -344,6 +344,19 @@ QString TeamStore::standingSession(const QString &botId)
     return q.exec() && q.next() ? q.value(0).toString() : QString();
 }
 
+QStringList TeamStore::legacyStandingSessions(const QString &botId)
+{
+    QStringList out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT session_id FROM session_bots WHERE agent_id=? AND role='standing'"
+                             " ORDER BY created DESC, session_id DESC"));
+    q.addBindValue(botId);
+    if (q.exec())
+        while (q.next())
+            out << q.value(0).toString();
+    return out;
+}
+
 QStringList TeamStore::sessionsForBot(const QString &botId)
 {
     QStringList out;

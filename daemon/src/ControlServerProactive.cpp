@@ -202,9 +202,15 @@ void ControlServer::deliverNotifications()
 QJsonObject ControlServer::notificationJson(const Notification &n)
 {
     QJsonObject j = n.toJson();
-    if (m_team.isOpen() && !n.agent.isEmpty())
-        if (const auto b = m_team.bot(n.agent))
+    if (m_team.isOpen() && !n.agent.isEmpty()) {
+        if (const auto b = m_team.bot(n.agent)) {
             j.insert(QStringLiteral("face"), botFaceJson(*b));
+            const QString sid = n.payload.value(QStringLiteral("session_id")).toString();
+            if (!b->archived && b->kind != QStringLiteral("worker") &&
+                (sid.isEmpty() || m_store.standingBot(sid) == b->id))
+                j.insert(QStringLiteral("bot_id"), b->id);
+        }
+    }
     return j;
 }
 
