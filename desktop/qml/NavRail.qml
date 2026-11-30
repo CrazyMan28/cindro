@@ -48,6 +48,8 @@ Item {
         { key: "mcp",       label: "MCP",       section: "SYSTEM" },
         { key: "plugins",   label: "PLUGINS",   section: "SYSTEM" },
         { key: "outpost",   label: "OUTPOST",   section: "SYSTEM" },
+        // E08.10: Policy Studio (rules, grants, modes, dry-run / explain).
+        { key: "policy",    label: "POLICY",    section: "SYSTEM" },
         { key: "phone",     label: "PHONE",     section: "SYSTEM" },
         { key: "settings",  label: "SETTINGS",  section: "SYSTEM" }
     ]

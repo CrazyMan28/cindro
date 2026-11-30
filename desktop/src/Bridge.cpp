@@ -1878,6 +1878,23 @@ void Bridge::taskList()
     request(QStringLiteral("task.list"), QVariantMap{{QStringLiteral("limit"), 200}});
 }
 
+void Bridge::policyCall(const QString &method, const QVariantMap &params)
+{
+    static const QStringList allowed = {
+        QStringLiteral("policy.rules.list"), QStringLiteral("policy.rules.add"),
+        QStringLiteral("policy.rules.remove"), QStringLiteral("policy.explain"),
+        QStringLiteral("policy.dry_run"), QStringLiteral("policy.mode.get"),
+        QStringLiteral("policy.mode.set"), QStringLiteral("policy.profile.set"),
+        QStringLiteral("policy.profile.remove"), QStringLiteral("policy.rev"),
+        QStringLiteral("grants.list"), QStringLiteral("grants.add"),
+        QStringLiteral("grants.revoke"), QStringLiteral("grants.set_agent")};
+    if (!allowed.contains(method)) {
+        emit policyResult(method, {}, QStringLiteral("not a policy method"));
+        return;
+    }
+    request(method, params);
+}
+
 void Bridge::taskAction(const QString &action, const QString &id)
 {
     static const QStringList allowed = {QStringLiteral("hold"), QStringLiteral("resume"),
@@ -4392,6 +4409,13 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     if (!ok) {
         const QString msg = error.value(QStringLiteral("message")).toString();
         const QString code = error.value(QStringLiteral("code")).toString();
+        // E08.10: Policy Studio errors show on the page, never as a chat toast.
+        if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))) {
+            emit policyResult(method, {}, code == QStringLiteral("unknown_method")
+                                              ? QStringLiteral("This server has no policy engine yet.")
+                                              : msg);
+            return;
+        }
         // E06.10: a refused task action (bad_state, an older daemon) shows on the
         // Tasks page and the list re-syncs; never a chat error toast.
         if (method.startsWith(QStringLiteral("task."))) {
@@ -5083,6 +5107,8 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit auditListed(result.value(QStringLiteral("entries")).toList());
     } else if (method == QStringLiteral("task.list")) {
         emit tasksListed(result.value(QStringLiteral("tasks")).toList());
+    } else if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))) {
+        emit policyResult(method, result, QString());
     } else if (method == QStringLiteral("devices.overview")) {
         emit devicesOverviewLoaded(result);
     } else if (method == QStringLiteral("devices.lend.set")) {

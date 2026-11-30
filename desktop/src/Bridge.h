@@ -476,6 +476,8 @@ public:
     // ---- E06.10 Tasks (durable task fabric) ---------------------------------
     // task.list -> tasksListed(QVariantList of task objects).
     Q_INVOKABLE void taskList();
+    // E08.10 Policy Studio: policy.* / grants.* only -> policyResult(method, result, error).
+    Q_INVOKABLE void policyCall(const QString &method, const QVariantMap &params = {});
     // action: hold | resume | retry | cancel. Refreshes the list after.
     Q_INVOKABLE void taskAction(const QString &action, const QString &id);
     // affinity: "" (any) | server | laptop | phone
@@ -756,6 +758,7 @@ public:
     }
 
 signals:
+    void policyResult(const QString &method, const QVariantMap &result, const QString &error);
     void connectedChanged();
     void serverChanged();
     void pairingResult(bool ok, const QString &message);
