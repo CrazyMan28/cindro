@@ -19,7 +19,7 @@ Item {
     property bool allProviders: false
     signal openSecurity()
 
-    readonly property bool ready: Array.isArray(snapshot.bots)
+    readonly property bool ready: snapshot.bots !== undefined
     readonly property var bots: snapshot.bots || []
     readonly property var usage: snapshot.usage || ({})
     readonly property var admission: snapshot.admission || ({})

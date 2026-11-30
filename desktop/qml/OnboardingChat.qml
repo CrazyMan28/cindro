@@ -35,6 +35,7 @@ Rectangle {
     property bool hiring: false
     property string hireError: ""
     property string proposalName: ""
+    property var savedProposalModels: ({})
 
     function hireNext() {
         if (!hireQueue.length) {
@@ -43,7 +44,12 @@ Rectangle {
             return
         }
         var proposed = hireQueue[0]
-        bridge.teamCall("bots.hire", { bot: proposed.identity ? Object.assign({}, proposed, proposed.identity) : proposed })
+        var name = (proposed.identity || proposed).name
+        var existing = hired.find(b => b.name === name)
+        if (existing && proposalModels[name])
+            bridge.intelCall("profile.set", { profile: Object.assign({}, proposalModels[name], { role_key: "agent:" + existing.id }) })
+        else
+            bridge.teamCall("bots.hire", { bot: proposed.identity ? Object.assign({}, proposed, proposed.identity) : proposed })
     }
     function finishHire() {
         hireQueue = hireQueue.slice(1)
@@ -192,7 +198,12 @@ Rectangle {
                 if (error) {
                     onb.hireError = "The specialist was hired. Model settings were not saved: " + error
                     onb.hiring = false
-                } else onb.finishHire()
+                } else {
+                    var current = onb.hireQueue[0]
+                    var name = (current.identity || current).name
+                    onb.savedProposalModels = Object.assign({}, onb.savedProposalModels, { [name]: onb.proposalModels[name] })
+                    onb.finishHire()
+                }
                 return
             }
             if (method.indexOf("connector.") !== 0 || onb.stage !== "connect") return
@@ -675,7 +686,11 @@ Rectangle {
                         onClicked: {
                             if (onb.demo) { onb.teamDecided = true; return }
                             onb.hireError = ""
-                            onb.hireQueue = (onb.st.team_proposals || []).filter(p => !onb.hired.some(b => b.name === (p.identity || p).name))
+                            onb.hireQueue = (onb.st.team_proposals || []).filter(p => {
+                                var name = (p.identity || p).name
+                                return !onb.hired.some(b => b.name === name)
+                                    || (onb.proposalModels[name] && onb.proposalModels[name] !== onb.savedProposalModels[name])
+                            })
                             onb.hiring = true
                             onb.hireNext()
                         }

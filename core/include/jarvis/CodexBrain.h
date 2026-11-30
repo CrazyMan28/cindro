@@ -89,6 +89,9 @@ public:
     // (codex auto-cancels MCP tool calls under any narrower sandbox headless).
     QStringList buildArgs(const QString &prompt, const QStringList &images = {}) const;
 
+    // Share credentials across isolated Codex runtimes without loading user MCPs.
+    static QString prepareIsolatedHome(const QString &home, bool copyConfig = true);
+
 private slots:
     void onReadyReadStdout();
     void onReadyReadStderr();
@@ -98,9 +101,6 @@ private slots:
 private:
     void emitEvent(const NormalizedBrainEvent &ev);
     void drainBuffer(bool flushIncomplete);
-    // Build the isolated CODEX_HOME (symlink auth, copy config.toml minus
-    // [mcp_servers.*]); returns the path, or empty if m_opts.codexHome is unset.
-    QString ensureIsolatedHome() const;
 
     Options m_opts;
     QProcess *m_proc = nullptr;

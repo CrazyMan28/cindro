@@ -1913,8 +1913,13 @@ Response ControlServer::handleSettingsSet(const Request &req)
         const QJsonObject keys = patch.value(QStringLiteral("api_keys")).toObject();
         for (auto it = keys.begin(); it != keys.end(); ++it)
             m_settings.setApiKey(it.key(), it.value().toString()); // empty clears
-        m_settings.saveSecrets();
+        if (!m_settings.saveSecrets())
+            return Response::failure(req.id, QStringLiteral("save_failed"), m_settings.lastError());
+        refreshAuthHealth();
     }
+
+    if (patch.contains(QStringLiteral("default_brain")) || patch.contains(QStringLiteral("default_model")))
+        broadcastAdminEvent(QStringLiteral("models.changed"), QJsonObject());
 
     QJsonObject ok;
     ok.insert(QStringLiteral("ok"), true);
@@ -5529,7 +5534,7 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                 pr && m_caps.unsupportedReason(*pr).isEmpty() && m_modelProfiles.set(*pr, &perr)) {
                 m_audit.record(QStringLiteral("profile.set"), true, QStringLiteral("high"),
                                QStringLiteral("%1 -> %2 %3 (approval %4)").arg(pr->roleKey, pr->provider, pr->model, approvalId));
-                broadcastAdminEvent(QStringLiteral("profile.changed"), pr->toJson());
+                broadcastAdminEvent(QStringLiteral("profile.changed"), QJsonObject{{QStringLiteral("role_key"), pr->roleKey}});
             }
         }
         if (allow && pa.payload.contains(QStringLiteral("profile_remove"))) {

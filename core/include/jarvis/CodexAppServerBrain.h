@@ -68,6 +68,7 @@ signals:
 
 private:
     void ensureStarted();
+    void processStopped(const QString &error);
     qint64 request(const QString &method, const QJsonObject &params);
     void notify(const QString &method, const QJsonObject &params);
     void onStdout();

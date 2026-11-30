@@ -25,7 +25,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from smoke_lib import admin_allow, control, ok, run_main  # noqa: E402
+from smoke_lib import control, ok, pair_device, run_main, wait_for  # noqa: E402
 
 FAKE_APP_SERVER = r"""
 import json, os, sys
@@ -87,6 +87,10 @@ async def smoke(d):
         fh.write(FAKE_APP_SERVER)
     adm = await control(d)
     eng = await control(d, d.engine_token())
+    os.makedirs(os.path.join(d.home, ".codex"), exist_ok=True)
+    with open(os.path.join(d.home, ".codex", "auth.json"), "w") as fh:
+        fh.write('{"OPENAI_API_KEY":"test-placeholder"}')
+    await adm.call("auth.health", {"refresh": True})
 
     # ---- 1) validation + authority ------------------------------------------------
     r = await adm.call("profile.set", {"profile": {"role_key": "executive", "provider": "codex", "effort": "xhigh"}})
@@ -152,8 +156,12 @@ async def smoke(d):
        "a saved model changes the next turn in the same standing conversation", replies)
     saved = await adm.call("profile.get", {"role_key": f"agent:{gpt}"})
     ok(saved.get("fallback") == ["fallback.default"], "fallback choice persists", saved.get("fallback"))
+    phone, _, _, _ = await pair_device(d, adm, "Models test phone")
     await adm.call("profile.remove", {"role_key": f"agent:{gpt}"})
-    snapshot = await adm.call("models.overview", {})
+    seen = await wait_for(lambda: any(e["event"] == "profile.changed" and
+                          e.get("data", {}).get("role_key") == f"agent:{gpt}" for e in phone.events), 3)
+    ok(seen, "a paired phone is notified when desktop profile settings change")
+    snapshot = await phone.call("models.overview", {})
     restored = next(b["brain_settings"] for b in snapshot["bots"] if b["id"] == gpt)
     ok(restored["source"] != f"agent:{gpt}", "reset restores inheritance", restored)
     bad_proposal = await eng.call("profile.propose", {"session_id": sid, "profile": {"role_key": f"agent:{fid}", "provider": "codex"}})

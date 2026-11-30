@@ -9,6 +9,7 @@
 #include "jarvis/Config.h"
 #include "jarvis/ControlTokens.h"
 #include "jarvis/PolicyEngine.h"
+#include "jarvis/Redactor.h"
 #include "jarvis/DataPaths.h"
 #include "jarvis/ServerClaudePolicy.h"
 
@@ -20,7 +21,9 @@
 #include <QProcess>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTimer>
+#include <memory>
 
 namespace jarvis {
 
@@ -305,8 +308,13 @@ bool ControlServer::syncStandingModel(const QString &sid, QString *error)
     if (!row)
         return true;
 
-    const QString brain = next ? next->brainName() : m_config.defaultBrain;
-    const QString model = next ? modelForProfile(*next) : m_config.defaultModel;
+    const auto agent = m_agents.get(bot->slug.isEmpty() ? bot->name : bot->slug);
+    const QString brain = next ? next->brainName()
+        : agent && !agent->fm.brain.isEmpty() ? agent->fm.brain : m_config.defaultBrain;
+    const QString model = next ? modelForProfile(*next)
+        : agent && !agent->fm.model.isEmpty() ? agent->fm.model
+        : brain == QStringLiteral("codex") && !m_config.defaultModel.isEmpty() ? m_config.defaultModel
+        : mergedModelsForBrain(brain).first().toString();
     if (next) {
         const QString why = m_caps.unsupportedReason(*next);
         if (!why.isEmpty()) {
@@ -551,66 +559,123 @@ void ControlServer::refreshAuthHealth()
 
 void ControlServer::runProfileTest(const QString &provider, const QString &model)
 {
-    // E14.08 health/test: one tiny real turn through the provider's CLI.
-    QString program;
+    // Use the selected provider's transport and send a small, tool-free turn.
+    auto publish = [this, provider, model](bool ok, const QString &detail, bool catalogResult = true) {
+        const QString message = Redactor::redact(detail).left(300);
+        if (!model.isEmpty() && catalogResult) {
+            m_caps.markTested(provider, model, ok, message);
+            saveCapabilities();
+        }
+        broadcastAdminEvent(QStringLiteral("profile.test.result"),
+                            QJsonObject{{QStringLiteral("provider"), provider}, {QStringLiteral("model"), model},
+                                        {QStringLiteral("ok"), ok}, {QStringLiteral("detail"), message}});
+    };
+    const QString prompt = QStringLiteral("Reply with exactly: OK");
+    Brain *test = nullptr;
+    if (provider == QStringLiteral("chatgpt")) {
+        auto home = std::make_shared<QTemporaryDir>();
+        const QString auth = qEnvironmentVariable("CODEX_HOME", QDir::homePath() + QStringLiteral("/.codex"))
+                             + QStringLiteral("/auth.json");
+        QFile file(auth);
+        if (!file.open(QIODevice::ReadOnly) || !home->isValid()) {
+            publish(false, QStringLiteral("Sign in with ChatGPT on this inference host first."), false);
+            return;
+        }
+        const QJsonObject account = QJsonDocument::fromJson(file.readAll()).object();
+        if (account.value(QStringLiteral("tokens")).toObject().value(QStringLiteral("refresh_token")).toString().isEmpty()) {
+            publish(false, QStringLiteral("ChatGPT sign-in is unavailable for this test."), false);
+            return;
+        }
+        CodexAppServerBrain::Options opts;
+        opts.cwd = home->path();
+        opts.codexHome = home->path();
+        opts.model = model;
+        opts.sandbox = QStringLiteral("read-only");
+        test = new CodexAppServerBrain(opts, this);
+        connect(test, &QObject::destroyed, this, [home] {});
+    } else if (provider.startsWith(QStringLiteral("api:"))) {
+        ModelProfile profile;
+        profile.provider = provider;
+        profile.model = model;
+        ApiBrain::Options opts;
+        opts.provider = provider.mid(4);
+        opts.model = modelForProfile(profile);
+        opts.apiKey = m_settings.apiKey(opts.provider);
+        opts.apiKeyPool = m_settings.apiKeyPool(opts.provider);
+        if (opts.apiKey.isEmpty()) {
+            publish(false, QStringLiteral("Add an API key on the inference host first."), false);
+            return;
+        }
+        test = new ApiBrain(opts, this);
+    }
+    if (test) {
+        auto reply = std::make_shared<QString>();
+        auto error = std::make_shared<QString>();
+        connect(test, &Brain::event, this, [reply, error](const QString &, const NormalizedBrainEvent &event) {
+            if (event.kind == NormalizedBrainEvent::Kind::Error)
+                *error = event.fields.value(QStringLiteral("message")).toString();
+            else if (event.kind == NormalizedBrainEvent::Kind::Message
+                     && event.fields.value(QStringLiteral("role")).toString() == QStringLiteral("assistant"))
+                *reply += event.fields.value(QStringLiteral("text")).toString();
+        });
+        connect(test, &Brain::turnFinished, this, [test, publish, reply, error] {
+            const bool ok = error->isEmpty() && !reply->trimmed().isEmpty();
+            publish(ok, ok ? QStringLiteral("The model replied.") : (error->isEmpty() ? QStringLiteral("No reply received.") : *error), ok);
+            test->deleteLater();
+        });
+        QTimer::singleShot(90000, test, [this, test, publish] {
+            test->disconnect(this);
+            test->cancel();
+            publish(false, QStringLiteral("The connection test timed out."), false);
+            test->deleteLater();
+        });
+        test->send(prompt);
+        return;
+    }
+
+    QString program = provider == QStringLiteral("codex") ? QStringLiteral("codex") : QStringLiteral("claude");
     QStringList args;
-    if (provider == QStringLiteral("codex") || provider == QStringLiteral("chatgpt")) {
-        program = QStringLiteral("codex");
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    ControlTokens::scrubChildEnvironment(env);
+    if (provider == QStringLiteral("codex")) {
         args << QStringLiteral("exec") << QStringLiteral("--skip-git-repo-check");
         if (!model.isEmpty())
             args << QStringLiteral("-m") << model;
-        args << QStringLiteral("Reply with exactly: OK");
-    } else if (provider == QStringLiteral("claude") || provider == QStringLiteral("server_claude")) {
-        const ServerClaudeLaunch l = resolveServerClaudeLaunch(m_config, QStringLiteral("claude"));
-        if (!l.allowed) {
-            m_caps.markTested(provider, model, false, l.reason);
-            saveCapabilities();
-            broadcastAdminEvent(QStringLiteral("profile.test.result"),
-                                QJsonObject{{QStringLiteral("provider"), provider}, {QStringLiteral("model"), model},
-                                            {QStringLiteral("ok"), false}, {QStringLiteral("detail"), l.reason}});
+    } else {
+        const bool server = provider == QStringLiteral("server_claude");
+        if (server != m_config.isServer()) {
+            publish(false, QStringLiteral("This provider runs on a different inference host."), false);
             return;
         }
-        program = l.program;
+        const ServerClaudeLaunch launch = resolveServerClaudeLaunch(m_config, program);
+        if (!launch.allowed) {
+            publish(false, launch.reason, false);
+            return;
+        }
+        program = launch.program;
+        env.insert(QStringLiteral("CLAUDE_CONFIG_DIR"),
+                   launch.configDir.isEmpty() ? m_settings.claudeConfigDir() : launch.configDir);
         args << QStringLiteral("-p") << QStringLiteral("--output-format") << QStringLiteral("text");
         if (!model.isEmpty())
             args << QStringLiteral("--model") << model;
-        args << QStringLiteral("Reply with exactly: OK");
-    } else {
-        const QString prov = provider.mid(4);
-        const bool ok = m_settings.hasApiKey(prov);
-        m_caps.markTested(provider, model, ok, ok ? QStringLiteral("key present") : QStringLiteral("no API key"));
-        saveCapabilities();
-        broadcastAdminEvent(QStringLiteral("profile.test.result"),
-                            QJsonObject{{QStringLiteral("provider"), provider}, {QStringLiteral("model"), model},
-                                        {QStringLiteral("ok"), ok}});
-        return;
     }
+    args << prompt;
     auto *proc = new QProcess(this);
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    ControlTokens::scrubChildEnvironment(env);
     proc->setProcessEnvironment(env);
     auto *timer = new QTimer(proc);
     timer->setSingleShot(true);
     connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
-    connect(proc, &QProcess::finished, this, [this, proc, provider, model](int code, QProcess::ExitStatus st) {
+    connect(proc, &QProcess::finished, this, [proc, publish](int code, QProcess::ExitStatus status) {
         const QString out = QString::fromUtf8(proc->readAllStandardOutput() + proc->readAllStandardError()).trimmed();
-        const bool ok = st == QProcess::NormalExit && code == 0;
-        m_caps.markTested(provider, model, ok, ok ? QStringLiteral("answered") : out.right(240));
-        saveCapabilities();
-        broadcastAdminEvent(QStringLiteral("profile.test.result"),
-                            QJsonObject{{QStringLiteral("provider"), provider}, {QStringLiteral("model"), model},
-                                        {QStringLiteral("ok"), ok}, {QStringLiteral("detail"), ok ? QString() : out.right(240)}});
+        const bool ok = status == QProcess::NormalExit && code == 0;
+        publish(ok, ok ? QStringLiteral("The model replied.") : out.right(240), ok);
         proc->deleteLater();
     });
-    connect(proc, &QProcess::errorOccurred, this, [this, proc, provider, model](QProcess::ProcessError) {
-        if (proc->state() != QProcess::NotRunning)
-            return;
-        m_caps.markTested(provider, model, false, QStringLiteral("could not start: ") + proc->errorString());
-        saveCapabilities();
-        broadcastAdminEvent(QStringLiteral("profile.test.result"),
-                            QJsonObject{{QStringLiteral("provider"), provider}, {QStringLiteral("model"), model},
-                                        {QStringLiteral("ok"), false}, {QStringLiteral("detail"), proc->errorString()}});
-        proc->deleteLater();
+    connect(proc, &QProcess::errorOccurred, this, [proc, publish](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            publish(false, QStringLiteral("Could not start the provider: ") + proc->errorString(), false);
+            proc->deleteLater();
+        }
     });
     proc->start(program, args);
     proc->closeWriteChannel();
@@ -787,7 +852,10 @@ Response ControlServer::dispatchIntel(const Request &req)
         return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("warning"), why}});
     }
     if (m == QStringLiteral("profile.test")) {
-        runProfileTest(str(p, "provider"), str(p, "model"));
+        const QString provider = str(p, "provider");
+        if (!ProfileStore::providers().contains(provider))
+            return fail(QStringLiteral("bad_request"), QStringLiteral("Unknown model provider"));
+        runProfileTest(provider, str(p, "model"));
         return ok(QJsonObject{{QStringLiteral("state"), QStringLiteral("testing")}});
     }
     if (m == QStringLiteral("models.capabilities")) {

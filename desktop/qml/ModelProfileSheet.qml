@@ -31,7 +31,7 @@ Popup {
     readonly property var capability: catalog.find(m => m.id === chosenModel)
     readonly property var effortOptions: capability ? (capability.efforts || []) : ((snapshot.efforts || {})[chosenProvider] || [])
     readonly property bool chatRequired: chosenProvider === "api:anthropic" || chosenProvider === "api:gemini"
-                                         || (capability && capability.tools === false)
+                                         || (!!capability && capability.tools === false)
     readonly property bool fingerprint: roleKey === "classifier" || roleKey === "escalation"
     readonly property bool hasOverride: !!Models.own(snapshot, roleKey)
     readonly property bool usable: !!chosenProvider && (!chatRequired || chatOnly) && !saving
