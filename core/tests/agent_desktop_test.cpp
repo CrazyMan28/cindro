@@ -47,7 +47,7 @@ int main(int argc, char **argv)
     options.basePort = port.serverPort();
     port.close();
     options.swayProgram = tmp.filePath("sway-fixture");
-    options.uvProgram = tmp.filePath("engine-fixture");
+    options.engineBinary = tmp.filePath("engine-fixture");
     options.engineDir = tmp.path();
     options.startupTimeoutMs = 3000;
 
@@ -67,7 +67,8 @@ for name in ("wayland-1", f"sway-ipc.{os.getuid()}.{os.getpid()}.sock"):
 signal.pause()
 )PY", true) || !write(tmp.filePath("swaymsg"),
                        "#!/bin/sh\nprintf '%s\\n' '[{\"name\":\"HEADLESS-1\"}]'\n", true) ||
-        !write(options.uvProgram, R"PY(#!/usr/bin/env python3
+        !write(options.engineBinary, R"PY(#!/usr/bin/env python3
+import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -78,8 +79,12 @@ if profile:
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/ready" and self.headers.get("Authorization") != ("Bearer " + os.environ["COMPUTER_USE_BEARER"]):
+            self.send_error(401)
+            return
         self.send_response(200)
         self.end_headers()
+        self.wfile.write(json.dumps({"ready": True, "session_id": os.environ["JARVIS_AGENT_SESSION"]}).encode())
 
 HTTPServer(("127.0.0.1", int(os.environ["COMPUTER_USE_PORT"])), Handler).serve_forever()
 )PY", true))

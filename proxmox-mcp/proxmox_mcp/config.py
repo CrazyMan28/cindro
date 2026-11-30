@@ -21,6 +21,7 @@ CONFIG_DIR = Path(os.environ.get("PROXMOX_AGENT_CONFIG_DIR") or "/etc/jarvis-pro
 STATE_DIR = Path(os.environ.get("PROXMOX_AGENT_STATE_DIR") or "/var/lib/jarvis-proxmox-agent")
 
 CONFIG_TOML = CONFIG_DIR / "config.toml"
+CI_CONFIG_TOML = CONFIG_DIR / "ci_protection.toml"
 BLOCKLIST_FILE = CONFIG_DIR / "blocklist.json"
 MCP_TOKEN_FILE = CONFIG_DIR / "mcp_token"
 # NOTE: the Mistral API key is NOT read here. It belongs to the co-located
@@ -44,6 +45,7 @@ STATE_FILE = STATE_DIR / "state.json"
 MEMORY_DB = STATE_DIR / "memory.db"
 PROFILES_DIR = STATE_DIR / "vms"                       # JARVIS.md per VM/CT
 SCOUT_STATUS_FILE = STATE_DIR / "scout_status.json"    # live fleet-scan progress
+CI_HEALTH_FILE = STATE_DIR / "ci_health.json"
 PINGED_FILE = STATE_DIR / "pinged.json"                # watch rules
 PINGED_EVENTS_FILE = STATE_DIR / "pinged_events.jsonl" # fired-rule history
 OPERATOR_LAYOUT_FILE = STATE_DIR / "operator_layout.json"  # Home widget grid
@@ -76,14 +78,26 @@ _DEFAULTS = {
 }
 
 
-def settings() -> dict:
+class SettingsError(RuntimeError):
+    pass
+
+
+def settings(*, strict: bool = False) -> dict:
     """Merge config.toml over the defaults (missing file/keys are fine)."""
     merged = dict(_DEFAULTS)
-    try:
-        with open(CONFIG_TOML, "rb") as f:
-            merged.update(tomllib.load(f))
-    except (OSError, tomllib.TOMLDecodeError):
-        pass
+    for path in (CONFIG_TOML, CI_CONFIG_TOML):
+        try:
+            with open(path, "rb") as f:
+                values = tomllib.load(f)
+            if path == CI_CONFIG_TOML:
+                if set(values) != {"ci_protection"}:
+                    raise ValueError("expected the ci_protection table")
+            merged.update(values)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as exc:
+            if strict:
+                raise SettingsError("Proxmox safety configuration is unreadable or invalid") from exc
     return merged
 
 

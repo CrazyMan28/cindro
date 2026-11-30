@@ -29,6 +29,7 @@
 #include <QSaveFile>
 #include <QScopeGuard>
 #include <QStringList>
+#include <QTcpServer>
 #include <QTimer>
 #include <QThread>
 #include <QTemporaryDir>
@@ -108,7 +109,14 @@ QSet<pid_t> processTargets(const QByteArray &scope)
 AgentDesktop::AgentDesktop(Options opts, QObject *parent)
     : QObject(parent), m_opts(std::move(opts))
 {
-    if (m_opts.engineDir.isEmpty())
+    if (m_opts.engineBinary.isEmpty() && m_opts.engineDir.isEmpty() &&
+        !qEnvironmentVariableIsSet("JARVIS_ENGINE_DIR")) {
+        const QDir executables(QCoreApplication::applicationDirPath());
+        const QString packaged = executables.filePath(QStringLiteral("engine/jarvis-engine/jarvis-engine"));
+        if (QFileInfo(packaged).isExecutable())
+            m_opts.engineBinary = packaged;
+    }
+    if (m_opts.engineBinary.isEmpty() && m_opts.engineDir.isEmpty())
         m_opts.engineDir = defaultEngineDir();
     if (m_opts.basePort <= 0)
         m_opts.basePort = 8810;
@@ -184,9 +192,11 @@ int AgentDesktop::nextPort() const
                 return true;
         return false;
     };
-    while (used(p))
-        ++p;
-    return p;
+    QTcpServer probe;
+    for (; p <= 65535; ++p)
+        if (!used(p) && probe.listen(QHostAddress::LocalHost, quint16(p)))
+            return p;
+    return 0;
 }
 
 QString AgentDesktop::writeSwayConf(const QString &sessionId, int width, int height) const
@@ -257,6 +267,21 @@ bool AgentDesktop::Compositor::freeze(bool on)
         return false;
     suspended = on;
     return true;
+}
+
+bool AgentDesktop::Compositor::writeBrowserPairings() const
+{
+    const QString extensionName = QStringLiteral("desktop-browser");
+    if (!privateChild(runtimeDir, extensionName))
+        return false;
+    QJsonArray pairings;
+    for (auto it = browserPairings.cbegin(); it != browserPairings.cend(); ++it)
+        pairings.append(QJsonObject{{QStringLiteral("port"), it.key()}, {QStringLiteral("token"), it.value()}});
+    QSaveFile file(QDir(runtimeDir).filePath(extensionName + QStringLiteral("/sessions.json")));
+    const QByteArray json = QJsonDocument(pairings).toJson(QJsonDocument::Compact);
+    return file.open(QIODevice::WriteOnly) &&
+           file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) &&
+           file.write(json) == json.size() && file.commit();
 }
 
 AgentDesktop::Compositor::~Compositor()
@@ -361,10 +386,7 @@ bool AgentDesktop::waitForEngineHealth(const Desk &d, int timeoutMs)
         if (d.engine && d.engine->state() == QProcess::NotRunning)
             return false; // engine exited early
         QNetworkRequest rq{QUrl(url)};
-        // /health is unauthenticated in the engine, but send the bearer anyway
-        // (future-proof) so a token-gated health doesn't break this probe.
-        if (!d.info.bearer.isEmpty())
-            rq.setRawHeader("Authorization", QByteArray("Bearer ") + d.info.bearer.toUtf8());
+        rq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         QNetworkReply *reply = nam.get(rq);
         QEventLoop loop;
         QTimer t;
@@ -400,8 +422,7 @@ bool AgentDesktop::waitForEngineReady(const Desk &d, int timeoutMs)
         if (d.engine && d.engine->state() == QProcess::NotRunning)
             return false; // engine exited early
         QNetworkRequest rq{QUrl(url)};
-        // /ready is unauthenticated (leaks nothing), but send the bearer too in
-        // case a future build gates it — never breaks the probe.
+        rq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         if (!d.info.bearer.isEmpty())
             rq.setRawHeader("Authorization", QByteArray("Bearer ") + d.info.bearer.toUtf8());
         QNetworkReply *reply = nam.get(rq);
@@ -419,8 +440,10 @@ bool AgentDesktop::waitForEngineReady(const Desk &d, int timeoutMs)
         const bool ok = reply->isFinished() &&
                         reply->error() == QNetworkReply::NoError &&
                         reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
+        const QJsonObject result = QJsonDocument::fromJson(reply->readAll()).object();
         reply->deleteLater();
-        if (ok)
+        if (ok && result.value(QStringLiteral("ready")).toBool() &&
+            result.value(QStringLiteral("session_id")).toString() == d.info.sessionId)
             return true;
         QEventLoop wait;
         QTimer::singleShot(350, &wait, &QEventLoop::quit);
@@ -578,6 +601,7 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
     d.info.ownerKey = ownerKey;
     d.info.width = m_opts.width;
     d.info.height = m_opts.height;
+    const QString browserToken = persistent ? genBearer() : QString();
     auto cleanup = qScopeGuard([&] {
         killProc(d.engine);
         if (!d.configDir.isEmpty())
@@ -589,6 +613,8 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         d.info.bearer = r->second.second;
     } else {
         d.info.port = nextPort();
+        if (d.info.port == 0)
+            return fail(QStringLiteral("no free loopback port for the desktop engine"));
         d.info.bearer = genBearer();
         m_reserved.emplace(sessionId, std::make_pair(d.info.port, d.info.bearer));
     }
@@ -674,59 +700,6 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         d.configDir.clear();
         return fail(QStringLiteral("cannot create a private engine configuration directory"));
     }
-    {
-        // Seed a config.yaml with our bearer + port; the engine reads
-        // ~/.computer-use/config.yaml, so point HOME-ish via CU_CONFIG_DIR is
-        // not supported by the engine — instead we pass host/port/token through
-        // the engine env and a generated config file it loads on first run.
-        const QString cfgPath = d.configDir + QStringLiteral("/config.yaml");
-        QFile cf(cfgPath);
-        if (cf.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-            QString y;
-            y += QStringLiteral("bearer_token: %1\n").arg(d.info.bearer);
-            y += QStringLiteral("host: 127.0.0.1\n");
-            y += QStringLiteral("port: %1\n").arg(d.info.port);
-            y += QStringLiteral("advertise_host: 127.0.0.1\n");
-            y += QStringLiteral("screenshot_tool: grim\n");
-            cf.write(y.toUtf8());
-            cf.close();
-            QFile::setPermissions(cfgPath,
-                                  QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-        }
-    }
-
-    // Daemon-side launch glue (NOT an engine code change): a tiny bootstrap that
-    // forces the per-session bearer/port onto the engine's config + uvicorn bind
-    // BEFORE the server module decides its own host/port. This makes the
-    // per-session engine bind to 127.0.0.1:<port> with our bearer whether or not
-    // the engine's own config.py CU_CONFIG_DIR upgrade has landed yet. The
-    // engine still consumes JARVIS_AGENT_* from os.environ to target the nested
-    // desktop. If the upgraded engine already exposes /video/* + agent kind,
-    // those work transparently; we only pin host/port/token here.
-    const QString bootstrap = d.configDir + QStringLiteral("/_jarvis_launch.py");
-    {
-        QFile bf(bootstrap);
-        if (bf.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-            QString py;
-            py += QStringLiteral("import os\n");
-            py += QStringLiteral("import computer_use_mcp.config as _cfg\n");
-            py += QStringLiteral("_port = int(os.environ.get('COMPUTER_USE_PORT', '0') or 0)\n");
-            py += QStringLiteral("_bearer = os.environ.get('COMPUTER_USE_BEARER', '')\n");
-            py += QStringLiteral("_orig = _cfg.load_config\n");
-            py += QStringLiteral("def _patched():\n");
-            py += QStringLiteral("    c = dict(_orig())\n");
-            py += QStringLiteral("    if _port: c['port'] = _port\n");
-            py += QStringLiteral("    c['host'] = '127.0.0.1'\n");
-            py += QStringLiteral("    if _bearer: c['bearer_token'] = _bearer\n");
-            py += QStringLiteral("    return c\n");
-            py += QStringLiteral("_cfg.load_config = _patched\n");
-            py += QStringLiteral("from computer_use_mcp.server import main\n");
-            py += QStringLiteral("main()\n");
-            bf.write(py.toUtf8());
-            bf.close();
-        }
-    }
-
     d.engine = new QProcess(this);
     d.engine->setUnixProcessParameters(QProcess::UnixProcessFlag::CreateNewSession);
     {
@@ -748,15 +721,14 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         env.insert(QStringLiteral("CINDRO_DESKTOP_SCOPE"), QString::fromUtf8(d.compositor->scope));
         env.insert(QStringLiteral("WAYLAND_DISPLAY"), d.info.waylandDisplay);
         env.insert(QStringLiteral("SWAYSOCK"), d.info.swaysock);
-        // Per-session config (bearer/port/host) lives here; the engine's
-        // config.py honors CU_CONFIG_DIR when set (added in the engine upgrade),
-        // else falls back to ~/.computer-use. We set it so the per-session
-        // bearer/port take effect.
+        // An isolated engine consumes its own credentials and binds loopback.
         env.insert(QStringLiteral("CU_CONFIG_DIR"), d.configDir);
         env.insert(QStringLiteral("COMPUTER_USE_PORT"), QString::number(d.info.port));
         env.insert(QStringLiteral("COMPUTER_USE_BEARER"), d.info.bearer);
         env.remove(QStringLiteral("JARVIS_DESKTOP_PROFILE_DIR"));
+        env.remove(QStringLiteral("JARVIS_AGENT_BROWSER_TOKEN"));
         if (persistent) {
+            env.insert(QStringLiteral("JARVIS_AGENT_BROWSER_TOKEN"), browserToken);
             env.insert(QStringLiteral("JARVIS_DESKTOP_PROFILE_DIR"), profileDir);
             env.insert(QStringLiteral("JARVIS_DESKTOP_DOWNLOADS_DIR"), downloadsDir);
             env.insert(QStringLiteral("JARVIS_DESKTOP_SCRATCH_DIR"), scratchDir);
@@ -764,10 +736,15 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         }
         d.engine->setProcessEnvironment(env);
     }
-    d.engine->setWorkingDirectory(m_opts.engineDir);
-    d.engine->setProgram(m_opts.uvProgram);
-    d.engine->setArguments({QStringLiteral("run"),
-                            QStringLiteral("python"), bootstrap});
+    if (!m_opts.engineBinary.isEmpty()) {
+        d.engine->setWorkingDirectory(d.configDir);
+        d.engine->setProgram(m_opts.engineBinary);
+    } else {
+        d.engine->setWorkingDirectory(m_opts.engineDir);
+        d.engine->setProgram(m_opts.uvProgram);
+        d.engine->setArguments({QStringLiteral("run"), QStringLiteral("python"),
+                                QStringLiteral("-m"), QStringLiteral("computer_use_mcp.server")});
+    }
     d.engine->setStandardInputFile(QProcess::nullDevice());
     d.engine->setProcessChannelMode(QProcess::SeparateChannels);
     // Forward the engine's stderr to the daemon log (prefixed) so launch
@@ -795,6 +772,23 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         return fail(QStringLiteral("agent engine /ready never succeeded on port %1").arg(d.info.port));
     if (m_cancelledStarts.contains(sessionId))
         return fail(QStringLiteral("agent desktop start cancelled"));
+
+    if (persistent) {
+        d.compositor->browserPairings.insert(d.info.port, browserToken);
+        if (!d.compositor->writeBrowserPairings()) {
+            d.compositor->browserPairings.remove(d.info.port);
+            return fail(QStringLiteral("cannot create private browser bridge pairing"));
+        }
+        const std::weak_ptr<Compositor> owner = d.compositor;
+        const int port = d.info.port;
+        connect(d.engine, &QProcess::finished, this, [owner, port, browserToken] {
+            if (const auto compositor = owner.lock(); compositor &&
+                compositor->browserPairings.value(port) == browserToken) {
+                compositor->browserPairings.remove(port);
+                compositor->writeBrowserPairings();
+            }
+        });
+    }
 
     d.info.up = true;
     AgentDesktopInfo result = d.info;
@@ -844,6 +838,8 @@ void AgentDesktop::teardown(const QString &sessionId)
     if (desk->compositor->suspended && desk->engine->processId() > 1)
         ::kill(-pid_t(desk->engine->processId()), SIGCONT); // terminate just this private engine group
     killProc(desk->engine);
+    if (desk->compositor->browserPairings.remove(desk->info.port))
+        desk->compositor->writeBrowserPairings();
     if (!desk->configDir.isEmpty())
         QDir(desk->configDir).removeRecursively();
     desk.reset();

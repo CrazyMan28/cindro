@@ -28,6 +28,7 @@
 // then the nested sway, removes the per-session config dir, and is idempotent.
 
 #include <QObject>
+#include <QMap>
 #include <QProcess>
 #include <QString>
 #include <QStringList>
@@ -70,6 +71,9 @@ public:
         // Repo root of the upgraded engine (…/computer-use). Defaults to the
         // sibling of the running daemon's source tree.
         QString engineDir;
+#ifdef Q_OS_LINUX
+        QString engineBinary;  // optional bundled engine executable
+#endif
         int basePort = 8810;        // first per-session engine port
         int width = 1600;
         int height = 1000;
@@ -153,6 +157,8 @@ private:
         QByteArray scope;
         bool suspended = false;
         bool freeze(bool on);
+        QMap<int, QString> browserPairings;
+        bool writeBrowserPairings() const;
         QString waylandDisplay;
         QString swaysock;
         qint64 pid = 0;

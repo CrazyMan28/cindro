@@ -640,3 +640,7 @@ add_test(NAME workspace_registry_test COMMAND workspace_registry_test)
 add_executable(desktop_pool_test tests/desktop_pool_test.cpp)
 target_link_libraries(desktop_pool_test PRIVATE jarvis-core)
 add_test(NAME desktop_pool_test COMMAND desktop_pool_test)
+
+add_executable(workspace_excludes_test tests/workspace_excludes_test.cpp)
+target_link_libraries(workspace_excludes_test PRIVATE jarvis-core)
+add_test(NAME workspace_excludes_test COMMAND workspace_excludes_test)

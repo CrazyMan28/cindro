@@ -88,8 +88,12 @@ app.add_middleware(
 tools_workflows.register_webhook_route(app)
 # A host bearer must never reach these isolated-desktop operations on the
 # user's real browser. AgentDesktop sets the private runtime when spawning.
+def _isolated_session() -> str:
+    return os.environ.get("JARVIS_AGENT_SESSION", "") if os.environ.get("JARVIS_AGENT_RUNTIME_DIR") else ""
+
+
 def install_agent_browser_routes(target: FastAPI):
-    if os.environ.get("JARVIS_AGENT_RUNTIME_DIR") and os.environ.get("JARVIS_AGENT_SESSION"):
+    if _isolated_session():
         target.include_router(browser_http.router)
 
 
@@ -98,7 +102,8 @@ install_agent_browser_routes(app)
 
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
-    if (request.url.path in ("/health", "/ready")
+    if (request.url.path == "/health"
+            or (request.url.path == "/ready" and not _isolated_session())
             or tools_workflows.is_webhook_path(request.url.path)
             or request.method == "OPTIONS"):
         return await call_next(request)
@@ -153,8 +158,7 @@ async def ready():
       2. a live grim capture of the nested output succeeds.
     Only then is it safe to let the session run a tool. Returns 200 {ready:true}
     when usable, else 503 with the reason — the daemon polls until 200/timeout.
-    Unauthenticated like /health (it leaks nothing) so the readiness gate never
-    races the bearer."""
+    The daemon authenticates against the isolated engine on readiness."""
     # Only meaningful for an agent-bound engine; a non-agent engine is "ready" as
     # soon as it answers (the host session path doesn't have this race).
     is_agent = bool(os.environ.get(session.AGENT_WAYLAND_ENV) or
@@ -175,7 +179,7 @@ async def ready():
     if not frame:
         return JSONResponse(status_code=503,
                             content={"ready": False, "reason": "empty-frame"})
-    return {"ready": True, "kind": "agent", "bytes": len(frame)}
+    return {"ready": True, "kind": "agent", "bytes": len(frame), "session_id": _isolated_session()}
 
 
 def _probe_agent_frame() -> bytes:
