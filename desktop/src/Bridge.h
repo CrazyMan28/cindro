@@ -137,6 +137,15 @@ public:
     // the local daemon.
     Q_INVOKABLE void pairWithServer(const QString &url, const QString &code);
     Q_INVOKABLE void forgetServer();
+    // E21.06: the laptop / PC setup — find cindro-core on the tailnet, pair, then
+    // "what may bots use on this computer?" (this device's own lend settings).
+    Q_PROPERTY(bool remoteConfigured READ remoteConfigured NOTIFY serverChanged)
+    Q_PROPERTY(bool everConnected READ everConnected NOTIFY connectedChanged)
+    bool remoteConfigured() const { return m_remote.configured(); }
+    bool everConnected() const { return m_everConnected; }
+    Q_INVOKABLE void discoverServers();
+    Q_INVOKABLE void setThisLend(const QVariantMap &patch);
+    Q_INVOKABLE QVariantMap lendDefaults() const;
     bool historyHasMore() const { return m_historyHasMore; }
     bool historyLoadingOlder() const { return m_historyLoadingOlder; }
     QString sessionBrain() const { return m_sessionBrain; }
@@ -845,6 +854,8 @@ signals:
     void bootStatusLoaded(const QVariantMap &boot);
     void uiManifestChanged();
     void botFoldersChanged();
+    void serversFound(const QVariantList &servers, const QString &error);
+    void lendSaved(bool ok, const QString &error);
     void syncStatusChanged();
     void onboardingState(const QVariantMap &state, const QString &error);
     void uiVerbResult(const QString &tag, const QString &verb, const QVariantMap &result, const QString &error);

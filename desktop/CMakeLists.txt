@@ -110,6 +110,7 @@ qt_add_qml_module(cindro-sidebar
         qml/NotYet.qml
         qml/OnboardingChat.qml
         qml/BotFolderRow.qml
+        qml/ConnectSetup.qml
         qml/Card.qml
         qml/ContextMeter.qml
         qml/CommandCenter.qml

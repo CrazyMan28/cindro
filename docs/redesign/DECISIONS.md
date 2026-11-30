@@ -184,3 +184,18 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
   - the Hire dialog, for a new bot
   - Bot Studio
   - Settings › Files & sync, which is no longer a "not yet" panel
+
+## E21.06 Laptop and PC setup: "What may bots use here?"
+
+- **One connect flow for laptop and PC.** Linux and Windows share `ConnectSetup.qml`, which follows the prototype's Setup tab:
+  1. Find your server on Tailscale (`tailscale status --json`, every online peer probed on :8796).
+  2. Pick cindro-core, or type its address.
+  3. Enter the 6-digit code (`devices.pair_start{role:"client"}`).
+  4. "What can bots use on this computer?" Files, apps in an isolated desktop, Claude Code, and the real screen (ask or never). These are saved as this device's own lend settings (`devices.lend.set`).
+  5. Connected, then the first-run chat.
+- **When it opens.** Automatically when the app has never reached a server and none is paired, so a fresh laptop or PC install. Also from Settings › Appearance › Connect this computer to a server, and with `--page connect`.
+- **Installers ask first.**
+  - **Linux:** `install.sh --ask-lend` runs `packaging/lend-defaults.sh` (or `--defaults`).
+  - **Windows:** the Inno installer has a "What may bots use on this PC?" task group.
+  - Both write `Cindro/lend-defaults.ini`, which pre-fills the app's lend step.
+- **Not built here.** The Flatpak/rpm and winget packaging, and the Windows code signing (E22.05), aren't built in this environment.

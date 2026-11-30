@@ -9,6 +9,13 @@
 #
 set -euo pipefail
 
+# E21.06: `install.sh --ask-lend` also asks "what may bots use on this computer?"
+# (a laptop that connects to cindro-core); the answers pre-fill the app's setup.
+ASK_LEND=0
+for arg in "$@"; do
+    case "$arg" in --ask-lend) ASK_LEND=1 ;; esac
+done
+
 # --- Paths -------------------------------------------------------------------
 # Repo root = the parent of this script's packaging/ dir (works from any clone).
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -250,3 +257,8 @@ Next steps:
      "Pin to Task Manager" (or "Add to Panel") to keep it on the taskbar.
 
 EOF
+
+# --- E21.06: what may bots use on this computer? ------------------------------
+if [ "${ASK_LEND}" = 1 ]; then
+    "${PKG_DIR}/lend-defaults.sh"
+fi

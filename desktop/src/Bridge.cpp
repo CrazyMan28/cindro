@@ -4862,6 +4862,10 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                                          + error.value(QStringLiteral("message")).toString()));
         return;
     }
+    if (ctx == QStringLiteral("__lend__")) {
+        emit lendSaved(ok, ok ? QString() : error.value(QStringLiteral("message")).toString());
+        return;
+    }
     if (ctx == QStringLiteral("__latency__")) {
         m_latencyMs = int(QDateTime::currentMSecsSinceEpoch() - m_pingSentMs);
         emit serverChanged();
@@ -5966,4 +5970,112 @@ void Bridge::syncAllFolders()
     for (auto it = f.begin(); it != f.end(); ++it)
         if (!m_folderSync || !m_folderSync->busy(it.key()))
             syncBotFolder(it.key());
+}
+
+// ---- E21.06: laptop / PC setup ------------------------------------------------
+
+// Find cindro-core on the tailnet: every online peer from `tailscale status
+// --json`, probed on the device port (8796). Reachable ones first.
+void Bridge::discoverServers()
+{
+    auto *proc = new QProcess(this);
+    connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus) {
+        const QJsonObject st = QJsonDocument::fromJson(proc->readAllStandardOutput()).object();
+        proc->deleteLater();
+        if (code != 0 || st.isEmpty()) {
+            emit serversFound({}, QStringLiteral("Tailscale isn't running or signed in on this computer. Sign in, or type the server's address."));
+            return;
+        }
+        struct Peer { QString name, dns, ip, os; bool online; };
+        QList<Peer> peers;
+        const QJsonObject pm = st.value(QStringLiteral("Peer")).toObject();
+        for (auto it = pm.begin(); it != pm.end(); ++it) {
+            const QJsonObject p = it.value().toObject();
+            const QJsonArray ips = p.value(QStringLiteral("TailscaleIPs")).toArray();
+            if (ips.isEmpty())
+                continue;
+            QString dns = p.value(QStringLiteral("DNSName")).toString();
+            if (dns.endsWith(QLatin1Char('.')))
+                dns.chop(1);
+            peers.append({p.value(QStringLiteral("HostName")).toString(), dns, ips.first().toString(),
+                          p.value(QStringLiteral("OS")).toString(), p.value(QStringLiteral("Online")).toBool()});
+        }
+        if (peers.isEmpty()) {
+            emit serversFound({}, QStringLiteral("No other computers on your tailnet yet."));
+            return;
+        }
+        auto rows = std::make_shared<QVariantList>();
+        auto left = std::make_shared<int>(int(peers.size()));
+        for (const Peer &p : std::as_const(peers)) {
+            auto *sock = new QTcpSocket(this);
+            auto *timer = new QTimer(sock);
+            timer->setSingleShot(true);
+            auto finish = [this, sock, rows, left, p](bool reachable) {
+                if (!sock->property("done").toBool()) {
+                    sock->setProperty("done", true);
+                    rows->append(QVariantMap{{QStringLiteral("name"), p.name}, {QStringLiteral("dns"), p.dns},
+                                             {QStringLiteral("ip"), p.ip}, {QStringLiteral("os"), p.os},
+                                             {QStringLiteral("online"), p.online}, {QStringLiteral("reachable"), reachable},
+                                             {QStringLiteral("url"), (p.dns.isEmpty() ? p.ip : p.dns) + QStringLiteral(":8796")}});
+                    sock->deleteLater();
+                    if (--*left == 0) {
+                        std::sort(rows->begin(), rows->end(), [](const QVariant &a, const QVariant &b) {
+                            return a.toMap().value(QStringLiteral("reachable")).toBool() > b.toMap().value(QStringLiteral("reachable")).toBool();
+                        });
+                        emit serversFound(*rows, QString());
+                    }
+                }
+            };
+            connect(sock, &QTcpSocket::connected, sock, [finish] { finish(true); });
+            connect(sock, &QTcpSocket::errorOccurred, sock, [finish] { finish(false); });
+            connect(timer, &QTimer::timeout, sock, [finish] { finish(false); });
+            timer->start(1500);
+            if (p.online)
+                sock->connectToHost(p.ip, 8796);
+            else
+                QTimer::singleShot(0, sock, [finish] { finish(false); });
+        }
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) {
+            emit serversFound({}, QStringLiteral("Tailscale isn't installed on this computer. Install it and sign in, or type the server's address."));
+            proc->deleteLater();
+        }
+    });
+    proc->start(QStringLiteral("tailscale"), {QStringLiteral("status"), QStringLiteral("--json")});
+}
+
+// What this computer lends (files, apps in an isolated desktop, Claude Code,
+// the real screen: ask | never) — the device's OWN lend settings on the server.
+void Bridge::setThisLend(const QVariantMap &patch)
+{
+    const QString id = m_remote.deviceId();
+    if (id.isEmpty()) {
+        emit lendSaved(false, QStringLiteral("Pair with your server first."));
+        return;
+    }
+    request(QStringLiteral("devices.lend.set"), QVariantMap{{QStringLiteral("device_id"), id}, {QStringLiteral("patch"), patch}},
+            QStringLiteral("__lend__"));
+}
+
+// The installer's answers to "what may bots use here?" (Windows: the Inno page
+// writes %APPDATA%\Cindro\lend-defaults.ini; Linux: ~/.config/Cindro/...).
+QVariantMap Bridge::lendDefaults() const
+{
+#ifdef Q_OS_WIN
+    const QString base = qEnvironmentVariable("APPDATA");
+#else
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+#endif
+    QSettings ini(base + QStringLiteral("/Cindro/lend-defaults.ini"), QSettings::IniFormat);
+    ini.beginGroup(QStringLiteral("lend"));
+    QVariantMap out{{QStringLiteral("files"), true}, {QStringLiteral("desktop"), true},
+                    {QStringLiteral("claude"), true}, {QStringLiteral("real"), QStringLiteral("ask")}};
+    for (const char *k : {"files", "desktop", "claude"})
+        if (ini.contains(QLatin1String(k)))
+            out.insert(QLatin1String(k), ini.value(QLatin1String(k)).toString() == QStringLiteral("true"));
+    if (ini.contains(QStringLiteral("real")))
+        out.insert(QStringLiteral("real"), ini.value(QStringLiteral("real")).toString() == QStringLiteral("never")
+                                               ? QStringLiteral("never") : QStringLiteral("ask"));
+    return out;
 }

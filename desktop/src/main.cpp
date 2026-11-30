@@ -82,6 +82,12 @@ int main(int argc, char **argv)
                                    QStringLiteral("Sync <bot>=<folder> once with the server, then exit."),
                                    QStringLiteral("bot=folder"));
     parser.addOption(syncOnceOpt);
+    // Live smoke (E21.06): pair with a server as a client, save this computer's
+    // lend answers (the installer's lend-defaults.ini), print, exit.
+    QCommandLineOption pairOnceOpt(QStringLiteral("pair-once"),
+                                   QStringLiteral("Pair <server>=<code>, save what bots may use here, then exit."),
+                                   QStringLiteral("server=code"));
+    parser.addOption(pairOnceOpt);
     // Live smokes: pages print one "uistate:" line when their data lands.
     QCommandLineOption logUiOpt(QStringLiteral("log-ui"),
                                 QStringLiteral("Print uistate lines for live smokes."));
@@ -153,6 +159,28 @@ int main(int argc, char **argv)
     // Bridge (Contract A WS client) — context property + QML_ELEMENT registered.
     auto *bridge = new Bridge(&app);
     bridge->setFrameProvider(frameProvider);
+    if (parser.isSet(pairOnceOpt)) {
+        const QString spec = parser.value(pairOnceOpt);
+        const QString url = spec.section(QLatin1Char('='), 0, -2), code = spec.section(QLatin1Char('='), -1);
+        auto *saving = new bool(false);
+        QObject::connect(bridge, &Bridge::pairingResult, bridge, [](bool ok, const QString &msg) {
+            qInfo("pair-once: pairing %s %s", ok ? "ok" : "failed", qPrintable(msg));
+            if (!ok)
+                QCoreApplication::exit(3);
+        });
+        QObject::connect(bridge, &Bridge::connectedChanged, bridge, [bridge, saving] {
+            if (bridge->isConnected() && bridge->remoteConfigured() && !*saving) {
+                *saving = true;
+                bridge->setThisLend(bridge->lendDefaults());
+            }
+        });
+        QObject::connect(bridge, &Bridge::lendSaved, bridge, [](bool ok, const QString &err) {
+            qInfo("pair-once: lend %s %s", ok ? "ok" : "failed", qPrintable(err));
+            QCoreApplication::exit(ok ? 0 : 3);
+        });
+        QTimer::singleShot(0, bridge, [bridge, url, code] { bridge->pairWithServer(url, code); });
+        QTimer::singleShot(45000, [] { qInfo("pair-once: timeout"); QCoreApplication::exit(4); });
+    }
     if (parser.isSet(syncOnceOpt)) {
         const QString spec = parser.value(syncOnceOpt);
         const QString bot = spec.section(QLatin1Char('='), 0, 0), dir = spec.section(QLatin1Char('='), 1);
