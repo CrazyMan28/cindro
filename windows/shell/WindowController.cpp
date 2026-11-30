@@ -282,16 +282,76 @@ void WindowController::removeTray()
     m_trayInstalled = false;
 }
 
-// ---- global hotkey (Ctrl+Alt+J) --------------------------------------------
+// ---- global hotkey (configurable, default Win+Space) -------------------------
+bool WindowController::parseHotkey(const QString &spec, unsigned *mods, unsigned *vk)
+{
+    unsigned m = 0, k = 0;
+    const QStringList parts = spec.split(QLatin1Char('+'), Qt::SkipEmptyParts);
+    if (parts.isEmpty())
+        return false;
+    for (int i = 0; i < parts.size(); ++i) {
+        const QString t = parts.at(i).trimmed().toLower();
+        const bool last = i == parts.size() - 1;
+        if (t == QStringLiteral("win") || t == QStringLiteral("meta") || t == QStringLiteral("super"))
+            m |= MOD_WIN;
+        else if (t == QStringLiteral("ctrl") || t == QStringLiteral("control"))
+            m |= MOD_CONTROL;
+        else if (t == QStringLiteral("alt"))
+            m |= MOD_ALT;
+        else if (t == QStringLiteral("shift"))
+            m |= MOD_SHIFT;
+        else if (!last)
+            return false; // only the last part is the key
+        else if (t == QStringLiteral("space"))
+            k = VK_SPACE;
+        else if (t == QStringLiteral("enter") || t == QStringLiteral("return"))
+            k = VK_RETURN;
+        else if (t.size() == 1 && t.at(0).isLetterOrNumber() && t.at(0).unicode() < 128)
+            k = t.at(0).toUpper().unicode();
+        else if (t.startsWith(QLatin1Char('f')) && t.mid(1).toInt() >= 1 && t.mid(1).toInt() <= 24)
+            k = VK_F1 + unsigned(t.mid(1).toInt() - 1);
+        else
+            return false;
+    }
+    if (!k || !m)
+        return false; // a bare key would steal it from every app
+    *mods = m;
+    *vk = k;
+    return true;
+}
+
 void WindowController::installHotkey()
 {
     if (m_hotkeyInstalled)
         return;
     // hwnd == NULL => WM_HOTKEY is posted to THIS (GUI) thread's message queue,
     // delivered through Qt's event dispatcher to our nativeEventFilter().
-    if (::RegisterHotKey(nullptr, kHotkeyId,
-                         MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'J'))
-        m_hotkeyInstalled = true;
+    QSettings s;
+    const QString wanted = s.value(QStringLiteral("hotkey"), QStringLiteral("Win+Space")).toString();
+    for (const QString &spec : {wanted, QStringLiteral("Ctrl+Alt+J")}) {
+        unsigned mods = 0, vk = 0;
+        if (!parseHotkey(spec, &mods, &vk))
+            continue;
+        if (::RegisterHotKey(nullptr, kHotkeyId, mods | MOD_NOREPEAT, vk)) {
+            m_hotkeyInstalled = true;
+            if (m_hotkeyActive != spec) {
+                m_hotkeyActive = spec;
+                emit hotkeyChanged();
+            }
+            return;
+        }
+    }
+}
+
+bool WindowController::setHotkey(const QString &spec)
+{
+    unsigned mods = 0, vk = 0;
+    if (!parseHotkey(spec, &mods, &vk))
+        return false;
+    QSettings().setValue(QStringLiteral("hotkey"), spec);
+    removeHotkey();
+    installHotkey();
+    return m_hotkeyActive == spec;
 }
 
 void WindowController::removeHotkey()
@@ -300,6 +360,17 @@ void WindowController::removeHotkey()
         return;
     ::UnregisterHotKey(nullptr, kHotkeyId);
     m_hotkeyInstalled = false;
+}
+
+// The hotkey opens Cindro straight on Voice Mode (the shared QML's float window
+// exposes `panel` with `voiceIndex`, the same jump --voice makes at launch).
+void WindowController::openVoice()
+{
+    if (!m_float)
+        return;
+    QObject *panel = m_float->property("panel").value<QObject *>();
+    if (panel && panel->property("voiceIndex").isValid())
+        panel->setProperty("currentIndex", panel->property("voiceIndex"));
 }
 
 bool WindowController::nativeEventFilter(const QByteArray &eventType, void *message,
@@ -313,7 +384,13 @@ bool WindowController::nativeEventFilter(const QByteArray &eventType, void *mess
         return false;
 
     if (msg->message == WM_HOTKEY && static_cast<int>(msg->wParam) == kHotkeyId) {
+        // E22.06: hidden -> show on Voice Mode; showing -> hide.
+        const bool hidden = m_mode == QStringLiteral("hidden");
         toggleVisibility();
+        if (hidden) {
+            present();
+            openVoice();
+        }
         return true;
     }
     if (msg->message == kTrayCallbackMsg) {

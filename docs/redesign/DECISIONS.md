@@ -199,3 +199,11 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
   - **Windows:** the Inno installer has a "What may bots use on this PC?" task group.
   - Both write `Cindro/lend-defaults.ini`, which pre-fills the app's lend step.
 - **Not built here.** The Flatpak/rpm and winget packaging, and the Windows code signing (E22.05), aren't built in this environment.
+
+## E22.06 Windows hotkey
+
+- **The default is Win+Space.** It can be changed in QSettings `hotkey` or with `cindro-sidebar.exe --hotkey "Ctrl+Alt+Space"`, which is saved.
+- **Bare keys are refused.** A combination needs a modifier.
+- **Fallback.** If Windows won't register the combination (taken, or reserved like the input-language switch on some setups), the app falls back to Ctrl+Alt+J. `WindowController.hotkey` says which one is active.
+- **What it does.** Pressing it opens Cindro straight on Voice Mode, the same jump `--voice` makes; pressing it again hides.
+- **Windows only.** The change lives in `windows/shell` only; the shared QML is untouched.
