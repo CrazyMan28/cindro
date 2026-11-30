@@ -287,8 +287,14 @@ bool PolicyEngine::isMutation(const QString &tool)
     // Judge the VERB, not the tool group: "outpost.logs" is a read even though
     // "outpost" contains "post".
     const QString t = tool.contains(QLatin1Char('.')) ? tool.section(QLatin1Char('.'), 1) : tool;
+    // E08.11: anything that changes state or speaks for the user counts; an
+    // unknown verb errs toward "mutation" (more asks), never the other way.
     return has("restart|stop|start|send|merge|deploy|write|edit|delete|move|create|install|submit|"
-               "post|promote|request_root|real|exec|switch|autofill|shell|kill|upload|apply|set",
+               "post|promote|request_root|real|exec|switch|autofill|shell|kill|upload|apply|set|"
+               "comment|reply|push|commit|update|remove|rename|drop|wipe|destroy|click|type|press|"
+               "fill|pay|transfer|purchase|buy|reboot|shutdown|close|archive|revoke|add|invite|"
+               "share|publish|schedule|cancel|approve|patch|put|run|spawn|forward|reset|format|"
+               "uninstall|grant|unlock|login|sign",
                t);
 }
 

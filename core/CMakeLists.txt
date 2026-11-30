@@ -365,6 +365,11 @@ target_link_libraries(policy_engine_test PRIVATE jarvis-core Qt6::Core)
 target_compile_definitions(policy_engine_test PRIVATE
     JARVIS_SOURCE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
 add_test(NAME policy_engine_test COMMAND policy_engine_test)
+# E08.11 negative test pack (injection, confused deputy, path escape, schema
+# change, lost connectivity, delegation, direct CLI bypass).
+add_executable(policy_negative_test tests/policy_negative_test.cpp)
+target_link_libraries(policy_negative_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME policy_negative_test COMMAND policy_negative_test)
 
 # E07.01: audit hash chain (tamper detection), redaction, JSONL export/verify.
 add_executable(audit_chain_test tests/audit_chain_test.cpp)

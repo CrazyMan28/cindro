@@ -30,21 +30,30 @@ NATIVE = {
 MATCHER = "|".join(NATIVE)
 
 
-def action_for(tool_name: str, tool_input: dict) -> dict | None:
+def action_for(tool_name: str, tool_input: dict, cwd: str = "") -> dict | None:
     m = NATIVE.get(tool_name)
     if not m:
         return None
     tool, args = m
     a = {"tool": tool, "args": args(tool_input or {})}  # the hook IS the gateway here
     if tool == "fs.write":
-        a["path"] = a["args"]["path"]
+        # Inside the session's workspace -> relative to it (root = cwd). Anything
+        # else stays absolute, which the engine denies as a path escape (H-2).
+        p = a["args"]["path"]
+        root = os.path.realpath(cwd) if cwd else ""
+        full = os.path.realpath(p if os.path.isabs(p) or not cwd else os.path.join(cwd, p))
+        if root and (full == root or full.startswith(root + os.sep)):
+            a["path"] = os.path.relpath(full, root)
+            a["root"] = root
+        else:
+            a["path"] = p
     return a
 
 
 def decide(payload: dict, call, approve) -> tuple[int, str]:
     """Pure core (tested): returns (exit code, message)."""
     name = str(payload.get("tool_name", ""))
-    action = action_for(name, payload.get("tool_input") or {})
+    action = action_for(name, payload.get("tool_input") or {}, str(payload.get("cwd") or ""))
     if action is None:
         return 0, ""  # not a gated native tool (reads)
     sid = os.environ.get("JARVIS_AGENT_SESSION", "")

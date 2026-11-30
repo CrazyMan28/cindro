@@ -41,3 +41,17 @@ def test_reads_and_unknown_replies():
                     _call({"restricted": False}), lambda q, a=None: {"approved": True})[0] == 2
     assert h.decide({"tool_name": "Edit", "tool_input": {"file_path": "x"}},
                     _call({"decision": "allow"}), lambda q, a=None: {})[0] == 0
+
+
+def test_write_paths_relative_to_the_workspace(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    a = h.action_for("Write", {"file_path": str(ws / "src" / "a.py")}, str(ws))
+    assert a["path"] == "src/a.py" and a["root"] == str(ws.resolve())
+    out = h.action_for("Write", {"file_path": "/etc/passwd"}, str(ws))
+    assert out["path"] == "/etc/passwd" and "root" not in out  # engine: H-2 path escape
+    esc = h.action_for("Edit", {"file_path": str(ws / ".." / "other")}, str(ws))
+    assert "root" not in esc
+    (ws / "link").symlink_to("/etc")
+    sym = h.action_for("Write", {"file_path": str(ws / "link" / "passwd")}, str(ws))
+    assert "root" not in sym  # a symlink out of the workspace is not inside it

@@ -14029,6 +14029,11 @@ CanonicalAction ControlServer::callerAction(const QJsonObject &o)
             a.actor = QStringLiteral("cindro");
         a.actorKind = a.worker.isEmpty() ? QStringLiteral("agent") : QStringLiteral("worker");
         a.authValid = true;
+        // E08.11 confused deputy: an agent cannot claim the executive domain
+        // (which may read across trust domains) or a "user" actor kind.
+        if (a.actorDomain == QStringLiteral("executive"))
+            a.actorDomain.clear();
+        a.channel = a.channel.isEmpty() ? QStringLiteral("gateway") : a.channel;
     }
     return a;
 }
