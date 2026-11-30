@@ -91,8 +91,9 @@ The same script runs in two places and detects which (`--role auto|host|vm`):
 | CPU type | **host** | not configurable | no AVX on the R710; `kvm64` hides SSE4.2/POPCNT |
 | Per bot desktop | `CPUQuota=100%`, `CPUWeight=50`, `MemoryHigh=1536M` | `cindro-desktop@.service` | one desktop never takes more than one core; jarvisd wins contention |
 
-TODO (owed by the **E00.11 per-bot desktop footprint spike**): measure idle and active RAM/CPU per nested desktop +
-CDP browser on the R710, then replace the 12 GiB / 1536M placeholders and fix the awake-desktop cap.
+The [desktop footprint ADR](adr/0005-bot-desktop-footprint.md) contains the local
+baseline and the read-only R710 sampling procedure. The R710 measurements are
+required before promoting the provisional memory and concurrency values.
 
 ## Tailscale and the tailnet policy (E03.05)
 
