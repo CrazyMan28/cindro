@@ -182,11 +182,37 @@ def is_webhook_path(path: str) -> bool:
     traversal attempt — beyond the workflow id. A literal ".." id is also
     rejected outright since it can never be a real workflow id (ids are
     daemon-assigned / secrets.token_urlsafe-style tokens with no slashes)."""
+    if path == "/events/github":  # E15.08: HMAC-authenticated by the daemon
+        return True
     m = _WEBHOOK_ID_RE.fullmatch(path)
     return bool(m) and m.group(1) != ".."
 
 
-def fire_webhook(workflow_id: str, presented_token: str):
+_MAX_BODY = 1024 * 1024
+_FWD_HEADERS = ("content-type", "x-github-event", "x-github-delivery", "x-hub-signature-256", "x-delivery-id",
+                "user-agent")
+
+
+def _fwd_headers(headers) -> dict:
+    return {k: v for k, v in dict(headers).items() if k.lower() in _FWD_HEADERS}
+
+
+def ingest_github(body: bytes, headers) -> tuple[int, dict]:
+    """E15.08: a GitHub App webhook — the daemon checks the HMAC signature
+    (X-Hub-Signature-256) and dedupes on X-GitHub-Delivery. No bearer here: the
+    signature IS the authentication."""
+    if len(body) > _MAX_BODY:
+        return 413, {"error": "body too large"}
+    try:
+        res = daemon_client.call("events.ingest", {"source": "github", "body": body.decode("utf-8", "replace"),
+                                                   "headers": _fwd_headers(headers)})
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc)
+        return (401 if "unauthorized" in msg or "401" in msg else 502), {"error": msg}
+    return 200, {"ok": True, "duplicate": bool(res.get("duplicate"))}
+
+
+def fire_webhook(workflow_id: str, presented_token: str, body: bytes = b"", headers=None):
     """Verify the presented bearer against the workflow's stored per-workflow
     token (hmac-safe), confirm the workflow is enabled, and on success fire it
     through the SAME code path the cron scheduler uses (schedule.run_now ->
@@ -214,6 +240,19 @@ def fire_webhook(workflow_id: str, presented_token: str):
     # `enabled` lets the webhook fire.
     if not info.get("enabled", False):
         return 403, {"error": "workflow_disabled"}
+    # E15.08: the body + headers reach the daemon's event bus (size-capped,
+    # delivery-deduped) instead of being discarded.
+    if body:
+        if len(body) > _MAX_BODY:
+            return 413, {"error": "body too large"}
+        try:
+            ing = daemon_client.call("events.ingest", {"source": f"workflow:{workflow_id}",
+                                                       "body": body.decode("utf-8", "replace"),
+                                                       "headers": _fwd_headers(headers or {})})
+            if ing.get("duplicate"):
+                return 200, {"ok": True, "fired": False, "duplicate": True}
+        except Exception:  # noqa: BLE001 - the event bus is best effort; the run still fires
+            pass
     try:
         res = daemon_client.call("schedule.run_now", {"id": workflow_id})
     except Exception as exc:  # noqa: BLE001
@@ -234,7 +273,14 @@ def register_webhook_route(app: FastAPI) -> None:
             token = parts[1]
         if not token:
             token = request.query_params.get("token", "")
-        status, body = await asyncio.to_thread(fire_webhook, workflow_id, token)
+        raw = await request.body()
+        status, body = await asyncio.to_thread(fire_webhook, workflow_id, token, raw, request.headers)
+        return JSONResponse(status_code=status, content=body)
+
+    @app.post("/events/github")
+    async def github_events(request: Request):  # noqa: ANN202
+        raw = await request.body()
+        status, body = await asyncio.to_thread(ingest_github, raw, request.headers)
         return JSONResponse(status_code=status, content=body)
 
 

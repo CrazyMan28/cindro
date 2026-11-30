@@ -81,6 +81,7 @@ val AppDrawerDestinations = listOf(
     DrawerDestination("skills", "Skills", Icons.Filled.AutoAwesome),
     DrawerDestination("agents", "Agents", Icons.Filled.SmartToy),
     DrawerDestination("brains", "Brains", Icons.Filled.Memory),
+    DrawerDestination("proactive", "Proactive", Icons.Filled.Schedule),
     DrawerDestination("queue", "Tasks", Icons.Filled.Schedule),
     DrawerDestination("mcp", "MCP servers", Icons.Filled.Hub),
     DrawerDestination("plugins", "Plugins", Icons.Filled.Extension),

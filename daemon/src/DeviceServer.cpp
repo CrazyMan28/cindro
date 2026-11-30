@@ -181,6 +181,25 @@ bool DeviceServer::start()
         });
         connect(m_control, &ControlServer::sessionEvent,
                 this, &DeviceServer::onSessionEvent);
+        // E15.05: a routed notification -> notify.event to phones + laptops + FCM.
+        connect(m_control, &ControlServer::notifyEvent, this, [this](const QJsonObject &n) {
+            QJsonObject frame{{QStringLiteral("v"), 1}, {QStringLiteral("event"), QStringLiteral("notify.event")},
+                              {QStringLiteral("data"), n}};
+            const QString text = QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
+            for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it)
+                if (it.value().authed)
+                    it.key()->sendTextMessage(text);
+            if (m_control->fcm() && !n.value(QStringLiteral("title")).toString().isEmpty()) {
+                PushMessage msg;
+                msg.title = n.value(QStringLiteral("title")).toString();
+                msg.body = n.value(QStringLiteral("body")).toString().left(300);
+                msg.data.insert(QStringLiteral("kind"), QStringLiteral("notify"));
+                msg.data.insert(QStringLiteral("notification_id"), QString::number(n.value(QStringLiteral("id")).toInteger()));
+                msg.data.insert(QStringLiteral("session_id"), n.value(QStringLiteral("payload")).toObject().value(QStringLiteral("session_id")));
+                for (const PushTokenRow &t : m_control->store().listPushTokens())
+                    m_control->fcm()->send(t.fcmToken, msg);
+            }
+        });
         // E05.03: approval.resolved{by_device} to EVERY authed device, so a
         // second phone/laptop showing the same prompt marks it stale at once.
         connect(m_control, &ControlServer::approvalResolved, this, [this](const QJsonObject &ev) {
@@ -613,6 +632,13 @@ void DeviceServer::handleChallengeResponse(QWebSocket *client, Conn &c, const QJ
     ack.insert(QStringLiteral("heartbeat_ms"), heartbeatMs()); // E04.02
     sendJson(client, ack);
     onDeviceAuthed(client, c);
+    // E15.05: an offline phone gets what it missed (sent, not yet acked) — the
+    // briefing included — as soon as it is back.
+    for (const QJsonValue &n : m_control->notificationsForReplay()) {
+        QJsonObject frame{{QStringLiteral("v"), 1}, {QStringLiteral("event"), QStringLiteral("notify.event")},
+                          {QStringLiteral("data"), n}, {QStringLiteral("replay"), true}};
+        client->sendTextMessage(QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact)));
+    }
 }
 
 // --- E04.01 / E04.02 / E04.09 device liveness -------------------------------
@@ -755,7 +781,13 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("inbox.list") || method == QStringLiteral("inbox.threads") ||
         method == QStringLiteral("inbox.thread") || method == QStringLiteral("ledger.list") ||
         method == QStringLiteral("team.links.list") ||
-        // E14 reads.
+        // E14 / E15 / E17 / E45 reads.
+        method == QStringLiteral("notify.list") || method == QStringLiteral("notify.ack") ||
+        method == QStringLiteral("briefing.list") || method == QStringLiteral("briefing.get") ||
+        method == QStringLiteral("checkin.list") || method == QStringLiteral("proactive.get") ||
+        method == QStringLiteral("mode.list") || method == QStringLiteral("mode.get_active") ||
+        method == QStringLiteral("command.center") || method == QStringLiteral("connector.list") ||
+        method == QStringLiteral("events.list") || method == QStringLiteral("review.list") ||
         method == QStringLiteral("auth.health") || method == QStringLiteral("usage.summary") ||
         method == QStringLiteral("usage.by_agent") || method == QStringLiteral("usage.by_task") ||
         method == QStringLiteral("profile.list") || method == QStringLiteral("profile.get") ||
@@ -959,6 +991,19 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("profile.set"), QStringLiteral("profile.remove"), QStringLiteral("profile.test"),
         QStringLiteral("models.capabilities"), QStringLiteral("capacity.get"), QStringLiteral("capacity.set"),
         QStringLiteral("admission.queue"),
+        // E15 proactive: briefings, check-ins, notifications (acked from the
+        // phone), every rule pausable from the phone; E17 modes; E45 connections.
+        QStringLiteral("notify.list"), QStringLiteral("notify.ack"), QStringLiteral("briefing.list"),
+        QStringLiteral("briefing.get"), QStringLiteral("briefing.run_now"), QStringLiteral("checkin.create"),
+        QStringLiteral("checkin.list"), QStringLiteral("checkin.update"), QStringLiteral("checkin.remove"),
+        QStringLiteral("proactive.get"), QStringLiteral("proactive.set"), QStringLiteral("command.center"),
+        QStringLiteral("review.list"), QStringLiteral("review.approve"), QStringLiteral("review.reject"),
+        QStringLiteral("events.list"),
+        QStringLiteral("mode.list"), QStringLiteral("mode.get_active"), QStringLiteral("mode.set_override"),
+        QStringLiteral("mode.clear_override"), QStringLiteral("mode.signal"), QStringLiteral("mode.rules.set"),
+        QStringLiteral("mode.rules.remove"), QStringLiteral("mode.define"),
+        QStringLiteral("connector.list"), QStringLiteral("connector.grant"), QStringLiteral("connector.ungrant"),
+        QStringLiteral("connector.revoke"), QStringLiteral("connector.query"),
         // Wave 8 co-worker ops mirrored to the phone: scheduler and the audit
         // log. schedule.create/schedule.update are biometric (editing a job is
         // equivalent risk to creating one — see tierFor() above).
@@ -1182,6 +1227,15 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         // Contract A v3 mirror: memory + skills share the SAME store as the
         // desktop, so the phone curates one coherent memory/skill world.
         resp = m_control->dispatchMemoryOrSkill(req);
+    } else if (ControlServer::isTeamMethod(m) || ControlServer::isIntelMethod(m) || ControlServer::isProactiveMethod(m)
+               || ControlServer::isModeMethod(m) || ControlServer::isConnectorMethod(m)) {
+        // M3: the team, brains, proactive settings, modes, connections — the same
+        // dispatchers (and their own agent / human checks) as the desktop; the
+        // device is a human actor. Connector queries answer later (deferred).
+        m_control->setReplyCtx(client, req, actor);
+        resp = m_control->dispatchRequest(client, req);
+        if (resp.deferred)
+            return;
     } else if (ControlServer::isSecurityMethod(m)) {
         // E11: stop switches / incidents / domains from the phone (tiers above).
         resp = m_control->dispatchRequest(nullptr, req);
@@ -1874,14 +1928,11 @@ void DeviceServer::onSessionEvent(const QString &sessionId, const NormalizedBrai
         msg.data.insert(QStringLiteral("kind"), QStringLiteral("approval"));
         msg.data.insert(QStringLiteral("approval_id"),
                         ev.fields.value(QStringLiteral("approval_id")));
-    } else if (ev.kind == NormalizedBrainEvent::Kind::Final
-               && !ev.fields.value(QStringLiteral("cancelled")).toBool()) {
-        // (A user-cancelled turn is not "done" — no push for Stop.)
-        wantPush = true;
-        msg.title = QStringLiteral("Task done");
-        msg.body = QStringLiteral("A Cindro session finished its turn.");
-        msg.data.insert(QStringLiteral("kind"), QStringLiteral("done"));
-    } else if (ev.kind == NormalizedBrainEvent::Kind::Diff) {
+    } else if (ev.kind == NormalizedBrainEvent::Kind::Final) {
+        // E15.01: no per-final "Task done" push. The user's own chats notify
+        // through the NotificationRouter (ControlServer::noteTurnDone); child,
+        // queue, schedule and bot sessions never push a final.
+    } else if (ev.kind == NormalizedBrainEvent::Kind::Diff && false) {
         wantPush = true;
         msg.title = QStringLiteral("File ready");
         msg.body = ev.fields.value(QStringLiteral("path")).toString(

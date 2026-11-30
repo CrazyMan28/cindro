@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QObject>
+#include <QPointer>
+class QTcpServer;
 #include <QHash>
 #include <QJsonObject>
 #include <QSet>
@@ -501,6 +503,9 @@ public:
     // E14: profiles / usage / capacity / admission / capabilities / auth health
     // -> intelResult(method, result, error).
     Q_INVOKABLE void intelCall(const QString &method, const QVariantMap &params = {});
+    // E45.07: connect Google for the server from this computer's browser.
+    Q_INVOKABLE void connectGoogle(const QStringList &services, const QString &clientId = QString(),
+                                   const QString &clientSecret = QString());
     // action: hold | resume | retry | cancel. Refreshes the list after.
     Q_INVOKABLE void taskAction(const QString &action, const QString &id);
     // affinity: "" (any) | server | laptop | phone
@@ -1115,6 +1120,8 @@ private slots:
     void onSocketError();
 
 private:
+    QPointer<QTcpServer> m_googleOAuthServer;
+
     void probeLaptopClaude();
     QVariantMap laptopCaps() const;
     QString m_laptopClaudeVersion;

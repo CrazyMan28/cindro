@@ -289,6 +289,15 @@ Item {
                         font.family: Theme.fontSans
                         font.pixelSize: 13
                     }
+                    Text {
+                        // E45.12: the first-wave order, said once in setup.
+                        Layout.fillWidth: true
+                        text: "Connect GitHub and your personal Google first (Settings → Connections). School Google and Canvas come in a later update."
+                        color: Theme.textFaint
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
                     Widgets.StyledField {
                         id: lifeField
                         Layout.fillWidth: true

@@ -87,6 +87,10 @@ qt_add_qml_module(cindro-sidebar
         qml/PolicyPage.qml
         qml/TeamRoster.qml
         qml/IntelligencePage.qml
+        qml/ModeChip.qml
+        qml/CommandCenter.qml
+        qml/ProactiveCard.qml
+        qml/ConnectionsCard.qml
         qml/DevicesCard.qml
         qml/BrowserPage.qml
         qml/SubAgentTree.qml

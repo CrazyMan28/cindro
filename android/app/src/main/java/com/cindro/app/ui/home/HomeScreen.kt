@@ -98,6 +98,7 @@ fun HomeScreen(
         onTakeOver = onTakeOver,
         onCanvas = onCanvas,
         onStop = viewModel::stopAll,
+        onClearMode = viewModel::clearMode,
     )
     LaunchedEffect(conn) { if (conn == DeviceClient.State.CONNECTED) viewModel.loadIncidents() }
 }
@@ -113,6 +114,7 @@ fun HomeContent(
     onTakeOver: () -> Unit,
     onCanvas: () -> Unit,
     onStop: () -> Unit = {},
+    onClearMode: () -> Unit = {},
 ) {
     val greeting = remember {
         when (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) {
@@ -204,6 +206,18 @@ fun HomeContent(
                 state.stopReport?.let {
                     Spacer(Modifier.height(6.dp))
                     Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                }
+                if (state.modeLabel.isNotBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    GlowCard(modifier = Modifier.fillMaxWidth()) {
+                        androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(state.modeLabel.uppercase(), style = MaterialTheme.typography.labelSmall, color = JarvisPalette.Accent)
+                                Text(state.modeDetail, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                            }
+                            androidx.compose.material3.TextButton(onClick = onClearMode) { Text("Back to normal") }
+                        }
+                    }
                 }
                 if (state.authProblems.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))

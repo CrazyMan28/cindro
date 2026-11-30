@@ -98,6 +98,7 @@ private object Routes {
     const val SKILLS = "skills"
     const val AGENTS = "agents"
     const val BRAINS = "brains"
+    const val PROACTIVE = "proactive"
     const val SETTINGS = "settings"
     const val QUEUE = "queue"
     const val MCP = "mcp"
@@ -400,6 +401,11 @@ fun AppNav(
                 }
             }
 
+            composable(Routes.PROACTIVE) {
+                Gated(appUnlocked, activity, { appUnlocked = true }) {
+                    com.cindro.app.ui.proactive.ProactiveScreen(repo = app.repository, onOpenDrawer = ::openDrawer)
+                }
+            }
             composable(Routes.BRAINS) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
                     com.cindro.app.ui.brains.BrainsScreen(repo = app.repository, onOpenDrawer = ::openDrawer)

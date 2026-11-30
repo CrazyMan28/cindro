@@ -48,6 +48,9 @@ add_library(jarvis-core STATIC
     src/ToolLabeler.cpp
     src/Intelligence.cpp
     src/CodexAppServerBrain.cpp
+    src/Proactive.cpp
+    src/ConnectorBroker.cpp
+    src/Modes.cpp
     src/RecoveryPin.cpp
     src/Config.cpp
     # E44.01 admin vs engine control tokens (admin/admin_token vs control_token).
@@ -398,6 +401,18 @@ add_test(NAME intelligence_test COMMAND intelligence_test)
 add_executable(codex_app_server_test tests/codex_app_server_test.cpp)
 target_link_libraries(codex_app_server_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME codex_app_server_test COMMAND codex_app_server_test)
+# M3 E15: event bus, notification router, briefings, proposals
+add_executable(proactive_test tests/proactive_test.cpp)
+target_link_libraries(proactive_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME proactive_test COMMAND proactive_test)
+# M3 E45: the connector broker
+add_executable(connector_broker_test tests/connector_broker_test.cpp)
+target_link_libraries(connector_broker_test PRIVATE jarvis-core Qt6::Core OpenSSL::Crypto)
+add_test(NAME connector_broker_test COMMAND connector_broker_test)
+# M3 E17: personal modes
+add_executable(modes_test tests/modes_test.cpp)
+target_link_libraries(modes_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME modes_test COMMAND modes_test)
 # E08.11 negative test pack (injection, confused deputy, path escape, schema
 # change, lost connectivity, delegation, direct CLI bypass).
 add_executable(policy_negative_test tests/policy_negative_test.cpp)

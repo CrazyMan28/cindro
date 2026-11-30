@@ -72,3 +72,11 @@ When all three pass, raise `PINNED` in both files, re-run the installer's `claud
 ## Still open
 
 None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no user input.
+
+## 2026-11-30 — M3: proactive executive, personal modes, connector broker
+
+- **One push path.** Every notification goes through `ProactiveStore::route`, which applies urgency × mode × quiet hours, then a digest for low urgency and replay on reconnect (`notify.event`). The old per-final "Task done" and "Scheduled task started" pushes are gone.
+- **Scheduler fires once.** A slot is claimed in `schedule_fires` before it runs. After downtime the catch-up policy is `skip | once | within:N` (default `once`). Times are in IANA zones, so DST gaps run at the first valid minute.
+- **Unattended executive work proposes, never writes.** Memory and skill writes from schedule/briefing sessions become Review proposals. Calendar writes and PR merges always ask, and each approval runs exactly once.
+- **Modes feed delivery and admission only.** The policy hash is unchanged by any mode (tested). Precedence is manual > rule priority > default, with a 5-minute hysteresis on automatic switches. Leaving a mode folds what it held into one backlog notification.
+- **Connector waves.** Wave 1 is the GitHub App/token plus personal Google. School Google and Canvas wait for a later wave. Each install registers its own GitHub App and OAuth client; nothing is shared. The GitHub App asks for `checks: read`, not write: reruns go through `actions: write`. Scopes are in `docs/CONNECTORS.md`.

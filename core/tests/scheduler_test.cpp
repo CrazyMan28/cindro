@@ -5,6 +5,9 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QTemporaryDir>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QTimeZone>
 
 #include <cstdio>
 
@@ -437,6 +440,68 @@ int main(int argc, char **argv)
               "update-webhook: name-only update leaves the trigger as webhook");
         check(wrow3 && wrow3->webhookToken == QStringLiteral("tok-def"),
               "update-webhook: name-only update leaves the still-live token intact");
+    }
+
+    // ---- E15.02/E15.03: time zones + DST, one-off, fire-once, catch-up ----------
+    {
+        // DST: a 07:00 Europe/Berlin daily stays 07:00 local across the change
+        // (Berlin leaves summer time on 2026-10-25).
+        const CronSpec daily = CronSpec::parse(QStringLiteral("07:00"));
+        const QTimeZone berlin("Europe/Berlin");
+        const QDateTime before(QDate(2026, 10, 24), QTime(6, 0), berlin);
+        const QDateTime n1 = daily.nextAfter(before, QStringLiteral("Europe/Berlin"));
+        const QDateTime n2 = daily.nextAfter(n1, QStringLiteral("Europe/Berlin"));
+        check(n2.toTimeZone(berlin).time() == QTime(7, 0) && n2.toTimeZone(berlin).date() == QDate(2026, 10, 25),
+              "DST: the 07:00 after the change is still 07:00 local");
+        check(n1.secsTo(n2) == 25 * 3600, "DST: the 'long' day between two 07:00s is 25 h");
+        const CronSpec once = CronSpec::parse(QStringLiteral("once 2026-12-01 09:30"));
+        check(once.kind == CronSpec::Kind::Once, "once parses");
+        const QDateTime o1 = once.nextAfter(QDateTime(QDate(2026, 11, 30), QTime(0, 0), berlin), QStringLiteral("Europe/Berlin"));
+        check(o1.toTimeZone(berlin) == QDateTime(QDate(2026, 12, 1), QTime(9, 30), berlin), "once at the right instant in its zone");
+        check(!once.nextAfter(o1.addSecs(1), QStringLiteral("Europe/Berlin")).isValid(), "once never repeats");
+        check(!Scheduler::validTz(QStringLiteral("Mars/Olympus")) && Scheduler::validTz(QStringLiteral("America/New_York")),
+              "IANA zones validated");
+
+        QTemporaryDir tmp;
+        Scheduler sched;
+        check(sched.open(tmp.filePath("s.db"), QStringLiteral("e15-conn")), "e15: open");
+        int fires = 0;
+        sched.setFireCallback([&](const ScheduleRow &) { ++fires; return QStringLiteral("sess"); });
+        // one-off check-in fires exactly once
+        const QString oneoff = sched.create(QStringLiteral("check-in"), QStringLiteral("once 2026-12-01 09:30"), QStringLiteral("how is it going?"));
+        check(sched.setOptions(oneoff, QStringLiteral("Europe/Berlin"), QStringLiteral("once"), QStringLiteral("exec"), QStringLiteral("checkin")),
+              "e15: options set");
+        const QDateTime due(QDate(2026, 12, 1), QTime(9, 31), berlin);
+        // (create() computed next_run from 'now'; the test clock is fixed instead)
+        QSqlQuery fix(QSqlDatabase::database(QStringLiteral("e15-conn")));
+        fix.exec(QStringLiteral("UPDATE schedules SET next_run=%1 WHERE id='%2'")
+                     .arg(QDateTime(QDate(2026, 12, 1), QTime(9, 30), berlin).toMSecsSinceEpoch()).arg(oneoff));
+        check(sched.tick(due) == 1 && sched.tick(due.addSecs(60)) == 0 && fires == 1, "a one-off check-in fires once");
+        check(sched.get(oneoff) && !sched.get(oneoff)->enabled, "…and is then off");
+
+        // crash between persist and fire: the claimed key blocks a second fire
+        const QString daily2 = sched.create(QStringLiteral("brief"), QStringLiteral("07:00"), QStringLiteral("brief"));
+        const qint64 slot = QDateTime(QDate(2026, 12, 2), QTime(7, 0), berlin).toMSecsSinceEpoch();
+        fix.exec(QStringLiteral("UPDATE schedules SET next_run=%1, tz='Europe/Berlin' WHERE id='%2'").arg(slot).arg(daily2));
+        fix.exec(QStringLiteral("INSERT INTO schedule_fires (id, scheduled_ts, fired_at) VALUES ('%1', %2, 1)").arg(daily2).arg(slot));
+        fires = 0;
+        sched.tick(QDateTime::fromMSecsSinceEpoch(slot + 30000));
+        check(fires == 0, "crash-between: an already-claimed slot never fires twice");
+        check(sched.get(daily2)->nextRun > slot, "…and the schedule still moves on");
+
+        sched.setEnabled(daily2, false);
+        // catch-up: skip vs within:N for a job that is 8 hours late
+        const QString late = sched.create(QStringLiteral("late"), QStringLiteral("07:00"), QStringLiteral("x"));
+        sched.setOptions(late, QString(), QStringLiteral("skip"), QString(), QString());
+        const qint64 lateSlot = QDateTime(QDate(2026, 12, 3), QTime(7, 0)).toMSecsSinceEpoch();
+        fix.exec(QStringLiteral("UPDATE schedules SET next_run=%1 WHERE id='%2'").arg(lateSlot).arg(late));
+        fires = 0;
+        sched.tick(QDateTime::fromMSecsSinceEpoch(lateSlot + 8 * 3600000LL));
+        check(fires == 0, "catch-up skip: a stale 07:00 briefing doesn't fire at 15:00");
+        sched.setOptions(late, QString(), QStringLiteral("within:600"), QString(), QString());
+        fix.exec(QStringLiteral("UPDATE schedules SET next_run=%1 WHERE id='%2'").arg(lateSlot + 86400000LL).arg(late));
+        sched.tick(QDateTime::fromMSecsSinceEpoch(lateSlot + 86400000LL + 8 * 3600000LL));
+        check(fires == 1, "catch-up within:600 fires an 8 h late job once");
     }
 
     if (g_failures) {

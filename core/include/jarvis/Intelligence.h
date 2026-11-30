@@ -150,6 +150,7 @@ struct AdmissionState {
     QSet<QString> providersLimited;       // reported rate limit in force
     QSet<QString> providersAuthBad;       // expired / missing auth
     int reservedInteractive = 1;          // slots per provider kept for interactive work
+    QString holdingMode;                  // E17: a personal mode that holds background work
 };
 
 struct AdmissionDecision {

@@ -377,6 +377,121 @@ def register(mcp: FastMCP) -> None:
         except Exception as exc:  # noqa: BLE001
             return _err(exc)
 
+    # ---- E15 / E17 / E45: proactive settings, modes, connectors from chat -----
+    @mcp.tool()
+    def checkin_create(when: str, prompt: str = "", name: str = "", tz: str = "") -> str:
+        """Schedule a check-in with the user. `when`: "daily 09:00", a 5-field cron
+        ("0 18 * * 5" = Fridays 18:00) or a one-off "once 2026-12-01 09:30". It runs
+        in the executive's chat, in the user's time zone."""
+        try:
+            return json.dumps(daemon_client.call("checkin.create", {"when": when, "prompt": prompt, "name": name,
+                                                                    "tz": tz, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def checkin_list() -> str:
+        """The user's check-ins, briefings and recaps (with when they next run)."""
+        try:
+            return json.dumps(daemon_client.call("checkin.list", {"session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def checkin_update(id: str, enabled: bool | None = None, when: str = "", prompt: str = "") -> str:
+        """Pause/resume (enabled), reschedule or reword a check-in. Only while the
+        user is talking to you (not from unattended work)."""
+        p: dict = {"id": id, "session_id": _sid()}
+        if enabled is not None:
+            p["enabled"] = enabled
+        if when:
+            p["when"] = when
+        if prompt:
+            p["prompt"] = prompt
+        try:
+            return json.dumps(daemon_client.call("checkin.update", p))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def proactive_settings(briefing_time: str = "", quiet_start: str = "", quiet_end: str = "",
+                           tz: str = "", rules: dict | None = None, background_budget_tokens: int = -1) -> str:
+        """Read (no arguments) or change the user's proactive settings: morning
+        briefing time, quiet hours, time zone, rules to pause/resume (e.g.
+        {"recap": false}), background token budget. Changes only while the user
+        is talking to you."""
+        p: dict = {"session_id": _sid()}
+        for k, v in (("briefing_time", briefing_time), ("quiet_start", quiet_start), ("quiet_end", quiet_end), ("tz", tz)):
+            if v:
+                p[k] = v
+        if rules:
+            p["rules"] = rules
+        if background_budget_tokens >= 0:
+            p["background_budget_tokens"] = background_budget_tokens
+        try:
+            return json.dumps(daemon_client.call("proactive.set" if len(p) > 1 else "proactive.get", p))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def briefing_now(kind: str = "briefing") -> str:
+        """Build and deliver a briefing now: briefing | recap | prep."""
+        try:
+            r = daemon_client.call("briefing.run_now", {"kind": kind, "session_id": _sid()})
+            return json.dumps({"title": r.get("title"), "text": r.get("text")})
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def mode_set(mode: str, minutes: int = 0, reason: str = "") -> str:
+        """Turn on a personal mode (focus, sleep, school, driving, away, or one the
+        user defined) for `minutes` (0 = until cleared); "normal" clears it. Only
+        while the user is talking to you."""
+        try:
+            if mode == "normal":
+                return json.dumps(daemon_client.call("mode.clear_override", {"session_id": _sid()}))
+            return json.dumps(daemon_client.call("mode.set_override", {"mode": mode, "minutes": minutes,
+                                                                       "reason": reason, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def connector_query(source: str, what: str, repo: str = "", number: int = 0, sha: str = "",
+                        days: int = 2, q: str = "") -> str:
+        """Read connected data through Cindro's broker (you never see a token):
+        calendar.events, gmail.recent, drive.recent, github.pulls|pull|diff|
+        checks|comments|assigned, canvas.courses|assignments. Needs the scope."""
+        p = {"source": source, "what": what, "repo": repo, "number": number, "sha": sha, "days": days, "q": q,
+             "session_id": _sid()}
+        try:
+            return json.dumps(daemon_client.call("connector.query", p, timeout=60))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def connector_action(source: str, what: str, repo: str = "", number: int = 0, args: dict | None = None,
+                         approval_id: str = "") -> str:
+        """Act through the broker: github.merge|comment|reply|request_review|rerun,
+        calendar.create|update. Always a policy decision; merges and calendar
+        writes need the user's approval — call again with the approval_id once
+        approved (it runs exactly once). To SUGGEST a calendar change, use
+        calendar_suggest instead."""
+        try:
+            return json.dumps(daemon_client.call("connector.action", {
+                "source": source, "what": what, "repo": repo, "number": number, "args": args or {},
+                "approval_id": approval_id, "session_id": _sid()}, timeout=60))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def calendar_suggest(summary: str, start_iso: str, end_iso: str, description: str = "") -> str:
+        """Suggest a calendar event — it never writes; the user reviews it."""
+        ev = {"summary": summary, "description": description, "start": {"dateTime": start_iso}, "end": {"dateTime": end_iso}}
+        try:
+            return json.dumps(daemon_client.call("connector.calendar.suggest", {"event": ev, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
     # ---- SEND A FILE TO THE USER -------------------------------------------
     @mcp.tool()
     def send_file(path: str = "", b64: str = "", name: str = "") -> str:
