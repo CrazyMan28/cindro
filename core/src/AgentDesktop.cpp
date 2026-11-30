@@ -2,6 +2,7 @@
 #include "jarvis/DataPaths.h"
 #include "jarvis/ControlTokens.h"
 
+#include <cerrno>
 #include <signal.h> // kill, SIGTERM, SIGKILL
 #include <sys/types.h>
 #include <unistd.h> // getuid
@@ -50,6 +51,7 @@ QJsonObject AgentDesktopInfo::toJson() const
     o.insert(QStringLiteral("width"), width);
     o.insert(QStringLiteral("height"), height);
     o.insert(QStringLiteral("up"), up);
+    o.insert(QStringLiteral("suspended"), suspended);
     // NB: bearer is intentionally omitted (never echoed to clients).
     return o;
 }
@@ -78,6 +80,27 @@ bool privateChild(const QString &parent, const QString &name)
         return false;
     return QFile::setPermissions(child.filePath(), QFileDevice::ReadOwner | QFileDevice::WriteOwner |
                                                 QFileDevice::ExeOwner);
+}
+
+
+QSet<pid_t> processTargets(const QByteArray &scope)
+{
+    QSet<pid_t> targets;
+    const auto entries = QDir(QStringLiteral("/proc")).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    const QByteArray marker = "CINDRO_DESKTOP_SCOPE=" + scope;
+    for (const QString &entry : entries) {
+        bool ok = false;
+        const pid_t pid = entry.toInt(&ok);
+        if (!ok || pid <= 1 || pid == getpid())
+            continue;
+        QFile environment(QStringLiteral("/proc/") + entry + QStringLiteral("/environ"));
+        if (!environment.open(QIODevice::ReadOnly) || !environment.readAll().split('\0').contains(marker))
+            continue;
+        const pid_t group = getpgid(pid);
+        if (group > 1)
+            targets.insert(group == getpgrp() ? pid : -group);
+    }
+    return targets;
 }
 
 
@@ -220,6 +243,32 @@ void AgentDesktop::killProc(QProcess *p, int graceMs)
     p->deleteLater();
 }
 
+bool AgentDesktop::Compositor::freeze(bool on)
+{
+    if (on == suspended)
+        return true;
+    QSet<pid_t> changed;
+    // Stop descendants that entered a separate process group while the first
+    // scan was running. This is a best-effort fallback until cgroup freezing.
+    const int passes = on ? 2 : 1;
+    for (int pass = 0; pass < passes; ++pass) {
+        const auto targets = processTargets(scope);
+        for (pid_t target : targets - changed) {
+            if (::kill(target, on ? SIGSTOP : SIGCONT) == 0) {
+                changed.insert(target);
+            } else if (errno != ESRCH) {
+                for (pid_t done : std::as_const(changed))
+                    ::kill(done, on ? SIGCONT : SIGSTOP);
+                return false;
+            }
+        }
+    }
+    if (on && changed.isEmpty())
+        return false;
+    suspended = on;
+    return true;
+}
+
 bool AgentDesktop::Compositor::writeBrowserPairings() const
 {
     const QString extensionName = QStringLiteral("desktop-browser");
@@ -237,6 +286,7 @@ bool AgentDesktop::Compositor::writeBrowserPairings() const
 
 AgentDesktop::Compositor::~Compositor()
 {
+    freeze(false);
     const QString lock = profileDir + QStringLiteral("/SingletonLock");
     if (!profileDir.isEmpty() && QFileInfo(lock).isSymLink() && process &&
         process->state() == QProcess::Running && !swaysock.isEmpty()) {
@@ -402,6 +452,59 @@ bool AgentDesktop::waitForEngineReady(const Desk &d, int timeoutMs)
     return false;
 }
 
+void AgentDesktop::setProtectedSessions(const QStringList &sessions, bool protectAll)
+{
+    m_protectedOwners.clear();
+    for (const auto &[sid, desk] : m_desks) {
+        if (protectAll || sessions.contains(sid))
+            m_protectedOwners.insert(desk->info.ownerKey);
+    }
+}
+
+void AgentDesktop::touchSession(const QString &sessionId)
+{
+    const auto desk = m_desks.find(sessionId);
+    if (desk != m_desks.end())
+        m_pool.touch(desk->second->info.ownerKey);
+}
+
+bool AgentDesktop::suspendSession(const QString &sessionId)
+{
+    const auto desk = m_desks.find(sessionId);
+    if (desk == m_desks.end())
+        return false;
+    const QString owner = desk->second->info.ownerKey;
+    if (m_protectedOwners.contains(owner) || m_startingOwners.contains(owner) ||
+        !desk->second->compositor->freeze(true))
+        return false;
+    m_pool.suspended(owner);
+    return true;
+}
+
+bool AgentDesktop::reserveActiveSlot(const QString &ownerKey)
+{
+    for (const auto &[key, weak] : m_compositors) {
+        const auto compositor = weak.lock();
+        if (!compositor || compositor->process->state() == QProcess::NotRunning)
+            m_pool.remove(key);
+    }
+    QSet<QString> protectedOwners = m_protectedOwners | m_startingOwners;
+    while (const auto eviction = m_pool.evictionFor(ownerKey, protectedOwners)) {
+        if (eviction->isEmpty()) {
+            m_pool.awake(ownerKey);
+            return true;
+        }
+        const auto it = m_compositors.find(*eviction);
+        const auto compositor = it == m_compositors.end() ? nullptr : it->second.lock();
+        if (compositor && !compositor->freeze(true)) {
+            protectedOwners.insert(*eviction);
+            continue;
+        }
+        m_pool.suspended(*eviction);
+    }
+    return false;
+}
+
 AgentDesktopInfo AgentDesktop::ensure(const QString &sessionId, QString *err)
 {
     return ensureDesktop(sessionId, {}, {}, err);
@@ -439,12 +542,25 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
     const bool persistent = !botId.isEmpty();
     const QString ownerKey = persistent ? botId + QLatin1Char(':') + trustDomain : sessionId;
     const AgentDesktopInfo existing = info(sessionId);
-    if (existing.up && existing.ownerKey == ownerKey)
+    if (existing.up && existing.ownerKey == ownerKey) {
+        m_pool.touch(ownerKey);
         return existing;
+    }
     if (m_startingSessions.contains(sessionId) || m_startingOwners.contains(ownerKey))
         return fail(QStringLiteral("desktop_busy: desktop already provisioning"));
+    if (existing.suspended && existing.ownerKey == ownerKey) {
+        if (!reserveActiveSlot(ownerKey))
+            return fail(QStringLiteral("desktop_busy: all desktops are busy or being viewed"));
+        if (!m_desks.at(sessionId)->compositor->freeze(false)) {
+            m_pool.suspended(ownerKey);
+            return fail(QStringLiteral("desktop_busy: could not resume the bot desktop"));
+        }
+        return info(sessionId);
+    }
     if (m_desks.contains(sessionId))
         teardown(sessionId);
+    if (!reserveActiveSlot(ownerKey))
+        return fail(QStringLiteral("desktop_busy: all desktops are busy or being viewed"));
     m_startingOwners.insert(ownerKey);
     m_startingSessions.insert(sessionId);
     const auto startGuard = qScopeGuard([&] {
@@ -452,8 +568,11 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         m_startingSessions.remove(sessionId);
         m_cancelledStarts.remove(sessionId);
         const auto it = m_compositors.find(ownerKey);
-        if (it != m_compositors.end() && it->second.expired())
-            m_compositors.erase(it);
+        if (it == m_compositors.end() || it->second.expired()) {
+            m_pool.remove(ownerKey);
+            if (it != m_compositors.end())
+                m_compositors.erase(it);
+        }
     });
 
     QString profileDir;
@@ -504,6 +623,10 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
     // Many session engines can share one bot's display. Each still carries a
     // distinct session ID for policy, tool events and the approval registry.
     d.compositor = m_compositors[ownerKey].lock();
+    if (d.compositor && !d.compositor->freeze(false)) {
+        m_pool.suspended(ownerKey);
+        return fail(QStringLiteral("desktop_busy: could not resume the bot desktop"));
+    }
     if (!d.compositor || d.compositor->process->state() == QProcess::NotRunning) {
         d.compositor = std::make_shared<Compositor>();
         Compositor &c = *d.compositor;
@@ -515,11 +638,13 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
             return fail(QStringLiteral("cannot create a private desktop runtime directory"));
         runtime.setAutoRemove(false);
         c.runtimeDir = runtime.path();
+        c.scope = c.runtimeDir.toUtf8();
         const QString runtimeId = QFileInfo(c.runtimeDir).fileName().mid(QStringLiteral("jarvis-agent-").size());
         c.confPath = writeSwayConf(runtimeId, d.info.width, d.info.height);
         if (c.confPath.isEmpty())
             return fail(QStringLiteral("cannot write nested sway configuration"));
         c.process = new QProcess(this);
+        c.process->setUnixProcessParameters(QProcess::UnixProcessFlag::CreateNewSession);
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
         ControlTokens::scrubChildEnvironment(env);
         env.remove(QStringLiteral("PYTHONPATH"));
@@ -530,6 +655,7 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         env.insert(QStringLiteral("WLR_LIBINPUT_NO_DEVICES"), QStringLiteral("1"));
         env.insert(QStringLiteral("WLR_RENDERER"), QStringLiteral("pixman"));
         env.insert(QStringLiteral("XDG_RUNTIME_DIR"), c.runtimeDir);
+        env.insert(QStringLiteral("CINDRO_DESKTOP_SCOPE"), QString::fromUtf8(c.scope));
         env.insert(QStringLiteral("XCURSOR_THEME"), m_opts.cursorTheme);
         env.insert(QStringLiteral("XCURSOR_SIZE"), QString::number(m_opts.cursorSize));
         // This is only a compositor-discovery marker. Policy attribution comes
@@ -575,6 +701,7 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         return fail(QStringLiteral("cannot create a private engine configuration directory"));
     }
     d.engine = new QProcess(this);
+    d.engine->setUnixProcessParameters(QProcess::UnixProcessFlag::CreateNewSession);
     {
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
         ControlTokens::scrubChildEnvironment(env); // E44.01: engine gets the ENGINE token only
@@ -595,6 +722,7 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         env.insert(QStringLiteral("JARVIS_AGENT_RUNTIME_DIR"), d.compositor->runtimeDir);
         // The engine itself talks to the nested compositor for grim/input.
         env.insert(QStringLiteral("XDG_RUNTIME_DIR"), d.compositor->runtimeDir);
+        env.insert(QStringLiteral("CINDRO_DESKTOP_SCOPE"), QString::fromUtf8(d.compositor->scope));
         env.insert(QStringLiteral("WAYLAND_DISPLAY"), d.info.waylandDisplay);
         env.insert(QStringLiteral("SWAYSOCK"), d.info.swaysock);
         // An isolated engine consumes its own credentials and binds loopback.
@@ -677,8 +805,12 @@ AgentDesktopInfo AgentDesktop::info(const QString &sessionId) const
 {
     if (auto it = m_desks.find(sessionId); it != m_desks.end()) {
         const Desk &d = *it->second;
-        if (d.compositor->process->state() == QProcess::Running && d.engine->state() == QProcess::Running)
-            return d.info;
+        if (d.compositor->process->state() == QProcess::Running && d.engine->state() == QProcess::Running) {
+            AgentDesktopInfo active = d.info;
+            active.suspended = d.compositor->suspended;
+            active.up = !active.suspended;
+            return active;
+        }
     }
     return {};
 }
@@ -707,6 +839,8 @@ void AgentDesktop::teardown(const QString &sessionId)
     const QString ownerKey = it->second->info.ownerKey;
     auto desk = std::move(it->second);
     m_desks.erase(it);
+    if (desk->compositor->suspended && desk->engine->processId() > 1)
+        ::kill(-pid_t(desk->engine->processId()), SIGCONT); // terminate just this private engine group
     killProc(desk->engine);
     if (desk->compositor->browserPairings.remove(desk->info.port))
         desk->compositor->writeBrowserPairings();
@@ -714,8 +848,10 @@ void AgentDesktop::teardown(const QString &sessionId)
         QDir(desk->configDir).removeRecursively();
     desk.reset();
     if (const auto owner = m_compositors.find(ownerKey);
-        owner != m_compositors.end() && owner->second.expired())
+        owner != m_compositors.end() && owner->second.expired()) {
         m_compositors.erase(owner);
+        m_pool.remove(ownerKey);
+    }
 }
 
 void AgentDesktop::releaseSession(const QString &sessionId)

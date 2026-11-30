@@ -363,10 +363,14 @@ def ensure_supervisor() -> int:
             except FileExistsError:
                 return _read_pid(pf) or 0
         os.close(fd)
+        # This process is shared by the server. It must remain runnable while
+        # whichever bot's engine happened to start it is suspended.
+        env = dict(os.environ)
+        env.pop("CINDRO_DESKTOP_SCOPE", None)
         proc = subprocess.Popen(
             [sys.executable, "-m", "computer_use_mcp.live_widgets", "--supervise"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
+            start_new_session=True, env=env,
         )
         try:
             pf.write_text(str(proc.pid), encoding="utf-8")

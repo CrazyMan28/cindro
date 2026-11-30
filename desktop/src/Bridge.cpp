@@ -3399,7 +3399,8 @@ void Bridge::refreshCoworkerBrowser()
     if (!m_connected || m_remoteMode || m_coworkerSessionId.isEmpty())
         return;
     request(QStringLiteral("agent_desktop.info"),
-            {{QStringLiteral("session_id"), m_coworkerSessionId}},
+            {{QStringLiteral("session_id"), m_coworkerSessionId},
+             {QStringLiteral("viewing"), m_pageScope == m_coworkerSessionId}},
             QStringLiteral("__browserdesk__:") + m_coworkerSessionId);
 }
 
@@ -3602,6 +3603,8 @@ void Bridge::refreshAgentDesktop()
     }
     QVariantMap params;
     params.insert(QStringLiteral("session_id"), m_sessionId);
+    if (m_pageScope == m_sessionId)
+        params.insert(QStringLiteral("viewing"), true);
     // Tag the request with the session it's for, so a late/out-of-order reply
     // that lands AFTER the user switched sessions can be dropped instead of
     // repainting the peek/mirror with the WRONG session's nested desktop.
@@ -3826,14 +3829,20 @@ void Bridge::pollFrame()
     });
 }
 
-void Bridge::watchBotDesktop(const QString &botId, bool on)
+void Bridge::watchBotDesktop(const QString &botId, bool on, bool wake)
 {
     if (botId.isEmpty())
         return;
+    const QString scope = QStringLiteral("desktop-bot:") + botId;
     auto it = m_botDesks.find(botId);
     if (!on) {
-        if (it == m_botDesks.end() || --it->refs > 0)
+        if (it == m_botDesks.end())
             return;
+        if (wake)
+            --it->wakeRefs;
+        if (--it->refs > 0)
+            return;
+        removeWidgetViewer(scope);
         if (it->timer) it->timer->deleteLater();
         if (it->reply) it->reply->abort();
         if (m_frameProvider) m_frameProvider->clearSlot(QStringLiteral("bot/") + botId);
@@ -3842,9 +3851,18 @@ void Bridge::watchBotDesktop(const QString &botId, bool on)
         if (wasUp) emit botDesktopChanged(botId, false);
         return;
     }
-    if (it != m_botDesks.end()) { ++it->refs; return; }
+    if (it != m_botDesks.end()) {
+        ++it->refs;
+        if (wake) {
+            ++it->wakeRefs;
+            it->idleTicks = 0;
+        }
+        return;
+    }
+    addWidgetViewer(scope, QStringLiteral("desktop"));
     BotDesk d;
     d.refs = 1;
+    d.wakeRefs = wake ? 1 : 0;
     d.timer = new QTimer(this);
     d.timer->setInterval(250);   // ~4 fps per bot: thumbnails + BigView
     connect(d.timer, &QTimer::timeout, this, [this, botId] { botDeskTick(botId); });
@@ -3881,6 +3899,8 @@ void Bridge::botDeskTick(const QString &botId)
             return;
         QVariantMap params;
         params.insert(QStringLiteral("bot_id"), botId);
+        if (it->wakeRefs > 0)
+            params.insert(QStringLiteral("viewing"), true);
         request(QStringLiteral("agent_desktop.info"), params, QStringLiteral("__botdesk__:") + botId);
         return;
     }
@@ -4216,6 +4236,10 @@ void Bridge::setPageViewing(const QString &scope, const QString &kind)
     if (!scope.isEmpty()) {
         m_widgetViewers.insert(scope, kind);
         sendWidgetViewing(scope, true, kind);
+        if (scope == m_sessionId)
+            refreshAgentDesktop();
+        if (scope == m_coworkerSessionId)
+            refreshCoworkerBrowser();
     }
 }
 

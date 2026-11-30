@@ -266,6 +266,8 @@ public:
     // is not a coworker+agent session). Used by the device channel's video pump
     // (mirror.start) to find the engine's /video/mjpeg endpoint + bearer.
     AgentDesktopInfo agentDesktopFor(const QString &sessionId) const;
+    AgentDesktopInfo wakeDesktopForViewer(const QString &sessionId, QString *error = nullptr);
+    void setDeviceDesktopViewing(const QString &sessionId, bool active);
 
     // Create a session row + live brain (shared with handleSessionCreate). On
     // success returns the new session id; on failure returns empty and sets
@@ -1478,6 +1480,10 @@ private:
     // port/bearer reservation is kept so the next turn re-provisions it identically.
     QTimer *m_deskIdleTimer = nullptr;
     void sweepIdleDesktops();
+    QStringList desktopViewerScopes() const;
+    void updateDesktopProtection();
+    QString botViewingSession(const QString &botId);
+    QHash<QString, int> m_deviceDesktopViewers;
     // Skill lifecycle curation (jarvis#76 item 2): hourly stale-skill archive.
     QTimer *m_skillSweepTimer = nullptr;
     void sweepStaleSkills();
