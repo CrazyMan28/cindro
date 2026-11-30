@@ -1,661 +1,351 @@
-pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls.Basic
 import CindroSidebar
 
-// HOME — the desktop landing dashboard, rebuilt to the approved redesign mockup
-// (jarvis-desktop-redesign.html): a hero "active agent" card with an always-on
-// TEXTURED live peek + spinning reactor, card quick-actions with colored chips,
-// avatar'd recent sessions, and a right-hand LIVE mini-dashboard driven by REAL
-// CPU / RAM / GPU numbers (animated bars). Motion throughout (entrance fade-up,
-// hover lift, pulsing status) so it reads premium, not static. No page is hidden
-// — this is just a better front door.
+// M4 / E18.06: Home, exactly the prototype's LHome —
+//   the executive's face (96) · "Wed, Apr 14 · 7:02am · School mode" ·
+//   "Good morning, Name." · "3 things need you. The rest is handled on
+//   cindro-core." · Talk to Cindro
+//   NEEDS YOU      approvals (E18.02: bridge.pendingApprovals — the same asks
+//                  the chat shows, no second listing) + decisions (review queue)
+//   Morning briefing (latest briefing) | Bots (every bot, face + state + line)
+//   Devices (E18.03: devices.overview) | More (Plans, Files)
+//   Detailed: technical activity
+// Sections rise in, staggered (prototype .stagger).
 Item {
     id: home
 
+    // kept for AppShell's routing
     signal openSession(string sid)
     signal newChat()
     signal goCanvas()
     signal goComputer()
     signal goVoice()
+    signal talk()
+    signal openBot(string botId)
+    signal go(string key)
 
-    ListModel { id: sessionModel }
-    ListModel { id: widgetModel }
-
-    // rolling history (newest last) for the dashboard mini bar charts
-    property var cpuHist: [4, 7, 5, 9, 6]
-    property var ramHist: [40, 42, 41, 43, 42]
     property string userName: ""
+    property var bots: []
+    property var briefing: ({})
+    property var proposals: []
+    property var mode: ({})
+    property var nowDate: new Date()
+    readonly property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
 
+    readonly property var execBot: {
+        for (var i = 0; i < bots.length; i++) if (bots[i].kind === "executive") return bots[i]
+        return { id: "exec", name: bridge.assistantName || "Cindro", body: "blob", colour: "#f4f4f5", face: { state: "idle" } }
+    }
+    readonly property var approvals: demo ? demoApprovals : bridge.pendingApprovals
+    readonly property var decisions: demo ? demoDecisions : proposals
+    readonly property int needsYou: approvals.length + decisions.length
+
+    function botById(id) {
+        for (var i = 0; i < bots.length; i++) if (bots[i].id === id) return faceOf(bots[i])
+        return faceOf(execBot)
+    }
+    function faceOf(b) {
+        var i = b.identity || {}
+        return { id: b.id, name: i.name || b.name || "Cindro", body: i.body || b.body || "blob",
+                 colour: i.colour || b.colour || "#f4f4f5", state: (b.face || {}).state || "idle", line: b.line || "" }
+    }
+    // the bot behind an ask: the card title starts "<Actor> wants to ..."
+    function botForAsk(a) {
+        if (a.demoBot) return a.demoBot
+        var t = ((a.card || {}).title || "")
+        for (var i = 0; i < bots.length; i++) {
+            var n = (bots[i].identity || {}).name || bots[i].name
+            if (n && t.indexOf(n + " ") === 0) return faceOf(bots[i])
+        }
+        return faceOf(execBot)
+    }
     function greeting() {
-        var h = new Date().getHours()
-        return h < 12 ? "Good morning" : (h < 18 ? "Good afternoon" : "Good evening")
+        var h = nowDate.getHours()
+        return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"
     }
-    function pushHist(arr, v) {
-        var a = arr.slice(1); a.push(v); return a
+    function timeStr(d) {
+        var h = d.getHours(), m = d.getMinutes()
+        return ((h + 11) % 12 + 1) + ":" + (m < 10 ? "0" : "") + m + (h < 12 ? "am" : "pm")
     }
+    readonly property var stateWord: ({ surprised: "Surprised", idle: "Idle", listening: "Listening", thinking: "Thinking",
+                                       talking: "Talking", working: "Working", happy: "Done", blocked: "Needs you",
+                                       alert: "Urgent", sleeping: "Paused", offline: "Offline" })
 
-    Component.onCompleted: {
-        bridge.listSessions()
-        bridge.replayAllWidgets()
-        if (bridge.connected) bridge.loadSettings()
+    function refresh() {
+        if (!bridge.connected) return
+        bridge.teamCall("bots.list", {})
+        bridge.intelCall("briefing.list", { "limit": 1 })
+        bridge.intelCall("review.list", {})
+        bridge.intelCall("mode.get_active", {})
+        bridge.loadSettings()
     }
-
+    Component.onCompleted: refresh()
+    Timer { interval: 30000; running: bridge.connected; repeat: true; onTriggered: { home.nowDate = new Date(); home.refresh() } }
     Connections {
         target: bridge
-        function onStatsChanged() {
-            home.cpuHist = home.pushHist(home.cpuHist, Math.round(bridge.cpuPercent))
-            home.ramHist = home.pushHist(home.ramHist, Math.round(bridge.ramPercent))
-        }
-        function onSessionsListed(list) {
-            sessionModel.clear()
-            for (var i = 0; i < list.length && i < 4; i++) {
-                var s = list[i]
-                sessionModel.append({
-                    "sid": s.id !== undefined ? "" + s.id : "",
-                    "title": (s.title !== undefined && ("" + s.title).length > 0) ? "" + s.title : "Untitled session",
-                    "brain": s.brain !== undefined ? "" + s.brain : "",
-                    "state": s.state !== undefined ? "" + s.state : ""
-                })
-            }
-        }
-        function onWidgetRendered(widget) {
-            var id = widget.id !== undefined ? "" + widget.id : ""
-            if (id.length === 0) return
-            // The Home dashboard only shows widgets PINNED to Home (target "home").
-            // Everything else lives on the Canvas/Chat — Home stays curated.
-            if (("" + (widget.target !== undefined ? widget.target : "")) !== "home") return
-            for (var i = 0; i < widgetModel.count; i++) {
-                if (widgetModel.get(i).wid === id) {
-                    widgetModel.setProperty(i, "title", widget.title !== undefined ? "" + widget.title : "")
-                    widgetModel.setProperty(i, "spec", JSON.stringify(widget.spec))
-                    return
-                }
-            }
-            if (widgetModel.count < 6) {
-                widgetModel.append({ "wid": id, "title": widget.title !== undefined ? "" + widget.title : "",
-                                     "spec": JSON.stringify(widget.spec) })
-                orderSettle.restart()   // settle the new widget into the saved order
-            }
-        }
-        function onWidgetRemoved(id) {
-            for (var i = 0; i < widgetModel.count; i++)
-                if (widgetModel.get(i).wid === id) { widgetModel.remove(i); return }
-        }
-        function onWidgetsCleared() { widgetModel.clear() }
-        function onSettingsLoaded(s) {
-            home.userName = (s.user_name !== undefined) ? ("" + s.user_name) : ""
+        function onConnectedChanged() { home.refresh() }
+        function onSettingsLoaded(s) { home.userName = (s.user_name !== undefined) ? ("" + s.user_name) : "" }
+        function onTeamChanged() { bridge.teamCall("bots.list", {}) }
+        function onIntelChanged() { bridge.intelCall("review.list", {}); bridge.intelCall("mode.get_active", {}) }
+        function onTeamResult(method, result, error) { if (method === "bots.list" && !error) home.bots = result.bots || [] }
+        function onIntelResult(method, result, error) {
+            if (error) return
+            if (method === "briefing.list") {
+                var b = (result.briefings || [])[0]
+                if (b) bridge.intelCall("briefing.get", { "id": b.id })
+            } else if (method === "briefing.get") home.briefing = result
+            else if (method === "review.list") home.proposals = (result.proposals || []).map(function (p) {
+                var pl = p.payload || {}
+                return { id: p.id, bot: p.by, title: pl.summary || pl.title || pl.text || pl.name || (p.kind + " proposal"),
+                         note: p.kind === "calendar" ? "Suggestion only. Nothing on your calendar changes until you pick."
+                                                     : "Saved for your review; nothing is written yet.",
+                         options: p.kind === "calendar" ? ["Do it", "Not now"] : ["Approve", "Reject"] }
+            })
+            else if (method === "mode.get_active") home.mode = result || ({})
         }
     }
 
-    // ---- Home widget ordering (drag/move + persist) -----------------------
-    // Reorder the pinned widgets to match the saved order; persist the current
-    // order after a user move. Coordinated with the model's home_move via the
-    // shared home_order.json (read/written by the Bridge).
-    function applyHomeOrder() {
-        var order = bridge.homeOrder()
-        if (!order || order.length === 0) return
-        var target = 0
-        for (var k = 0; k < order.length; k++) {
-            for (var i = target; i < widgetModel.count; i++) {
-                if (widgetModel.get(i).wid === order[k]) {
-                    if (i !== target) widgetModel.move(i, target, 1)
-                    target++
-                    break
-                }
-            }
-        }
-    }
-    function persistHomeOrder() {
-        var ids = []
-        for (var i = 0; i < widgetModel.count; i++) ids.push(widgetModel.get(i).wid)
-        bridge.saveHomeOrder(ids)
-    }
-    function moveHomeWidget(i, delta) {
-        var j = i + delta
-        if (j < 0 || j >= widgetModel.count) return
-        widgetModel.move(i, j, 1)
-        persistHomeOrder()
-    }
-    Timer { id: orderSettle; interval: 120; onTriggered: home.applyHomeOrder() }
-
-    function brainColor(b) {
-        var bl = ("" + b).toLowerCase()
-        if (bl === "claude") return Theme.amber
-        if (bl === "api") return Theme.violet
-        return Theme.accent
-    }
-    function stateColor(s) {
-        var sl = ("" + s).toLowerCase()
-        if (sl === "working" || sl === "running" || sl === "busy") return Theme.success
-        if (sl === "paused") return Theme.amber
-        return Theme.textFaint
-    }
+    // ---- --demo (design QA): the prototype's own sample morning ----------------
+    readonly property var demoApprovals: [
+        { id: "demo-1", demoBot: { name: "Rack", body: "star", colour: "#e8893c" }, at: Date.now() - 7 * 60000, waiting: false, card: { title: "Restart the Minecraft service on voidcraft",
+          risk: "medium", why: "Players report lag; the service has been up 21 days.", what: "ssh.systemctl.restart",
+          target: "voidcraft", choices: ["once", "task", "standing", "deny"], safer: ["Announce in-game and restart in 10 minutes"] } },
+        { id: "demo-2", demoBot: { name: "Ledger", body: "drop", colour: "#3fd0c9" }, at: Date.now() - 42 * 60000, waiting: false, card: { title: "Send 6 spring invoices to customers",
+          risk: "high", why: "Spring invoices are ready and checked.", what: "gmail.send", target: "6 customers",
+          choices: ["once", "deny"], safer: ["Send one to yourself first"] } }
+    ]
+    readonly property var demoDecisions: [
+        { id: "demo-d1", bot: "", demoBot: { name: "Brief", body: "star", colour: "#a06bff" }, title: "Move Calc study block from 3:30 to 7:00?",
+          note: "Suggestion only. Nothing on your calendar changes until you pick.",
+          options: ["Move to 7:00", "Keep 3:30, skip practice prep", "Ask me later"] }
+    ]
 
     Flickable {
+        id: flick
         anchors.fill: parent
-        anchors.margins: 18
-        contentHeight: col.implicitHeight
+        contentWidth: width
+        contentHeight: page.implicitHeight + 76
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        WheelHandler {
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            onWheel: function(ev) {
-                var maxY = Math.max(0, parent.contentHeight - parent.height)
-                parent.contentY = Math.max(0, Math.min(maxY, parent.contentY - ev.angleDelta.y * 2.0))
-                ev.accepted = true
-            }
-        }
+        ScrollBar.vertical: ScrollBar { width: 8; contentItem: Rectangle { implicitWidth: 8; radius: 4; color: Tokens.s4 } }
 
         ColumnLayout {
-            id: col
-            width: parent.width
-            spacing: 16
+            id: page
+            x: Math.max(36, (flick.width - 1120) / 2)
+            y: 28
+            width: Math.min(1120, flick.width - 72)
+            spacing: 22
 
-            // entrance: a soft fade-up the first time Home paints
-            opacity: 0
-            transform: Translate { id: rise; y: 14 }
-            Component.onCompleted: introAnim.start()
-            ParallelAnimation {
-                id: introAnim
-                NumberAnimation { target: col; property: "opacity"; from: 0; to: 1; duration: 360; easing.type: Easing.OutCubic }
-                NumberAnimation { target: rise; property: "y"; from: 14; to: 0; duration: 420; easing.type: Easing.OutCubic }
-            }
-
-            // ---- E14.09: a provider's sign-in expired (blocks only its work) ----
-            Rectangle {
-                id: authBanner
-                property var bad: []
-                visible: bad.length > 0
+            // ---- header -------------------------------------------------------
+            Rise {
+                order: 0
                 Layout.fillWidth: true
-                radius: Theme.radiusSm
-                color: Qt.rgba(0.6, 0.1, 0.1, 0.18)
-                border.width: 1
-                border.color: Theme.danger
-                implicitHeight: authText.implicitHeight + 18
-                function load() { if (bridge.connected) bridge.intelCall("auth.health", {}) }
-                Component.onCompleted: load()
-                Timer { interval: 60000; running: true; repeat: true; onTriggered: authBanner.load() }
-                Connections {
-                    target: bridge
-                    function onIntelChanged() { authBanner.load() }
-                    function onConnectedChanged() { authBanner.load() }
-                    function onIntelResult(method, result, error) {
-                        if (method !== "auth.health" || error.length) return
-                        var b = []
-                        for (var k in result)
-                            if (k.charAt(0) !== "_" && result[k].ok === false) b.push(k + ": " + (result[k].detail || "signed out"))
-                        authBanner.bad = b
-                    }
-                }
-                Text {
-                    id: authText
-                    anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                    anchors.margins: 12
-                    text: "Sign-in needed — only work that uses these waits:\n" + authBanner.bad.join("\n")
-                    color: Theme.text; font.pixelSize: 12; wrapMode: Text.Wrap
-                }
-            }
-
-            // ---- E15.11 command center --------------------------------------
-            CommandCenter {}
-
-            // ---- greeting -------------------------------------------------
-            ColumnLayout {
-                spacing: 3
+                implicitHeight: hdr.implicitHeight
                 RowLayout {
-                    spacing: 12
-                    Text {
-                        text: home.greeting() + (home.userName.length ? ", " + home.userName : "")
-                        color: Theme.text
-                        font.family: Theme.fontDisplay
-                        font.pixelSize: 25
-                        font.weight: Font.ExtraBold
-                        font.letterSpacing: -0.3
+                    id: hdr
+                    width: parent.width
+                    spacing: 22
+                    BotFace {
+                        size: 96
+                        track: true
+                        bodyName: home.faceOf(home.execBot).body
+                        color: home.faceOf(home.execBot).colour
+                        state: !bridge.connected && !home.demo ? "offline" : home.needsYou > 0 ? "idle" : home.faceOf(home.execBot).state
                     }
-                    Rectangle {
-                        Layout.alignment: Qt.AlignVCenter
-                        radius: 999
-                        implicitWidth: onRow.implicitWidth + 22
-                        implicitHeight: 26
-                        color: bridge.connected ? Qt.rgba(0.22, 0.90, 0.63, 0.12) : Qt.rgba(1, 0.7, 0.33, 0.12)
-                        border.width: 1
-                        border.color: bridge.connected ? Qt.rgba(0.22, 0.90, 0.63, 0.34) : Qt.rgba(1, 0.7, 0.33, 0.34)
-                        Row {
-                            id: onRow
-                            anchors.centerIn: parent
-                            spacing: 7
-                            Rectangle {
-                                id: connDot
-                                anchors.verticalCenter: parent.verticalCenter; width: 7; height: 7; radius: 3.5
-                                color: bridge.connected ? Theme.success : Theme.amber
-                                SequentialAnimation on opacity {
-                                    running: true; loops: Animation.Infinite
-                                    NumberAnimation { from: 1.0; to: 0.35; duration: 900; easing.type: Easing.InOutSine }
-                                    NumberAnimation { from: 0.35; to: 1.0; duration: 900; easing.type: Easing.InOutSine }
-                                }
-                            }
-                            Text { anchors.verticalCenter: parent.verticalCenter
-                                text: bridge.connected ? "ONLINE" : "CONNECTING"
-                                color: bridge.connected ? Theme.success : Theme.amber
-                                font.family: Theme.fontDisplay; font.pixelSize: 10; font.letterSpacing: 1.4; font.weight: Font.DemiBold }
-                        }
-                    }
-                }
-                Text {
-                    text: (bridge.connected ? "Cindro is online" : "Connecting to Cindro…") +
-                          " · " + sessionModel.count + " sessions · " + widgetModel.count + " live widgets"
-                    color: Theme.textMuted
-                    font.pixelSize: 13
-                }
-            }
-
-            // ---- HERO: active agent (textured live peek + reactor) --------
-            Rectangle {
-                id: heroCard
-                Layout.fillWidth: true
-                radius: Theme.radius
-                implicitHeight: 168
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: home.agentActive ? Qt.rgba(0.357,0.549,1.0,0.10) : Theme.surface }
-                    GradientStop { position: 1.0; color: home.agentActive ? Qt.rgba(0.239,0.839,1.0,0.05) : Theme.surface }
-                }
-                border.width: 1
-                border.color: home.agentActive ? Theme.accentDim : Theme.hairlineSoft
-                Behavior on border.color { ColorAnimation { duration: Theme.durMid } }
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 16
-
-                    // always-visible textured peek (the agent's screen)
-                    AgentPeek {
-                        Layout.preferredWidth: 236
-                        Layout.fillHeight: true
-                        Layout.maximumHeight: 140
-                    }
-
                     ColumnLayout {
                         Layout.fillWidth: true
-                        Layout.alignment: Qt.AlignVCenter
-                        spacing: 7
-                        RowLayout {
-                            spacing: 9
-                            // status badge with a pulsing dot
-                            Rectangle {
-                                radius: 999; implicitWidth: wkRow.implicitWidth + 18; implicitHeight: 21
-                                color: bridge.driving ? Qt.rgba(1,0.42,0.42,0.14)
-                                       : home.agentActive ? Qt.rgba(0.22,0.90,0.63,0.13) : Theme.surfaceStrong
-                                border.width: 1
-                                border.color: bridge.driving ? Qt.rgba(1,0.42,0.42,0.4)
-                                              : home.agentActive ? Qt.rgba(0.22,0.90,0.63,0.32) : Theme.hairlineSoft
-                                Row {
-                                    id: wkRow; anchors.centerIn: parent; spacing: 6
-                                    Rectangle {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: 6; height: 6; radius: 3
-                                        color: bridge.driving ? Theme.danger : home.agentActive ? Theme.success : Theme.textFaint
-                                        SequentialAnimation on opacity {
-                                            running: home.agentActive; loops: Animation.Infinite
-                                            NumberAnimation { from: 1.0; to: 0.3; duration: 750; easing.type: Easing.InOutSine }
-                                            NumberAnimation { from: 0.3; to: 1.0; duration: 750; easing.type: Easing.InOutSine }
-                                        }
-                                    }
-                                    Text { anchors.verticalCenter: parent.verticalCenter
-                                        text: bridge.driving ? "DRIVING YOUR SCREEN" : home.agentActive ? "WORKING" : "IDLE"
-                                        color: bridge.driving ? Theme.danger : home.agentActive ? Theme.success : Theme.textMuted
-                                        font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: 1.2; font.weight: Font.DemiBold }
-                                }
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: home.agentActive ? "Cindro is on it" : "Cindro is idle"
-                                color: Theme.text; font.pixelSize: 15; font.weight: Font.DemiBold; elide: Text.ElideRight
-                            }
+                        spacing: 2
+                        Text {
+                            text: home.nowDate.toLocaleDateString(Qt.locale(), "ddd, MMM d") + " · " + home.timeStr(home.nowDate)
+                                  + ((home.mode.mode && home.mode.mode !== "normal") ? " · " + (home.mode.label || home.mode.mode) + " mode" : "")
+                            color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 13
                         }
                         Text {
-                            Layout.fillWidth: true
-                            text: home.agentActive
-                                  ? "Working on its own desktop — watch it live on the left, or stop it."
-                                  : "Nothing running. Start a chat or have Cindro take over to see it work here."
-                            color: Theme.textMuted; font.pixelSize: 13; wrapMode: Text.Wrap; lineHeight: 1.3
+                            text: home.greeting() + (home.userName.length ? ", " + home.userName : "") + "."
+                            color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 30; font.weight: Font.DemiBold
+                            font.letterSpacing: -0.75
                         }
-                        RowLayout {
-                            spacing: 9
+                        Text {
                             Layout.topMargin: 4
-                            Widgets.PillButton {
-                                label: home.agentActive ? "▣ Watch" : "▣ Take over"
-                                primary: home.agentActive
-                                onClicked: home.goComputer()
-                            }
-                            Widgets.PillButton { visible: bridge.driving; label: "■ Stop"; danger: true
-                                onClicked: bridge.takeOverCancel() }
+                            text: home.needsYou > 0
+                                  ? home.needsYou + " thing" + (home.needsYou > 1 ? "s need" : " needs") + " you. The rest is handled on cindro-core."
+                                  : "Nothing needs you right now."
+                            color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 15
                         }
                     }
+                    Btn { icon: "chat"; text: "Talk to " + home.faceOf(home.execBot).name; onClicked: home.talk() }
                 }
             }
 
-            // ---- quick actions (card chips, hover lift) -------------------
-            RowLayout {
+            // ---- needs you ------------------------------------------------------
+            Rise {
+                order: 1
                 Layout.fillWidth: true
-                spacing: 10
-                Repeater {
-                    model: [
-                        { key: "new",    label: "New chat",  glyph: "＋", tint: Theme.accent },
-                        { key: "over",   label: "Take over", glyph: "▣", tint: Theme.violet },
-                        { key: "voice",  label: "Voice",     glyph: "◗", tint: Theme.success },
-                        { key: "canvas", label: "Canvas",    glyph: "◆", tint: Theme.pink }
-                    ]
-                    delegate: Rectangle {
-                        id: qa
-                        required property var modelData
+                visible: home.needsYou > 0
+                implicitHeight: needCol.implicitHeight
+                ColumnLayout {
+                    id: needCol
+                    width: parent.width
+                    spacing: 10
+                    Text { text: "NEEDS YOU"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium; font.letterSpacing: 0.84 }
+                    GridLayout {
                         Layout.fillWidth: true
-                        implicitHeight: 54
-                        radius: Theme.radiusSm
-                        color: qaMa.containsMouse ? Theme.surfaceStrong : Theme.surface
-                        border.width: 1
-                        border.color: qaMa.containsMouse ? Theme.accentDim : Theme.hairlineSoft
-                        Behavior on color { ColorAnimation { duration: 120 } }
-                        Behavior on border.color { ColorAnimation { duration: 120 } }
-                        scale: qaMa.pressed ? 0.97 : (qaMa.containsMouse ? 1.015 : 1.0)
-                        Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                        Row {
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: parent.left
-                            anchors.leftMargin: 13
-                            spacing: 11
-                            Rectangle {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 32; height: 32; radius: 9
-                                color: Qt.rgba(qa.modelData.tint.r, qa.modelData.tint.g, qa.modelData.tint.b, 0.16)
-                                Text { anchors.centerIn: parent; text: qa.modelData.glyph; color: qa.modelData.tint; font.pixelSize: 15 }
+                        columns: 2
+                        columnSpacing: 14
+                        rowSpacing: 14
+                        Repeater {
+                            model: home.approvals
+                            delegate: ApprovalCard {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignTop
+                                Layout.preferredWidth: 1
+                                ask: modelData
+                                bot: home.botForAsk(modelData)
+                                compact: true
                             }
-                            Text { anchors.verticalCenter: parent.verticalCenter; text: qa.modelData.label
-                                color: Theme.text; font.family: Theme.fontDisplay; font.pixelSize: 13; font.weight: Font.Medium }
-                        }
-                        MouseArea {
-                            id: qaMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (qa.modelData.key === "new") home.newChat()
-                                else if (qa.modelData.key === "over") home.goComputer()
-                                else if (qa.modelData.key === "voice") home.goVoice()
-                                else home.goCanvas()
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ---- E04.07: devices (server / laptop / phone), live -----------
-            DevicesCard { Layout.fillWidth: true }
-
-            // ---- recent + live dashboard (two columns) --------------------
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 16
-
-                // -------- recent sessions --------
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 13
-                    Layout.alignment: Qt.AlignTop
-                    radius: Theme.radius
-                    implicitHeight: recCol.implicitHeight + 26
-                    color: Theme.surface
-                    border.width: 1; border.color: Theme.hairlineSoft
-                    ColumnLayout {
-                        id: recCol
-                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                        anchors.margins: 14
-                        spacing: 2
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Text { text: "Recent"; color: Theme.text; font.family: Theme.fontDisplay; font.pixelSize: 13; font.weight: Font.DemiBold }
-                            Item { Layout.fillWidth: true }
-                            Text { text: "All sessions"; color: Theme.accent; font.pixelSize: 12
-                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: home.openSession("") } }
-                        }
-                        // nice empty state
-                        ColumnLayout {
-                            visible: sessionModel.count === 0
-                            Layout.fillWidth: true
-                            Layout.topMargin: 10; Layout.bottomMargin: 6
-                            spacing: 6
-                            Text { Layout.alignment: Qt.AlignHCenter; text: "◌"; color: Theme.accentDim; font.pixelSize: 30 }
-                            Text { Layout.alignment: Qt.AlignHCenter; text: "No sessions yet"
-                                color: Theme.textMuted; font.pixelSize: 13; font.weight: Font.Medium }
-                            Text { Layout.alignment: Qt.AlignHCenter; text: "Start a chat and it shows up here."
-                                color: Theme.textFaint; font.pixelSize: 11 }
                         }
                         Repeater {
-                            model: sessionModel
-                            delegate: Rectangle {
-                                id: ses
-                                required property int index
-                                required property var model
+                            model: home.decisions
+                            delegate: DecisionCard {
+                                required property var modelData
                                 Layout.fillWidth: true
-                                implicitWidth: 10
-                                implicitHeight: 50
-                                color: sesMa.containsMouse ? Theme.surfaceStrong : "transparent"
-                                radius: Theme.radiusXs
-                                Behavior on color { ColorAnimation { duration: 110 } }
+                                Layout.alignment: Qt.AlignTop
+                                Layout.preferredWidth: 1
+                                title: modelData.title
+                                note: modelData.note
+                                options: modelData.options
+                                bot: modelData.demoBot || home.botById(modelData.bot)
+                                onPicked: function (i, o) {
+                                    if (home.demo) return
+                                    bridge.intelCall(i === 0 ? "review.approve" : "review.reject", { "id": modelData.id })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- briefing | bots -------------------------------------------------
+            Rise {
+                order: 2
+                Layout.fillWidth: true
+                implicitHeight: row2.implicitHeight
+                RowLayout {
+                    id: row2
+                    width: parent.width
+                    spacing: 14
+                    Card {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 125
+                        Layout.alignment: Qt.AlignTop
+                        title: "Morning briefing"
+                        note: (home.briefing.created ? home.timeStr(new Date(home.briefing.created)) + " · " : "") + "also on your phone"
+                        Text {
+                            Layout.fillWidth: true
+                            text: home.demo ? "Calc test Friday; your study block moved later would leave time for practice prep. Two PRs passed review overnight. Voidcraft lag reports since 6:40."
+                                            : (home.briefing.text || "Your first briefing arrives at the time you set in Settings → Proactive.")
+                            color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15; lineHeight: 1.6; wrapMode: Text.WordWrap
+                            maximumLineCount: 8; elide: Text.ElideRight
+                        }
+                        RowLayout {
+                            spacing: 8
+                            Btn { small: true; text: "Reply"; onClicked: home.talk() }
+                            Btn { small: true; variant: "ghost"; text: "Open today’s plan"; onClicked: home.go("plans") }
+                        }
+                    }
+                    Card {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 100
+                        Layout.alignment: Qt.AlignTop
+                        title: "Bots"
+                        actionText: "Chat"
+                        onAction: home.go("bots")
+                        Repeater {
+                            model: home.demo ? [{ id: "rack", name: "Rack", body: "star", colour: "#e8893c", face: { state: "blocked" }, line: "voidcraft service waiting for you" },
+                                                { id: "ledger", name: "Ledger", body: "drop", colour: "#3fd0c9", face: { state: "blocked" }, line: "6 invoices ready to send" },
+                                                { id: "sage", name: "Sage", body: "flower", colour: "#a06bff", face: { state: "working" }, line: "Calc study plan for Friday" }]
+                                             : home.bots.filter(function (b) { return b.kind !== "executive" && b.kind !== "worker" })
+                            delegate: Rectangle {
+                                required property var modelData
+                                required property int index
+                                readonly property var f: home.faceOf(modelData)
+                                Layout.fillWidth: true
+                                implicitHeight: 54
+                                radius: 12
+                                color: liMa.containsMouse ? Tokens.s2 : "transparent"
+                                Behavior on color { ColorAnimation { duration: 180 } }
+                                Rectangle { visible: index > 0; anchors.top: parent.top; width: parent.width; height: 1; color: Tokens.line }
                                 RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 8; anchors.rightMargin: 8
-                                    spacing: 12
-                                    Rectangle {
-                                        Layout.alignment: Qt.AlignVCenter
-                                        width: 34; height: 34; radius: 11
-                                        color: Qt.rgba(home.brainColor(ses.model.brain).r, home.brainColor(ses.model.brain).g, home.brainColor(ses.model.brain).b, 0.16)
-                                        Text { anchors.centerIn: parent
-                                            text: ses.model.brain.length > 0 ? ses.model.brain.charAt(0).toUpperCase() : "J"
-                                            color: home.brainColor(ses.model.brain); font.weight: Font.Bold; font.pixelSize: 14 }
-                                    }
+                                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
+                                    BotFace { size: 30; bodyName: f.body; color: f.colour; state: f.state }
                                     ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 2
-                                        Text { Layout.fillWidth: true; text: ses.model.title; color: Theme.text
-                                            font.pixelSize: 13; font.weight: Font.Medium; elide: Text.ElideRight }
+                                        Layout.fillWidth: true; spacing: 1
                                         RowLayout {
                                             spacing: 6
-                                            Rectangle { Layout.alignment: Qt.AlignVCenter; width: 6; height: 6; radius: 3
-                                                color: home.stateColor(ses.model.state) }
-                                            Text { text: (ses.model.state.length > 0 ? ses.model.state : "idle") +
-                                                         (ses.model.brain.length > 0 ? " · " + ses.model.brain : "")
-                                                color: Theme.textMuted; font.pixelSize: 11 }
+                                            Text { text: f.name; color: Tokens.fg; font.pixelSize: 14; font.weight: Font.Medium; font.family: Theme.fontSans }
+                                            Text { text: home.stateWord[f.state] || f.state; color: Tokens.faint; font.pixelSize: 12; font.family: Theme.fontSans }
                                         }
+                                        Text { Layout.fillWidth: true; visible: text.length > 0; text: modelData.line || modelData.personality || ""
+                                               color: Tokens.mut; font.pixelSize: 12; elide: Text.ElideRight; font.family: Theme.fontSans }
                                     }
-                                    Text { text: "›"; color: Theme.textFaint; font.pixelSize: 16 }
                                 }
-                                MouseArea { id: sesMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                    onClicked: home.openSession(ses.model.sid) }
+                                MouseArea { id: liMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: home.openBot(modelData.id) }
                             }
                         }
+                        Text { visible: !home.demo && home.bots.length <= 1; text: "Just Cindro so far. Hire a specialist from Settings → Bots."
+                               color: Tokens.mut; font.pixelSize: 13; font.family: Theme.fontSans }
                     }
                 }
+            }
 
-                // -------- live dashboard (REAL cpu/ram/gpu + model widgets) --------
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 10
-                    Layout.alignment: Qt.AlignTop
-                    radius: Theme.radius
-                    implicitHeight: wCol.implicitHeight + 26
-                    color: Theme.surface
-                    border.width: 1; border.color: Theme.hairlineSoft
-                    ColumnLayout {
-                        id: wCol
-                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                        anchors.margins: 14
-                        spacing: 10
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Text { text: "Live widgets"; color: Theme.text; font.family: Theme.fontDisplay; font.pixelSize: 13; font.weight: Font.DemiBold }
-                            Item { Layout.fillWidth: true }
-                            Text { text: "Canvas"; color: Theme.accent; font.pixelSize: 12
-                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: home.goCanvas() } }
-                        }
-
-                        // CPU + RAM mini stat cards (animated bars, real %)
-                        GridLayout {
-                            Layout.fillWidth: true
-                            columns: 2
-                            columnSpacing: 10; rowSpacing: 10
-                            Repeater {
-                                model: [
-                                    { name: "CPU", val: Math.round(bridge.cpuPercent), hist: home.cpuHist },
-                                    { name: "RAM", val: Math.round(bridge.ramPercent), hist: home.ramHist }
-                                ]
-                                delegate: Rectangle {
-                                    id: stat
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    implicitHeight: 84
-                                    radius: Theme.radiusSm
-                                    color: Theme.surfaceStrong
-                                    border.width: 1; border.color: Theme.hairlineSoft
-                                    ColumnLayout {
-                                        anchors.fill: parent
-                                        anchors.margins: 11
-                                        spacing: 1
-                                        Text { text: stat.modelData.name; color: Theme.textMuted
-                                            font.family: Theme.fontDisplay; font.pixelSize: 10; font.letterSpacing: 1; font.weight: Font.DemiBold }
-                                        Text { text: stat.modelData.val + "%"; color: Theme.accent
-                                            font.family: Theme.fontDisplay; font.pixelSize: 21; font.weight: Font.ExtraBold }
-                                        Item { Layout.fillHeight: true }
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            Layout.preferredHeight: 26
-                                            spacing: 4
-                                            Repeater {
-                                                model: 5
-                                                delegate: Rectangle {
-                                                    required property int index
-                                                    Layout.fillWidth: true
-                                                    Layout.alignment: Qt.AlignBottom
-                                                    Layout.preferredHeight: Math.max(3, 26 * (stat.modelData.hist[index] / 100))
-                                                    radius: 2
-                                                    gradient: Gradient {
-                                                        GradientStop { position: 0.0; color: Theme.accent }
-                                                        GradientStop { position: 1.0; color: Theme.accentDeep }
-                                                    }
-                                                    Behavior on Layout.preferredHeight { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // GPU (if present) else NET — a real readout card
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: 56
-                            radius: Theme.radiusSm
-                            color: Theme.surfaceStrong
-                            border.width: 1; border.color: Theme.hairlineSoft
-                            ColumnLayout {
-                                anchors.fill: parent
-                                anchors.margins: 11
-                                spacing: 1
-                                Text {
-                                    text: bridge.gpuPresent ? ("GPU · " + bridge.gpuName) : "NETWORK"
-                                    color: Theme.textMuted; font.family: Theme.fontDisplay
-                                    font.pixelSize: 10; font.letterSpacing: 1; font.weight: Font.DemiBold; elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-                                Text {
-                                    text: bridge.gpuPresent
-                                          ? (Math.round(bridge.gpuPercent) + "% · " + Math.round(bridge.gpuMemUsedMb) + "/" + Math.round(bridge.gpuMemTotalMb) + " MiB")
-                                          : ("▲ " + bridge.netUpMbps.toFixed(1) + "   ▼ " + bridge.netDownMbps.toFixed(1) + " Mbps")
-                                    color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 16; font.weight: Font.Bold
-                                }
-                            }
-                        }
-
-                        // ---- Pinned-to-Home widgets ----------------------
-                        Rectangle { Layout.fillWidth: true; Layout.topMargin: 2; height: 1; color: Theme.hairlineSoft }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Text { text: "PINNED TO HOME"; color: Theme.textFaint
-                                font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: 1.6; font.weight: Font.DemiBold }
-                            Item { Layout.fillWidth: true }
-                            Text { visible: widgetModel.count > 0; text: widgetModel.count + ""
-                                color: Theme.textFaint; font.family: Theme.fontDisplay; font.pixelSize: 9 }
-                        }
-                        // empty hint — tells the user (and implies Jarvis) how to pin
-                        Text {
-                            visible: widgetModel.count === 0
-                            Layout.fillWidth: true
-                            text: "Nothing pinned yet. Pin any widget here from the Widgets tab, or just ask Cindro: “add that widget to my home screen.”"
-                            color: Theme.textFaint; font.pixelSize: 11; wrapMode: Text.Wrap; lineHeight: 1.25
-                        }
+            // ---- devices | more ---------------------------------------------------
+            Rise {
+                order: 3
+                Layout.fillWidth: true
+                implicitHeight: row3.implicitHeight
+                RowLayout {
+                    id: row3
+                    width: parent.width
+                    spacing: 14
+                    DevicesCard { Layout.fillWidth: true; Layout.preferredWidth: 125; Layout.alignment: Qt.AlignTop; demo: home.demo }
+                    Card {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 100
+                        Layout.alignment: Qt.AlignTop
+                        title: "More"
                         Repeater {
-                            model: widgetModel
+                            model: [["plans", "plans", "Plans", "Objectives, tasks and capacity"],
+                                    ["files", "folder", "Files", "Bot folders and your laptop’s files"],
+                                    ["sessions", "chat", "All chats", "Every conversation, searchable"]]
                             delegate: Rectangle {
-                                id: wrow
+                                required property var modelData
                                 required property int index
-                                required property var model
                                 Layout.fillWidth: true
-                                radius: Theme.radiusSm
-                                color: Theme.surfaceDeep
-                                border.width: 1; border.color: pinHov.hovered ? Theme.accentDim : Theme.hairlineSoft
-                                Behavior on border.color { ColorAnimation { duration: 130 } }
-                                implicitHeight: wr.implicitHeight + 20
-                                scale: pinHov.hovered ? 1.012 : 1.0
-                                Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
-                                HoverHandler { id: pinHov }
-                                WidgetRenderer {
-                                    id: wr
-                                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                                    anchors.margins: 10
-                                    anchors.rightMargin: 30
-                                    node: { try { return JSON.parse(wrow.model.spec) } catch (e) { return ({}) } }
+                                implicitHeight: 50
+                                radius: 12
+                                color: moreMa.containsMouse ? Tokens.s2 : "transparent"
+                                Rectangle { visible: index > 0; anchors.top: parent.top; width: parent.width; height: 1; color: Tokens.line }
+                                RowLayout {
+                                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
+                                    Icon { name: modelData[1]; size: 16; color: Tokens.fg }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true; spacing: 0
+                                        Text { text: modelData[2]; color: Tokens.fg; font.pixelSize: 13; font.family: Theme.fontSans }
+                                        Text { text: modelData[3]; color: Tokens.faint; font.pixelSize: 12; font.family: Theme.fontSans }
+                                    }
+                                    Icon { name: "right"; size: 14; color: Tokens.faint }
                                 }
-                                // edit controls (hover): move up / move down / unpin
-                                Column {
-                                    anchors.top: parent.top; anchors.right: parent.right; anchors.margins: 5
-                                    spacing: 3
-                                    visible: pinHov.hovered
-                                    // ▲ up
-                                    Rectangle {
-                                        width: 18; height: 16; radius: 4
-                                        visible: wrow.index > 0
-                                        color: upMa.containsMouse ? Theme.accentDim : "transparent"
-                                        Text { anchors.centerIn: parent; text: "▲"; color: upMa.containsMouse ? Theme.accent : Theme.textFaint; font.pixelSize: 8 }
-                                        MouseArea { id: upMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                            onClicked: home.moveHomeWidget(wrow.index, -1) }
-                                    }
-                                    // ▼ down
-                                    Rectangle {
-                                        width: 18; height: 16; radius: 4
-                                        visible: wrow.index < widgetModel.count - 1
-                                        color: dnMa.containsMouse ? Theme.accentDim : "transparent"
-                                        Text { anchors.centerIn: parent; text: "▼"; color: dnMa.containsMouse ? Theme.accent : Theme.textFaint; font.pixelSize: 8 }
-                                        MouseArea { id: dnMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                            onClicked: home.moveHomeWidget(wrow.index, 1) }
-                                    }
-                                    // ✕ unpin
-                                    Rectangle {
-                                        width: 18; height: 16; radius: 4
-                                        color: unMa.containsMouse ? Theme.dangerDim : "transparent"
-                                        Text { anchors.centerIn: parent; text: "✕"; color: unMa.containsMouse ? Theme.danger : Theme.textFaint; font.pixelSize: 10 }
-                                        MouseArea { id: unMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                            onClicked: bridge.canvasDelete(wrow.model.wid) }
-                                    }
-                                }
+                                MouseArea { id: moreMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: home.go(modelData[0]) }
                             }
                         }
                     }
                 }
             }
-
-            Item { Layout.preferredHeight: 8 }
         }
     }
-
-    readonly property bool agentActive: bridge.driving || bridge.coworkerSessionId.length > 0
 }
