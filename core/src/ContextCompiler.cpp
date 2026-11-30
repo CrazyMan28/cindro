@@ -450,13 +450,13 @@ QVector<MemoryRow> hybridSearch(MemoryStore &store, const Embedder &e, const QSt
     const QVector<float> qv = e.embed(query);
     const auto embs = store.embeddings();
     struct Cand { QString id; double sim; };
-    QVector<Cand> near;
+    QVector<Cand> nearest;
     for (auto it = embs.cbegin(); it != embs.cend(); ++it) {
         const double s = Embedder::cosine(qv, it.value());
         if (s >= 0.18)
-            near.push_back({it.key(), s});
+            nearest.push_back({it.key(), s});
     }
-    std::sort(near.begin(), near.end(), [](const Cand &x, const Cand &y) { return x.sim > y.sim; });
+    std::sort(nearest.begin(), nearest.end(), [](const Cand &x, const Cand &y) { return x.sim > y.sim; });
     // Reciprocal-rank fusion (k = 60).
     QHash<QString, double> score;
     QHash<QString, MemoryRow> rows;
@@ -465,14 +465,14 @@ QVector<MemoryRow> hybridSearch(MemoryStore &store, const Embedder &e, const QSt
         rows.insert(fts[i].id, fts[i]);
     }
     int taken = 0;
-    for (int i = 0; i < near.size() && taken < limit * 2; ++i) {
-        if (!rows.contains(near[i].id)) {
-            const auto r = store.get(near[i].id);
+    for (int i = 0; i < nearest.size() && taken < limit * 2; ++i) {
+        if (!rows.contains(nearest[i].id)) {
+            const auto r = store.get(nearest[i].id);
             if (!r || !store.canRead(*r, a) || (!kinds.isEmpty() && !kinds.contains(r->kind)))
                 continue;
             rows.insert(r->id, *r);
         }
-        score[near[i].id] += 1.0 / (60 + taken + 1);
+        score[nearest[i].id] += 1.0 / (60 + taken + 1);
         ++taken;
     }
     QVector<MemoryRow> out = rows.values().toVector();
