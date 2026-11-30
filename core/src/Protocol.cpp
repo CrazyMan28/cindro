@@ -262,6 +262,12 @@ QJsonObject makeSessionEventFrame(const QString &sessionId, const NormalizedBrai
     QJsonObject data;
     data.insert(QStringLiteral("session_id"), sessionId);
     data.insert(QStringLiteral("ev"), ev.toJson());
+    // E05.01: live frames carry the same seq/ts as session.history rows, so a
+    // client tracks one cursor and resumes with since_seq after a drop.
+    if (ev.seq >= 0) {
+        data.insert(QStringLiteral("seq"), ev.seq);
+        data.insert(QStringLiteral("ts"), ev.ts);
+    }
 
     QJsonObject frame;
     frame.insert(QStringLiteral("v"), kProtocolVersion);

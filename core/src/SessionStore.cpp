@@ -475,7 +475,8 @@ bool SessionStore::deleteSession(const QString &id)
     return true;
 }
 
-int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEvent &ev)
+int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEvent &ev,
+                              qint64 *tsOut)
 {
     // Compute next seq for this session.
     int seq = 0;
@@ -501,11 +502,14 @@ int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEve
     q.addBindValue(sessionId);
     q.addBindValue(seq);
     q.addBindValue(QString::fromUtf8(json));
-    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    q.addBindValue(nowMs);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return -1;
     }
+    if (tsOut)
+        *tsOut = nowMs;
 
     // Keep the FTS mirror in sync. Unlike memories_fts (upserts by id), seq
     // was freshly allocated above so no prior FTS row can exist — a plain
@@ -667,6 +671,53 @@ QVector<SessionSearchHit> SessionStore::searchEvents(const QString &query, int l
         out.push_back(hit);
     }
     return out;
+}
+
+QVector<StoredEvent> SessionStore::eventsSince(const QString &sessionId, int sinceSeq,
+                                               int limit, bool *hasMore)
+{
+    QVector<StoredEvent> out;
+    const int lim = qBound(1, limit, 5000);
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral(
+        "SELECT session_id,seq,json,ts FROM events WHERE session_id=? AND seq>?"
+        " ORDER BY seq ASC LIMIT ?"));
+    q.addBindValue(sessionId);
+    q.addBindValue(sinceSeq);
+    q.addBindValue(lim + 1); // one extra row tells us whether more remain
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        if (hasMore)
+            *hasMore = false;
+        return out;
+    }
+    while (q.next()) {
+        StoredEvent se;
+        se.sessionId = q.value(0).toString();
+        se.seq = q.value(1).toInt();
+        const QJsonObject obj =
+            QJsonDocument::fromJson(q.value(2).toString().toUtf8()).object();
+        if (auto ev = NormalizedBrainEvent::fromJson(obj))
+            se.ev = *ev;
+        se.ts = q.value(3).toLongLong();
+        out.push_back(se);
+    }
+    const bool more = out.size() > lim;
+    if (more)
+        out.resize(lim);
+    if (hasMore)
+        *hasMore = more;
+    return out;
+}
+
+int SessionStore::lastSeq(const QString &sessionId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT COALESCE(MAX(seq), -1) FROM events WHERE session_id=?"));
+    q.addBindValue(sessionId);
+    if (!q.exec() || !q.next())
+        return -1;
+    return q.value(0).toInt();
 }
 
 QVector<StoredEvent> SessionStore::listEvents(const QString &sessionId, int limit)

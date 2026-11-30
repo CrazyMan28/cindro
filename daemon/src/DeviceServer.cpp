@@ -505,6 +505,7 @@ QString DeviceServer::tierFor(const QString &method)
 {
     if (method == QStringLiteral("session.list") ||
         method == QStringLiteral("session.history") ||
+        method == QStringLiteral("session.subscribe") ||
         method == QStringLiteral("session.search") ||
         method == QStringLiteral("queue.list") ||
         method == QStringLiteral("queue.get") ||
@@ -652,6 +653,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("session.send"),    QStringLiteral("session.cancel"),
         QStringLiteral("session.delete"),
         QStringLiteral("session.history"), QStringLiteral("session.search"),
+        QStringLiteral("session.subscribe"),
         QStringLiteral("task.queue"),
         QStringLiteral("task.list"),       QStringLiteral("push.register"),
         QStringLiteral("approval.respond"),
@@ -762,6 +764,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devSessionDelete(req);
     } else if (m == QStringLiteral("session.history")) {
         resp = devSessionHistory(req);
+    } else if (m == QStringLiteral("session.subscribe")) {
+        resp = devSessionSubscribe(client, c, req);
     } else if (m == QStringLiteral("session.search")) {
         resp = devSessionSearch(req);
     } else if (m == QStringLiteral("session.set_goals")) {
@@ -1062,6 +1066,54 @@ Response DeviceServer::devSessionHistory(const Request &req)
     // Same wire shape as the control channel (incl. the windowed compact mode the
     // phone uses to open long chats fast) — by construction, one shared helper.
     return ControlServer::sessionHistoryResponse(m_control->store(), req);
+}
+
+// E05.01: watch a session started elsewhere (phone starts, laptop watches) and
+// resume after a drop. Additive by default on the device channel (a phone has
+// one socket for many screens): mode add|remove|replace. since_seq{sid: n}
+// replays every stored event after n, seq-stamped, then session.replayed.
+Response DeviceServer::devSessionSubscribe(QWebSocket *client, Conn &c, const Request &req)
+{
+    const QString mode =
+        req.params.value(QStringLiteral("mode")).toString(QStringLiteral("add"));
+    if (mode != QStringLiteral("add") && mode != QStringLiteral("remove")
+        && mode != QStringLiteral("replace"))
+        return Response::failure(req.id, QStringLiteral("bad_request"),
+                                 QStringLiteral("mode must be add, remove or replace"));
+    QSet<QString> ids;
+    for (const QJsonValue &v : req.params.value(QStringLiteral("session_ids")).toArray()) {
+        const QString sid = v.toString();
+        if (!sid.isEmpty() && m_control->store().get(sid))
+            ids.insert(sid);
+    }
+    if (mode == QStringLiteral("replace"))
+        c.subscribedSessions = ids;
+    else if (mode == QStringLiteral("add"))
+        c.subscribedSessions.unite(ids);
+    else
+        c.subscribedSessions.subtract(ids);
+
+    const QJsonObject since = req.params.value(QStringLiteral("since_seq")).toObject();
+    QJsonObject replaying;
+    for (auto it = since.constBegin(); it != since.constEnd(); ++it)
+        if (c.subscribedSessions.contains(it.key()))
+            replaying.insert(it.key(), it.value().toInt(-1));
+    if (!replaying.isEmpty()) {
+        QPointer<QWebSocket> guard(client);
+        QTimer::singleShot(0, this, [this, guard, replaying] {
+            if (!guard || !m_conns.contains(guard) || !m_conns.value(guard).authed)
+                return;
+            for (auto it = replaying.constBegin(); it != replaying.constEnd(); ++it)
+                m_control->replaySessionTo(guard, it.key(), it.value().toInt(-1));
+        });
+    }
+    QJsonObject result;
+    result.insert(QStringLiteral("subscribed"),
+                  QJsonArray::fromStringList(
+                      QStringList(c.subscribedSessions.cbegin(), c.subscribedSessions.cend())));
+    if (!replaying.isEmpty())
+        result.insert(QStringLiteral("replaying"), replaying);
+    return Response::success(req.id, result);
 }
 
 Response DeviceServer::devSessionSearch(const Request &req)

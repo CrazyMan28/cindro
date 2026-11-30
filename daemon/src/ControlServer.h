@@ -295,6 +295,10 @@ public:
     // phone dials in the pairing payload and the device WS binds.
     static QString tailnetHost();
 
+    // E05.01: resend stored events with seq > sinceSeq to one socket (control or
+    // device channel), then a session.replayed{session_id,last_seq} marker.
+    void replaySessionTo(QWebSocket *client, const QString &sessionId, int sinceSeq);
+
 signals:
     // Fired after every brain event is persisted (Contract C device fan-out).
     void sessionEvent(const QString &sessionId, const jarvis::NormalizedBrainEvent &ev);

@@ -72,6 +72,11 @@ struct NormalizedBrainEvent {
     Kind kind = Kind::Unknown;
     // The event payload fields (without "kind"). toJson() merges {"kind":..} in.
     QJsonObject fields;
+    // Transport metadata (E05.01), NOT part of toJson(): the per-session seq the
+    // SessionStore assigned when this event was persisted, and its unix-ms ts.
+    // seq < 0 = not persisted (ephemeral); makeSessionEventFrame omits both then.
+    int seq = -1;
+    qint64 ts = 0;
 
     NormalizedBrainEvent() = default;
     explicit NormalizedBrainEvent(Kind k, QJsonObject f = {}) : kind(k), fields(std::move(f)) {}

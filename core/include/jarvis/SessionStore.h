@@ -161,9 +161,17 @@ public:
     // --- events -----------------------------------------------------------
     // Append an event; sequence number is assigned monotonically per session.
     // Returns the assigned seq, or -1 on error.
-    int appendEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
+    // tsOut (optional) receives the unix-ms timestamp stored with the row.
+    int appendEvent(const QString &sessionId, const NormalizedBrainEvent &ev,
+                    qint64 *tsOut = nullptr);
     // Events for a session ordered by seq ascending. limit<=0 => all.
     QVector<StoredEvent> listEvents(const QString &sessionId, int limit = 0);
+    // E05.01 resume: events with seq > sinceSeq, ascending, at most `limit`
+    // (clamped 1..5000). *hasMore is set when more rows remain after the page.
+    QVector<StoredEvent> eventsSince(const QString &sessionId, int sinceSeq, int limit,
+                                     bool *hasMore = nullptr);
+    // Highest seq stored for the session, -1 when it has no events.
+    int lastSeq(const QString &sessionId);
 
     // Windowed, render-ready history for opening a chat (the "fast open" path).
     // Walks the session's events NEWEST-first and returns up to `maxItems`

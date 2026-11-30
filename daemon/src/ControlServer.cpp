@@ -5276,6 +5276,22 @@ Response ControlServer::sessionHistoryResponse(SessionStore &store, const Reques
     QJsonObject result;
     result.insert(QStringLiteral("session"), sess->toJson());
 
+    // E05.01 resume: since_seq returns exactly the events after the client's last
+    // seen seq, ascending (no compaction — a resuming client needs every row).
+    if (req.params.contains(QStringLiteral("since_seq"))) {
+        const int sinceSeq = req.params.value(QStringLiteral("since_seq")).toInt(-1);
+        bool more = false;
+        const QVector<StoredEvent> rows =
+            store.eventsSince(sessionId, sinceSeq, limit > 0 ? limit : 1000, &more);
+        QJsonArray events;
+        for (const StoredEvent &se : rows)
+            events.append(rowJson(se));
+        result.insert(QStringLiteral("events"), events);
+        result.insert(QStringLiteral("has_more"), more);
+        result.insert(QStringLiteral("last_seq"), store.lastSeq(sessionId));
+        return Response::success(req.id, result);
+    }
+
     // Windowed open (the fast path). Opening a long chat used to ship its ENTIRE
     // raw log — every streamed thinking delta, every multi-MB tool output — in one
     // frame, which the client then replayed row by row (≈40 s on big sessions).
@@ -5361,6 +5377,13 @@ Response ControlServer::handleSessionSubscribe(QWebSocket *client, const Request
     // delivered here. An empty list is valid and means "send me nothing" (a desktop
     // sitting on a fresh, sessionless chat). The list is authoritative each call, so
     // the client just re-sends its full current view whenever it changes.
+    //
+    // E05.01 additions:
+    //   mode: "replace" (default, legacy) | "add" | "remove" — additive updates so a
+    //         second view on the same socket does not clobber the first.
+    //   since_seq: {session_id: last_seq_seen} — after the response, every stored
+    //         event with seq > last_seq_seen is replayed to THIS client as ordinary
+    //         session.event frames (seq-stamped), then a session.replayed marker.
     QSet<QString> ids;
     const QJsonArray arr = req.params.value(QStringLiteral("session_ids")).toArray();
     for (const QJsonValue &v : arr) {
@@ -5368,11 +5391,43 @@ Response ControlServer::handleSessionSubscribe(QWebSocket *client, const Request
         if (!s.isEmpty())
             ids.insert(s);
     }
+    const QString mode = req.params.value(QStringLiteral("mode")).toString(QStringLiteral("replace"));
+    if (mode != QStringLiteral("replace") && mode != QStringLiteral("add")
+        && mode != QStringLiteral("remove"))
+        return Response::failure(req.id, QStringLiteral("bad_request"),
+                                 QStringLiteral("mode must be replace, add or remove"));
+    QSet<QString> next = (mode == QStringLiteral("replace")) ? ids
+                                                             : m_subscriptions.value(client);
+    if (mode == QStringLiteral("add"))
+        next.unite(ids);
+    else if (mode == QStringLiteral("remove"))
+        next.subtract(ids);
     m_scopedClients.insert(client);
-    m_subscriptions.insert(client, ids);
+    m_subscriptions.insert(client, next);
+
+    const QJsonObject since = req.params.value(QStringLiteral("since_seq")).toObject();
+    QJsonObject replaying;
+    for (auto it = since.constBegin(); it != since.constEnd(); ++it) {
+        if (!next.contains(it.key()) || !m_store.get(it.key()))
+            continue;
+        replaying.insert(it.key(), it.value().toInt(-1));
+    }
+    if (!replaying.isEmpty()) {
+        QPointer<QWebSocket> guard(client);
+        // Deferred one tick so the subscribe response reaches the client first.
+        QTimer::singleShot(0, this, [this, guard, replaying] {
+            if (!guard)
+                return;
+            for (auto it = replaying.constBegin(); it != replaying.constEnd(); ++it)
+                replaySessionTo(guard, it.key(), it.value().toInt(-1));
+        });
+    }
+
     QJsonObject result;
     result.insert(QStringLiteral("subscribed"),
-                  QJsonArray::fromStringList(QStringList(ids.cbegin(), ids.cend())));
+                  QJsonArray::fromStringList(QStringList(next.cbegin(), next.cend())));
+    if (!replaying.isEmpty())
+        result.insert(QStringLiteral("replaying"), replaying);
     return Response::success(req.id, result);
 }
 
@@ -11891,10 +11946,11 @@ bool ControlServer::gateForInjection(const QString &sessionId, const QString &br
 // --- event fan-out ---------------------------------------------------------
 
 void ControlServer::publishLifecycleEvent(const QString &sessionId,
-                                          const NormalizedBrainEvent &ev)
+                                          const NormalizedBrainEvent &evIn)
 {
+    NormalizedBrainEvent ev = evIn;
     noteFaceEvent(sessionId, ev);
-    m_store.appendEvent(sessionId, ev);
+    ev.seq = m_store.appendEvent(sessionId, ev, &ev.ts); // E05.01: live seq == stored seq
     broadcastSessionEvent(sessionId, ev);
     emit sessionEvent(sessionId, ev);
 }
@@ -11972,8 +12028,10 @@ QString ControlServer::faceStateFor(const QString &sessionId, qint64 nowMs) cons
     return BotFaceState::computeName(sig);
 }
 
-void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrainEvent &ev)
+void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrainEvent &evIn)
 {
+    // Local copy so the persisted seq/ts (E05.01) ride on the live frames below.
+    NormalizedBrainEvent ev = evIn;
     // The user hit Stop and hasn't sent since: anything still arriving is a
     // straggler from the killed brain (a CLI flushing buffered stdout, an "exited"
     // error). cancelSession already published final{cancelled}; letting these
@@ -11991,8 +12049,9 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
 
     noteFaceEvent(sessionId, ev);
 
-    // Persist first so history is durable even if no client is connected.
-    m_store.appendEvent(sessionId, ev);
+    // Persist first so history is durable even if no client is connected. The
+    // assigned seq is stamped onto the live frame (E05.01).
+    ev.seq = m_store.appendEvent(sessionId, ev, &ev.ts);
 
     // Mirror brain lifecycle into the session row state.
     if (ev.kind == NormalizedBrainEvent::Kind::ThreadStarted) {
@@ -12174,6 +12233,39 @@ void ControlServer::broadcastSessionEvent(const QString &sessionId, const Normal
             continue;
         client->sendTextMessage(payload);
     }
+}
+
+// E05.01: resend every stored event after `sinceSeq` to one client, in order,
+// paged so a long gap never builds one giant frame burst in memory. Ends with
+// a session.replayed{session_id, last_seq} marker so the client knows it is live.
+void ControlServer::replaySessionTo(QWebSocket *client, const QString &sessionId, int sinceSeq)
+{
+    int cursor = sinceSeq;
+    bool more = true;
+    while (more && client) {
+        const QVector<StoredEvent> page = m_store.eventsSince(sessionId, cursor, 500, &more);
+        for (const StoredEvent &se : page) {
+            NormalizedBrainEvent ev = se.ev;
+            ev.seq = se.seq;
+            ev.ts = se.ts;
+            client->sendTextMessage(QString::fromUtf8(
+                QJsonDocument(makeSessionEventFrame(sessionId, ev)).toJson(QJsonDocument::Compact)));
+            cursor = se.seq;
+        }
+        if (page.isEmpty())
+            break;
+    }
+    if (!client)
+        return;
+    QJsonObject data;
+    data.insert(QStringLiteral("session_id"), sessionId);
+    data.insert(QStringLiteral("last_seq"), m_store.lastSeq(sessionId));
+    QJsonObject frame;
+    frame.insert(QStringLiteral("v"), 1);
+    frame.insert(QStringLiteral("event"), QStringLiteral("session.replayed"));
+    frame.insert(QStringLiteral("data"), data);
+    client->sendTextMessage(
+        QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact)));
 }
 
 // --- E07.05 emergency stop / E07.01 audit verify+export -------------------------
