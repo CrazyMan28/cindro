@@ -152,3 +152,15 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
 - **What `connect` grants.** Answering it grants the reviewed scopes to the main bot (`exec`), and only for providers that are really connected. Anything else is refused with `not_connected`.
 - **Specialists.** Hired specialists get their scopes one at a time later, in Settings › Connections.
 - **Optional.** "Skip for now" answers with no grants.
+
+## E21.08 First ingestion, fact review, voice, then the briefing
+
+- **Stages.** The first-run chat now has nine: look, names, personality, life, connect, **facts**, pair, **voice**, brief. The briefing is still last, and answering it creates the schedule.
+- **Facts.** When `connect` is answered, the server builds candidate facts. Sources:
+  - your name and life areas
+  - each connected account and its watched repos
+  - the calendar: repeating events as routines, then the next three
+- **Nothing is stored until you review it.** The card lets you untick, edit inline and add your own.
+- **Storing.** Kept facts go into memory tagged `onboarding` and `reviewed`. Re-answering never stores the same fact twice.
+- **Voice.** Optional. Picking one previews it and sets `tts_voice`; Skip leaves the default.
+- **Clipping.** The chat thread renders as a layer, because the rotating faces escaped the scissor clip and drew over the header and composer.

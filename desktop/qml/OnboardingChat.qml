@@ -36,6 +36,13 @@ Rectangle {
     property var reviewed: ["calendar.read", "github.read", "canvas.read"]
     property string connMsg: ""
     property bool needGoogleClient: false
+    // E21.08 fact review (candidates from the server; you keep / edit / add) + voice
+    property var factEdits: []      // [{text, keep}]
+    property var voices: []
+    property string pickVoice: ""
+    function seedFacts() {
+        factEdits = (st.fact_candidates || []).map(function (f) { return { text: f.text, source: f.source, keep: true } })
+    }
     readonly property var providers: [
         { id: "google", name: "Google", logo: "G", colour: "#4285f4",
           scopes: [["calendar.read", "Calendar (read)"], ["calendar.write", "Calendar events (asks before changes)"],
@@ -60,6 +67,8 @@ Rectangle {
         names: "Love it. What should I call myself?",
         personality: "Nice to meet you. Pick my personality. It changes how I talk and how I move.",
         life: "What’s on your plate right now? Pick everything that applies.",
+        facts: "Here’s what I picked up so far. Keep what’s right, fix what isn’t. Only what you keep goes into my memory.",
+        voice: "Want me to talk out loud too? Pick a voice, or skip it. You can change it any time.",
         connect: "Got it. Connect the accounts I should look at. You sign in with your own account and choose exactly what I can see.",
         pair: "Your server is running. Let’s pair your phone so I can reach you and you can approve things with your fingerprint.",
         brief: "Last thing: when should I brief you each morning? I’ll send it to your phone even if the laptop is off.",
@@ -71,6 +80,8 @@ Rectangle {
         if (stage === "names") return (a.bot_name || "") + " · " + (a.user_name || "")
         if (stage === "personality") return a.vibe || ""
         if (stage === "life") return (a.areas || []).join(", ")
+        if (stage === "facts") return (a.keep || []).length ? "Keep " + a.keep.length + (a.keep.length === 1 ? " fact." : " facts.") : "Nothing yet."
+        if (stage === "voice") return a.voice ? "That voice." : "No voice for now."
         if (stage === "connect") return (a.grants || []).length ? "Done connecting · " + a.grants.length + " scopes" : "Later."
         if (stage === "pair") return "Paired."
         if (stage === "brief") return a.time || ""
@@ -78,12 +89,12 @@ Rectangle {
     }
     function answer(stage, a) { err = ""; if (demo) { demoAdvance(stage, a); return } bridge.onboarding("onboarding.answer", { "stage": stage, "answer": a }) }
     function demoAdvance(stage, a) {
-        var order = ["look", "names", "personality", "life", "connect", "pair", "brief"], i = order.indexOf(stage)
+        var order = ["look", "names", "personality", "life", "connect", "facts", "pair", "voice", "brief"], i = order.indexOf(stage)
         var ans = Object.assign({}, answers); ans[stage] = a
         var ex2 = Object.assign({}, ex)
         if (stage === "look") ex2.face = { body: a.body, colour: a.colour }
         if (stage === "names") ex2.name = a.bot_name
-        st = Object.assign({}, st, { answers: ans, executive: ex2, stage: order[Math.min(i + 1, 6)], done: i === 6,
+        st = Object.assign({}, st, { answers: ans, executive: ex2, stage: order[Math.min(i + 1, 8)], done: i === 8,
                                      team_proposals: stage === "life" ? [{ identity: { name: "Scholar", body: "flower", colour: "#8AB4F8", personality: "Patient tutor" } },
                                                                           { identity: { name: "Forge", body: "cloud", colour: "#ff9f1c", personality: "Builds and ships code" } }] : st.team_proposals })
     }
@@ -91,11 +102,17 @@ Rectangle {
         if (demo) {
             var args = Qt.application.arguments, k = args.indexOf("--onb-stage")
             var at = k >= 0 && k + 1 < args.length ? args[k + 1] : "look"
-            var order = ["look", "names", "personality", "life", "connect", "pair", "brief"], ans = {}
+            var order = ["look", "names", "personality", "life", "connect", "facts", "pair", "voice", "brief"], ans = {}
             var seed = { look: {}, names: { bot_name: "Cindro", user_name: "Sam" }, personality: { vibe: "Calm & direct" },
-                         life: { areas: ["College classes", "Coding projects"] }, connect: { grants: [] }, pair: {} }
+                         life: { areas: ["College classes", "Coding projects"] }, connect: { grants: [] },
+                         facts: { keep: [] }, pair: {}, voice: {} }
             for (var i = 0; i < order.indexOf(at); ++i) ans[order[i]] = seed[order[i]]
-            st = { stage: at, answers: ans, executive: { name: "Cindro", face: { body: "blob", colour: "#f4f4f5" } } }
+            st = { stage: at, answers: ans, executive: { name: "Cindro", face: { body: "blob", colour: "#f4f4f5" } },
+                   fact_candidates: [{ text: "The user's name is Sam.", source: "you" }, { text: "Sam is busy with: College classes.", source: "you" },
+                                     { text: "Sam is busy with: Coding projects.", source: "you" }, { text: "GitHub account: sam.", source: "github" },
+                                     { text: "Has \"Calc II lecture\" regularly.", source: "calendar" }] }
+            voices = [{ id: "en_paul_neutral", label: "Paul · neutral" }, { id: "en_amy_warm", label: "Amy · warm" }, { id: "jarvice", label: "Jarvice" }]
+            if (at === "facts") seedFacts()
             return
         }
         bridge.onboarding("onboarding.get")
@@ -104,6 +121,7 @@ Rectangle {
         target: bridge
         function onOnboardingState(s, e) { if (e) onb.err = e; else if (s && s.stage !== undefined) onb.st = s }
         function onPairingStarted(svg, code, payload, exp) { onb.qrSvg = svg }
+        function onVoicesListed(rows) { onb.voices = rows.slice(0, 8) }
         function onIntelResult(method, result, error) {
             if (method.indexOf("connector.") !== 0 || onb.stage !== "connect") return
             if (method === "connector.list") { if (!error) onb.conns = result.connections || []; return }
@@ -118,7 +136,7 @@ Rectangle {
             onb.loadConns()
         }
     }
-    onStageChanged: { botName = ""; if (stage === "pair" && !demo) bridge.devicesPairStart(); if (stage === "connect") loadConns() }
+    onStageChanged: { botName = ""; if (stage === "pair" && !demo) bridge.devicesPairStart(); if (stage === "connect") loadConns(); if (stage === "facts") seedFacts(); if (stage === "voice" && !demo) bridge.listVoices() }
 
     ColumnLayout {
         anchors.fill: parent
@@ -150,6 +168,10 @@ Rectangle {
             Layout.fillHeight: true
             contentHeight: tcol.implicitHeight + 40
             clip: true
+            // The faces animate with rotations, which scissor clipping doesn't always
+            // contain (they drew over the header and composer); a layer is bounded by
+            // the viewport whatever the renderer.
+            layer.enabled: true
             boundsBehavior: Flickable.StopAtBounds
             onContentHeightChanged: if (contentHeight > height) contentY = contentHeight - height
             Behavior on contentY { NumberAnimation { duration: Theme.reducedMotion ? 0 : 320; easing.type: Easing.OutCubic } }
@@ -172,7 +194,7 @@ Rectangle {
 
                 // answered stages: the bot's line, then you
                 Repeater {
-                    model: ["look", "names", "personality", "life", "connect", "pair", "brief"].filter(function (s) { return onb.answers[s] !== undefined && s !== onb.stage })
+                    model: ["look", "names", "personality", "life", "connect", "facts", "pair", "voice", "brief"].filter(function (s) { return onb.answers[s] !== undefined && s !== onb.stage })
                     delegate: ColumnLayout {
                         required property string modelData
                         Layout.fillWidth: true
@@ -201,7 +223,7 @@ Rectangle {
                     Loader {
                         id: cardLoader
                         width: parent.width
-                        sourceComponent: ({ look: lookCard, personality: vibeCard, life: lifeCard, connect: connectCard, pair: pairCard, brief: briefCard, done: doneCard })[onb.stage] || null
+                        sourceComponent: ({ look: lookCard, personality: vibeCard, life: lifeCard, connect: connectCard, facts: factsCard, pair: pairCard, voice: voiceCard, brief: briefCard, done: doneCard })[onb.stage] || null
                     }
                 }
                 Text { visible: onb.err.length > 0; text: onb.err; color: Tokens.red; font.family: Theme.fontSans; font.pixelSize: 12; Layout.leftMargin: 42 }
@@ -429,6 +451,73 @@ Rectangle {
                       enabled: onb.conns.some(function (c) { return c.status === "connected" })
                       onClicked: onb.answer("connect", { "grants": onb.connectedGrants() }) }
                 Btn { small: true; variant: "ghost"; text: "Skip for now"; onClicked: onb.answer("connect", { "grants": [] }) }
+            }
+        }
+    }
+    Component {
+        id: factsCard
+        ColumnLayout {
+            spacing: 6
+            Repeater {
+                model: onb.factEdits
+                delegate: Rectangle {
+                    id: fr
+                    required property var modelData
+                    required property int index
+                    Layout.fillWidth: true; Layout.maximumWidth: 560
+                    implicitHeight: 40; radius: 12
+                    color: modelData.keep ? Tokens.s1 : "transparent"; border.width: 1; border.color: modelData.keep ? Tokens.line2 : Tokens.line
+                    opacity: modelData.keep ? 1 : 0.55
+                    Behavior on opacity { NumberAnimation { duration: 160 } }
+                    RowLayout {
+                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 10
+                        Rectangle { width: 18; height: 18; radius: 5; color: fr.modelData.keep ? Tokens.fg : "transparent"; border.width: 1; border.color: fr.modelData.keep ? Tokens.fg : Tokens.line2
+                            Text { anchors.centerIn: parent; visible: fr.modelData.keep; text: "✓"; color: "#000"; font.pixelSize: 12; font.weight: Font.Bold }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: { var f = onb.factEdits.slice(); f[fr.index] = Object.assign({}, f[fr.index], { keep: !f[fr.index].keep }); onb.factEdits = f } } }
+                        TextInput { Layout.fillWidth: true; text: fr.modelData.text; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13
+                            clip: true; selectByMouse: true; font.strikeout: !fr.modelData.keep
+                            onEditingFinished: { if (text === fr.modelData.text) return; var f = onb.factEdits.slice(); f[fr.index] = Object.assign({}, f[fr.index], { text: text }); onb.factEdits = f } }
+                        Text { text: fr.modelData.source || ""; color: Tokens.faint; font.family: Theme.fontMono; font.pixelSize: 10 }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.maximumWidth: 560; spacing: 6
+                TextField { id: addFact; Layout.fillWidth: true; color: Tokens.fg; font.pixelSize: 13; placeholderText: "Add something I should know…"
+                    background: Rectangle { radius: 10; color: Tokens.s2; border.width: 1; border.color: Tokens.line }
+                    onAccepted: { if (!text.trim().length) return; onb.factEdits = onb.factEdits.concat([{ text: text.trim(), source: "you", keep: true }]); text = "" } }
+            }
+            RowLayout {
+                spacing: 6
+                Btn { variant: "pri"; small: true
+                      readonly property int n: onb.factEdits.filter(function (f) { return f.keep }).length
+                      text: n ? "Remember " + n + (n === 1 ? " fact" : " facts") : "Remember nothing"
+                      onClicked: onb.answer("facts", { "keep": onb.factEdits.filter(function (f) { return f.keep }).map(function (f) { return f.text }) }) }
+            }
+        }
+    }
+    Component {
+        id: voiceCard
+        ColumnLayout {
+            spacing: 8
+            Flow {
+                Layout.fillWidth: true; Layout.maximumWidth: 600; spacing: 6
+                Repeater {
+                    model: onb.voices
+                    delegate: Btn {
+                        required property var modelData
+                        small: true; text: modelData.label || modelData.id
+                        variant: onb.pickVoice === modelData.id ? "pri" : ""
+                        onClicked: { onb.pickVoice = modelData.id; if (!onb.demo) bridge.previewVoice(modelData.id) }
+                    }
+                }
+            }
+            Text { visible: !onb.voices.length; text: "Loading voices…"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+            RowLayout {
+                spacing: 6
+                Btn { variant: "pri"; small: true; enabled: onb.pickVoice.length > 0; text: "Use this voice"; onClicked: onb.answer("voice", { "voice": onb.pickVoice }) }
+                Btn { small: true; variant: "ghost"; text: "Skip"; onClicked: onb.answer("voice", {}) }
             }
         }
     }
