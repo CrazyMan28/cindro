@@ -123,6 +123,9 @@ private object Routes {
     const val APPROVE = "approve/{challengeId}"
     // M4 / E19.10: tab roots (each inside its own nested graph, PhoneTab.graph)
     const val TAB_HOME = "tab_home"
+    const val TAB_SETTINGS = "tab_settings"
+    const val SET_APPEARANCE = "set_appearance"
+    const val SET_BOTSTUDIO = "set_botstudio"
     const val TAB_BOTS = "tab_bots"
     const val TAB_INBOX = "tab_inbox"
     const val TAB_SEARCH = "tab_search"
@@ -539,7 +542,23 @@ fun AppNav(
                     PhonePermissionsScreen(viewModel = vm, activity = activity, onOpenDrawer = ::openDrawer)
                 }
             }
-            navigation(route = PhoneTab.SETTINGS.graph, startDestination = Routes.SETTINGS) {
+            navigation(route = PhoneTab.SETTINGS.graph, startDestination = Routes.TAB_SETTINGS) {
+                // E19.06: Grok-style list -> focused panels
+                composable(Routes.TAB_SETTINGS) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        com.cindro.app.ui.shell.SettingsList(onOpen = { route -> nav.navigate(route) })
+                    }
+                }
+                composable(Routes.SET_APPEARANCE) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        com.cindro.app.ui.shell.AppearancePanel(repo = app.repository, onBack = { nav.popBackStack() })
+                    }
+                }
+                composable(Routes.SET_BOTSTUDIO) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        com.cindro.app.ui.shell.BotStudioPanel(repo = app.repository, onBack = { nav.popBackStack() })
+                    }
+                }
                 composable(Routes.SETTINGS) {
                     Gated(appUnlocked, activity, { appUnlocked = true }) {
                         val vm: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(app))
@@ -583,7 +602,7 @@ fun AppNav(
 
         // ---- M4 / E19.10: Home · Bots · Inbox · Search · Settings ------------
         // Only on a tab's root, only once unlocked (never over the gate / pairing).
-        val tabRoots = setOf(Routes.TAB_HOME, Routes.TAB_BOTS, Routes.TAB_INBOX, Routes.TAB_SEARCH, Routes.SETTINGS)
+        val tabRoots = setOf(Routes.TAB_HOME, Routes.TAB_BOTS, Routes.TAB_INBOX, Routes.TAB_SEARCH, Routes.TAB_SETTINGS)
         if (appUnlocked && currentRoute in tabRoots) {
             val dest = currentBackStackEntry?.destination
             val curTab = PhoneTab.entries.firstOrNull { t -> dest?.hierarchy?.any { it.route == t.graph } == true }

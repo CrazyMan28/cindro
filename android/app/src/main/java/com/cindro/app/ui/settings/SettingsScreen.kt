@@ -167,37 +167,6 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // --- M4 / E19.10: everything that used to be its own drawer tab ---
-            GlowCard(modifier = Modifier.fillMaxWidth()) {
-                Column {
-                    listOf(
-                        "phone" to ("Phone tools" to "What the phone lets bots do"),
-                        "files" to ("Files" to "Bot folders and files on cindro-core"),
-                        "proactive" to ("Modes & briefings" to "School, Competition, Family… and check-ins"),
-                        "memory" to ("Memory" to "What your bots remember"),
-                        "skills" to ("Skill Studio" to "Shared with Claude Code"),
-                        "mcp" to ("Tools & MCP" to "One gateway for every bot"),
-                        "plugins" to ("Plugins" to "Add-ons for your bots"),
-                        "brains" to ("Models" to "Who thinks with what, where"),
-                        "sessions" to ("All chats" to "Every conversation"),
-                        "queue" to ("Queue" to "Work waiting to run"),
-                        "computer" to ("Computer" to "Watch or take over a bot's desktop"),
-                        "canvas" to ("Canvas" to "What your bots drew for you"),
-                    ).forEach { (route, label) ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable { onNavigate(route) }.padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(label.first, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyLarge)
-                                Text(label.second, color = JarvisPalette.TextFaint, style = MaterialTheme.typography.bodySmall)
-                            }
-                            Text("›", color = JarvisPalette.TextFaint)
-                        }
-                    }
-                }
-            }
-
             // --- Connection ---
             GlowCard(modifier = Modifier.fillMaxWidth()) {
                 Column {
