@@ -183,9 +183,31 @@ def test_heartbeat_and_offline_sweep(tmp_path):
     reg = MachineRegistry(tmp_path / "m.json")
     row = reg.add("box", "linux")["row"]
     reg.set_meta(row["id"], caps=["screenshot"], version="0.2.0", lend={"exec": False})
-    reg.heartbeat(row["id"], now_ms=1_000_000)
+    reg.heartbeat(row["id"], now_ms=1_000_000, pinged=True)
     pub = reg.list()[0]
     assert pub["status"] == "online" and pub["caps"] == ["screenshot"] and pub["version"] == "0.2.0"
     assert reg.sweep_offline(now_ms=1_000_000 + 59_000) == []          # 2 missed: still online
     assert reg.sweep_offline(now_ms=1_000_000 + 61_000) == [row["id"]]  # 3 missed: offline
     assert reg.list()[0]["status"] == "offline"
+
+
+def test_agent_that_never_pings_is_not_swept(tmp_path):
+    """An older agent (hello only, no pings) stays online while its socket lives."""
+    reg = MachineRegistry(tmp_path / "m.json")
+    row = reg.add("old", "linux")["row"]
+    reg.heartbeat(row["id"], now_ms=1_000_000)
+    assert reg.sweep_offline(now_ms=9_000_000) == []
+
+
+async def test_sweep_drop_closes_the_socket(tmp_path):
+    reg = MachineRegistry(tmp_path / "m.json")
+    row = reg.add("box", "linux")["row"]
+    hub = AgentHub(reg)
+    closed = []
+
+    class W(FakeWs):
+        async def close(self, code=1000):
+            closed.append(code)
+    hub.register(AgentConnection(row["id"], W()))
+    await hub.drop(row["id"])
+    assert closed == [4408] and hub.online(row["id"]) is False

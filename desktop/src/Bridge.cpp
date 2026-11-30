@@ -451,16 +451,12 @@ void Bridge::setStatus(const QString &s)
 
 void Bridge::connectToDaemon()
 {
-    if (m_connected) {
+    // Never re-open a socket that is still connecting / handshaking (a backoff
+    // tick during pairing used to drop the pairing socket mid-flight).
+    if (m_connected || m_socket->state() != QAbstractSocket::UnconnectedState)
         return;
-    }
-    const QString tok = readControlToken();
-    if (tok.isEmpty()) {
-        setStatus(QStringLiteral("no token"));
-        emit errorOccurred(QStringLiteral("admin token not found at ~/.config/jarvis/admin/admin_token "
-                                          "(is jarvisd running?)"));
-        // Still attempt connect; daemon may reject, which surfaces a clear error.
-    }
+    if (m_remoteBlocked && m_pairCode.isEmpty())
+        return; // refused or identity changed: wait until the user re-pairs/forgets
     setStatus(QStringLiteral("connecting"));
     // E43.03: a paired remote cindro-core wins over the local daemon; a pairing
     // in progress dials the URL being paired.
@@ -474,6 +470,12 @@ void Bridge::connectToDaemon()
         m_socket->open(QUrl(m_remote.url()));
     } else {
         m_remoteMode = false;
+        if (readControlToken().isEmpty()) {
+            setStatus(QStringLiteral("no token"));
+            emit errorOccurred(QStringLiteral("admin token not found at ~/.config/jarvis/admin/admin_token "
+                                              "(is jarvisd running?)"));
+            // Still attempt connect; daemon may reject, which surfaces a clear error.
+        }
         m_socket->open(QUrl(controlUrl()));
     }
     if (wasRemote != m_remoteMode)
@@ -502,6 +504,8 @@ void Bridge::pairWithServer(const QString &url, const QString &code)
     }
     m_pairUrl = u;
     m_pairCode = code.trimmed();
+    m_remoteBlocked = false;
+    m_reconnectTimer->stop();
     if (m_socket->state() != QAbstractSocket::UnconnectedState)
         m_socket->abort();
     m_connected = false;
@@ -512,6 +516,8 @@ void Bridge::pairWithServer(const QString &url, const QString &code)
 void Bridge::forgetServer()
 {
     m_remote.forget();
+    m_remoteBlocked = false;
+    m_reconnectTimer->stop();
     if (m_socket->state() != QAbstractSocket::UnconnectedState)
         m_socket->abort();
     m_remoteMode = false;
@@ -524,6 +530,18 @@ void Bridge::forgetServer()
 bool Bridge::handleRemoteHandshake(const QJsonObject &obj)
 {
     if (obj.contains(QStringLiteral("challenge"))) {
+        // Before signing anything, the SERVER proves it holds the key we pinned
+        // at pairing (signature over our nonce + its challenge). An unpinned or
+        // wrong server is refused (review fix: the fp string alone proved nothing).
+        if (!m_remote.verifyServer(obj.value(QStringLiteral("server_sig")).toString(),
+                                   obj.value(QStringLiteral("challenge")).toString())) {
+            m_remoteBlocked = true;
+            setStatus(QStringLiteral("server identity not proven — re-pair"));
+            emit errorOccurred(QStringLiteral("cindro-core could not prove it is the server you paired "
+                                              "with; not connecting (re-pair in Settings → Server)"));
+            m_socket->close();
+            return true;
+        }
         QJsonObject sig;
         sig.insert(QStringLiteral("sig"),
                    m_remote.signChallengeB64(obj.value(QStringLiteral("challenge")).toString()));
@@ -533,7 +551,8 @@ bool Bridge::handleRemoteHandshake(const QJsonObject &obj)
     if (obj.value(QStringLiteral("paired")).toBool()) {
         const QString host = QUrl(m_pairUrl).host();
         m_remote.savePaired(m_pairUrl, obj.value(QStringLiteral("device_id")).toString(),
-                            obj.value(QStringLiteral("fp")).toString(), host);
+                            obj.value(QStringLiteral("fp")).toString(), host,
+                            obj.value(QStringLiteral("server_pk")).toString());
         m_pairCode.clear();
         m_pairUrl.clear();
         emit pairingResult(true, QStringLiteral("Paired with ") + host);
@@ -544,7 +563,8 @@ bool Bridge::handleRemoteHandshake(const QJsonObject &obj)
     if (obj.value(QStringLiteral("authed")).toBool()) {
         // Pin: the server identity must be the one we paired with.
         const QString fp = obj.value(QStringLiteral("fp")).toString();
-        if (!m_remote.pinnedFingerprint().isEmpty() && fp != m_remote.pinnedFingerprint()) {
+        if (m_remote.pinnedFingerprint().isEmpty() || fp != m_remote.pinnedFingerprint()) {
+            m_remoteBlocked = true;
             setStatus(QStringLiteral("server identity changed — re-pair"));
             emit errorOccurred(QStringLiteral("cindro-core's identity changed since pairing; "
                                               "refusing to connect (re-pair in Settings)"));
@@ -555,7 +575,12 @@ bool Bridge::handleRemoteHandshake(const QJsonObject &obj)
         onSessionReady();
         return true;
     }
-    if (obj.contains(QStringLiteral("error"))) {
+    // Only a handshake-level refusal (no request id) ends the attempt; a stray
+    // reply to some request is not a pairing failure.
+    if (obj.contains(QStringLiteral("error")) && obj.value(QStringLiteral("id")).toInt(0) == 0) {
+        const QString code = obj.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString();
+        if (code == QStringLiteral("not_paired") || code == QStringLiteral("bad_signature"))
+            m_remoteBlocked = true; // revoked / wrong key: needs a re-pair, not a retry loop
         const QString msg = obj.value(QStringLiteral("error")).toObject()
                                 .value(QStringLiteral("message")).toString(QStringLiteral("refused"));
         if (!m_pairCode.isEmpty()) {
@@ -605,6 +630,10 @@ void Bridge::onSessionReady()
     // was held in the outbox.
     syncSubscriptions(resumed);
     flushOutbox();
+    // A first message typed offline into a fresh chat: its session.create was
+    // dropped while unreachable — create it now; the reply flushes the text.
+    if (m_sessionId.isEmpty() && !m_pendingText.isEmpty())
+        createSession(QString(), QString(), QString());
     if (m_remoteMode) {
         m_liveTicks = 0;
         m_pingSentMs = QDateTime::currentMSecsSinceEpoch();
@@ -632,7 +661,7 @@ void Bridge::flushOutbox()
 
 void Bridge::scheduleReconnect()
 {
-    if (m_reconnectTimer->isActive())
+    if (m_reconnectTimer->isActive() || (m_remoteBlocked && m_pairCode.isEmpty()))
         return;
     m_reconnectTimer->start(m_reconnectDelayMs);
     m_reconnectDelayMs = qMin(m_reconnectDelayMs * 2, 30000);
@@ -715,7 +744,8 @@ void Bridge::send(const QString &method, const QVariantMap &params, int id)
     obj.insert(QStringLiteral("params"), QJsonObject::fromVariantMap(params));
 
     const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
-    if (m_socket->state() != QAbstractSocket::ConnectedState) {
+    if (m_socket->state() != QAbstractSocket::ConnectedState
+        || (m_remoteMode && !m_remoteAuthed)) {   // no Contract A frames before sign-in
         // Best-effort telemetry (viewer-lease heartbeats, pins) must NEVER spam
         // the chat with "dropped" errors during a reconnect — they're fire-and-
         // forget and the next heartbeat re-establishes them. Only surface drops

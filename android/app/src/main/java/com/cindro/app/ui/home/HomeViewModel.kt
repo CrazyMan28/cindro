@@ -58,10 +58,11 @@ internal fun parseDevicesOverview(ov: com.google.gson.JsonObject): Pair<List<Dev
         val d = el.asJsonObject
         val online = d.get("online")?.asBoolean ?: false
         val paused = d.getAsJsonObject("lend")?.get("paused")?.asBoolean ?: false
-        val tools = d.getAsJsonArray("tools")?.map {
-            val t = it.asJsonObject
-            t.get("tool").asString.removePrefix("laptop.").removePrefix("phone.") +
-                if (t.get("mode")?.asString == "asks") " (asks)" else ""
+        val tools = d.getAsJsonArray("tools")?.mapNotNull {
+            val t = it.takeIf { e -> e.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            val name = t.get("tool")?.takeIf { e -> e.isJsonPrimitive }?.asString ?: return@mapNotNull null
+            name.removePrefix("laptop.").removePrefix("phone.") +
+                if (t.get("mode")?.takeIf { e -> e.isJsonPrimitive }?.asString == "asks") " (asks)" else ""
         }.orEmpty()
         val label = when {
             !online -> "Offline — tools paused"
@@ -69,8 +70,10 @@ internal fun parseDevicesOverview(ov: com.google.gson.JsonObject): Pair<List<Dev
             tools.isEmpty() -> "Lends nothing"
             else -> tools.joinToString(" · ")
         }
-        out += DeviceSummary(d.get("id").asString, d.get("name")?.asString ?: "device",
-            d.get("kind")?.asString ?: "device", online, label, d.get("work_waiting")?.asInt ?: 0)
+        val id = d.get("id")?.takeIf { it.isJsonPrimitive }?.asString ?: return@forEach
+        out += DeviceSummary(id, d.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: "device",
+            d.get("kind")?.takeIf { it.isJsonPrimitive }?.asString ?: "device", online, label,
+            d.get("work_waiting")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0)
     }
     return out to (ov.get("work_waiting")?.asInt ?: 0)
 }
@@ -199,15 +202,19 @@ class HomeViewModel(
 
     fun refreshDevices() {
         viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { repo.devicesOverview() } }
-                .onSuccess { ov ->
-                    val (list, waiting) = parseDevicesOverview(ov)
-                    _uiState.update { it.copy(devices = list, workWaiting = waiting) }
-                    // E01.05: the home-screen face follows the executive's state.
-                    ov.getAsJsonObject("server")?.get("face_state")?.asString?.let {
-                        com.cindro.app.widget.BotFaceWidgetProvider.push(appContext, it)
-                    }
-                }
+            // Review fix: parsing runs INSIDE runCatching — a malformed overview
+            // (older/other server, JSON nulls) must never crash the app.
+            runCatching {
+                val ov = withContext(Dispatchers.IO) { repo.devicesOverview() }
+                val face = ov.getAsJsonObject("server")?.get("face_state")
+                    ?.takeIf { it.isJsonPrimitive }?.asString
+                parseDevicesOverview(ov) to face
+            }.onSuccess { (parsed, face) ->
+                val (list, waiting) = parsed
+                _uiState.update { it.copy(devices = list, workWaiting = waiting) }
+                // E01.05: the home-screen face follows the executive's state.
+                face?.let { com.cindro.app.widget.BotFaceWidgetProvider.push(appContext, it) }
+            }
         }
     }
 

@@ -156,7 +156,9 @@ async def smoke(d: Daemon):
 
     # --- laptop work waits; device-channel controls ------------------------------------------
     # the user lends a (currently offline) laptop's files: work for it queues
-    await ctl.call("devices.lend.set", {"device_id": "victus-fedora", "patch": {"files": True}})
+    lap, lap_id, _, _ = await pair_device(d, ctl, "victus-fedora", {"kind": "laptop", "platform": "linux"})
+    await lap.close()  # the laptop goes away
+    await ctl.call("devices.lend.set", {"device_id": lap_id, "patch": {"files": True}})
     lt = await phone.call("task.create", {"profile": "coder", "title": "fix typo", "prompt": "Open notes.md on my laptop and fix the typo"})
     ltid = lt.get("id")
     waiting = await until_status(ctl, ltid, ["waiting"])

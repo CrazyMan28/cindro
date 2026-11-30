@@ -97,8 +97,8 @@ async def smoke(d):
                                                {"session_id": sid, "since_seq": last_seen}))["events"]]
     ok(bool(missed) and missed == want, "reconnecting laptop receives exactly the missed events",
        {"got": missed, "want": want})
-    ok(min(missed) == last_seen + 1 or min(want) > last_seen, "no duplicate of anything already seen",
-       {"last_seen": last_seen, "first": min(missed) if missed else None})
+    ok(bool(missed) and min(missed) > last_seen and len(set(missed)) == len(missed),
+       "no duplicate of anything already seen", {"last_seen": last_seen, "first": min(missed) if missed else None})
 
     # --- 5) additive subscribe ----------------------------------------------------------------
     s2 = (await ctl.call("session.create", {"profile": "coder", "brain": "codex", "title": "b"}))["session_id"]

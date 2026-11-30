@@ -46,7 +46,7 @@ async def _offline_sweep() -> None:
     while True:
         await asyncio.sleep(registry.HEARTBEAT_S)
         for mid in registry.sweep_offline():
-            hub.unregister(mid)
+            await hub.drop(mid)
 
 
 @asynccontextmanager
@@ -287,7 +287,9 @@ async def agent_ws(ws: WebSocket):
                                   lend=msg.get("lend"), os_name=msg.get("os"))
                 registry.heartbeat(m["id"])
             elif kind == "ping":
-                registry.heartbeat(m["id"])
+                if not hub.online(m["id"]):
+                    hub.register(conn)  # e.g. swept while the socket survived a sleep
+                registry.heartbeat(m["id"], pinged=True)
                 await ws.send_text(json.dumps({"type": "pong", "ts": msg.get("ts")}))
     except WebSocketDisconnect:
         pass

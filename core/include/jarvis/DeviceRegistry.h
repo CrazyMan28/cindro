@@ -63,6 +63,9 @@ public:
     // Short fingerprint of the public key (sha256 -> first 16 hex chars) used as
     // the `fp` in the pairing payload.
     QString identityFingerprint() const;
+    // Detached ed25519 signature with the DAEMON identity key: lets a client
+    // check it is talking to the server it paired with (E43.03 review fix).
+    QByteArray signWithIdentity(const QByteArray &message) const;
 
     // --- device CRUD -------------------------------------------------------
     QVector<DeviceRow> list() const { return m_devices; }

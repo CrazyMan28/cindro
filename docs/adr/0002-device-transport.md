@@ -51,7 +51,11 @@ Capability routing and offline reconciliation, decided together with the transpo
 
 - `scripts/remote_client_smoke.py`: the device channel is not bound to a wildcard address; a client signs in with
   its own key and no token; a phone cannot make itself a client; the real desktop app connects with only its key.
-- The fingerprint pin is enforced client-side (`Bridge::handleRemoteHandshake`, Android `DeviceClient`); a
-  dedicated "changed fingerprint is refused" desktop test is still owed.
+- Server identity: a client sends a fresh `client_nonce` in its hello; the server answers the challenge with
+  `server_sig` = ed25519(daemon key, "cindro-server-auth-v1" || nonce || challenge) and the desktop app verifies it
+  against the server key it pinned at pairing BEFORE signing anything (an unpinned server is refused). This stops
+  an impostor server. It does not stop a live relay by an attacker already inside the tailnet (no channel
+  binding without TLS) — that is the WireGuard layer's job, and the reason this ADR keeps the device channel off
+  every non-tailnet interface. `scripts/remote_client_smoke.py` verifies the proof on every client connect.
 - `scripts/device_lending_smoke.py`, `scripts/revoke_live_socket.py`, `scripts/cross_device_stream.py`,
   `scripts/approval_store_smoke.py`: liveness, revoke, resume and approvals as described above.

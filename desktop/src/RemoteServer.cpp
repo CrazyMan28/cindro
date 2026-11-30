@@ -14,15 +14,23 @@ RemoteServer::RemoteServer(QString configDir) : m_dir(std::move(configDir)) {}
 
 static bool writePrivate(const QString &path, const QByteArray &data)
 {
+    // Created 0600 from the first byte (no world-readable window), then renamed
+    // into place atomically (review fix).
     QDir().mkpath(QFileInfo(path).absolutePath());
-    QSaveFile f(path);
-    if (!f.open(QIODevice::WriteOnly))
+    const QString tmp = path + QStringLiteral(".tmp");
+    QFile::remove(tmp);
+    QFile f(tmp);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::NewOnly,
+                QFileDevice::ReadOwner | QFileDevice::WriteOwner))
         return false;
-    f.write(data);
-    if (!f.commit())
+    if (f.write(data) != data.size()) {
+        f.close();
+        QFile::remove(tmp);
         return false;
-    QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    return true;
+    }
+    f.close();
+    QFile::remove(path);
+    return QFile::rename(tmp, path);
 }
 
 bool RemoteServer::load()
@@ -35,6 +43,7 @@ bool RemoteServer::load()
     m_deviceId = o.value(QStringLiteral("device_id")).toString();
     m_fp = o.value(QStringLiteral("fp")).toString();
     m_serverName = o.value(QStringLiteral("server_name")).toString(QStringLiteral("cindro-core"));
+    m_serverPk = o.value(QStringLiteral("server_pk")).toString();
     return configured() && ensureKey();
 }
 
@@ -49,9 +58,19 @@ bool RemoteServer::ensureKey()
     const QString path = m_dir + QStringLiteral("/client_identity.key");
     QByteArray seed;
     QFile f(path);
-    if (f.open(QIODevice::ReadOnly))
+    if (f.exists()) {
+        // Never silently replace an existing identity (that would orphan the
+        // pairing): a key we cannot read is an error, not a reason to re-key.
+        if (!f.open(QIODevice::ReadOnly)) {
+            m_lastError = QStringLiteral("cannot read the client key: ") + f.errorString();
+            return false;
+        }
         seed = QByteArray::fromBase64(f.readAll().trimmed());
-    if (seed.size() != crypto_sign_SEEDBYTES) {
+        if (seed.size() != crypto_sign_SEEDBYTES) {
+            m_lastError = QStringLiteral("the client key file is damaged; re-pair this computer");
+            return false;
+        }
+    } else {
         seed.resize(crypto_sign_SEEDBYTES);
         randombytes_buf(seed.data(), size_t(seed.size()));
         if (!writePrivate(path, seed.toBase64())) {
@@ -92,6 +111,10 @@ QJsonObject RemoteServer::hello(const QString &pairCode)
         h.insert(QStringLiteral("machine_id"), QString::fromLatin1(mid.left(64)));
     if (!pairCode.isEmpty())
         h.insert(QStringLiteral("pair_code"), pairCode);
+    // Ask the server to prove it holds the key we pinned (verifyServer).
+    m_nonce.resize(32);
+    randombytes_buf(m_nonce.data(), size_t(m_nonce.size()));
+    h.insert(QStringLiteral("client_nonce"), QString::fromLatin1(m_nonce.toBase64()));
     return h;
 }
 
@@ -108,9 +131,24 @@ QString RemoteServer::signChallengeB64(const QString &challengeB64)
     return QString::fromLatin1(sig.toBase64());
 }
 
-bool RemoteServer::savePaired(const QString &url, const QString &deviceId, const QString &fp,
-                              const QString &serverName)
+bool RemoteServer::verifyServer(const QString &serverSigB64, const QString &challengeB64) const
 {
+    const QByteArray pk = QByteArray::fromBase64(m_serverPk.toLatin1());
+    const QByteArray sig = QByteArray::fromBase64(serverSigB64.toLatin1());
+    if (pk.size() != crypto_sign_PUBLICKEYBYTES || sig.size() != crypto_sign_BYTES || m_nonce.size() != 32)
+        return false;
+    const QByteArray msg = QByteArrayLiteral("cindro-server-auth-v1") + m_nonce
+                           + QByteArray::fromBase64(challengeB64.toLatin1());
+    return crypto_sign_verify_detached(reinterpret_cast<const unsigned char *>(sig.constData()),
+                                       reinterpret_cast<const unsigned char *>(msg.constData()),
+                                       static_cast<unsigned long long>(msg.size()),
+                                       reinterpret_cast<const unsigned char *>(pk.constData())) == 0;
+}
+
+bool RemoteServer::savePaired(const QString &url, const QString &deviceId, const QString &fp,
+                              const QString &serverName, const QString &serverPkB64)
+{
+    m_serverPk = serverPkB64;
     m_url = normalizeUrl(url);
     m_deviceId = deviceId;
     m_fp = fp;
@@ -120,6 +158,7 @@ bool RemoteServer::savePaired(const QString &url, const QString &deviceId, const
     o.insert(QStringLiteral("device_id"), m_deviceId);
     o.insert(QStringLiteral("fp"), m_fp);
     o.insert(QStringLiteral("server_name"), m_serverName);
+    o.insert(QStringLiteral("server_pk"), m_serverPk);
     return writePrivate(m_dir + QStringLiteral("/remote_server.json"),
                         QJsonDocument(o).toJson(QJsonDocument::Indented));
 }
@@ -130,6 +169,7 @@ void RemoteServer::forget()
     m_url.clear();
     m_deviceId.clear();
     m_fp.clear();
+    m_serverPk.clear();
 }
 
 QString RemoteServer::normalizeUrl(const QString &raw)

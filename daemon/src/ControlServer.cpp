@@ -201,6 +201,19 @@ bool ControlServer::start()
     // E05.02/E05.03: global event log + idempotency, persisted approvals.
     if (!m_eventLog.open())
         qWarning("jarvisd: event log unavailable: %s", qPrintable(m_eventLog.lastError()));
+    // Bound both tables on a 24/7 server: keep the newest 200k log rows and
+    // idempotency answers for 7 days; again every hour.
+    auto pruneLog = [this] {
+        if (!m_eventLog.isOpen())
+            return;
+        m_eventLog.trim(200000);
+        m_eventLog.pruneIdempotency(QDateTime::currentMSecsSinceEpoch() - 7LL * 24 * 3600 * 1000);
+    };
+    pruneLog();
+    auto *pruneTimer = new QTimer(this);
+    pruneTimer->setInterval(3600 * 1000);
+    connect(pruneTimer, &QTimer::timeout, this, pruneLog);
+    pruneTimer->start();
     if (!m_approvalStore.open())
         qWarning("jarvisd: approval store unavailable: %s",
                  qPrintable(m_approvalStore.lastError()));
@@ -496,6 +509,15 @@ void ControlServer::onSocketDisconnected()
     auto *client = qobject_cast<QWebSocket *>(sender());
     if (!client)
         return;
+    forgetSocket(client);
+    client->deleteLater();
+}
+
+// Every per-socket registration ControlServer keeps. Also called by the device
+// channel for remote desktop clients, whose sockets reach these sets through
+// the shared dispatcher (review fix: dangling QWebSocket* after disconnect).
+void ControlServer::forgetSocket(QWebSocket *client)
+{
     m_clients.remove(client);
     m_adminClients.remove(client);
     m_scopedClients.remove(client);
@@ -505,7 +527,9 @@ void ControlServer::onSocketDisconnected()
     // Drop this desktop client's live-widget viewer leases so unwatched widgets idle.
     m_widgetLeases.clearSource(
         QStringLiteral("desktop:") + QString::number(reinterpret_cast<quintptr>(client), 16));
-    client->deleteLater();
+    for (int i = m_outpostQueue.size() - 1; i >= 0; --i)
+        if (m_outpostQueue[i].socket == client)
+            m_outpostQueue[i].socket = nullptr;
 }
 
 void ControlServer::onTextMessage(const QString &message)
@@ -818,7 +842,15 @@ bool ControlServer::clientMayCall(const QString &method, QString *why)
         QStringLiteral("file.push"),             // reads a server-local path
         QStringLiteral("file.get"),
         QStringLiteral("emergency.resume"),      // resume = fingerprint on the phone
+        QStringLiteral("schedule.webhook_token"), // a credential for unattended runs
+        QStringLiteral("auth.approve"),          // the PHONE is the second factor
+        QStringLiteral("auth.deny"),
     };
+    if (method.startsWith(QStringLiteral("hooks."))) {   // unconfined shell on the host
+        if (why)
+            *why = method + QStringLiteral(" stays on the server's own desktop app");
+        return false;
+    }
     if (hostOnly.contains(method)) {
         if (why)
             *why = method + QStringLiteral(" is not available to a remote desktop client");
@@ -5554,16 +5586,10 @@ Response ControlServer::handleSessionSubscribe(QWebSocket *client, const Request
             continue;
         replaying.insert(it.key(), it.value().toInt(-1));
     }
-    if (!replaying.isEmpty()) {
-        QPointer<QWebSocket> guard(client);
-        // Deferred one tick so the subscribe response reaches the client first.
-        QTimer::singleShot(0, this, [this, guard, replaying] {
-            if (!guard)
-                return;
-            for (auto it = replaying.constBegin(); it != replaying.constEnd(); ++it)
-                replaySessionTo(guard, it.key(), it.value().toInt(-1));
-        });
-    }
+    // Review fix: replay NOW, before returning to the event loop, so no live
+    // event can overtake the replayed ones (the response follows the replay).
+    for (auto it = replaying.constBegin(); it != replaying.constEnd(); ++it)
+        replaySessionTo(client, it.key(), it.value().toInt(-1));
 
     QJsonObject result;
     result.insert(QStringLiteral("subscribed"),
@@ -5742,6 +5768,19 @@ Response ControlServer::lendResponse(const Request &req)
             r.insert(QStringLiteral("lend"), m_lend.get(id).toJson());
         return Response::success(req.id, r);
     }
+    // Review fix: a device may change only ITS OWN lending (a phone cannot lend
+    // the laptop's shell); the admin app and a client desktop (the user's own
+    // UI) may set any paired device; unknown devices are refused.
+    const QString actor = currentActor();
+    if (!m_deviceReg.get(id))
+        return Response::failure(req.id, QStringLiteral("no_device"), QStringLiteral("unknown device: ") + id);
+    if (actor.startsWith(QStringLiteral("device:"))) {
+        const QString me = actor.mid(7);
+        const auto row = m_deviceReg.get(me);
+        if (me != id && !(row && row->role == QStringLiteral("client")))
+            return Response::failure(req.id, QStringLiteral("forbidden"),
+                                     QStringLiteral("a device can only change what it lends itself"));
+    }
     QString err;
     if (!m_lend.set(id, req.params.value(QStringLiteral("patch")).toObject(), &err))
         return Response::failure(req.id, QStringLiteral("bad_request"),
@@ -5859,10 +5898,17 @@ std::optional<Response> ControlServer::idempotentReplay(const QString &actor, co
     const QString rid = requestIdOf(req);
     if (rid.isEmpty() || !m_eventLog.isOpen())
         return std::nullopt;
-    const auto cached =
-        m_eventLog.cachedResponse(EventLog::idempotencyKey(actor, req.method, rid));
-    if (!cached)
+    const QString key = EventLog::idempotencyKey(actor, req.method, rid);
+    const auto cached = m_eventLog.cachedResponse(key);
+    if (!cached) {
+        // A duplicate of a request still being answered (async / queued) must
+        // not run a second time either.
+        if (m_inflightIdempotency.contains(key))
+            return Response::failure(req.id, QStringLiteral("in_progress"),
+                                     QStringLiteral("the same request is still running"));
+        m_inflightIdempotency.insert(key);
         return std::nullopt;
+    }
     QJsonObject result = *cached;
     result.insert(QStringLiteral("idempotent_replay"), true);
     return Response::success(req.id, result);
@@ -5871,9 +5917,13 @@ std::optional<Response> ControlServer::idempotentReplay(const QString &actor, co
 void ControlServer::idempotentStore(const QString &actor, const Request &req, const Response &resp)
 {
     const QString rid = requestIdOf(req);
-    if (rid.isEmpty() || !resp.ok || !m_eventLog.isOpen())
+    if (rid.isEmpty() || resp.deferred)
         return;
-    m_eventLog.storeResponse(EventLog::idempotencyKey(actor, req.method, rid), resp.result);
+    const QString key = EventLog::idempotencyKey(actor, req.method, rid);
+    m_inflightIdempotency.remove(key);
+    if (!resp.ok || !m_eventLog.isOpen())
+        return;
+    m_eventLog.storeResponse(key, resp.result);
 }
 
 Response ControlServer::handleApprovalRequest(const Request &req)
@@ -7007,14 +7057,21 @@ Response ControlServer::handleDevicesPairStart(const Request &req)
     const QString host = tailnetHost() + QStringLiteral(":") +
                          QString::number(m_config.devicePort);
     const QString fp = m_deviceReg.identityFingerprint();
-    const PairingCode pc = m_pairing.start(host, fp);
-    // E43.01: the ROLE is fixed by whoever minted the code (the admin app),
-    // never by what the device says at hello. "client" = a desktop app (Linux
-    // laptop / Windows PC) that drives the full Contract A surface remotely.
+    // E43.01: the ROLE is fixed by whoever minted the code, never by what the
+    // device says at hello. "client" = a desktop app (Linux laptop / Windows PC)
+    // that drives the full Contract A surface remotely — so ONLY the local admin
+    // app may mint a client code (a phone or a client cannot mint one).
     const QString role = req.params.value(QStringLiteral("role")).toString(QStringLiteral("phone"));
     if (role != QStringLiteral("phone") && role != QStringLiteral("client"))
         return Response::failure(req.id, QStringLiteral("bad_request"),
                                  QStringLiteral("role must be phone or client"));
+    if (role == QStringLiteral("client") && currentActor() != QStringLiteral("admin"))
+        return Response::failure(req.id, QStringLiteral("forbidden"),
+                                 QStringLiteral("only the desktop app on the server can pair a client"));
+    const PairingCode pc = m_pairing.start(host, fp);
+    // Forget roles of codes that can no longer be used.
+    for (auto it = m_pairCodeRole.begin(); it != m_pairCodeRole.end();)
+        it = m_pairing.isValid(it.key()) ? std::next(it) : m_pairCodeRole.erase(it);
     m_pairCodeRole.insert(pc.code, role);
     QJsonObject out = pc.toJson();
     out.insert(QStringLiteral("role"), role);
@@ -9145,6 +9202,16 @@ Response ControlServer::dispatchQueueMethod(const Request &req)
         r.insert(QStringLiteral("id"), id);
         return Response::success(req.id, r);
     }
+    // Review fix: the engine may manage only the bots' OWN tasks; people's tasks
+    // (and side effects) are cancelled/removed/re-prioritized by people.
+    if ((m == QStringLiteral("queue.cancel") || m == QStringLiteral("queue.remove")
+         || m == QStringLiteral("queue.set_priority"))
+        && currentActor() == QStringLiteral("engine")) {
+        const auto w = m_kanban.get(req.params.value(QStringLiteral("id")).toString());
+        if (w && w->type != QStringLiteral("agent"))
+            return Response::failure(req.id, QStringLiteral("forbidden"),
+                                     QStringLiteral("a bot cannot change a task a person queued"));
+    }
     if (m == QStringLiteral("queue.list")) {
         QJsonArray arr;
         for (const WorkItem &w :
@@ -9248,7 +9315,10 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         ts.tags = p.value(QStringLiteral("tags")).toString();
         ts.spec = p.value(QStringLiteral("spec")).toObject();
         ts.deviceAffinity = p.value(QStringLiteral("device_affinity")).toString();
-        ts.idempotencyKey = p.value(QStringLiteral("idempotency_key")).toString();
+        // Review fix: keys are scoped to the caller, so a bot cannot pre-claim a
+        // key a person will use (and get the person's task swallowed).
+        if (const QString k = p.value(QStringLiteral("idempotency_key")).toString(); !k.isEmpty())
+            ts.idempotencyKey = actor + QLatin1Char('|') + k;
         ts.deadline = qint64(p.value(QStringLiteral("deadline")).toDouble(0));
         ts.budget = p.value(QStringLiteral("budget")).toObject();
         ts.objectiveId = p.value(QStringLiteral("objective_id")).toString();
@@ -9754,10 +9824,16 @@ void ControlServer::startOrResumeTask(const WorkItem &item)
 // a worker's work into new top-level tasks, and spawn caps bound fan-out.
 QString ControlServer::delegationRefusal(const QString &callerSession, bool spawningSubagent)
 {
-    if (callerSession.isEmpty())
-        return QString();
-    const auto row = m_store.get(callerSession);
-    const bool isWorker = m_queueItemBySession.contains(callerSession);
+    QString caller = callerSession;
+    if (caller.isEmpty()) {
+        // The engine could not say which session it serves: still bounded, under
+        // one shared cap (it cannot dodge the guard by omitting the session).
+        if (currentActor() != QStringLiteral("engine") || spawningSubagent)
+            return QString();
+        caller = QStringLiteral("_engine_unknown");
+    }
+    const auto row = m_store.get(caller);
+    const bool isWorker = m_queueItemBySession.contains(caller);
     const bool isChild = row && !row->parentSessionId.isEmpty();
     // A subagent of a standing session is fine only when the standing session
     // is a real top-level bot; a worker or a subagent is a leaf.
@@ -9773,7 +9849,7 @@ QString ControlServer::delegationRefusal(const QString &callerSession, bool spaw
                 continue;
             const bool running = s.state == QStringLiteral("running");
             live += running ? 1 : 0;
-            if (s.parentSessionId == callerSession && running)
+            if (s.parentSessionId == caller && running)
                 ++children;
         }
         if (children >= kMaxChildrenPerSession)
@@ -9783,7 +9859,7 @@ QString ControlServer::delegationRefusal(const QString &callerSession, bool spaw
         return QString();
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    QList<qint64> &hits = m_taskCreatesBySession[callerSession];
+    QList<qint64> &hits = m_taskCreatesBySession[caller];
     while (!hits.isEmpty() && now - hits.first() > 3600 * 1000)
         hits.removeFirst();
     if (hits.size() >= kMaxTasksPerSessionPerHour)
