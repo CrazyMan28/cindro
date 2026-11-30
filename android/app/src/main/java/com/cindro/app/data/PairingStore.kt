@@ -34,6 +34,20 @@ class PairingStore(context: Context) {
         get() = prefs.getBoolean(KEY_NOTIFS, true)
         set(value) = prefs.edit().putBoolean(KEY_NOTIFS, value).apply()
 
+    /**
+     * E21.05: the post-pairing phone setup (PhoneSetupFlow) finished. Defaults to
+     * true so phones paired before the flow existed never see it; a fresh pairing
+     * sets it false.
+     */
+    var setupDone: Boolean
+        get() = prefs.getBoolean(KEY_SETUP_DONE, true)
+        set(value) = prefs.edit().putBoolean(KEY_SETUP_DONE, value).apply()
+
+    /** The setup step reached, so a restart resumes there. */
+    var setupStep: Int
+        get() = prefs.getInt(KEY_SETUP_STEP, 0)
+        set(value) = prefs.edit().putInt(KEY_SETUP_STEP, value).apply()
+
     fun clearPairing() {
         prefs.edit()
             .putBoolean(KEY_PAIRED, false)
@@ -52,6 +66,8 @@ class PairingStore(context: Context) {
         private const val KEY_FP = "daemon_fp"
         private const val KEY_NAME = "device_name"
         private const val KEY_NOTIFS = "notifications_enabled"
+        private const val KEY_SETUP_DONE = "phone_setup_done"
+        private const val KEY_SETUP_STEP = "phone_setup_step"
 
         /**
          * Default device-WebSocket endpoint (Contract C, port 8796) on the laptop's

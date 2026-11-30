@@ -329,6 +329,9 @@ public:
     KanbanStore &kanban() { return m_kanban; }
     Response eventsSinceResponse(const Request &req);
     Response lendResponse(const Request &req);
+    // E21.05: the phone's setup flow sets the recovery PIN (status: read tier;
+    // set: biometric tier, and the current PIN is still required to change it).
+    Response recoveryPinResponse(const Request &req) { return handleRecoveryPin(req); }
     // ---- M2 E08: the ONE policy engine -----------------------------------------
     // policy.decide / explain / dry_run / rev, policy.rules.*, grants.*, policy.mode.*
     static bool isPolicyV2Method(const QString &method);

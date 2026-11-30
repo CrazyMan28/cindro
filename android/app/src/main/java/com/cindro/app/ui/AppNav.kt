@@ -101,6 +101,7 @@ import kotlinx.coroutines.launch
  */
 private object Routes {
     const val PAIR = "pair"
+    const val SETUP = "setup" // E21.05 PhoneSetupFlow
     const val CHAT_HOME = "chat_home"
     const val SESSIONS = "sessions"
     const val CANVAS = "canvas"
@@ -155,11 +156,16 @@ fun AppNav(
         ActivityResultContracts.RequestPermission(),
     ) { /* advisory */ }
 
-    val start = if (app.pairingStore.isPaired) PhoneTab.HOME.graph else Routes.PAIR
+    val start = when {
+        !app.pairingStore.isPaired -> Routes.PAIR
+        !app.pairingStore.setupDone -> Routes.SETUP
+        else -> PhoneTab.HOME.graph
+    }
 
     LaunchedEffect(app.pairingStore.isPaired) {
         if (app.pairingStore.isPaired) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // During first-run setup PhoneSetupFlow asks for notifications itself.
+            if (app.pairingStore.setupDone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
             PushRegistrar.syncCurrentToken(context)
@@ -282,7 +288,8 @@ fun AppNav(
         // could open the drawer OVER the lock screen and expose Recents (chat
         // titles/brains, populated from homeState.sessions before unlock) to
         // anyone holding the phone. Caught by review on the open PR.
-        gesturesEnabled = appUnlocked && currentRoute != Routes.PAIR && currentRoute != Routes.APPROVE,
+        gesturesEnabled = appUnlocked && currentRoute != Routes.PAIR && currentRoute != Routes.SETUP &&
+            currentRoute != Routes.APPROVE,
         drawerContent = {
             AppDrawerContent(
                 connection = conn,
@@ -336,9 +343,24 @@ fun AppNav(
                 PairScreen(
                     viewModel = vm,
                     onPaired = {
-                        nav.navigate(PhoneTab.HOME.graph) {
+                        nav.navigate(Routes.SETUP) {
                             popUpTo(Routes.PAIR) { inclusive = true }
                         }
+                    },
+                )
+            }
+
+            // E21.05: notifications, battery, fingerprint key, recovery PIN, lends,
+            // then the server chat. Not Gated(): it follows pairing directly, and
+            // each sensitive step (keys, PIN, lends) has its own BiometricPrompt.
+            composable(Routes.SETUP) {
+                com.cindro.app.ui.setup.PhoneSetupFlow(
+                    repo = app.repository,
+                    store = app.pairingStore,
+                    activity = activity,
+                    onDone = {
+                        nav.navigate(PhoneTab.HOME.graph) { popUpTo(Routes.SETUP) { inclusive = true } }
+                        openStanding("exec")
                     },
                 )
             }
