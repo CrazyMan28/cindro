@@ -294,7 +294,7 @@ bool PolicyEngine::isMutation(const QString &tool)
                "comment|reply|push|commit|update|remove|rename|drop|wipe|destroy|click|type|press|"
                "fill|pay|transfer|purchase|buy|reboot|shutdown|close|archive|revoke|add|invite|"
                "share|publish|schedule|cancel|approve|patch|put|run|spawn|forward|reset|format|"
-               "uninstall|grant|unlock|login|sign",
+               "uninstall|grant|unlock|login|sign|provision|destroy|rollback|snapshot|migrate|resize|clone",
                t);
 }
 
@@ -511,6 +511,12 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
             return make(a, ctx, "allow", "allow", r.note.isEmpty() ? QStringLiteral("You allowed this") : r.note, r.id);
 
     // ---- 6. routine --------------------------------------------------------------
+    if (mutation && a.args.value(QStringLiteral("dry_run")).toBool()) {
+        for (const QString &g : ctx.dryRunTools)
+            if (globMatch(g, t))
+                return make(a, ctx, "allow", "routine", QStringLiteral("Dry run: shows what would change, changes nothing"),
+                            QStringLiteral("ALLOW-dry-run"));
+    }
     if (isRoutine(t))
         return make(a, ctx, "allow", "routine", QStringLiteral("Routine and inside the task’s scope"), QStringLiteral("ALLOW-routine"));
     if (isUser && !mutation)

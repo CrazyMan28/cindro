@@ -76,6 +76,7 @@ fun HomeScreen(
     onAllSessions: () -> Unit,
     onTakeOver: () -> Unit,
     onCanvas: () -> Unit,
+    onStop: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val conn by viewModel.connection.collectAsStateWithLifecycle()
@@ -96,7 +97,9 @@ fun HomeScreen(
         onAllSessions = onAllSessions,
         onTakeOver = onTakeOver,
         onCanvas = onCanvas,
+        onStop = viewModel::stopAll,
     )
+    LaunchedEffect(conn) { if (conn == DeviceClient.State.CONNECTED) viewModel.loadIncidents() }
 }
 
 @Composable
@@ -109,6 +112,7 @@ fun HomeContent(
     onAllSessions: () -> Unit,
     onTakeOver: () -> Unit,
     onCanvas: () -> Unit,
+    onStop: () -> Unit = {},
 ) {
     val greeting = remember {
         when (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) {
@@ -187,6 +191,34 @@ fun HomeContent(
                     }
                     Box(Modifier.weight(1f)) {
                         QuickTile(Icons.Filled.Dashboard, "Canvas", JarvisPalette.Pink, onCanvas)
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+                // E11.07: STOP everything — one tap, no fingerprint, works with every model down.
+                androidx.compose.material3.OutlinedButton(
+                    onClick = onStop,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                        contentColor = JarvisPalette.Error),
+                ) { Text("■  Stop everything") }
+                state.stopReport?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                }
+                if (state.incidents.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    GlowCard(modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            Text("INCIDENTS", style = MaterialTheme.typography.labelSmall, color = JarvisPalette.Error)
+                            state.incidents.forEach { i ->
+                                Spacer(Modifier.height(6.dp))
+                                Text("${i.kind.replace('_', ' ')} — ${i.summary}",
+                                    style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextPrimary, maxLines = 2)
+                                if (i.evidence.isNotBlank()) {
+                                    Text(i.evidence, style = MaterialTheme.typography.labelSmall, color = JarvisPalette.TextSecondary)
+                                }
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(18.dp))

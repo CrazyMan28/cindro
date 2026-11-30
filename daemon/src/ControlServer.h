@@ -29,6 +29,7 @@
 #include "jarvis/ApprovalKeyStore.h"
 #include "jarvis/ApprovalProof.h"
 #include "jarvis/RecoveryPin.h"
+#include "jarvis/SecurityStores.h"
 #include <optional>
 #include <functional>
 #include <QPointer>
@@ -352,6 +353,7 @@ public:
     void replaySessionTo(QWebSocket *client, const QString &sessionId, int sinceSeq);
 
 signals:
+    void deviceKilled(const QString &deviceId); // E11.02: close its sockets (not a revoke)
     // E05.03: an approval was resolved (first-valid-wins) — the device channel
     // fans {approval_id, decision, session_id, by_device} to every authed device.
     void approvalResolved(const QJsonObject &ev);
@@ -1109,6 +1111,15 @@ private:
     ApprovalStore m_approvalStore;
     // E10: approval keys, the recovery PIN, per-approval challenges + used nonces.
     ApprovalKeyStore m_approvalKeys;
+    // E11: trust domains, scoped kill switches, pre-change snapshots.
+    TrustDomainStore m_domains;
+    KillSwitchStore m_kills;
+    SnapshotStore m_snapshots;
+    Response dispatchSecurity(const Request &req);
+    void applyKillSwitch(const QString &scope, const QString &id);
+    QJsonObject stopReconciliation();
+    int auditIngest(const QString &source, const QString &path, QString *err);
+    QHash<QString, qint64> m_ingestOffsets; // source path -> bytes already ingested
     std::unique_ptr<RecoveryPin> m_recoveryPin;
     QHash<QString, ApprovalChallenge> m_challenges;
     QSet<QString> m_usedApprovalNonces;
@@ -1150,6 +1161,7 @@ public:
 public:
     // E08.04 (public for tests/smokes)
     static QString nativeHookCommand(const QString &sessionId);
+    static bool isSecurityMethod(const QString &m);
     CanonicalAction callerAction(const QJsonObject &o);   // E08.07
     Response handlePolicyConsume(const Request &req);
     void onPolicyChanged(const QString &reason);

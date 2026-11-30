@@ -50,6 +50,19 @@ def action_for(tool_name: str, tool_input: dict, cwd: str = "") -> dict | None:
     return a
 
 
+def _snapshot(call, action: dict, payload: dict) -> None:
+    """E11.05: copy the file before a native Write/Edit changes it (best effort)."""
+    root = action.get("root") or ""
+    path = os.path.join(root, action.get("path", "")) if root else action.get("path", "")
+    if not path or not os.path.isfile(path):
+        return
+    try:
+        call("snapshot.take", {"path": path, "reason": f"before {payload.get('tool_name', 'edit')}",
+                               "session_id": os.environ.get("JARVIS_AGENT_SESSION", "")})
+    except Exception:  # noqa: BLE001 - never blocks the edit itself
+        pass
+
+
 def decide(payload: dict, call, approve) -> tuple[int, str]:
     """Pure core (tested): returns (exit code, message)."""
     name = str(payload.get("tool_name", ""))
@@ -63,6 +76,8 @@ def decide(payload: dict, call, approve) -> tuple[int, str]:
         return 2, (f"Blocked: the policy service is unreachable ({exc}); native '{name}' "
                    "fails closed. Do not retry in a loop.")
     dec = d.get("decision")
+    if dec in ("allow", "ask") and action["tool"] == "fs.write":
+        _snapshot(call, action, payload)
     rule = ",".join(d.get("rule_ids") or []) or d.get("layer", "")
     if dec == "allow":
         return 0, ""

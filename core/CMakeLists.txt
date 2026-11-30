@@ -38,6 +38,8 @@ add_library(jarvis-core STATIC
     # E10.03/E10.08 approval proofs (OpenSSL P-256) + recovery PIN (Argon2id).
     src/ApprovalProof.cpp
     src/ApprovalKeyStore.cpp
+    # E11 trust domains, kill switches, pre-change snapshots.
+    src/SecurityStores.cpp
     src/RecoveryPin.cpp
     src/Config.cpp
     # E44.01 admin vs engine control tokens (admin/admin_token vs control_token).

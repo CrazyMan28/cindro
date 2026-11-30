@@ -325,6 +325,11 @@ public:
     Q_INVOKABLE void approveWithRecoveryPin(const QString &approvalId, const QString &pin);
     // E10.14 Settings: recovery PIN + approval phones -> recoveryPinStatus(map) / recoveryPinResult(ok, msg).
     Q_INVOKABLE void loadRecoveryPinStatus();
+    // E11.07: stop everything (no fingerprint) / resume; scoped switches; incidents.
+    Q_INVOKABLE void emergencyStop(const QString &reason = QStringLiteral("stopped from the desktop"));
+    Q_INVOKABLE void emergencyResume();
+    Q_INVOKABLE void killSwitch(const QString &scope, const QString &id, bool stop);
+    Q_INVOKABLE void loadSecurity();
     Q_INVOKABLE void setRecoveryPin(const QString &pin, const QString &currentPin);
 
     // ---- Memory (Contract A v3) --------------------------------------------
@@ -867,6 +872,8 @@ signals:
     // or needs the recovery PIN (no_approver) / was refused (bad_pin, locked_out).
     void approvalForwarded(const QString &approvalId, const QString &code, const QString &message);
     void recoveryPinStatus(const QVariantMap &status);
+    void emergencyReport(const QVariantMap &report, bool engaged);
+    void securityLoaded(const QVariantList &switches, const QVariantList &incidents, bool globalStop);
     void recoveryPinResult(bool ok, const QString &message);
 
     // ---- Memory results (Contract A v3) ------------------------------------
@@ -1094,6 +1101,8 @@ private slots:
 
 private:
     QString m_pinSetupChallenge, m_pinSetupPin; // E10.12: unlock right after the first PIN is set
+    QVariantList m_lastSwitches, m_lastIncidents; // E11
+    bool m_lastGlobalStop = false;
 
     int nextId();
     // Append one record (widget or {op:...}) to the widgets bus file.

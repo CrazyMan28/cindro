@@ -121,6 +121,11 @@ bool DeviceServer::start()
         connect(m_control, &ControlServer::deviceRevoked, this, [this](const QString &id) {
             closeDeviceSockets(id, QStringLiteral("device revoked"));
         });
+        // E11.02: a stopped device is disconnected (it stays paired; the engine
+        // denies its actions until the switch is turned back on).
+        connect(m_control, &ControlServer::deviceKilled, this, [this](const QString &id) {
+            closeDeviceSockets(id, QStringLiteral("device stopped by a kill switch"));
+        });
         // E43.01: admin-only cards (approval.requested/resolved, ...) also reach
         // remote desktop CLIENTS — the local app gets them on the control channel.
         connect(m_control, &ControlServer::adminEvent, this,
@@ -750,10 +755,14 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("agent_desktop.info") ||
         method == QStringLiteral("file.get") ||
         method == QStringLiteral("approval.pending") ||
+        method == QStringLiteral("killswitch.list") || method == QStringLiteral("incidents.list") ||
+        method == QStringLiteral("domains.list") || method == QStringLiteral("snapshot.list") ||
         method == QStringLiteral("device.approval_key.challenge"))
         return QStringLiteral("read");
     // E10.01: proven by the keys' own signatures (+ pairing window / old key / PIN).
-    if (method == QStringLiteral("device.approval_key.register"))
+    if (method == QStringLiteral("device.approval_key.register") ||
+        method == QStringLiteral("killswitch.clear") || method == QStringLiteral("domains.set") ||
+        method == QStringLiteral("domains.clear") || method == QStringLiteral("snapshot.restore"))
         return QStringLiteral("biometric");
     if (method == QStringLiteral("session.create") ||
         method == QStringLiteral("session.send") ||
@@ -788,6 +797,7 @@ QString DeviceServer::tierFor(const QString &method)
         // biometric prompt. RESUMING is biometric (below).
         method == QStringLiteral("emergency.stop") ||
         method == QStringLiteral("estop.trigger") ||
+        method == QStringLiteral("killswitch.set") ||   // E11.07: stopping never needs a fingerprint
         // Wave 8 ops actions that aren't security-sensitive (toggling/removing a
         // schedule). schedule.create is biometric (below).
         method == QStringLiteral("schedule.set_enabled") ||
@@ -913,6 +923,8 @@ QJsonObject DeviceServer::capabilityMap()
         // E07.05 emergency stop (stop = action tier, resume = biometric).
         QStringLiteral("emergency.stop"),  QStringLiteral("emergency.resume"),
         QStringLiteral("estop.trigger"),
+        QStringLiteral("killswitch.set"), QStringLiteral("killswitch.clear"), QStringLiteral("killswitch.list"),
+        QStringLiteral("incidents.list"), QStringLiteral("domains.list"),
         QStringLiteral("emergency.status"),
         // FULL Contract-C config surface: the phone can configure everything.
         QStringLiteral("settings.get"),    QStringLiteral("settings.set"),
@@ -1123,6 +1135,9 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         // Contract A v3 mirror: memory + skills share the SAME store as the
         // desktop, so the phone curates one coherent memory/skill world.
         resp = m_control->dispatchMemoryOrSkill(req);
+    } else if (ControlServer::isSecurityMethod(m)) {
+        // E11: stop switches / incidents / domains from the phone (tiers above).
+        resp = m_control->dispatchRequest(nullptr, req);
     } else if (ControlServer::isEmergencyMethod(m)) {
         // E07.05: the phone's "stop everything" works over this channel too, with
         // the device id recorded in the audit line. Needs no model or provider.

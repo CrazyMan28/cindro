@@ -334,4 +334,63 @@ Item {
             onRenderedToCanvas: function() { shell.currentIndex = 5 }
         }
     }
+
+    // ---- E11.07: the stop report (what stopped, and whether anything is left) ----
+    Rectangle {
+        id: stopReport
+        property var rep: ({})
+        property bool engaged: false
+        visible: false
+        z: 1000
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: 48
+        width: Math.min(parent.width - 32, 420)
+        implicitHeight: srCol.implicitHeight + 24
+        radius: Theme.radius
+        color: Theme.panelSoft
+        border.width: 1
+        border.color: stopReport.engaged ? Theme.danger : Theme.hairlineSoft
+        Connections {
+            target: bridge
+            function onEmergencyReport(report, engaged) {
+                stopReport.rep = report || ({})
+                stopReport.engaged = engaged
+                stopReport.visible = true
+            }
+        }
+        ColumnLayout {
+            id: srCol
+            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+            anchors.margins: 12
+            spacing: 6
+            Text {
+                text: stopReport.engaged ? "■ EVERYTHING STOPPED" : "RESUMED"
+                color: stopReport.engaged ? Theme.danger : Theme.ok
+                font.family: Theme.fontDisplay; font.pixelSize: 12; font.weight: Font.DemiBold
+            }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                visible: stopReport.engaged
+                property var rem: stopReport.rep.remaining || ({})
+                text: (stopReport.rep.stopped_sessions || []).length + " session(s) stopped · "
+                      + (stopReport.rep.agent_desktops_stopped || 0) + " agent desktop(s) closed · "
+                      + (stopReport.rep.released_approvals || 0) + " approval(s) denied · "
+                      + (stopReport.rep.temporary_grants_revoked || 0) + " temporary grant(s) revoked · schedules paused\n"
+                      + (rem.clean === true ? "✓ Nothing is left running."
+                                            : ("Still running: " + (rem.busy_sessions || 0) + " session(s), "
+                                               + (rem.agent_desktops || 0) + " desktop(s)"))
+                color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12
+            }
+            RowLayout {
+                spacing: 8
+                Widgets.PillButton {
+                    visible: stopReport.engaged
+                    label: "Resume"
+                    onClicked: bridge.emergencyResume()
+                }
+                Widgets.PillButton { label: "Close"; onClicked: stopReport.visible = false }
+            }
+        }
+    }
 }

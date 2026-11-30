@@ -36,7 +36,12 @@ data class HomeUiState(
     /** E04.07 Devices card: devices.overview (server/laptop/phone, tools, waiting). */
     val devices: List<DeviceSummary> = emptyList(),
     val workWaiting: Int = 0,
+    /** E11.04/E11.07: the latest incidents and the stop report. */
+    val incidents: List<IncidentSummary> = emptyList(),
+    val stopReport: String? = null,
 )
+
+data class IncidentSummary(val kind: String, val summary: String, val evidence: String)
 
 data class DeviceSummary(
     val id: String,
@@ -197,6 +202,41 @@ class HomeViewModel(
             runCatching { withContext(Dispatchers.IO) { repo.listModels(brain) } }
                 .onSuccess { list -> _uiState.update { it.copy(models = list) } }
                 .onFailure { _uiState.update { it.copy(models = emptyList()) } }
+        }
+    }
+
+    /** E11.07: stop everything — no fingerprint, no model needed. */
+    fun stopAll() {
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.estop() } }
+                .onSuccess { r ->
+                    val rep = r.getAsJsonObject("report") ?: r.getAsJsonObject("last_report") ?: r
+                    val clean = rep.getAsJsonObject("remaining")?.get("clean")?.asBoolean == true
+                    val stopped = rep.getAsJsonArray("stopped_sessions")?.size() ?: 0
+                    _uiState.update {
+                        it.copy(stopReport = "Stopped: $stopped session(s). " +
+                            if (clean) "Nothing is left running." else "Something is still running — check the desktop.")
+                    }
+                }
+                .onFailure { e -> _uiState.update { it.copy(stopReport = "Stop failed: ${e.message}") } }
+            loadIncidents()
+        }
+    }
+
+    fun loadIncidents() {
+        viewModelScope.launch {
+            runCatching {
+                val r = withContext(Dispatchers.IO) { repo.incidents() }
+                r.getAsJsonArray("incidents")?.mapNotNull { e ->
+                    val o = e.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                    val ev = o.getAsJsonObject("evidence")
+                    IncidentSummary(
+                        kind = o.get("kind")?.asString.orEmpty(),
+                        summary = o.get("summary")?.asString.orEmpty().take(160),
+                        evidence = ev?.get("audit_id")?.let { "audit #${it.asLong}" } ?: ev?.get("grant_id")?.asString.orEmpty(),
+                    )
+                }?.take(5).orEmpty()
+            }.onSuccess { list -> _uiState.update { it.copy(incidents = list) } }
         }
     }
 

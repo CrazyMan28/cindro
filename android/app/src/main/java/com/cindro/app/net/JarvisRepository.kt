@@ -160,6 +160,9 @@ class JarvisRepository(
         client.request("approval.respond", p).orThrow()
     }
 
+    /** E11.04: incidents with evidence links. */
+    suspend fun incidents(): JsonObject = client.request("incidents.list", Params.of("limit" to 50)).orThrow()
+
     /** E10.08: stop everything — never behind a fingerprint. */
     suspend fun estop(reason: String = "stopped from the phone"): JsonObject =
         client.request("estop.trigger", Params.of("reason" to reason)).orThrow()

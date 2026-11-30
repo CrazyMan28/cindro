@@ -109,6 +109,36 @@ Item {
             }
         }
 
+        // ---- E11.07: STOP everything (1 click, no fingerprint, no model) ------
+        Rectangle {
+            id: stopBtn
+            implicitWidth: stopTxt.implicitWidth + 18
+            implicitHeight: 22
+            radius: 11
+            Layout.alignment: Qt.AlignVCenter
+            color: stopMa.containsMouse ? Qt.rgba(1, 0.3, 0.3, 0.30) : Qt.rgba(1, 0.3, 0.3, 0.14)
+            border.width: 1
+            border.color: Theme.danger
+            visible: bridge.connected
+            Text {
+                id: stopTxt
+                anchors.centerIn: parent
+                text: "■ STOP"
+                color: Theme.danger
+                font.family: Theme.fontDisplay; font.pixelSize: 10; font.weight: Font.DemiBold
+                font.letterSpacing: 1.2
+            }
+            MouseArea {
+                id: stopMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                ToolTip.visible: containsMouse
+                ToolTip.text: "Stop every bot, task, schedule and approval now"
+                onClicked: bridge.emergencyStop("stopped from the desktop title bar")
+            }
+        }
+
         // ---- Window controls -------------------------------------------------
         // Dock / Undock toggle
         TitleButton {

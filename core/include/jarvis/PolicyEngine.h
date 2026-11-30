@@ -136,6 +136,10 @@ struct PolicyContext {
     QVector<StandingGrant> standing;
     QStringList approvedPrefixes;   // path roots that are approved (empty = any relative)
     QHash<QString, QString> symlinks; // first path component -> link target
+    // E11.05: tools that really honour args.dry_run (globs). A dry run of one of
+    // them changes nothing, so it is allowed as routine; for any other tool the
+    // flag means nothing (the tool might ignore it).
+    QStringList dryRunTools = {QStringLiteral("proxmox.provision*"), QStringLiteral("policy.dry_run")};
     bool classifierAvailable = false;
     bool judgeShadow = true;        // E09.08: shadow until promoted
     std::function<Verdict(const CanonicalAction &)> classifier;

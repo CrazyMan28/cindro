@@ -202,6 +202,22 @@ int main(int argc, char **argv)
         check(denied(act("files.read"), c, "KILL"), "emergency stop denies everything");
     }
 
+    // ---- E11.05 dry run only where the tool honours it --------------------------------------
+    {
+        CanonicalAction a = act("proxmox.provision_vm");
+        a.args.insert(QStringLiteral("dry_run"), true);
+        check(PolicyEngine::decide(a, ctx()).ruleIds.value(0) == QStringLiteral("ALLOW-dry-run"),
+              "dry run of a tool that honours it is allowed");
+        CanonicalAction b = act("outpost.service.restart");
+        b.args.insert(QStringLiteral("dry_run"), true);
+        check(PolicyEngine::decide(b, ctx()).decision == QStringLiteral("ask"),
+              "dry_run on a tool that may ignore it changes nothing about the decision");
+        CanonicalAction d = act("proxmox.provision_vm");
+        d.args.insert(QStringLiteral("dry_run"), true);
+        d.source = QStringLiteral("untrusted");
+        check(denied(d, ctx(), "INJECTION"), "hard denies still win over a dry run");
+    }
+
     std::fprintf(stderr, g_failures ? "policy_negative_test: %d FAILED\n" : "policy_negative_test: all passed\n",
                  g_failures);
     return g_failures ? 1 : 0;

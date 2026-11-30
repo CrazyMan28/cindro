@@ -1370,6 +1370,29 @@ void Bridge::approveWithRecoveryPin(const QString &approvalId, const QString &pi
     request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + approvalId);
 }
 
+void Bridge::emergencyStop(const QString &reason)
+{
+    request(QStringLiteral("emergency.stop"), QVariantMap{{QStringLiteral("reason"), reason}});
+}
+
+void Bridge::emergencyResume()
+{
+    request(QStringLiteral("emergency.resume"), {});
+}
+
+void Bridge::killSwitch(const QString &scope, const QString &id, bool stop)
+{
+    request(stop ? QStringLiteral("killswitch.set") : QStringLiteral("killswitch.clear"),
+            QVariantMap{{QStringLiteral("scope"), scope}, {QStringLiteral("id"), id},
+                        {QStringLiteral("reason"), QStringLiteral("from Policy Studio")}});
+}
+
+void Bridge::loadSecurity()
+{
+    request(QStringLiteral("killswitch.list"), {});
+    request(QStringLiteral("incidents.list"), QVariantMap{{QStringLiteral("limit"), 100}});
+}
+
 void Bridge::loadRecoveryPinStatus()
 {
     request(QStringLiteral("recovery_pin.status"), {});
@@ -5159,6 +5182,20 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit proxmoxPingedRemoveResult(ctx, true, QString());
     } else if (method == QStringLiteral("audit.list")) {
         emit auditListed(result.value(QStringLiteral("entries")).toList());
+    } else if (method == QStringLiteral("emergency.stop") || method == QStringLiteral("emergency.resume")) {
+        QVariantMap rep = result.value(QStringLiteral("report")).toMap();
+        if (rep.isEmpty())
+            rep = result.value(QStringLiteral("last_report")).toMap();
+        emit emergencyReport(rep, result.value(QStringLiteral("engaged")).toBool());
+    } else if (method == QStringLiteral("killswitch.list")) {
+        m_lastSwitches = result.value(QStringLiteral("switches")).toList();
+        m_lastGlobalStop = result.value(QStringLiteral("global")).toBool();
+        emit securityLoaded(m_lastSwitches, m_lastIncidents, m_lastGlobalStop);
+    } else if (method == QStringLiteral("incidents.list")) {
+        m_lastIncidents = result.value(QStringLiteral("incidents")).toList();
+        emit securityLoaded(m_lastSwitches, m_lastIncidents, m_lastGlobalStop);
+    } else if (method == QStringLiteral("killswitch.set") || method == QStringLiteral("killswitch.clear")) {
+        loadSecurity();
     } else if (method == QStringLiteral("recovery_pin.status")) {
         emit recoveryPinStatus(result);
     } else if (method == QStringLiteral("recovery_pin.set")) {

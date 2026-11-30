@@ -29,6 +29,8 @@ Item {
     }
 
     property var doc: ({})          // policy.rules.list result
+    property var switches: []       // E11 killswitch.list
+    property var incidents: []
     property var modeInfo: ({})     // policy.mode.get result
     property var explainResult: null
     property string lastError: ""
@@ -40,6 +42,7 @@ Item {
         if (!bridge.connected) return
         bridge.policyCall("policy.rules.list", {})
         bridge.policyCall("policy.mode.get", {})
+        bridge.loadSecurity()
     }
     Component.onCompleted: refresh()
 
@@ -358,6 +361,41 @@ Item {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 text: "An allow for a shell or exec tool must name the exact command (args) — a broad shell allow is refused."
                 color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
+            }
+
+            // ---- E11.07 stop switches (no fingerprint to stop) ---------------------
+            Text { text: "STOP SWITCHES"; color: Theme.danger; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
+            Connections {
+                target: bridge
+                function onSecurityLoaded(switches, incidents, globalStop) { page.switches = switches; page.incidents = incidents }
+            }
+            Repeater {
+                model: page.switches
+                delegate: Rectangle {
+                    id: swrow
+                    required property var modelData
+                    Layout.fillWidth: true
+                    radius: Theme.radiusSm; color: Theme.panelSoft
+                    border.width: 1; border.color: Theme.dangerDim
+                    implicitHeight: 40
+                    RowLayout {
+                        anchors.fill: parent; anchors.margins: 8; spacing: 10
+                        Text { text: ("" + swrow.modelData.scope).toUpperCase(); Layout.preferredWidth: 60
+                               color: Theme.danger; font.family: Theme.fontDisplay; font.pixelSize: 11 }
+                        Text { Layout.fillWidth: true; text: swrow.modelData.id + (swrow.modelData.reason ? "  ·  " + swrow.modelData.reason : "")
+                               elide: Text.ElideRight; color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12 }
+                        Widgets.PillButton { label: "Turn back on"; onClicked: bridge.killSwitch(swrow.modelData.scope, swrow.modelData.id, false) }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                PolicyCombo { id: swScope; model: ["agent", "device", "tool", "domain"] }
+                TextField { id: swId; Layout.fillWidth: true; placeholderText: "agent name / device id / tool group (mail) / domain (school)"
+                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
+                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                Widgets.PillButton { label: "Stop"; enabledBtn: bridge.connected && swId.text.trim().length > 0
+                                     onClicked: { bridge.killSwitch(swScope.currentText, swId.text.trim(), true); swId.text = "" } }
             }
 
             // ---- grants ------------------------------------------------------------

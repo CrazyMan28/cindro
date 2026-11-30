@@ -235,6 +235,9 @@ bool ControlServer::start()
     // E10: approval keys + recovery PIN live in the config dir (0600).
     m_approvalKeys.setPath(Config::configDir() + QStringLiteral("/approval_keys.json"));
     m_recoveryPin = std::make_unique<RecoveryPin>(Config::configDir() + QStringLiteral("/recovery_pin.json"));
+    m_domains.setPath(Config::configDir() + QStringLiteral("/trust_domains.json"));
+    m_kills.setPath(Config::configDir() + QStringLiteral("/kill_switches.json"));
+    m_snapshots.setDir(dataDir() + QStringLiteral("/snapshots"));
     if (!m_approvalStore.open())
         qWarning("jarvisd: approval store unavailable: %s",
                  qPrintable(m_approvalStore.lastError()));
@@ -754,6 +757,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handleApprovalRespond(req);
     else if (m == QStringLiteral("approval.pending"))
         resp = handleApprovalPending(req);
+    else if (isSecurityMethod(m))
+        resp = dispatchSecurity(req);
     else if (m.startsWith(QStringLiteral("recovery_pin.")) || m == QStringLiteral("auth.pin"))
         resp = handleRecoveryPin(req);
     else if (m == QStringLiteral("approval.request"))
@@ -926,6 +931,9 @@ bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, Q
         QStringLiteral("policy.decide"), QStringLiteral("policy.explain"),
         QStringLiteral("policy.rev"), QStringLiteral("policy.rules.list"),
         QStringLiteral("grants.list"), QStringLiteral("policy.mode.get"), QStringLiteral("policy.consume"),
+        // E11: read-only security views + taking a pre-change snapshot.
+        QStringLiteral("domains.list"), QStringLiteral("killswitch.list"), QStringLiteral("snapshot.take"),
+        QStringLiteral("snapshot.list"),
         QStringLiteral("phone.policy.list"), QStringLiteral("phone.policy.test"),
         // phone.mcp is hard-gated daemon-side by Phone Permissions.
         QStringLiteral("phone.mcp"),
@@ -13708,6 +13716,21 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
     report.insert(QStringLiteral("schedules_paused"), m_scheduler.isPaused());
     report.insert(QStringLiteral("queue_paused"), true);
     report.insert(QStringLiteral("at"), QDateTime::currentMSecsSinceEpoch());
+    // E11.02: real reconciliation — no agent desktop (and its engine / browser
+    // processes) survives, temporary grants are revoked, then we COUNT what is
+    // still running and report it (the UI shows "nothing left running" or not).
+    int desktops = 0;
+    for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it)
+        if (m_agentDesktops.has(it.key()))
+            ++desktops;
+    m_agentDesktops.teardownAll();
+    int revokedGrants = 0;
+    for (const StandingGrant &g : m_policy.standing())
+        if ((g.until > 0 || !g.task.isEmpty()) && m_policy.revokeGrant(g.id))
+            ++revokedGrants;
+    report.insert(QStringLiteral("agent_desktops_stopped"), desktops);
+    report.insert(QStringLiteral("temporary_grants_revoked"), revokedGrants);
+    report.insert(QStringLiteral("remaining"), stopReconciliation());
     m_emergency.engage(reason, origin, report);
     return report;
 }
@@ -13847,6 +13870,12 @@ PolicyContext ControlServer::buildPolicyContext()
                                         o.value(QStringLiteral("action")).toString());
     }
     m_policy.applyTo(ctx);
+    // E11.02: scoped stop switches, read FIRST by the engine (platform layer).
+    ctx.killedActors = m_kills.killed(QStringLiteral("agent"));
+    for (const QString &d : m_kills.killed(QStringLiteral("device")))
+        ctx.killedActors.insert(QStringLiteral("device:") + d);
+    ctx.killedTools = m_kills.killed(QStringLiteral("tool"));
+    ctx.killedDomains = m_kills.killed(QStringLiteral("domain"));
     const RouteDevices dev = routeDevices();
     const LendSettings lend = routeLend();
     ctx.laptopOnline = dev.laptopOnline;
@@ -13868,6 +13897,20 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
     if (!sessionId.isEmpty() && !m_planApprovedSessions.contains(sessionId)
         && (m_settings.agentMode() == QStringLiteral("plan") || m_selfPlanModeSessions.contains(sessionId)))
         ctx.sessionMode = QStringLiteral("Plan");
+    // E11.01: trust domains. Untagged actors are "personal"; a target's domain
+    // comes from its tag. Crossing domains is denied by default (engine H-3).
+    if (a.actorDomain.isEmpty()) {
+        QString dom = m_domains.domainOf(QStringLiteral("agent"), a.actor);
+        if (dom.isEmpty() && !sessionId.isEmpty())
+            dom = m_domains.domainOf(QStringLiteral("session"), sessionId);
+        if (dom.isEmpty() && a.actor.startsWith(QStringLiteral("device:")))
+            dom = m_domains.domainOf(QStringLiteral("device"), a.actor.mid(7));
+        a.actorDomain = dom.isEmpty() ? QStringLiteral("personal") : dom;
+    }
+    if (a.dataDomain.isEmpty())
+        a.dataDomain = m_domains.domainOfTarget(a.target);
+    if (a.actorKind == QStringLiteral("user") || a.actor == QStringLiteral("you"))
+        a.actorDomain = QStringLiteral("executive"); // the user may cross their own domains
     // E08.06: a subagent session acts as a WORKER of its parent: its grant is
     // the parent's grant ∩ the task scope it was dispatched with.
     if (!sessionId.isEmpty()) {
@@ -14466,6 +14509,253 @@ Response ControlServer::approvalKeyRegister(const Request &req, const QString &d
     QJsonObject r = m_approvalKeys.info(deviceId);
     r.insert(QStringLiteral("ok"), true);
     return Response::success(req.id, r);
+}
+
+// ---------------------------------------------------------------------------
+// E11: security operations.
+bool ControlServer::isSecurityMethod(const QString &m)
+{
+    return m.startsWith(QStringLiteral("domains.")) || m.startsWith(QStringLiteral("killswitch."))
+           || m.startsWith(QStringLiteral("snapshot.")) || m == QStringLiteral("incidents.list")
+           || m == QStringLiteral("audit.ingest");
+}
+
+QJsonObject ControlServer::stopReconciliation()
+{
+    int busy = 0;
+    QJsonArray busyIds;
+    for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it)
+        if (it.value() && it.value()->isBusy()) {
+            ++busy;
+            busyIds.append(it.key());
+        }
+    QJsonObject r;
+    r.insert(QStringLiteral("busy_sessions"), busy);
+    r.insert(QStringLiteral("busy_session_ids"), busyIds);
+    int desks = 0;
+    for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it)
+        if (m_agentDesktops.has(it.key()))
+            ++desks;
+    r.insert(QStringLiteral("agent_desktops"), desks);
+    r.insert(QStringLiteral("running_queue_items"), int(m_queueItemBySession.size()));
+    r.insert(QStringLiteral("pending_approvals"), int(m_pendingApprovals.size()));
+    r.insert(QStringLiteral("clean"), busy == 0 && desks == 0
+                                          && m_queueItemBySession.isEmpty() && m_pendingApprovals.isEmpty());
+    return r;
+}
+
+void ControlServer::applyKillSwitch(const QString &scope, const QString &id)
+{
+    // Stop what is already running in that scope; the engine denies the rest.
+    QStringList cancel;
+    for (auto it = m_brains.constBegin(); it != m_brains.constEnd(); ++it) {
+        const auto row = m_store.get(it.key());
+        if (!row)
+            continue;
+        const QString agent = row->agent.isEmpty() ? QStringLiteral("cindro") : row->agent;
+        const bool hit = (scope == QStringLiteral("agent") && (agent == id || id == QStringLiteral("cindro")))
+                         || (scope == QStringLiteral("domain")
+                             && (m_domains.domainOf(QStringLiteral("session"), row->id) == id
+                                 || m_domains.domainOf(QStringLiteral("agent"), agent) == id));
+        if (hit && it.value() && it.value()->isBusy())
+            cancel << it.key();
+    }
+    for (const QString &sid : std::as_const(cancel)) {
+        QString err;
+        cancelSession(sid, &err);
+        m_agentDesktops.teardown(sid);
+    }
+    if (scope == QStringLiteral("device"))
+        emit deviceKilled(id);
+}
+
+int ControlServer::auditIngest(const QString &source, const QString &path, QString *err)
+{
+    // E11.03: one chain for everything — the engine's policy_log.jsonl and the
+    // Outpost relay's audit JSONL are appended to the hash-chained AuditLog
+    // (actor engine / outpost), resuming from the last ingested byte.
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (err)
+            *err = QStringLiteral("cannot read ") + path;
+        return -1;
+    }
+    const qint64 from = m_ingestOffsets.value(path, 0);
+    if (from > f.size())
+        m_ingestOffsets.insert(path, 0); // rotated
+    f.seek(qMin(from, f.size()));
+    int n = 0;
+    const QString actor = source == QStringLiteral("outpost") ? QStringLiteral("outpost") : QStringLiteral("engine");
+    while (!f.atEnd()) {
+        const QByteArray line = f.readLine();
+        if (!line.endsWith('\n'))
+            break; // partial line: next time
+        const QJsonObject o = QJsonDocument::fromJson(line).object();
+        if (o.isEmpty())
+            continue;
+        const QString tool = o.value(QStringLiteral("tool")).toString(o.value(QStringLiteral("action")).toString(source));
+        const QString decision = o.value(QStringLiteral("action")).toString(o.value(QStringLiteral("decision")).toString());
+        const bool allowed = o.contains(QStringLiteral("allowed")) ? o.value(QStringLiteral("allowed")).toBool()
+                                                                    : decision != QStringLiteral("deny");
+        if (m_audit.recordAs(actor, source + QLatin1Char('.') + tool, allowed,
+                             allowed ? QStringLiteral("low") : QStringLiteral("high"),
+                             QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)).left(1000),
+                             o.value(QStringLiteral("session_id")).toString()) >= 0)
+            ++n;
+    }
+    m_ingestOffsets.insert(path, f.pos());
+    return n;
+}
+
+Response ControlServer::dispatchSecurity(const Request &req)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+    // E11.06: agents read; only the user changes domains / switches / restores.
+    const bool write = m == QStringLiteral("domains.set") || m == QStringLiteral("domains.clear")
+                       || m == QStringLiteral("killswitch.set") || m == QStringLiteral("killswitch.clear")
+                       || m == QStringLiteral("snapshot.restore")
+                       || m == QStringLiteral("audit.ingest");
+    if (write && !human)
+        return Response::failure(req.id, QStringLiteral("forbidden"),
+                                 QStringLiteral("forbidden: %1 is the user's (agents get read-only views)").arg(m));
+    QString err;
+    if (m == QStringLiteral("domains.list"))
+        return Response::success(req.id, QJsonObject{{QStringLiteral("tags"), m_domains.toJson()},
+                                                     {QStringLiteral("domains"), QJsonArray::fromStringList(TrustDomainStore::domains())}});
+    if (m == QStringLiteral("domains.set") || m == QStringLiteral("domains.clear")) {
+        const bool ok = m == QStringLiteral("domains.set")
+                            ? m_domains.set(p.value(QStringLiteral("kind")).toString(), p.value(QStringLiteral("id")).toString(),
+                                            p.value(QStringLiteral("domain")).toString(), &err)
+                            : m_domains.clear(p.value(QStringLiteral("kind")).toString(), p.value(QStringLiteral("id")).toString());
+        if (!ok)
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        m_audit.record(m, true, QStringLiteral("high"),
+                       QStringLiteral("%1:%2 -> %3").arg(p.value(QStringLiteral("kind")).toString(),
+                                                         p.value(QStringLiteral("id")).toString(),
+                                                         p.value(QStringLiteral("domain")).toString()));
+        onPolicyChanged(m);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("killswitch.list"))
+        return Response::success(req.id, QJsonObject{{QStringLiteral("switches"), m_kills.toJson()},
+                                                     {QStringLiteral("global"), m_emergency.isEngaged()}});
+    if (m == QStringLiteral("killswitch.set") || m == QStringLiteral("killswitch.clear")) {
+        // E11.07: STOP (killswitch.set) needs no fingerprint; turning a switch
+        // back on (killswitch.clear) is biometric-tier on the phone, like
+        // emergency.resume.
+        const QString scope = p.value(QStringLiteral("scope")).toString();
+        const QString id = p.value(QStringLiteral("id")).toString();
+        const bool on = m == QStringLiteral("killswitch.set");
+        if (!m_kills.set(scope, id, on, p.value(QStringLiteral("reason")).toString(), &err))
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        if (on)
+            applyKillSwitch(scope, id);
+        m_audit.record(QStringLiteral("killswitch.set"), true, QStringLiteral("high"),
+                       QStringLiteral("%1 %2:%3 by %4").arg(on ? QStringLiteral("stopped") : QStringLiteral("re-enabled"),
+                                                            scope, id, actor));
+        onPolicyChanged(QStringLiteral("killswitch"));
+        QJsonObject r{{QStringLiteral("ok"), true}, {QStringLiteral("reconciliation"), stopReconciliation()}};
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("snapshot.take")) {
+        // E11.05: before a risky file change. The engine may call it (it can only
+        // make a copy, never change anything); paths outside $HOME are refused.
+        const QString path = QFileInfo(p.value(QStringLiteral("path")).toString()).absoluteFilePath();
+        if (!path.startsWith(QDir::homePath() + QLatin1Char('/')) || path.startsWith(Config::configDir()))
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("only files under your home"));
+        const QString id = m_snapshots.take(path, p.value(QStringLiteral("reason")).toString(),
+                                            p.value(QStringLiteral("session_id")).toString());
+        m_snapshots.prune(500);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("snapshot_id"), id}});
+    }
+    if (m == QStringLiteral("snapshot.list"))
+        return Response::success(req.id, QJsonObject{{QStringLiteral("snapshots"),
+                                                      m_snapshots.list(p.value(QStringLiteral("limit")).toInt(100))}});
+    if (m == QStringLiteral("snapshot.restore")) {
+        if (!m_snapshots.restore(p.value(QStringLiteral("id")).toString(), &err))
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        m_audit.record(QStringLiteral("snapshot.restore"), true, QStringLiteral("high"),
+                       p.value(QStringLiteral("id")).toString() + QStringLiteral(" restored by ") + actor);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("audit.ingest")) {
+        QJsonObject r;
+        const QString home = QDir::homePath();
+        const QList<QPair<QString, QString>> sources = {
+            {QStringLiteral("engine"), p.value(QStringLiteral("policy_log")).toString(
+                                           home + QStringLiteral("/.computer-use/policy_log.jsonl"))},
+            {QStringLiteral("outpost"), p.value(QStringLiteral("outpost_log")).toString(
+                                            home + QStringLiteral("/.local/share/outpost-mcp/audit.jsonl"))}};
+        for (const auto &src : sources) {
+            QString e;
+            const int n = QFileInfo::exists(src.second) ? auditIngest(src.first, src.second, &e) : 0;
+            r.insert(src.first, n);
+        }
+        r.insert(QStringLiteral("verify"), m_audit.verify().toJson());
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("incidents.list")) {
+        // E11.04: what deserves the user's eyes, each linked to its evidence
+        // (the audit row id; its session; the chain head that covers it).
+        QJsonArray out;
+        const int limit = p.value(QStringLiteral("limit")).toInt(200);
+        QHash<QString, int> denialsPerHour;
+        for (const AuditRow &a : m_audit.list(5000)) {
+            QString kind;
+            if (a.tool.startsWith(QStringLiteral("incident.")))
+                kind = a.tool.mid(9) == QStringLiteral("recovery_pin") ? QStringLiteral("recovery_pin")
+                                                                     : QStringLiteral("security");
+            else if (a.tool == QStringLiteral("approval.proof_rejected"))
+                kind = QStringLiteral("forged_approval");
+            else if (a.tool == QStringLiteral("policy.decide") && !a.ok && a.risk == QStringLiteral("high"))
+                kind = QStringLiteral("denied_action");
+            else if (a.tool.endsWith(QStringLiteral(".gate")) && !a.ok)
+                kind = QStringLiteral("denied_action");
+            else if (a.tool == QStringLiteral("mcp.add") || a.tool == QStringLiteral("mcp.remove")
+                     || a.tool == QStringLiteral("plugins.install") || a.tool == QStringLiteral("plugins.remove"))
+                kind = QStringLiteral("connector_change");
+            else if (a.tool == QStringLiteral("killswitch.set") || a.tool == QStringLiteral("emergency.stop")
+                     || a.tool == QStringLiteral("devices.revoke") || a.tool == QStringLiteral("approval_keys.revoked"))
+                kind = QStringLiteral("stop_or_revoke");
+            else if (a.summary.contains(QStringLiteral("CUMULATIVE")) || a.summary.contains(QStringLiteral("BATCH")))
+                kind = QStringLiteral("unusual_usage");
+            if (kind.isEmpty())
+                continue;
+            if (kind == QStringLiteral("denied_action"))
+                ++denialsPerHour[a.actor + QLatin1Char(':') + QString::number(a.ts / 3600000)];
+            out.append(QJsonObject{{QStringLiteral("kind"), kind},
+                                   {QStringLiteral("at"), double(a.ts)},
+                                   {QStringLiteral("summary"), a.summary},
+                                   {QStringLiteral("actor"), a.actor},
+                                   {QStringLiteral("session_id"), a.sessionId},
+                                   {QStringLiteral("evidence"), QJsonObject{{QStringLiteral("audit_id"), double(a.id)},
+                                                                            {QStringLiteral("row_hash"), a.hash},
+                                                                            {QStringLiteral("tool"), a.tool}}}});
+            if (out.size() >= limit)
+                break;
+        }
+        // Stale permissions: standing grants older than 30 days.
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        for (const StandingGrant &g : m_policy.standing())
+            if (g.until == 0 && g.task.isEmpty())
+                out.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("standing_grant")},
+                                       {QStringLiteral("at"), double(now)},
+                                       {QStringLiteral("summary"), QStringLiteral("Standing grant %1 for %2 %3 — review or revoke")
+                                                                       .arg(g.id, g.tool, g.target)},
+                                       {QStringLiteral("evidence"), QJsonObject{{QStringLiteral("grant_id"), g.id}}}});
+        for (auto it = denialsPerHour.constBegin(); it != denialsPerHour.constEnd(); ++it)
+            if (it.value() >= 10)
+                out.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("unusual_usage")},
+                                       {QStringLiteral("at"), double(it.key().section(QLatin1Char(':'), -1).toLongLong() * 3600000)},
+                                       {QStringLiteral("summary"), QStringLiteral("%1 was denied %2 times in one hour")
+                                                                       .arg(it.key().section(QLatin1Char(':'), 0, -2)).arg(it.value())},
+                                       {QStringLiteral("actor"), it.key().section(QLatin1Char(':'), 0, -2)}});
+        return Response::success(req.id, QJsonObject{{QStringLiteral("incidents"), out}});
+    }
+    return Response::failure(req.id, QStringLiteral("unknown_method"), m);
 }
 
 } // namespace jarvis

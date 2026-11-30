@@ -55,3 +55,18 @@ def test_write_paths_relative_to_the_workspace(tmp_path):
     (ws / "link").symlink_to("/etc")
     sym = h.action_for("Write", {"file_path": str(ws / "link" / "passwd")}, str(ws))
     assert "root" not in sym  # a symlink out of the workspace is not inside it
+
+
+def test_snapshot_before_an_allowed_write(tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("old")
+    calls = []
+
+    def call(m, p):
+        calls.append((m, p))
+        return {"decision": "allow"} if m == "policy.decide" else {"snapshot_id": "S-1"}
+
+    code, _ = h.decide({"tool_name": "Write", "tool_input": {"file_path": str(f)}, "cwd": str(tmp_path)},
+                       call, lambda q, a=None: {"approved": True})
+    assert code == 0
+    assert calls[1][0] == "snapshot.take" and calls[1][1]["path"] == str(f.resolve())
