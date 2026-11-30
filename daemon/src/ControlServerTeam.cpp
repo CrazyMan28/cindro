@@ -391,6 +391,7 @@ void ControlServer::applyTeamApproval(const QJsonObject &action, const QString &
             b.slug = AgentStore::slug(b.name);
         }
         m_team.upsertBot(b);
+        schedulePhoneIdentitySync();
         m_audit.record(QStringLiteral("bots.hire"), true, QStringLiteral("high"),
                        QStringLiteral("hired %1 (%2) from approval %3").arg(b.name, b.stage, approvalId));
         broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), b.id}});
@@ -569,6 +570,8 @@ Response ControlServer::dispatchTeam(const Request &req)
         const bool detailed = p.value(QStringLiteral("detailed")).toBool(); // workers only in Detailed
         for (const BotRow &b : m_team.bots(p.value(QStringLiteral("archived")).toBool(), detailed)) {
             QJsonObject o = b.toJson();
+            if (m_phoneAuthenticated && m_phoneBotExtensions.contains(b.id))
+                o.insert(QStringLiteral("phone_extension"), m_phoneBotExtensions.value(b.id));
             o.insert(QStringLiteral("face"), botFaceJson(b));
             o.insert(QStringLiteral("standing_session_id"), m_team.standingSession(b.id));
             arr.append(o);
@@ -582,6 +585,8 @@ Response ControlServer::dispatchTeam(const Request &req)
         if (m == QStringLiteral("bots.panel"))
             return ok(botPanel(*b));
         QJsonObject o = b->toJson();
+        if (m_phoneAuthenticated && m_phoneBotExtensions.contains(b->id))
+            o.insert(QStringLiteral("phone_extension"), m_phoneBotExtensions.value(b->id));
         o.insert(QStringLiteral("face"), botFaceJson(*b));
         o.insert(QStringLiteral("sessions"), QJsonArray::fromStringList(m_team.sessionsForBot(b->id)));
         return ok(o);
@@ -676,6 +681,8 @@ Response ControlServer::dispatchTeam(const Request &req)
         }
         if (!m_team.setArchived(b->id, arch))
             return fail(QStringLiteral("bad_request"), QStringLiteral("the executive can't be archived"));
+        if (!arch)
+            schedulePhoneIdentitySync();
         if (arch) {
             // Archive lifecycle (TEAM_DESIGN §9): grants revoked; memories stay.
             m_policy.revokeAgentGroup(b->slug.isEmpty() ? b->name : b->slug, QStringLiteral("*"));
