@@ -36,18 +36,18 @@ bool waitFor(QNetworkReply *reply, int timeoutMs)
 }
 
 // Extract a Mistral error message from a JSON error body, else a fallback.
-QString errorFromBody(const QByteArray &body, const QString &fallback)
+QString errorFromBody(const QByteArray &body, const QString &fallback, const QString &apiKey)
 {
     const QJsonDocument doc = QJsonDocument::fromJson(body);
     if (doc.isObject()) {
         const QJsonObject o = doc.object();
-        const QString msg = o.value(QStringLiteral("message")).toString();
+        QString msg = o.value(QStringLiteral("message")).toString();
         if (!msg.isEmpty())
-            return msg;
+            return msg.replace(apiKey, QStringLiteral("[redacted]"));
         const QJsonObject e = o.value(QStringLiteral("error")).toObject();
-        const QString em = e.value(QStringLiteral("message")).toString();
+        QString em = e.value(QStringLiteral("message")).toString();
         if (!em.isEmpty())
-            return em;
+            return em.replace(apiKey, QStringLiteral("[redacted]"));
     }
     return fallback;
 }
@@ -199,7 +199,7 @@ VoiceService::Result VoiceService::stt(const QByteArray &audio, const QString &m
 
     const QJsonDocument doc = QJsonDocument::fromJson(body);
     if (nerr != QNetworkReply::NoError || !doc.isObject()) {
-        r.error = errorFromBody(body, QStringLiteral("transcription request failed"));
+        r.error = errorFromBody(body, QStringLiteral("transcription request failed"), m_apiKey);
         return r;
     }
     const QJsonObject o = doc.object();
@@ -261,7 +261,7 @@ VoiceService::Result VoiceService::tts(const QString &text, const QString &voice
     reply->deleteLater();
 
     if (nerr != QNetworkReply::NoError) {
-        r.error = errorFromBody(body, QStringLiteral("speech synthesis request failed"));
+        r.error = errorFromBody(body, QStringLiteral("speech synthesis request failed"), m_apiKey);
         return r;
     }
 
@@ -274,7 +274,7 @@ VoiceService::Result VoiceService::tts(const QString &text, const QString &voice
     const QJsonObject o = doc.object();
     const QString b64 = o.value(QStringLiteral("audio_data")).toString();
     if (b64.isEmpty()) {
-        r.error = errorFromBody(body, QStringLiteral("speech response had no audio_data"));
+        r.error = errorFromBody(body, QStringLiteral("speech response had no audio_data"), m_apiKey);
         return r;
     }
     r.audio = QByteArray::fromBase64(b64.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);

@@ -9339,7 +9339,8 @@ Response ControlServer::handleVoiceStt(const Request &req)
     const VoiceService::Result r =
         VoiceProvider::sttWithProvider(provider, key, audio, mime, lang, model, 30000);
     if (!r.ok)
-        return Response::failure(req.id, QStringLiteral("voice_stt_failed"), r.error);
+        return Response::failure(req.id, QStringLiteral("voice_stt_failed"),
+                                 r.error.isEmpty() ? QStringLiteral("The speech provider could not transcribe the audio.") : r.error);
 
     QJsonObject result;
     result.insert(QStringLiteral("text"), r.text);
@@ -9384,6 +9385,7 @@ Response ControlServer::handleVoiceTts(const Request &req)
     }
     if (vc.isEmpty())
         vc = req.params.value(QStringLiteral("fallback_voice")).toString();
+    const bool chosenVoice = !vc.isEmpty();
     if (vc.isEmpty())
         vc = m_settings.ttsVoice();
     if (vc.isEmpty() && !local)
@@ -9393,12 +9395,15 @@ Response ControlServer::handleVoiceTts(const Request &req)
         local ? QString() : speech.value(QStringLiteral("tts_model")).toString());
 
     // A cloned voice synths from a reference clip (ref_audio) and clears the named
-    // voice. If the clip is missing on disk, fall back to a stock voice so the
-    // assistant still speaks rather than erroring on an unknown slug.
+    // voice. The inherited default can use a stock voice if its clip is absent.
+    // An explicit voice or preview should report the missing clip.
     QString refB64 = vc.isEmpty() ? QString() : cloneRefAudioB64(vc);
     if (local && !refB64.isEmpty())
         return Response::failure(req.id, QStringLiteral("voice_unavailable"), QStringLiteral("Choose a Piper voice for local speech."));
     if (refB64.isEmpty() && (vc == kCloneVoiceDefault || vc.startsWith(QStringLiteral("clone:")))) {
+        if (chosenVoice)
+            return Response::failure(req.id, QStringLiteral("voice_unavailable"),
+                                     QStringLiteral("The selected voice’s reference audio is unavailable."));
         qWarning("voice.tts: clone voice '%s' has no reference clip "
                  "(~/.config/jarvis/voices/) — using stock voice", qPrintable(vc));
         vc = speech.value(QStringLiteral("default_voice")).toString(VoiceService::defaultVoice());
@@ -9408,7 +9413,8 @@ Response ControlServer::handleVoiceTts(const Request &req)
     const VoiceService::Result r =
         VoiceProvider::ttsWithProvider(provider, key, text, effVoice, format, model, 30000, refB64);
     if (!r.ok)
-        return Response::failure(req.id, QStringLiteral("voice_tts_failed"), r.error);
+        return Response::failure(req.id, QStringLiteral("voice_tts_failed"),
+                                 r.error.isEmpty() ? QStringLiteral("The speech provider could not synthesize the audio.") : r.error);
 
     QJsonObject result;
     result.insert(QStringLiteral("audio_b64"), QString::fromLatin1(r.audio.toBase64()));

@@ -1,5 +1,14 @@
 # Cindro Voice — Mistral Voxtral (STT + TTS)
 
+The onboarding voice card and desktop Voice settings can configure Mistral speech
+independently of the bots' reasoning provider. The daemon checks the key's audio model
+capabilities, retrieves preset voices, and synthesizes a short WAV to transcribe before saving
+the speech configuration in the server vault. If Whisper and Piper are installed on the
+server, the same card can select local speech.
+
+Permanent bots can select their own voice from their profile. Desktop Voice Mode and
+desktop and Android chat read-back use that voice. Bots without a voice inherit the default.
+
 User directive: **use Mistral for TTS and STT.** Key validated (GET /v1/models -> 200; account has the
 voxtral-mini-tts + voxtral realtime/transcribe models).
 
@@ -19,7 +28,7 @@ voxtral-mini-tts + voxtral realtime/transcribe models).
 
 ## TTS (text -> speech) — Voxtral TTS
 - Model `voxtral-mini-tts-latest` / `voxtral-mini-tts-2603`. `POST /v1/audio/speech`:
-  `{model, input:<text>, voice:<slug> | ref_audio:<b64>, response_format:"pcm"|"wav"|"mp3"|"flac"|"opus"}`.
+  `{model, input:<text>, voice_id:<slug> | ref_audio:<b64>, response_format:"pcm"|"wav"|"mp3"|"flac"|"opus"}`.
   Non-streaming response: `{audio_data:<base64>}`. A **voice OR ref_audio is required**.
   multilingual (en/fr/es/pt/it/nl/de/hi/ar). ~$0.016/1k chars.
 - Docs: https://docs.mistral.ai/studio-api/audio/text_to_speech

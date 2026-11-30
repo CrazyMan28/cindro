@@ -12,6 +12,7 @@ ColumnLayout {
 
     spacing: 8
     Component.onCompleted: if (bridge.connected && visible) bridge.voiceConfig("get")
+    onVisibleChanged: if (bridge.connected && visible) bridge.voiceConfig("get")
     Connections {
         target: bridge
         function onConnectedChanged() {

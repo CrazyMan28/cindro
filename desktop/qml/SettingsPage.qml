@@ -911,7 +911,7 @@ Item {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: "The default voice is used everywhere Cindro speaks — read-back, voice mode, and phone calls (when it calls you and when it answers)."
+                    text: "Used for chat playback when a bot inherits the server voice."
                     color: Theme.textMuted
                     font.family: Theme.fontSans
                     font.pixelSize: 12
