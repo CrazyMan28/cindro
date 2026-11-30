@@ -29,7 +29,7 @@ else
     libX11 libX11-xcb libxcb xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms \
     xcb-util-renderutil libxkbcommon-x11 systemd-libs alsa-lib pulseaudio-libs pipewire-libs \
     libdrm mesa-libgbm harfbuzz procps-ng nodejs22 npm python3-websockets python3-pynacl \
-    python3-cryptography sway grim wl-clipboard \
+    python3-cryptography shadow-utils util-linux sway grim wl-clipboard \
     >/dev/null || { echo "dnf install failed" >&2; exit 2; }
 fi
 
