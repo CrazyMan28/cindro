@@ -154,6 +154,12 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/Redactor.cpp
     ${CORE_DIR}/src/SdNotify.cpp
     ${CORE_DIR}/src/EmergencyStop.cpp
+    ${CORE_DIR}/src/ApprovalStore.cpp   # M1 E05 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/EventLog.cpp   # M1 E05 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/TaskRouter.cpp   # M1 E06 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/LendPolicyStore.cpp   # M1 E04 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/WorktreeManager.cpp   # M1 E06 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/ClientOutbox.cpp   # M1 E05 (must match core/CMakeLists.txt)
     # Headers (AUTOMOC) — same set as core/CMakeLists.txt.
     ${CORE_DIR}/include/jarvis/Protocol.h
     ${CORE_DIR}/include/jarvis/Config.h
@@ -267,6 +273,8 @@ qt_add_executable(cindro-sidebar
     ${SHELL_DIR}/WindowController.cpp
     ${SHELL_DIR}/WindowController.h
     ${DESKTOP_DIR}/src/Bridge.cpp
+    ${CORE_DIR}/src/ClientOutbox.cpp   # E05.05 offline outbox (sidebar does not link jarvis-core)
+    ${DESKTOP_DIR}/src/RemoteServer.cpp   # E43.03 remote client (device key)
     ${DESKTOP_DIR}/src/Bridge.h
     ${DESKTOP_DIR}/src/FrameProvider.h
 )
@@ -332,6 +340,7 @@ target_include_directories(cindro-sidebar PRIVATE
 target_link_libraries(cindro-sidebar PRIVATE
     Qt6::Core Qt6::Gui Qt6::Quick Qt6::Qml Qt6::QuickControls2
     Qt6::WebSockets Qt6::Network Qt6::Multimedia
+    ${SODIUM_TARGET}   # E43.03 ed25519 client key
     # GetIfTable2/FreeMibTable (Bridge::pollStats' Windows NET-stats path).
     iphlpapi)
 target_compile_features(cindro-sidebar PRIVATE cxx_std_20)

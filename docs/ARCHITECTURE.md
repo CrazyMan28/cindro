@@ -57,7 +57,32 @@ note?}`; `approval.cancel`; admin-only `approval.list`; answered by
 - Response: `{"v":1,"id":<int>,"ok":true,"result":{...}}`
             or `{"v":1,"id":<int>,"ok":false,"error":{"code","message"}}`
 - Event (unsolicited):
-  `{"v":1,"event":"session.event","data":{"session_id":"<id>","ev":<NormalizedBrainEvent>}}`
+  `{"v":1,"event":"session.event","data":{"session_id":"<id>","seq":<int>,"ts":<unix ms>,"ev":<NormalizedBrainEvent>}}`
+  — `seq`/`ts` (E05.01) are the per-session sequence number and timestamp the daemon assigned when it
+  persisted the event, identical to the `seq` of the same row in `session.history`. Ephemeral frames
+  that are never persisted carry no `seq`.
+
+**One event stream across devices (E05).**
+
+- *Resume.* `session.subscribe{session_ids, mode?: "replace"|"add"|"remove", since_seq?: {<session_id>: <last seq seen>}}`
+  — `replace` (default on Contract A) keeps the legacy "my whole view" semantics; `add`/`remove` change
+  one entry. With `since_seq`, after the response the daemon replays every stored event with
+  `seq > n` to this socket as ordinary `session.event` frames, then sends
+  `{"event":"session.replayed","data":{"session_id","last_seq"}}`. `session.history{session_id, since_seq}`
+  returns the same rows on request (`{events, has_more, last_seq}`), uncompacted.
+- *Global order.* `events.since{gseq, limit?}` → `{events:[{gseq, ts, topic, session_id?, seq?, data?}], has_more, last_gseq}`:
+  one ordered feed of everything (`session.event` by reference, `approval.resolved`, …). Bodies of session
+  events come from `session.history since_seq`.
+- *Idempotency (E05.02).* Any request may carry `params.request_id` (≤128 chars). The daemon runs it at
+  most once per (caller identity, method, request_id) and answers every retry with the first successful
+  result plus `"idempotent_replay": true`. Failures are not remembered, so a refusal stays retryable.
+  Clients hold unsent actions in an outbox while the server is unreachable (desktop
+  `jarvis::ClientOutbox`, Android `net/Outbox.kt`), keep showing the cached view, and flush once after
+  reconnecting with the same request ids.
+- *Approvals (E05.03).* Registry approvals are persisted (`approvals` table): a restart keeps them pending.
+  Answers are first-valid-wins; a later answer gets `{"code":"stale"}` naming the winner, and
+  `approval.resolved{approval_id, decision, session_id, by_device}` goes to admin clients AND every authed
+  device.
 
 Methods (v1): `ping`; `settings.get`; `settings.set{patch}`;
 `model.list{brain}`;
@@ -101,11 +126,19 @@ and ApiBrain (direct OpenAI/Anthropic/Ollama loop) arrive in Wave 5.
 
 ### Contract C — Device protocol (jarvisd <-> phone) — Wave 3+
 
-WebSocket on `:8796` with a P-256 device-signed handshake, QR pairing, and
-capability tiers (`mirror.start`/`mirror.frame`/input caps; binary frames for
-video). Reuse the design in
-`infrastructure/jarvice_log/src/ws.rs`. Devices persist to
-`~/.config/jarvis/devices.json`. Not part of Workflow #1.
+WebSocket on `:8796` (bound to the tailnet address) with an **ed25519** device-signed handshake
+(libsodium; *not* P-256 as earlier drafts said), QR pairing and capability tiers.
+
+- *Pairing:* `devices.pair_start` (admin) mints a 6-digit, 5-minute, single-use code shown as a
+  `jarvis://pair` QR. The device sends `{"hello":true, "device_pubkey":<b64 ed25519>, "name", "pair_code"}`
+  and gets `{"paired":true, "device_id", "fp", "capabilities"}`.
+- *Every later connection:* `{"hello":true, "device_pubkey", "name"}` → `{"challenge":<b64 32 bytes>}` →
+  `{"sig":<b64 ed25519 signature over the challenge>}` → `{"authed":true, "device_id", "fp", "capabilities"}`.
+  `fp` is the daemon identity fingerprint the device pinned at pairing.
+- *Requests* use the Contract A frame shape; `capabilities` maps each method to its tier
+  (`read` / `action` / `biometric`). Session events, `session.subscribe{…since_seq}`, `events.since`,
+  `request_id` idempotency and `approval.resolved` behave exactly as on Contract A (above).
+- Binary frames carry mirror video. Devices persist to `~/.config/jarvis/devices.json`.
 
 ## Ports
 

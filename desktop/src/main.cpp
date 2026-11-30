@@ -200,6 +200,9 @@ int main(int argc, char **argv)
                 QCoreApplication::exit(0);
             });
         });
+        // Connect like a normal launch so the shot shows the LIVE app (a daemon
+        // reachable via ~/.config/jarvis); without one it shows the offline state.
+        QTimer::singleShot(0, bridge, &Bridge::connectToDaemon);
         return app.exec();
     }
 

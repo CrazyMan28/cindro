@@ -33,12 +33,55 @@ data class HomeUiState(
      *  chip (empty = daemon default) — same field SessionsUiState uses for its
      *  create-session dialog. */
     val models: List<com.cindro.app.protocol.ModelInfo> = emptyList(),
+    /** E04.07 Devices card: devices.overview (server/laptop/phone, tools, waiting). */
+    val devices: List<DeviceSummary> = emptyList(),
+    val workWaiting: Int = 0,
 )
+
+data class DeviceSummary(
+    val id: String,
+    val name: String,
+    val kind: String,
+    val online: Boolean,
+    val tools: String,
+    val waiting: Int,
+)
+
+/** One line per lent tool state, the same words the desktop card uses. */
+internal fun parseDevicesOverview(ov: com.google.gson.JsonObject): Pair<List<DeviceSummary>, Int> {
+    val out = mutableListOf<DeviceSummary>()
+    ov.getAsJsonObject("server")?.let { s ->
+        out += DeviceSummary("server", s.get("name")?.asString ?: "cindro-core", "server", true,
+            "The bots' own desktops", ov.get("work_waiting")?.asInt ?: 0)
+    }
+    ov.getAsJsonArray("devices")?.forEach { el ->
+        val d = el.asJsonObject
+        val online = d.get("online")?.asBoolean ?: false
+        val paused = d.getAsJsonObject("lend")?.get("paused")?.asBoolean ?: false
+        val tools = d.getAsJsonArray("tools")?.mapNotNull {
+            val t = it.takeIf { e -> e.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            val name = t.get("tool")?.takeIf { e -> e.isJsonPrimitive }?.asString ?: return@mapNotNull null
+            name.removePrefix("laptop.").removePrefix("phone.") +
+                if (t.get("mode")?.takeIf { e -> e.isJsonPrimitive }?.asString == "asks") " (asks)" else ""
+        }.orEmpty()
+        val label = when {
+            !online -> "Offline — tools paused"
+            paused -> "Lending paused"
+            tools.isEmpty() -> "Lends nothing"
+            else -> tools.joinToString(" · ")
+        }
+        val id = d.get("id")?.takeIf { it.isJsonPrimitive }?.asString ?: return@forEach
+        out += DeviceSummary(id, d.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: "device",
+            d.get("kind")?.takeIf { it.isJsonPrimitive }?.asString ?: "device", online, label,
+            d.get("work_waiting")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0)
+    }
+    return out to (ov.get("work_waiting")?.asInt ?: 0)
+}
 
 /** Backs the Home dashboard: recent sessions + the most recent live canvas + connection. */
 class HomeViewModel(
     private val repo: JarvisRepository,
-    appContext: Context,
+    private val appContext: Context,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -60,7 +103,22 @@ class HomeViewModel(
 
     init {
         viewModelScope.launch {
-            repo.connectionState.collect { if (it == DeviceClient.State.CONNECTED) refresh() }
+            repo.connectionState.collect {
+                if (it == DeviceClient.State.CONNECTED) refresh()
+                else if (it == DeviceClient.State.DISCONNECTED || it == DeviceClient.State.ERROR)
+                    com.cindro.app.widget.BotFaceWidgetProvider.push(appContext, "offline")
+            }
+        }
+        // E04.07: the Devices card updates live.
+        viewModelScope.launch { repo.devicesChanged.collect { refreshDevices() } }
+        // E01.05: chats starting/finishing change the executive's face — re-read the
+        // aggregate at most every 3 s while events stream in.
+        viewModelScope.launch {
+            var last = 0L
+            repo.events.collect {
+                val now = System.currentTimeMillis()
+                if (now - last > 3_000) { last = now; refreshDevices() }
+            }
         }
         viewModelScope.launch {
             repo.widgetEvents.collect { w ->
@@ -80,6 +138,7 @@ class HomeViewModel(
     }
 
     fun refresh() {
+        refreshDevices()
         viewModelScope.launch {
             runCatching { withContext(Dispatchers.IO) { repo.listSessions() } }
                 .onSuccess { list ->
@@ -138,6 +197,24 @@ class HomeViewModel(
             runCatching { withContext(Dispatchers.IO) { repo.listModels(brain) } }
                 .onSuccess { list -> _uiState.update { it.copy(models = list) } }
                 .onFailure { _uiState.update { it.copy(models = emptyList()) } }
+        }
+    }
+
+    fun refreshDevices() {
+        viewModelScope.launch {
+            // Review fix: parsing runs INSIDE runCatching — a malformed overview
+            // (older/other server, JSON nulls) must never crash the app.
+            runCatching {
+                val ov = withContext(Dispatchers.IO) { repo.devicesOverview() }
+                val face = ov.getAsJsonObject("server")?.get("face_state")
+                    ?.takeIf { it.isJsonPrimitive }?.asString
+                parseDevicesOverview(ov) to face
+            }.onSuccess { (parsed, face) ->
+                val (list, waiting) = parsed
+                _uiState.update { it.copy(devices = list, workWaiting = waiting) }
+                // E01.05: the home-screen face follows the executive's state.
+                face?.let { com.cindro.app.widget.BotFaceWidgetProvider.push(appContext, it) }
+            }
         }
     }
 

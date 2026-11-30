@@ -47,6 +47,7 @@
 #include <QTcpSocket>
 #include <QTextStream>
 #include <QTimer>
+#include <QSysInfo>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QWebSocket>
@@ -189,6 +190,36 @@ bool ControlServer::start()
     if (!m_audit.open())
         qWarning("jarvisd: audit log unavailable: %s", qPrintable(m_audit.lastError()));
 
+    // E06.05: per-task git worktrees with locks.
+    if (!m_worktrees.open())
+        qWarning("jarvisd: worktree locks unavailable: %s", qPrintable(m_worktrees.lastError()));
+
+    // E04.04: per-device lend settings (pairing alone grants nothing).
+    if (!m_lend.load())
+        qWarning("jarvisd: lend policy unreadable: %s", qPrintable(m_lend.lastError()));
+
+    // E05.02/E05.03: global event log + idempotency, persisted approvals.
+    if (!m_eventLog.open())
+        qWarning("jarvisd: event log unavailable: %s", qPrintable(m_eventLog.lastError()));
+    // Bound both tables on a 24/7 server: keep the newest 200k log rows and
+    // idempotency answers for 7 days; again every hour.
+    auto pruneLog = [this] {
+        if (!m_eventLog.isOpen())
+            return;
+        m_eventLog.trim(200000);
+        m_eventLog.pruneIdempotency(QDateTime::currentMSecsSinceEpoch() - 7LL * 24 * 3600 * 1000);
+    };
+    pruneLog();
+    auto *pruneTimer = new QTimer(this);
+    pruneTimer->setInterval(3600 * 1000);
+    connect(pruneTimer, &QTimer::timeout, this, pruneLog);
+    pruneTimer->start();
+    if (!m_approvalStore.open())
+        qWarning("jarvisd: approval store unavailable: %s",
+                 qPrintable(m_approvalStore.lastError()));
+    else
+        restorePersistedApprovals();
+
     // Durable kanban work queue (jarvis#76 item 7): reclaim any items whose
     // worker died with the previous daemon, then start the dispatcher loop.
     if (!m_kanban.open()) {
@@ -197,8 +228,32 @@ bool ControlServer::start()
         // Brains never survive a restart: every 'running' row at boot is an
         // orphan by definition — reclaim NOW (staleMs=0), not after the tick
         // loop's 3-minute silence threshold.
+        // E06.03: leased tasks keep their session/thread/checkpoint and resume
+        // in the SAME session; only legacy (lease-less) rows start over.
+        const QStringList resumable = m_kanban.reclaimExpiredLeases(
+            QDateTime::currentMSecsSinceEpoch() + 365LL * 24 * 3600 * 1000);
+        if (!resumable.isEmpty())
+            qInfo("jarvisd: %lld task(s) will resume in their own session",
+                  static_cast<long long>(resumable.size()));
         if (const int n = m_kanban.reclaimStale(0); n > 0)
             qInfo("jarvisd: reclaimed %d orphaned work item(s) back to pending", n);
+        // E06.06: rows the phone queued into the old Contract C tasks table were
+        // written but never executed. Move every still-queued one into the task
+        // fabric once (the old row is marked migrated) so it runs exactly once.
+        for (const TaskRow &t : m_store.listTasks()) {
+            if (t.state != QStringLiteral("queued"))
+                continue;
+            TaskSpec ts;
+            ts.title = t.text.left(60);
+            ts.prompt = t.text;
+            ts.type = QStringLiteral("user");
+            ts.idempotencyKey = QStringLiteral("contract-c-task:") + t.id;
+            if (t.whenAt > 0)
+                ts.spec.insert(QStringLiteral("not_before"), double(t.whenAt));
+            ts.spec.insert(QStringLiteral("origin"), QStringLiteral("device:") + t.deviceId);
+            if (!m_kanban.create(ts).isEmpty())
+                m_store.updateTaskState(t.id, QStringLiteral("migrated"));
+        }
         m_queueTimer = new QTimer(this);
         m_queueTimer->setInterval(5000);
         connect(m_queueTimer, &QTimer::timeout, this, &ControlServer::tickWorkQueue);
@@ -454,6 +509,15 @@ void ControlServer::onSocketDisconnected()
     auto *client = qobject_cast<QWebSocket *>(sender());
     if (!client)
         return;
+    forgetSocket(client);
+    client->deleteLater();
+}
+
+// Every per-socket registration ControlServer keeps. Also called by the device
+// channel for remote desktop clients, whose sockets reach these sets through
+// the shared dispatcher (review fix: dangling QWebSocket* after disconnect).
+void ControlServer::forgetSocket(QWebSocket *client)
+{
     m_clients.remove(client);
     m_adminClients.remove(client);
     m_scopedClients.remove(client);
@@ -463,7 +527,9 @@ void ControlServer::onSocketDisconnected()
     // Drop this desktop client's live-widget viewer leases so unwatched widgets idle.
     m_widgetLeases.clearSource(
         QStringLiteral("desktop:") + QString::number(reinterpret_cast<quintptr>(client), 16));
-    client->deleteLater();
+    for (int i = m_outpostQueue.size() - 1; i >= 0; --i)
+        if (m_outpostQueue[i].socket == client)
+            m_outpostQueue[i].socket = nullptr;
 }
 
 void ControlServer::onTextMessage(const QString &message)
@@ -532,6 +598,43 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
         }
     }
 
+    // E05.02: a retried request (same request_id) gets the first answer back
+    // instead of running twice (double-tapped Send, outbox replay on reconnect).
+    if (auto replay = idempotentReplay(actor, req)) {
+        sendResponse(clientGuard, *replay);
+        return;
+    }
+
+    setReplyCtx(client, req, actor);
+    resp = dispatchRequest(client, req);
+    if (resp.deferred)
+        return; // E43.04: answered later by completeDeferred()
+
+    // E44.02: every authority/config mutation is audited with its actor.
+    if (isAuthorityMutation(m))
+        auditRpc(req, resp, actor);
+    idempotentStore(actor, req, resp);
+
+    // clientGuard is nullptr if a nested-event-loop handler above let this
+    // socket's disconnect free it; sendResponse() no-ops on nullptr.
+    sendResponse(clientGuard, resp);
+}
+
+// E43.02: ONE handler table for every Contract A caller — the loopback admin
+// app, the engine token, and remote desktop clients on the device channel
+// (DeviceServer routes client-role devices here). Callers gate first (role
+// scopes) and own idempotency + audit; this only dispatches. `client` is the
+// caller's socket (control or device channel) for the few socket-scoped methods.
+Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
+{
+    Response resp;
+    const QString &m = req.method;
+    // E43.04: a blocking Outpost/Proxmox flow is already waiting — queue this one
+    // (answered when its turn comes) instead of nesting a second wait inside it.
+    if (m_outpostNestDepth > 0 && isBlockingOutpostFamily(m)) {
+        m_outpostQueue.append(m_replyCtx);
+        return Response::deferredReply(req.id);
+    }
     if (m == QStringLiteral("ping"))
         resp = handlePing(req);
     else if (m == QStringLiteral("status.get"))
@@ -610,6 +713,12 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
         resp = handleTwilioVerifyStatus(req);
     else if (m == QStringLiteral("phone.twilio_caller_ids_list"))
         resp = handleTwilioCallerIdsList(req);
+    else if (m == QStringLiteral("events.since"))
+        resp = eventsSinceResponse(req);
+    else if (m == QStringLiteral("devices.lend.get") || m == QStringLiteral("devices.lend.set"))
+        resp = lendResponse(req);
+    else if (m == QStringLiteral("devices.overview"))
+        resp = devicesOverviewResponse(req);
     else if (m == QStringLiteral("session.subscribe"))
         resp = handleSessionSubscribe(client, req);
     else if (m == QStringLiteral("widget.viewing"))
@@ -714,17 +823,40 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
         resp = dispatchOpsMethod(req, /*remote=*/false);
     else if (isQueueMethod(m))
         resp = dispatchQueueMethod(req);
+    else if (isTaskMethod(m))
+        resp = dispatchTaskMethod(req, /*remote=*/false);
     else
         resp = Response::failure(req.id, QStringLiteral("unknown_method"),
                                  QStringLiteral("unknown method: ") + m);
+    return resp;
+}
 
-    // E44.02: every authority/config mutation is audited with its actor.
-    if (isAuthorityMutation(m))
-        auditRpc(req, resp, actor);
-
-    // clientGuard is nullptr if a nested-event-loop handler above let this
-    // socket's disconnect free it; sendResponse() no-ops on nullptr.
-    sendResponse(clientGuard, resp);
+bool ControlServer::clientMayCall(const QString &method, QString *why)
+{
+    // A remote desktop client is the user's own app on another machine: it gets
+    // the full Contract A surface EXCEPT what must stay on the server host or
+    // behind the phone's fingerprint.
+    static const QSet<QString> hostOnly = {
+        QStringLiteral("update.apply"),          // replaces the server's binaries
+        QStringLiteral("extension.pair_start"),  // the extension lives on the host
+        QStringLiteral("file.push"),             // reads a server-local path
+        QStringLiteral("file.get"),
+        QStringLiteral("emergency.resume"),      // resume = fingerprint on the phone
+        QStringLiteral("schedule.webhook_token"), // a credential for unattended runs
+        QStringLiteral("auth.approve"),          // the PHONE is the second factor
+        QStringLiteral("auth.deny"),
+    };
+    if (method.startsWith(QStringLiteral("hooks."))) {   // unconfined shell on the host
+        if (why)
+            *why = method + QStringLiteral(" stays on the server's own desktop app");
+        return false;
+    }
+    if (hostOnly.contains(method)) {
+        if (why)
+            *why = method + QStringLiteral(" is not available to a remote desktop client");
+        return false;
+    }
+    return true;
 }
 
 // --- E44.01/E44.02: roles + audit -------------------------------------------
@@ -744,6 +876,11 @@ bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, Q
         QStringLiteral("session.list"), QStringLiteral("session.history"),
         QStringLiteral("session.search"), QStringLiteral("session.set_goals"),
         QStringLiteral("session.subscribe"),
+        // E06 task fabric: a bot may create/read tasks and record its own
+        // checkpoints; hold/retry/reassign/cancel stay with people.
+        QStringLiteral("task.create"), QStringLiteral("task.list"), QStringLiteral("task.get"),
+        QStringLiteral("task.events"), QStringLiteral("task.checkpoint"),
+        QStringLiteral("task.deps"), QStringLiteral("task.route"),
         // Plan Mode: the model may restrict itself / lift a SELF restriction;
         // plan.approve (lifting the user's Settings plan mode) is admin-only —
         // present_plan now asks through approval.request{kind:"plan"}.
@@ -822,6 +959,7 @@ bool ControlServer::isAuthorityMutation(const QString &m)
         QStringLiteral("connectors.add"), QStringLiteral("connectors.set_client"),
         QStringLiteral("connectors.remove"),
         QStringLiteral("devices.pair_start"), QStringLiteral("devices.revoke"),
+        QStringLiteral("devices.lend.set"),
         QStringLiteral("extension.pair_start"),
         QStringLiteral("take_over.request"), QStringLiteral("take_over.cancel"),
         QStringLiteral("update.apply"),
@@ -3837,6 +3975,10 @@ void ControlServer::onTurnFinished(const QString &sessionId)
         m_kanban.updateStatus(itemId,
                               failed ? QStringLiteral("error") : QStringLiteral("done"),
                               sessionId, summary);
+        // E06.05: a finished task frees its worktree lock (the checkout stays
+        // for review; an error keeps the lock so a retry continues there).
+        if (!failed)
+            m_worktrees.release(itemId, /*removeCheckout=*/false);
         m_notify.taskDone(QStringLiteral("Work item done: ") +
                           (m_kanban.get(itemId) ? m_kanban.get(itemId)->title : itemId));
         qInfo("jarvisd: work item %s finished (%s)", qPrintable(itemId),
@@ -4803,8 +4945,16 @@ static QString genApprovalId(const QString &kind)
 }
 
 bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &approvalId,
-                                       const QString &decision, QString *err)
+                                       const QString &decision, QString *err,
+                                       QString *errCode)
 {
+    auto fail = [&](const QString &code, const QString &msg) {
+        if (err)
+            *err = msg;
+        if (errCode)
+            *errCode = code;
+        return false;
+    };
     // Daemon-side gated approvals (real-screen take-over + injection gate) are
     // authorized ONLY through the pending-approval registry: the approval id must
     // be actually pending for THIS exact session (defeats a forged / enumerated
@@ -4819,27 +4969,50 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
     if (registryAsk) {
         auto it = m_pendingApprovals.find(approvalId);
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        if (it == m_pendingApprovals.end() || (it->expiresAt != 0 && now > it->expiresAt) ||
-            (!sessionId.isEmpty() && it->sessionId != sessionId)) {
-            if (err)
-                *err = QStringLiteral("no pending approval matches this id/session");
-            return false;
+        if (it == m_pendingApprovals.end()) {
+            // E05.03: tell a late second responder it lost the race (and to whom),
+            // rather than a bare "not found".
+            if (auto done = m_resolvedApprovals.constFind(approvalId);
+                done != m_resolvedApprovals.constEnd())
+                return fail(QStringLiteral("stale"),
+                            QStringLiteral("approval already resolved: ") + done->decision
+                                + (done->by.isEmpty() ? QString()
+                                                      : QStringLiteral(" by ") + done->by));
+            return fail(QStringLiteral("no_session"),
+                        QStringLiteral("no pending approval matches this id/session"));
         }
+        if ((it->expiresAt != 0 && now > it->expiresAt) ||
+            (!sessionId.isEmpty() && it->sessionId != sessionId))
+            return fail(QStringLiteral("no_session"),
+                        QStringLiteral("no pending approval matches this id/session"));
         if (decision != QStringLiteral("allow") && decision != QStringLiteral("always") &&
-            decision != QStringLiteral("deny")) {
-            if (err)
-                *err = QStringLiteral("decision must be exactly allow, always or deny");
-            return false;
+            decision != QStringLiteral("deny"))
+            return fail(QStringLiteral("bad_request"),
+                        QStringLiteral("decision must be exactly allow, always or deny"));
+        const bool allow = decision != QStringLiteral("deny");
+        // E05.03 first-valid-wins: the persisted row decides the race.
+        if (m_approvalStore.isOpen()) {
+            ApprovalRow winner;
+            const auto rr = m_approvalStore.resolve(
+                approvalId, allow ? QStringLiteral("allow") : QStringLiteral("deny"),
+                currentActor(), QString(), now, &winner);
+            if (rr == ApprovalStore::ResolveResult::Stale)
+                return fail(QStringLiteral("stale"),
+                            QStringLiteral("approval already resolved: ") + winner.state
+                                + QStringLiteral(" by ") + winner.resolvedBy);
+            if (rr == ApprovalStore::ResolveResult::Expired)
+                return fail(QStringLiteral("expired"), QStringLiteral("approval expired"));
+            // NotFound (e.g. store opened late) / Error: fall back to memory.
         }
         const PendingApproval pa = it.value();
         m_pendingApprovals.erase(it); // single-use
-        const bool allow = decision != QStringLiteral("deny");
         ResolvedApproval ra;
         ra.decision = allow ? QStringLiteral("allow") : QStringLiteral("deny");
         ra.kind = pa.kind;
         ra.sessionId = pa.sessionId;
         ra.subject = pa.payload.value(QStringLiteral("subject")).toString();
         ra.at = now;
+        ra.by = currentActor();
         m_resolvedApprovals.insert(approvalId, ra);
         m_audit.record(QStringLiteral("approval.") + pa.kind, allow, QStringLiteral("high"),
                        QStringLiteral("%1 %2 (%3) by %4")
@@ -4850,7 +5023,8 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         ev.insert(QStringLiteral("approval_id"), approvalId);
         ev.insert(QStringLiteral("decision"), ra.decision);
         ev.insert(QStringLiteral("session_id"), pa.sessionId);
-        broadcastAdminEvent(QStringLiteral("approval.resolved"), ev);
+        ev.insert(QStringLiteral("by_device"), ra.by);
+        announceApprovalResolved(ev);
         if (pa.kind == QStringLiteral("plan") && allow && !pa.sessionId.isEmpty()) {
             // present_plan "Approve & Build": the DAEMON grants the per-session
             // override (what plan.exit + plan.approve used to do from the engine).
@@ -5276,6 +5450,22 @@ Response ControlServer::sessionHistoryResponse(SessionStore &store, const Reques
     QJsonObject result;
     result.insert(QStringLiteral("session"), sess->toJson());
 
+    // E05.01 resume: since_seq returns exactly the events after the client's last
+    // seen seq, ascending (no compaction — a resuming client needs every row).
+    if (req.params.contains(QStringLiteral("since_seq"))) {
+        const int sinceSeq = req.params.value(QStringLiteral("since_seq")).toInt(-1);
+        bool more = false;
+        const QVector<StoredEvent> rows =
+            store.eventsSince(sessionId, sinceSeq, limit > 0 ? limit : 1000, &more);
+        QJsonArray events;
+        for (const StoredEvent &se : rows)
+            events.append(rowJson(se));
+        result.insert(QStringLiteral("events"), events);
+        result.insert(QStringLiteral("has_more"), more);
+        result.insert(QStringLiteral("last_seq"), store.lastSeq(sessionId));
+        return Response::success(req.id, result);
+    }
+
     // Windowed open (the fast path). Opening a long chat used to ship its ENTIRE
     // raw log — every streamed thinking delta, every multi-MB tool output — in one
     // frame, which the client then replayed row by row (≈40 s on big sessions).
@@ -5361,6 +5551,13 @@ Response ControlServer::handleSessionSubscribe(QWebSocket *client, const Request
     // delivered here. An empty list is valid and means "send me nothing" (a desktop
     // sitting on a fresh, sessionless chat). The list is authoritative each call, so
     // the client just re-sends its full current view whenever it changes.
+    //
+    // E05.01 additions:
+    //   mode: "replace" (default, legacy) | "add" | "remove" — additive updates so a
+    //         second view on the same socket does not clobber the first.
+    //   since_seq: {session_id: last_seq_seen} — after the response, every stored
+    //         event with seq > last_seq_seen is replayed to THIS client as ordinary
+    //         session.event frames (seq-stamped), then a session.replayed marker.
     QSet<QString> ids;
     const QJsonArray arr = req.params.value(QStringLiteral("session_ids")).toArray();
     for (const QJsonValue &v : arr) {
@@ -5368,11 +5565,37 @@ Response ControlServer::handleSessionSubscribe(QWebSocket *client, const Request
         if (!s.isEmpty())
             ids.insert(s);
     }
+    const QString mode = req.params.value(QStringLiteral("mode")).toString(QStringLiteral("replace"));
+    if (mode != QStringLiteral("replace") && mode != QStringLiteral("add")
+        && mode != QStringLiteral("remove"))
+        return Response::failure(req.id, QStringLiteral("bad_request"),
+                                 QStringLiteral("mode must be replace, add or remove"));
+    QSet<QString> next = (mode == QStringLiteral("replace")) ? ids
+                                                             : m_subscriptions.value(client);
+    if (mode == QStringLiteral("add"))
+        next.unite(ids);
+    else if (mode == QStringLiteral("remove"))
+        next.subtract(ids);
     m_scopedClients.insert(client);
-    m_subscriptions.insert(client, ids);
+    m_subscriptions.insert(client, next);
+
+    const QJsonObject since = req.params.value(QStringLiteral("since_seq")).toObject();
+    QJsonObject replaying;
+    for (auto it = since.constBegin(); it != since.constEnd(); ++it) {
+        if (!next.contains(it.key()) || !m_store.get(it.key()))
+            continue;
+        replaying.insert(it.key(), it.value().toInt(-1));
+    }
+    // Review fix: replay NOW, before returning to the event loop, so no live
+    // event can overtake the replayed ones (the response follows the replay).
+    for (auto it = replaying.constBegin(); it != replaying.constEnd(); ++it)
+        replaySessionTo(client, it.key(), it.value().toInt(-1));
+
     QJsonObject result;
     result.insert(QStringLiteral("subscribed"),
-                  QJsonArray::fromStringList(QStringList(ids.cbegin(), ids.cend())));
+                  QJsonArray::fromStringList(QStringList(next.cbegin(), next.cend())));
+    if (!replaying.isEmpty())
+        result.insert(QStringLiteral("replaying"), replaying);
     return Response::success(req.id, result);
 }
 
@@ -5407,14 +5630,18 @@ Response ControlServer::handleApprovalRespond(const Request &req)
     const QString approvalId = req.params.value(QStringLiteral("approval_id")).toString();
     const QString decision = req.params.value(QStringLiteral("decision")).toString();
 
-    QString err;
-    if (!respondApprovalFor(sessionId, approvalId, decision, &err))
-        return Response::failure(req.id, QStringLiteral("no_session"), err);
+    QString err, code;
+    if (!respondApprovalFor(sessionId, approvalId, decision, &err, &code))
+        return Response::failure(req.id, code.isEmpty() ? QStringLiteral("no_session") : code,
+                                 err);
     // E44.03: a DENY may carry the user's free-text note (present_plan's
     // "Request Changes" feedback). Text can only ever revise — never approve.
     if (auto it = m_resolvedApprovals.find(approvalId);
-        it != m_resolvedApprovals.end() && it->decision == QStringLiteral("deny"))
+        it != m_resolvedApprovals.end() && it->decision == QStringLiteral("deny")) {
         it->note = req.params.value(QStringLiteral("note")).toString().left(8000);
+        if (m_approvalStore.isOpen() && !it->note.isEmpty())
+            m_approvalStore.setNote(approvalId, it->note);
+    }
     return Response::success(req.id);
 }
 
@@ -5430,6 +5657,9 @@ void ControlServer::reapResolvedApprovals()
                               it->kind == QStringLiteral("plan") ||
                               it->kind == QStringLiteral("install");
         if (registry && it->expiresAt != 0 && now > it->expiresAt) {
+            if (m_approvalStore.isOpen())
+                m_approvalStore.resolve(it.key(), QStringLiteral("expired"),
+                                        QStringLiteral("daemon"), QString(), it->expiresAt);
             ResolvedApproval ra;
             ra.decision = QStringLiteral("expired");
             ra.kind = it->kind;
@@ -5467,6 +5697,24 @@ QString ControlServer::registerAsk(const QString &kind, const QString &askKind,
     pa.risk = risk;
     pa.payload = payload;
     m_pendingApprovals.insert(id, pa);
+    if (m_approvalStore.isOpen()) {
+        // E05.03: the ask survives a daemon restart.
+        ApprovalRow row;
+        row.id = id;
+        row.kind = kind;
+        row.askKind = askKind;
+        row.sessionId = sessionId;
+        row.question = question;
+        row.options = options;
+        row.risk = risk;
+        row.payload = payload;
+        row.subject = payload.value(QStringLiteral("subject")).toString();
+        row.createdAt = pa.createdAt;
+        row.expiresAt = pa.expiresAt;
+        if (!m_approvalStore.insert(row))
+            qWarning("jarvisd: approval %s not persisted: %s", qPrintable(id),
+                     qPrintable(m_approvalStore.lastError()));
+    }
     broadcastAdminEvent(QStringLiteral("approval.requested"), pendingAskJson(id, pa));
     return id;
 }
@@ -5485,8 +5733,16 @@ QJsonObject ControlServer::pendingAskJson(const QString &id, const PendingApprov
     return o;
 }
 
+QString ControlServer::takePairRole(const QString &code)
+{
+    return m_pairCodeRole.take(code);
+}
+
 void ControlServer::broadcastAdminEvent(const QString &event, const QJsonObject &data)
 {
+    // E43.01: remote desktop clients (device channel, role client) get the same
+    // admin-only cards (approvals, devices.changed) as the local app.
+    emit adminEvent(event, data);
     // Approval cards go to ADMIN control clients only (the desktop): an engine
     // connection can neither answer them nor needs to see them.
     QJsonObject frame;
@@ -5497,6 +5753,177 @@ void ControlServer::broadcastAdminEvent(const QString &event, const QJsonObject 
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
     for (QWebSocket *client : std::as_const(m_adminClients))
         client->sendTextMessage(payload);
+}
+
+// E04.04: per-device lend settings. Admin (desktop app) or the paired device
+// itself at the biometric tier; never the engine (not on its allowlist).
+Response ControlServer::lendResponse(const Request &req)
+{
+    const QString id = req.params.value(QStringLiteral("device_id")).toString();
+    if (req.method == QStringLiteral("devices.lend.get")) {
+        QJsonObject r;
+        if (id.isEmpty())
+            r.insert(QStringLiteral("devices"), m_lend.toJson());
+        else
+            r.insert(QStringLiteral("lend"), m_lend.get(id).toJson());
+        return Response::success(req.id, r);
+    }
+    // Review fix: a device may change only ITS OWN lending (a phone cannot lend
+    // the laptop's shell); the admin app and a client desktop (the user's own
+    // UI) may set any paired device; unknown devices are refused.
+    const QString actor = currentActor();
+    if (!m_deviceReg.get(id))
+        return Response::failure(req.id, QStringLiteral("no_device"), QStringLiteral("unknown device: ") + id);
+    if (actor.startsWith(QStringLiteral("device:"))) {
+        const QString me = actor.mid(7);
+        const auto row = m_deviceReg.get(me);
+        if (me != id && !(row && row->role == QStringLiteral("client")))
+            return Response::failure(req.id, QStringLiteral("forbidden"),
+                                     QStringLiteral("a device can only change what it lends itself"));
+    }
+    QString err;
+    if (!m_lend.set(id, req.params.value(QStringLiteral("patch")).toObject(), &err))
+        return Response::failure(req.id, QStringLiteral("bad_request"),
+                                 err.isEmpty() ? m_lend.lastError() : err);
+    m_audit.record(QStringLiteral("devices.lend.set"), true, QStringLiteral("medium"),
+                   QStringLiteral("%1 lend -> %2").arg(id, QString::fromUtf8(QJsonDocument(
+                       req.params.value(QStringLiteral("patch")).toObject()).toJson(QJsonDocument::Compact))));
+    rerouteWaitingTasks();
+    announceDevicesChanged(id, m_deviceLive.value(id).online ? QStringLiteral("online")
+                                                            : QStringLiteral("offline"));
+    QJsonObject r;
+    r.insert(QStringLiteral("lend"), m_lend.get(id).toJson());
+    return Response::success(req.id, r);
+}
+
+// E05.02: index every persisted session event in the global log (kind only —
+// the event body already lives in events).
+void ControlServer::noteGlobalEvent(const QString &sessionId, const NormalizedBrainEvent &ev)
+{
+    if (ev.seq < 0 || !m_eventLog.isOpen())
+        return;
+    QJsonObject d;
+    d.insert(QStringLiteral("kind"), NormalizedBrainEvent::kindToString(ev.kind));
+    m_eventLog.append(QStringLiteral("session.event"), sessionId, ev.seq, d);
+}
+
+// events.since{gseq, limit}: one ordered feed of everything that happened on the
+// server (session events by reference, approvals resolved, ...). A client that
+// was away resumes from its last gseq; session bodies come from
+// session.history since_seq.
+Response ControlServer::eventsSinceResponse(const Request &req)
+{
+    if (!m_eventLog.isOpen())
+        return Response::failure(req.id, QStringLiteral("unavailable"),
+                                 QStringLiteral("event log unavailable"));
+    const qint64 since = qint64(req.params.value(QStringLiteral("gseq")).toDouble(0));
+    const int limit = req.params.value(QStringLiteral("limit")).toInt(500);
+    bool more = false;
+    QJsonArray arr;
+    for (const LoggedEvent &e : m_eventLog.since(since, limit, &more))
+        arr.append(e.toJson());
+    QJsonObject r;
+    r.insert(QStringLiteral("events"), arr);
+    r.insert(QStringLiteral("has_more"), more);
+    r.insert(QStringLiteral("last_gseq"), m_eventLog.lastGseq());
+    return Response::success(req.id, r);
+}
+
+// E05.03: one place that announces a resolution — desktop admin clients, every
+// authed device (approvalResolved -> DeviceServer), and the global event log.
+void ControlServer::announceApprovalResolved(const QJsonObject &ev)
+{
+    broadcastAdminEvent(QStringLiteral("approval.resolved"), ev);
+    if (m_eventLog.isOpen())
+        m_eventLog.append(QStringLiteral("approval.resolved"),
+                          ev.value(QStringLiteral("session_id")).toString(), -1, ev);
+    emit approvalResolved(ev);
+}
+
+// E05.03: after a restart, every still-valid registry ask is pending again and
+// recent answers remain readable through approval.status.
+void ControlServer::restorePersistedApprovals()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_approvalStore.expire(now);
+    m_approvalStore.prune(now - 7LL * 24 * 3600 * 1000);
+    int restored = 0;
+    for (const ApprovalRow &row : m_approvalStore.pending(now)) {
+        if (row.kind != QStringLiteral("ask") && row.kind != QStringLiteral("plan") &&
+            row.kind != QStringLiteral("install"))
+            continue;
+        PendingApproval pa;
+        pa.sessionId = row.sessionId;
+        pa.kind = row.kind;
+        pa.createdAt = row.createdAt;
+        pa.expiresAt = row.expiresAt;
+        pa.askKind = row.askKind;
+        pa.question = row.question;
+        pa.options = row.options;
+        pa.risk = row.risk;
+        pa.payload = row.payload;
+        m_pendingApprovals.insert(row.id, pa);
+        ++restored;
+    }
+    for (const ApprovalRow &row : m_approvalStore.resolvedSince(now - 10 * 60 * 1000)) {
+        ResolvedApproval ra;
+        ra.decision = row.state;
+        ra.note = row.note;
+        ra.kind = row.kind;
+        ra.sessionId = row.sessionId;
+        ra.subject = row.subject;
+        ra.consumed = row.consumed;
+        ra.at = row.resolvedAt;
+        ra.by = row.resolvedBy;
+        m_resolvedApprovals.insert(row.id, ra);
+    }
+    if (restored > 0)
+        qInfo("jarvisd: restored %d pending approval(s) from the store", restored);
+}
+
+// E05.02 idempotency. request_id is opt-in per request; only SUCCESSFUL
+// responses are remembered (a refusal such as emergency_stop must stay
+// retryable once the cause is gone).
+static QString requestIdOf(const Request &req)
+{
+    const QJsonValue v = req.params.value(QStringLiteral("request_id"));
+    if (!v.isString())
+        return QString();
+    const QString s = v.toString();
+    return (s.isEmpty() || s.size() > 128) ? QString() : s;
+}
+
+std::optional<Response> ControlServer::idempotentReplay(const QString &actor, const Request &req)
+{
+    const QString rid = requestIdOf(req);
+    if (rid.isEmpty() || !m_eventLog.isOpen())
+        return std::nullopt;
+    const QString key = EventLog::idempotencyKey(actor, req.method, rid);
+    const auto cached = m_eventLog.cachedResponse(key);
+    if (!cached) {
+        // A duplicate of a request still being answered (async / queued) must
+        // not run a second time either.
+        if (m_inflightIdempotency.contains(key))
+            return Response::failure(req.id, QStringLiteral("in_progress"),
+                                     QStringLiteral("the same request is still running"));
+        m_inflightIdempotency.insert(key);
+        return std::nullopt;
+    }
+    QJsonObject result = *cached;
+    result.insert(QStringLiteral("idempotent_replay"), true);
+    return Response::success(req.id, result);
+}
+
+void ControlServer::idempotentStore(const QString &actor, const Request &req, const Response &resp)
+{
+    const QString rid = requestIdOf(req);
+    if (rid.isEmpty() || resp.deferred)
+        return;
+    const QString key = EventLog::idempotencyKey(actor, req.method, rid);
+    m_inflightIdempotency.remove(key);
+    if (!resp.ok || !m_eventLog.isOpen())
+        return;
+    m_eventLog.storeResponse(key, resp.result);
 }
 
 Response ControlServer::handleApprovalRequest(const Request &req)
@@ -5591,13 +6018,17 @@ Response ControlServer::handleApprovalCancel(const Request &req)
     ra.kind = it->kind;
     ra.sessionId = it->sessionId;
     ra.at = QDateTime::currentMSecsSinceEpoch();
+    ra.by = currentActor();
+    if (m_approvalStore.isOpen())
+        m_approvalStore.resolve(id, ra.decision, ra.by, QString(), ra.at);
     m_pendingApprovals.erase(it);
     m_resolvedApprovals.insert(id, ra);
     QJsonObject ev;
     ev.insert(QStringLiteral("approval_id"), id);
     ev.insert(QStringLiteral("decision"), ra.decision);
     ev.insert(QStringLiteral("session_id"), ra.sessionId);
-    broadcastAdminEvent(QStringLiteral("approval.resolved"), ev);
+    ev.insert(QStringLiteral("by_device"), ra.by);
+    announceApprovalResolved(ev);
     return Response::success(req.id);
 }
 
@@ -5626,6 +6057,8 @@ bool ControlServer::consumeInstallApproval(const QString &approvalId, const QStr
         it->consumed || it->subject != subject)
         return false;
     it->consumed = true;
+    if (m_approvalStore.isOpen())
+        m_approvalStore.consume(approvalId);
     return true;
 }
 
@@ -6624,8 +7057,25 @@ Response ControlServer::handleDevicesPairStart(const Request &req)
     const QString host = tailnetHost() + QStringLiteral(":") +
                          QString::number(m_config.devicePort);
     const QString fp = m_deviceReg.identityFingerprint();
+    // E43.01: the ROLE is fixed by whoever minted the code, never by what the
+    // device says at hello. "client" = a desktop app (Linux laptop / Windows PC)
+    // that drives the full Contract A surface remotely — so ONLY the local admin
+    // app may mint a client code (a phone or a client cannot mint one).
+    const QString role = req.params.value(QStringLiteral("role")).toString(QStringLiteral("phone"));
+    if (role != QStringLiteral("phone") && role != QStringLiteral("client"))
+        return Response::failure(req.id, QStringLiteral("bad_request"),
+                                 QStringLiteral("role must be phone or client"));
+    if (role == QStringLiteral("client") && currentActor() != QStringLiteral("admin"))
+        return Response::failure(req.id, QStringLiteral("forbidden"),
+                                 QStringLiteral("only the desktop app on the server can pair a client"));
     const PairingCode pc = m_pairing.start(host, fp);
-    return Response::success(req.id, pc.toJson());
+    // Forget roles of codes that can no longer be used.
+    for (auto it = m_pairCodeRole.begin(); it != m_pairCodeRole.end();)
+        it = m_pairing.isValid(it.key()) ? std::next(it) : m_pairCodeRole.erase(it);
+    m_pairCodeRole.insert(pc.code, role);
+    QJsonObject out = pc.toJson();
+    out.insert(QStringLiteral("role"), role);
+    return Response::success(req.id, out);
 }
 
 Response ControlServer::handleExtensionPairStart(const Request &req)
@@ -6664,6 +7114,24 @@ Response ControlServer::handleDevicesRevoke(const Request &req)
                                  QStringLiteral("unknown device: ") + id);
     // Drop any push token + pending tasks for the revoked device.
     m_store.removePushToken(id);
+    // E04.03: live sockets close at once (DeviceServer), the device is offline,
+    // it lends nothing any more, and approvals it was asked for are void.
+    emit deviceRevoked(id);
+    noteDeviceOffline(id);
+    m_deviceLive.remove(id);
+    m_lend.remove(id);
+    for (auto it = m_pendingApprovals.begin(); it != m_pendingApprovals.end();) {
+        if (it->payload.value(QStringLiteral("device_id")).toString() == id) {
+            if (m_approvalStore.isOpen())
+                m_approvalStore.resolve(it.key(), QStringLiteral("cancelled"),
+                                        QStringLiteral("revoke:") + id);
+            it = m_pendingApprovals.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    m_audit.record(QStringLiteral("devices.revoke"), true, QStringLiteral("high"),
+                   QStringLiteral("revoked device ") + id + QStringLiteral(" (sockets closed)"));
     QJsonObject ok;
     ok.insert(QStringLiteral("ok"), true);
     return Response::success(req.id, ok);
@@ -6998,6 +7466,7 @@ void ControlServer::broadcastAuthEvent(const QString &challengeId, const QString
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
     for (QWebSocket *client : std::as_const(m_clients))
         client->sendTextMessage(payload);
+    emit adminEvent(QStringLiteral("auth.event"), data); // E43: remote desktop clients too
 }
 
 void ControlServer::broadcastSessionOpened(const QString &sessionId, const QString &title)
@@ -7881,6 +8350,12 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
     if (task.trimmed().isEmpty())
         return Response::failure(req.id, QStringLiteral("bad_request"),
                                  QStringLiteral("task is required"));
+    // E06.08 runaway-delegation guard (depth 1 for workers, spawn caps).
+    if (const QString why = delegationRefusal(parent, /*spawningSubagent=*/true); !why.isEmpty()) {
+        m_audit.record(QStringLiteral("agents.dispatch"), false, QStringLiteral("medium"),
+                       QStringLiteral("refused: ") + why, parent);
+        return Response::failure(req.id, QStringLiteral("delegation_refused"), why);
+    }
     // An agent NAME is optional — with none we spawn a generic ad-hoc subagent.
     const QString label = agent.isEmpty() ? QStringLiteral("subagent") : agent;
     // Spawn a CHILD session that runs AS the agent. A stored def supplies brain/
@@ -8701,14 +9176,22 @@ Response ControlServer::dispatchQueueMethod(const Request &req)
         if (prompt.trimmed().isEmpty())
             return Response::failure(req.id, QStringLiteral("bad_request"),
                                      QStringLiteral("prompt is required"));
-        const QString id = m_kanban.enqueue(
-            p.value(QStringLiteral("title")).toString(), prompt,
-            p.value(QStringLiteral("priority")).toInt(0),
-            p.value(QStringLiteral("brain")).toString(),
-            p.value(QStringLiteral("model")).toString(),
-            p.value(QStringLiteral("profile")).toString(),
-            p.value(QStringLiteral("tags")).toString(),
-            p.value(QStringLiteral("parent_item_id")).toString());
+        // E06.08: a worker may not promote work into new top-level tasks.
+        const QString caller = p.value(QStringLiteral("created_by_session")).toString();
+        if (const QString why = delegationRefusal(caller, false); !why.isEmpty())
+            return Response::failure(req.id, QStringLiteral("delegation_refused"), why);
+        // E06.02: queue.add is an alias of task.create{type:"agent"}.
+        TaskSpec ts;
+        ts.title = p.value(QStringLiteral("title")).toString();
+        ts.prompt = prompt;
+        ts.priority = p.value(QStringLiteral("priority")).toInt(0);
+        ts.brain = p.value(QStringLiteral("brain")).toString();
+        ts.model = p.value(QStringLiteral("model")).toString();
+        ts.profile = p.value(QStringLiteral("profile")).toString();
+        ts.tags = p.value(QStringLiteral("tags")).toString();
+        ts.parentItemId = p.value(QStringLiteral("parent_item_id")).toString();
+        ts.type = QStringLiteral("agent");
+        const QString id = m_kanban.create(ts);
         if (id.isEmpty())
             return Response::failure(req.id, QStringLiteral("error"),
                                      m_kanban.lastError());
@@ -8718,6 +9201,16 @@ Response ControlServer::dispatchQueueMethod(const Request &req)
         QJsonObject r;
         r.insert(QStringLiteral("id"), id);
         return Response::success(req.id, r);
+    }
+    // Review fix: the engine may manage only the bots' OWN tasks; people's tasks
+    // (and side effects) are cancelled/removed/re-prioritized by people.
+    if ((m == QStringLiteral("queue.cancel") || m == QStringLiteral("queue.remove")
+         || m == QStringLiteral("queue.set_priority"))
+        && currentActor() == QStringLiteral("engine")) {
+        const auto w = m_kanban.get(req.params.value(QStringLiteral("id")).toString());
+        if (w && w->type != QStringLiteral("agent"))
+            return Response::failure(req.id, QStringLiteral("forbidden"),
+                                     QStringLiteral("a bot cannot change a task a person queued"));
     }
     if (m == QStringLiteral("queue.list")) {
         QJsonArray arr;
@@ -8778,6 +9271,182 @@ Response ControlServer::dispatchQueueMethod(const Request &req)
                              QStringLiteral("unknown queue method: ") + m);
 }
 
+bool ControlServer::isTaskMethod(const QString &method)
+{
+    return method.startsWith(QStringLiteral("task.")) && method != QStringLiteral("task.queue");
+}
+
+// E06.10: the durable task fabric API. Every mutation is recorded in the
+// task's own event trail (task.events) and the audit log.
+Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    if (!m_kanban.isOpen())
+        return Response::failure(req.id, QStringLiteral("unavailable"),
+                                 QStringLiteral("task store unavailable"));
+    const QString id = p.value(QStringLiteral("id")).toString();
+    const QString actor = currentActor();
+    auto taskJson = [this](const QString &tid) {
+        auto w = m_kanban.get(tid);
+        return w ? w->toJson() : QJsonObject();
+    };
+    auto okTask = [&](const QString &tid) {
+        QJsonObject r;
+        r.insert(QStringLiteral("task"), taskJson(tid));
+        return Response::success(req.id, r);
+    };
+    if (m == QStringLiteral("task.create")) {
+        const QString caller = p.value(QStringLiteral("created_by_session")).toString();
+        if (const QString why = delegationRefusal(caller, false); !why.isEmpty())
+            return Response::failure(req.id, QStringLiteral("delegation_refused"), why);
+        TaskSpec ts;
+        ts.title = p.value(QStringLiteral("title")).toString();
+        ts.prompt = p.value(QStringLiteral("prompt")).toString();
+        // E06.09: a task created by a person over an admin/device channel is a
+        // user task unless the caller says otherwise; the engine creates agent tasks.
+        const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+        ts.type = p.value(QStringLiteral("type")).toString(human ? QStringLiteral("user")
+                                                                 : QStringLiteral("agent"));
+        ts.priority = p.value(QStringLiteral("priority")).toInt(0);
+        ts.brain = p.value(QStringLiteral("brain")).toString();
+        ts.model = p.value(QStringLiteral("model")).toString();
+        ts.profile = p.value(QStringLiteral("profile")).toString();
+        ts.tags = p.value(QStringLiteral("tags")).toString();
+        ts.spec = p.value(QStringLiteral("spec")).toObject();
+        ts.deviceAffinity = p.value(QStringLiteral("device_affinity")).toString();
+        // Review fix: keys are scoped to the caller, so a bot cannot pre-claim a
+        // key a person will use (and get the person's task swallowed).
+        if (const QString k = p.value(QStringLiteral("idempotency_key")).toString(); !k.isEmpty())
+            ts.idempotencyKey = actor + QLatin1Char('|') + k;
+        ts.deadline = qint64(p.value(QStringLiteral("deadline")).toDouble(0));
+        ts.budget = p.value(QStringLiteral("budget")).toObject();
+        ts.objectiveId = p.value(QStringLiteral("objective_id")).toString();
+        ts.ownerAgent = p.value(QStringLiteral("owner_agent")).toString();
+        for (const QJsonValue &v : p.value(QStringLiteral("deps")).toArray())
+            ts.deps << v.toString();
+        // E06.11: placement comes from the spec or explicit words — there is no
+        // per-message "target" picker any more; reject the old field loudly.
+        if (p.contains(QStringLiteral("target")))
+            return Response::failure(req.id, QStringLiteral("bad_request"),
+                                     QStringLiteral("no target picker: say where in the task "
+                                                    "text or set spec.placement"));
+        bool existed = false;
+        const QString tid = m_kanban.create(ts, &existed);
+        if (tid.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), m_kanban.lastError());
+        if (!existed)
+            m_kanban.logEvent(tid, actor, QStringLiteral("created_by"), ts.type);
+        m_audit.record(QStringLiteral("task.create"), true,
+                       ts.type == QStringLiteral("side_effect") ? QStringLiteral("medium")
+                                                                : QStringLiteral("low"),
+                       QStringLiteral("%1 task %2: %3").arg(ts.type, tid, ts.title.left(60)));
+        QJsonObject r;
+        r.insert(QStringLiteral("id"), tid);
+        r.insert(QStringLiteral("existed"), existed);
+        r.insert(QStringLiteral("task"), taskJson(tid));
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("task.list")) {
+        QJsonArray arr;
+        const QString type = p.value(QStringLiteral("type")).toString();
+        for (const WorkItem &w : m_kanban.list(p.value(QStringLiteral("status")).toString(),
+                                               p.value(QStringLiteral("limit")).toInt(200))) {
+            if (!type.isEmpty() && w.type != type)
+                continue;
+            QJsonObject o = w.toJson();
+            o.insert(QStringLiteral("deps"), QJsonArray::fromStringList(m_kanban.depsOf(w.id)));
+            arr.append(o);
+        }
+        QJsonObject r;
+        r.insert(QStringLiteral("tasks"), arr);
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("task.route")) {
+        // Dry-run placement (no task needed): what would the router do now?
+        RouteSpec rs;
+        rs.text = p.value(QStringLiteral("text")).toString();
+        const QJsonObject sp = p.value(QStringLiteral("spec")).toObject();
+        rs.needs = sp.value(QStringLiteral("needs")).toString();
+        rs.placement = sp.value(QStringLiteral("placement")).toString();
+        rs.os = sp.value(QStringLiteral("os")).toString();
+        return Response::success(req.id, TaskRouter::route(rs, routeDevices(), routeLend()).toJson());
+    }
+    const auto w = m_kanban.get(id);
+    if (!w)
+        return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("unknown task"));
+    if (m == QStringLiteral("task.get"))
+        return okTask(id);
+    if (m == QStringLiteral("task.events") || m == QStringLiteral("task.audit")) {
+        QJsonArray arr;
+        for (const TaskEvent &e : m_kanban.events(id))
+            arr.append(e.toJson());
+        QJsonObject r;
+        r.insert(QStringLiteral("events"), arr);
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("task.deps")) {
+        for (const QJsonValue &v : p.value(QStringLiteral("add")).toArray()) {
+            QString err;
+            if (!m_kanban.get(v.toString()))
+                return Response::failure(req.id, QStringLiteral("bad_request"),
+                                         QStringLiteral("unknown dependency: ") + v.toString());
+            if (!m_kanban.addDep(id, v.toString(), &err))
+                return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        }
+        return okTask(id);
+    }
+    if (m == QStringLiteral("task.checkpoint")) {
+        // Workers record progress so a resume never repeats a side effect.
+        if (!m_kanban.setCheckpoint(id, p.value(QStringLiteral("checkpoint")).toObject()))
+            return Response::failure(req.id, QStringLiteral("error"), m_kanban.lastError());
+        return okTask(id);
+    }
+    bool ok = false;
+    if (m == QStringLiteral("task.hold")) {
+        if (w->status == QStringLiteral("running") && !w->sessionId.isEmpty()) {
+            QString cerr;
+            cancelSession(w->sessionId, &cerr);
+            m_queueItemBySession.remove(w->sessionId);
+            m_kanban.updateStatus(id, QStringLiteral("pending")); // so hold() can take it
+        }
+        ok = m_kanban.hold(id);
+    } else if (m == QStringLiteral("task.resume")) {
+        ok = m_kanban.resume(id);
+    } else if (m == QStringLiteral("task.retry")) {
+        ok = m_kanban.retry(id);
+    } else if (m == QStringLiteral("task.reassign")) {
+        const QString aff = p.value(QStringLiteral("device_affinity")).toString();
+        static const QRegularExpression affRe(QStringLiteral("^(|server|laptop|phone|device:[A-Za-z0-9_.-]{1,64})$"));
+        if (!affRe.match(aff).hasMatch())
+            return Response::failure(req.id, QStringLiteral("bad_request"),
+                                     QStringLiteral("device_affinity must be server, laptop, phone, device:<id> or empty"));
+        ok = m_kanban.reassign(id, aff);
+        if (ok && w->status == QStringLiteral("waiting"))
+            m_kanban.releaseWaiting(id); // re-routed on the next tick
+    } else if (m == QStringLiteral("task.cancel")) {
+        if (w->status == QStringLiteral("running") && !w->sessionId.isEmpty()) {
+            QString cerr;
+            cancelSession(w->sessionId, &cerr);
+            m_queueItemBySession.remove(w->sessionId);
+        }
+        ok = m_kanban.updateStatus(id, QStringLiteral("cancelled"));
+        if (ok)
+            m_kanban.logEvent(id, actor, QStringLiteral("cancelled"));
+    } else {
+        return Response::failure(req.id, QStringLiteral("unknown_method"),
+                                 QStringLiteral("unknown task method: ") + m);
+    }
+    Q_UNUSED(remote);
+    if (!ok)
+        return Response::failure(req.id, QStringLiteral("bad_state"),
+                                 QStringLiteral("%1 not allowed while the task is %2")
+                                     .arg(m.mid(5), w->status));
+    m_kanban.logEvent(id, actor, m.mid(5) + QStringLiteral("_by"));
+    m_audit.record(m, true, QStringLiteral("low"), QStringLiteral("task ") + id);
+    return okTask(id);
+}
+
 // Dispatcher loop: heartbeat live workers, reclaim orphans, and start pending
 // items while worker slots are free. Worker sessions are ordinary top-level
 // sessions (full memory context; visible in every surface's session list).
@@ -8787,63 +9456,417 @@ void ControlServer::tickWorkQueue()
     // (pending items stay pending; nothing is claimed or reclaimed).
     if (m_emergency.isEngaged())
         return;
-    // 1) Liveness: heartbeat every tracked worker whose session still exists.
+    // 1) Leases. Brain events renew them as they arrive (onBrainEvent); here a
+    //    worker whose brain is still alive is renewed too (a long silent tool
+    //    call). A worker whose session vanished is released for a fresh run.
     for (auto it = m_queueItemBySession.begin(); it != m_queueItemBySession.end();) {
         if (m_store.get(it.key()).has_value()) {
-            m_kanban.heartbeat(it.value());
+            if (m_brains.contains(it.key()))
+                m_kanban.renewLease(it.value(), kTaskLeaseMs);
             ++it;
         } else {
-            // Session deleted out from under the item — reclaim it. releaseClaim
-            // clears session_id/heartbeat back to a clean pending state (updateStatus
-            // with an empty session_id deliberately leaves the column untouched, so
-            // it can't be used here to null out the now-dead session pointer).
             m_kanban.releaseClaim(it.value());
             it = m_queueItemBySession.erase(it);
         }
     }
 
-    // 2) Reclaim items whose worker (possibly a previous daemon) went silent.
-    if (const int n = m_kanban.reclaimStale(kQueueStaleMs); n > 0)
-        qInfo("jarvisd: reclaimed %d stale work item(s)", n);
+    // 2) Reclaim expired leases. They keep session/thread/checkpoint, so the
+    //    claim below RESUMES them in the same session (E06.03).
+    for (const QString &id : m_kanban.reclaimExpiredLeases()) {
+        for (auto it = m_queueItemBySession.begin(); it != m_queueItemBySession.end(); ++it)
+            if (it.value() == id) {
+                m_queueItemBySession.erase(it);
+                break;
+            }
+        qInfo("jarvisd: task %s lease expired; it resumes in its own session", qPrintable(id));
+    }
 
-    // 3) Fill free worker slots. claimNext() itself returns nullopt on an
-    // empty backlog (guarded UPDATE), so no separate peek query is needed.
+    // 3) Work that waits for a device: re-route with the current device state.
+    rerouteWaitingTasks();
+
+    // 4) Fill free worker slots with READY tasks (deps done, not held, not
+    //    pinned to another device).
     while (m_queueItemBySession.size() < kMaxQueueWorkers) {
-        auto item = m_kanban.claimNext();
+        auto item = m_kanban.claimReady(QStringLiteral("jarvisd"), kTaskLeaseMs,
+                                        {QString(), QStringLiteral("server")});
         if (!item)
             return;
-        QString err;
-        const QString sid = createSession(
-            item->profile.isEmpty() ? QStringLiteral("coworker") : item->profile,
-            item->brain, item->model, /*cwd=*/QString(),
-            QStringLiteral("Queue: ") + item->title, &err);
-        if (sid.isEmpty()) {
-            m_kanban.updateStatus(item->id, QStringLiteral("error"), QString(),
-                                  QStringLiteral("failed to start worker: ") + err);
-            qWarning("jarvisd: work item %s failed to start: %s",
-                     qPrintable(item->id), qPrintable(err));
+        // E06.04/E06.11: place it from the spec + the user's words only.
+        RouteSpec rs;
+        rs.text = item->title + QLatin1Char('\n') + item->prompt;
+        rs.needs = item->spec.value(QStringLiteral("needs")).toString();
+        rs.placement = item->spec.value(QStringLiteral("placement")).toString();
+        rs.os = item->spec.value(QStringLiteral("os")).toString();
+        for (const QJsonValue &v : item->spec.value(QStringLiteral("synced_roots")).toArray())
+            rs.syncedRoots << v.toString();
+        const RouteResult route = TaskRouter::route(rs, routeDevices(), routeLend());
+        m_kanban.setLocation(item->id, route.where, route.toJson());
+        if (!route.ok) {
+            if (route.where == QStringLiteral("queue_until_online")) {
+                m_kanban.queueUntilOnline(item->id, route.needs);
+            } else {
+                m_kanban.updateStatus(item->id, QStringLiteral("blocked"), QString(),
+                                      QStringLiteral("not placed: ") + route.reason);
+                m_kanban.logEvent(item->id, QStringLiteral("router"), QStringLiteral("blocked"),
+                                  route.label);
+            }
             continue;
         }
-        m_kanban.updateStatus(item->id, QStringLiteral("running"), sid);
-        m_queueItemBySession.insert(sid, item->id);
-        const QString prompt = QStringLiteral(
-            "[WORK QUEUE ITEM %1] %2\n\n%3\n\nWhen the task is complete, end with "
-            "a short SUMMARY of what was done (it becomes the item's result).")
-            .arg(item->id, item->title, item->prompt);
-        QString serr;
-        if (!sendToSession(sid, prompt, {}, &serr)) {
-            m_kanban.updateStatus(item->id, QStringLiteral("error"), sid,
-                                  QStringLiteral("failed to send task: ") + serr);
-            m_queueItemBySession.remove(sid);
-            continue;
-        }
-        m_audit.record(QStringLiteral("queue.start"), true, QStringLiteral("low"),
-                       QStringLiteral("work item %1 -> session %2")
-                           .arg(item->id, sid),
-                       sid);
-        qInfo("jarvisd: work item %s started in session %s", qPrintable(item->id),
-              qPrintable(sid));
+        startOrResumeTask(*item);
     }
+}
+
+RouteDevices ControlServer::routeDevices() const
+{
+    RouteDevices d;
+    for (auto it = m_deviceLive.cbegin(); it != m_deviceLive.cend(); ++it) {
+        const DeviceLive &dl = it.value();
+        if (!dl.online)
+            continue;
+        if (dl.kind == QStringLiteral("laptop") || dl.kind == QStringLiteral("pc")) {
+            d.laptopOnline = true;
+            d.laptopOs = dl.platform == QStringLiteral("windows") ? QStringLiteral("windows")
+                                                                  : QStringLiteral("linux");
+            break;
+        }
+    }
+    return d;
+}
+
+LendSettings ControlServer::routeLend() const
+{
+    // The online laptop's settings; when none is online, what ANY laptop
+    // identity lends decides "queued" (it would run once back) vs "none".
+    LendSettings out;
+    out.files = out.desktop = out.claude = false;
+    out.real = QStringLiteral("never");
+    bool any = false;
+    for (auto it = m_deviceLive.cbegin(); it != m_deviceLive.cend(); ++it) {
+        const DeviceLive &dl = it.value();
+        if (dl.online && (dl.kind == QStringLiteral("laptop") || dl.kind == QStringLiteral("pc")))
+            return m_lend.get(it.key()).toRouter();
+    }
+    const QJsonObject all = m_lend.toJson();
+    for (auto it = all.constBegin(); it != all.constEnd(); ++it) {
+        const LendSettings l = m_lend.get(it.key()).toRouter();
+        out.files |= l.files;
+        out.desktop |= l.desktop;
+        out.claude |= l.claude;
+        if (l.real == QStringLiteral("ask"))
+            out.real = QStringLiteral("ask");
+        any = true;
+    }
+    Q_UNUSED(any); // no laptop lends anything yet => nothing is lent (E04.04)
+    return out;
+}
+
+void ControlServer::noteDeviceLive(const QString &deviceId, const DeviceLive &d)
+{
+    const DeviceLive before = m_deviceLive.value(deviceId);
+    const bool cameOnline = !before.online && d.online;
+    m_deviceLive.insert(deviceId, d);
+    if (cameOnline || before.caps != d.caps)
+        announceDevicesChanged(deviceId, d.online ? QStringLiteral("online") : QStringLiteral("offline"));
+    if (cameOnline) {
+        if (m_eventLog.isOpen())
+            m_eventLog.append(QStringLiteral("device.state"), QString(), -1,
+                              QJsonObject{{QStringLiteral("device_id"), deviceId},
+                                          {QStringLiteral("state"), QStringLiteral("online")}});
+        rerouteWaitingTasks(); // laptop back: its queued work moves at once
+    }
+}
+
+void ControlServer::noteDeviceOffline(const QString &deviceId)
+{
+    auto it = m_deviceLive.find(deviceId);
+    if (it == m_deviceLive.end() || !it->online)
+        return;
+    it->online = false;
+    announceDevicesChanged(deviceId, QStringLiteral("offline")); // its tools go away
+    if (m_eventLog.isOpen())
+        m_eventLog.append(QStringLiteral("device.state"), QString(), -1,
+                          QJsonObject{{QStringLiteral("device_id"), deviceId},
+                                      {QStringLiteral("state"), QStringLiteral("offline")}});
+}
+
+QJsonArray ControlServer::lentTools(const QString &deviceId, const DeviceLive &live) const
+{
+    // E04.05: the tools a device lends RIGHT NOW. Offline (asleep, gone) or
+    // paused => none; they come back the moment it heartbeats again.
+    QJsonArray tools;
+    if (!live.online)
+        return tools;
+    const DeviceLend l = m_lend.get(deviceId);
+    if (l.paused)
+        return tools;
+    auto add = [&](const char *name, const char *mode) {
+        tools.append(QJsonObject{{QStringLiteral("tool"), QLatin1String(name)},
+                                 {QStringLiteral("mode"), QLatin1String(mode)}});
+    };
+    if (live.kind == QStringLiteral("laptop") || live.kind == QStringLiteral("pc")) {
+        if (l.files)
+            add("laptop.files.read", "on");
+        if (l.desktop)
+            add("laptop.desktop.open", "on");
+        if (l.claude)
+            add("claude_session", "on");
+        if (l.exec)
+            add("shell.exec", "on");
+        if (l.real != QStringLiteral("never"))
+            add("desktop.real.takeover", "asks");
+    } else if (live.kind == QStringLiteral("phone")) {
+        for (auto it = l.phone.constBegin(); it != l.phone.constEnd(); ++it) {
+            const QString mode = it.value().toString();
+            if (mode == QStringLiteral("on") || mode == QStringLiteral("ask"))
+                tools.append(QJsonObject{{QStringLiteral("tool"), QStringLiteral("phone.") + it.key()},
+                                         {QStringLiteral("mode"), mode == QStringLiteral("ask")
+                                                                      ? QStringLiteral("asks")
+                                                                      : QStringLiteral("on")}});
+        }
+    }
+    return tools;
+}
+
+QJsonObject ControlServer::devicesOverview()
+{
+    QJsonObject out;
+    QJsonObject server;
+    server.insert(QStringLiteral("id"), QStringLiteral("server"));
+    server.insert(QStringLiteral("name"), QSysInfo::machineHostName());
+    server.insert(QStringLiteral("kind"), QStringLiteral("server"));
+    server.insert(QStringLiteral("online"), true);
+    server.insert(QStringLiteral("emergency_stop"), m_emergency.isEngaged());
+    int running = 0, waitingAll = 0, waitingLaptop = 0;
+    if (m_kanban.isOpen()) {
+        running = int(m_kanban.list(QStringLiteral("running"), 500).size());
+        for (const WorkItem &w : m_kanban.waiting()) {
+            ++waitingAll;
+            if (w.route.value(QStringLiteral("needs")).toString().startsWith(QStringLiteral("laptop"))
+                || w.route.value(QStringLiteral("needs")).toString() == QStringLiteral("claude-code")
+                || w.route.value(QStringLiteral("needs")).toString() == QStringLiteral("real-screen"))
+                ++waitingLaptop;
+        }
+    }
+    server.insert(QStringLiteral("tasks_running"), running);
+    // E01.05/E19: ONE aggregate face for the executive (home-screen widget,
+    // notification icon): the most urgent state across every top-level chat,
+    // from the same truthful per-session signals as session.list face_state.
+    server.insert(QStringLiteral("face_state"), executiveFaceState());
+    out.insert(QStringLiteral("server"), server);
+
+    QJsonArray devices;
+    for (const DeviceRow &row : m_deviceReg.list()) {
+        QJsonObject o = row.toJson();
+        const DeviceLive live = m_deviceLive.value(row.id);
+        o.insert(QStringLiteral("online"), live.online);
+        o.insert(QStringLiteral("state"), live.online ? QStringLiteral("online") : QStringLiteral("offline"));
+        if (live.lastHeartbeat > 0)
+            o.insert(QStringLiteral("last_heartbeat"), live.lastHeartbeat);
+        if (!live.resources.isEmpty())
+            o.insert(QStringLiteral("resources"), live.resources);
+        const DeviceLend l = m_lend.get(row.id);
+        o.insert(QStringLiteral("lend"), l.toJson());
+        o.insert(QStringLiteral("tools"), lentTools(row.id, live));
+        const bool laptop = row.kind == QStringLiteral("laptop") || row.kind == QStringLiteral("pc");
+        o.insert(QStringLiteral("work_waiting"), laptop ? waitingLaptop : 0);
+        devices.append(o);
+    }
+    out.insert(QStringLiteral("devices"), devices);
+    out.insert(QStringLiteral("machines"), m_outpostMachinesCache);
+    out.insert(QStringLiteral("work_waiting"), waitingAll);
+    return out;
+}
+
+Response ControlServer::devicesOverviewResponse(const Request &req)
+{
+    return Response::success(req.id, devicesOverview());
+}
+
+void ControlServer::announceDevicesChanged(const QString &deviceId, const QString &state)
+{
+    QJsonObject data;
+    data.insert(QStringLiteral("device_id"), deviceId);
+    data.insert(QStringLiteral("state"), state);
+    data.insert(QStringLiteral("tools"), lentTools(deviceId, m_deviceLive.value(deviceId)));
+    broadcastAdminEvent(QStringLiteral("devices.changed"), data);
+    emit devicesChanged(data);
+}
+
+void ControlServer::rerouteWaitingTasks()
+{
+    if (!m_kanban.isOpen())
+        return;
+    const RouteDevices dev = routeDevices();
+    const LendSettings lend = routeLend();
+    for (const WorkItem &w : m_kanban.waiting()) {
+        RouteSpec rs;
+        rs.text = w.title + QLatin1Char('\n') + w.prompt;
+        rs.needs = w.spec.value(QStringLiteral("needs")).toString();
+        rs.placement = w.spec.value(QStringLiteral("placement")).toString();
+        rs.os = w.spec.value(QStringLiteral("os")).toString();
+        const RouteResult r = TaskRouter::route(rs, dev, lend);
+        if (r.ok && m_kanban.releaseWaiting(w.id))
+            m_kanban.setLocation(w.id, r.where, r.toJson());
+    }
+}
+
+QString ControlServer::standingSessionFor(const QString &agent)
+{
+    // Persisted map agent -> standing session id (<config>/standing_sessions.json).
+    const QString path = Config::configDir() + QStringLiteral("/standing_sessions.json");
+    QJsonObject map;
+    {
+        QFile f(path);
+        if (f.open(QIODevice::ReadOnly))
+            map = QJsonDocument::fromJson(f.readAll()).object();
+    }
+    const QString key = agent.isEmpty() ? QStringLiteral("_work_queue") : agent;
+    const QString known = map.value(key).toString();
+    if (!known.isEmpty() && m_store.get(known))
+        return known;
+    QString err;
+    // The standing session is a container for workers (never driven itself):
+    // "coder" so creating it never provisions a nested agent desktop.
+    const QString sid = createSession(QStringLiteral("coder"), QString(), QString(), QString(),
+                                      agent.isEmpty() ? QStringLiteral("Work queue")
+                                                      : agent + QStringLiteral(" · work"),
+                                      &err, QString(), QString(), agent);
+    if (sid.isEmpty())
+        return QString();
+    map.insert(key, sid);
+    QSaveFile f(path);
+    if (f.open(QIODevice::WriteOnly)) {
+        f.write(QJsonDocument(map).toJson(QJsonDocument::Compact));
+        f.commit();
+    }
+    return sid;
+}
+
+void ControlServer::startOrResumeTask(const WorkItem &item)
+{
+    // E06.03: a reclaimed task resumes in the SAME session (the brain revives
+    // on its stored thread) with its checkpoint, instead of a fresh session that
+    // would redo side effects.
+    const bool resume = !item.sessionId.isEmpty() && m_store.get(item.sessionId).has_value();
+    QString sid = item.sessionId;
+    if (!resume) {
+        // E06.07: workers are children of the owner's standing session.
+        const QString parent = standingSessionFor(item.ownerAgent);
+        // E06.05: a coding task (spec.repo) runs in its OWN locked worktree;
+        // two tasks can never share one, and a retry gets the same one back.
+        QString cwd = item.worktree;
+        const QString repo = item.spec.value(QStringLiteral("repo")).toString();
+        if (cwd.isEmpty() && !repo.isEmpty()) {
+            const auto wt = m_worktrees.acquire(
+                item.id, repo, item.spec.value(QStringLiteral("base")).toString(QStringLiteral("HEAD")));
+            if (!wt) {
+                m_kanban.updateStatus(item.id, QStringLiteral("blocked"), QString(),
+                                      QStringLiteral("worktree: ") + m_worktrees.lastError());
+                m_kanban.logEvent(item.id, QStringLiteral("jarvisd"), QStringLiteral("blocked"),
+                                  m_worktrees.lastError());
+                return;
+            }
+            cwd = wt->path;
+            m_kanban.setWorktree(item.id, cwd);
+        }
+        QString err;
+        // Default worker profile: a computer-using co-worker when the user lets
+        // Cindro use a computer, otherwise a plain coder session.
+        const QString defProfile = m_settings.letJarvisUseComputer() ? QStringLiteral("coworker")
+                                                                     : QStringLiteral("coder");
+        sid = createSession(item.profile.isEmpty() ? defProfile : item.profile,
+                            item.brain, item.model, cwd,
+                            QStringLiteral("Task: ") + item.title, &err, QString(), parent);
+        if (sid.isEmpty()) {
+            m_kanban.updateStatus(item.id, QStringLiteral("error"), QString(),
+                                  QStringLiteral("failed to start worker: ") + err);
+            qWarning("jarvisd: task %s failed to start: %s", qPrintable(item.id), qPrintable(err));
+            return;
+        }
+        m_kanban.setSession(item.id, sid);
+    }
+    m_queueItemBySession.insert(sid, item.id);
+    const QString where = item.route.value(QStringLiteral("label")).toString();
+    QString prompt;
+    if (resume) {
+        prompt = QStringLiteral(
+            "[RESUMING TASK %1 · attempt %2] The worker running this task stopped (daemon "
+            "restart or lost lease). Continue from the last checkpoint below. Do NOT repeat "
+            "any external side effect already recorded there.\n\nCheckpoint: %3\n\nTask: %4")
+            .arg(item.id).arg(item.attempt)
+            .arg(QString::fromUtf8(QJsonDocument(item.checkpoint).toJson(QJsonDocument::Compact)),
+                 item.prompt);
+    } else {
+        prompt = QStringLiteral(
+            "[TASK %1 · %2 · runs on: %3] %4\n\n%5\n\nRecord progress with task_checkpoint "
+            "after each step that changes something outside this chat. When the task is "
+            "complete, end with a short SUMMARY of what was done (it becomes the task's result).")
+            .arg(item.id, item.type, where.isEmpty() ? QStringLiteral("cindro-core") : where,
+                 item.title, item.prompt);
+    }
+    QString serr;
+    if (!sendToSession(sid, prompt, {}, &serr)) {
+        m_kanban.updateStatus(item.id, QStringLiteral("error"), sid,
+                              QStringLiteral("failed to send task: ") + serr);
+        m_queueItemBySession.remove(sid);
+        return;
+    }
+    m_kanban.logEvent(item.id, QStringLiteral("jarvisd"),
+                      resume ? QStringLiteral("resumed_in_session") : QStringLiteral("started"), sid);
+    m_audit.record(resume ? QStringLiteral("task.resume") : QStringLiteral("queue.start"), true,
+                   QStringLiteral("low"),
+                   QStringLiteral("task %1 -> session %2").arg(item.id, sid), sid);
+    qInfo("jarvisd: task %s %s in session %s", qPrintable(item.id),
+          resume ? "resumed" : "started", qPrintable(sid));
+}
+
+// E06.08: workers never delegate further (depth 1), no recursive promotion of
+// a worker's work into new top-level tasks, and spawn caps bound fan-out.
+QString ControlServer::delegationRefusal(const QString &callerSession, bool spawningSubagent)
+{
+    QString caller = callerSession;
+    if (caller.isEmpty()) {
+        // The engine could not say which session it serves: still bounded, under
+        // one shared cap (it cannot dodge the guard by omitting the session).
+        if (currentActor() != QStringLiteral("engine") || spawningSubagent)
+            return QString();
+        caller = QStringLiteral("_engine_unknown");
+    }
+    const auto row = m_store.get(caller);
+    const bool isWorker = m_queueItemBySession.contains(caller);
+    const bool isChild = row && !row->parentSessionId.isEmpty();
+    // A subagent of a standing session is fine only when the standing session
+    // is a real top-level bot; a worker or a subagent is a leaf.
+    if (isWorker || isChild) {
+        return spawningSubagent
+                   ? QStringLiteral("workers and subagents may not spawn further agents (depth 1)")
+                   : QStringLiteral("a worker may not create new top-level tasks (no recursive promotion)");
+    }
+    if (spawningSubagent) {
+        int children = 0, live = 0;
+        for (const SessionRow &s : m_store.list()) {
+            if (s.parentSessionId.isEmpty())
+                continue;
+            const bool running = s.state == QStringLiteral("running");
+            live += running ? 1 : 0;
+            if (s.parentSessionId == caller && running)
+                ++children;
+        }
+        if (children >= kMaxChildrenPerSession)
+            return QStringLiteral("spawn cap: this session already runs %1 subagents").arg(children);
+        if (live >= kMaxLiveSubagents)
+            return QStringLiteral("spawn cap: %1 subagents are already running").arg(live);
+        return QString();
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QList<qint64> &hits = m_taskCreatesBySession[caller];
+    while (!hits.isEmpty() && now - hits.first() > 3600 * 1000)
+        hits.removeFirst();
+    if (hits.size() >= kMaxTasksPerSessionPerHour)
+        return QStringLiteral("spawn cap: %1 tasks created by this session in the last hour")
+            .arg(hits.size());
+    hits.append(now);
+    return QString();
 }
 
 Response ControlServer::dispatchOpsMethod(const Request &req, bool remote)
@@ -9515,10 +10538,18 @@ QJsonObject ControlServer::outpostHttp(const QString &httpMethod, const QString 
     QNetworkReply *reply = (httpMethod == QStringLiteral("GET"))
         ? nam.get(rq) : nam.post(rq, data);
 
+    // Multi-step Outpost/Proxmox flows still wait here (E43.04 converted the
+    // plain outpost.* proxies to async). While this waits, other clients are
+    // served by the loop; another blocking flow is QUEUED (dispatchRequest), so
+    // waits never stack inside each other.
     QEventLoop loop;
     QTimer::singleShot(localTimeoutMs, &loop, &QEventLoop::quit);
     connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    ++m_outpostNestDepth;
     loop.exec();
+    --m_outpostNestDepth;
+    if (m_outpostNestDepth == 0 && !m_outpostQueue.isEmpty())
+        QTimer::singleShot(0, this, &ControlServer::drainOutpostQueue);
     if (!reply->isFinished()) {
         reply->abort();
         reply->deleteLater();
@@ -9538,17 +10569,122 @@ QJsonObject ControlServer::outpostHttp(const QString &httpMethod, const QString 
     return d.isObject() ? d.object() : QJsonObject();
 }
 
+void ControlServer::setReplyCtx(QWebSocket *socket, const Request &req, const QString &actor)
+{
+    m_replyCtx.socket = socket;
+    m_replyCtx.req = req;
+    m_replyCtx.actor = actor;
+}
+
+void ControlServer::completeDeferred(const ReplyCtx &ctx, const Response &respIn)
+{
+    Response resp = respIn;
+    resp.id = ctx.req.id;
+    if (isAuthorityMutation(ctx.req.method))
+        auditRpc(ctx.req, resp, ctx.actor);
+    idempotentStore(ctx.actor, ctx.req, resp);
+    if (ctx.socket)
+        ctx.socket->sendTextMessage(
+            QString::fromUtf8(QJsonDocument(resp.toJson()).toJson(QJsonDocument::Compact)));
+}
+
+bool ControlServer::isBlockingOutpostFamily(const QString &method)
+{
+    return method == QStringLiteral("outpost.install_workload")
+           || method == QStringLiteral("outpost.install_dashboard")
+           || method == QStringLiteral("proxmoxop.tool")
+           || method.startsWith(QStringLiteral("proxmox."));
+}
+
+void ControlServer::drainOutpostQueue()
+{
+    if (m_outpostNestDepth > 0 || m_outpostQueue.isEmpty())
+        return;
+    const ReplyCtx next = m_outpostQueue.takeFirst();
+    QTimer::singleShot(0, this, [this, next] {
+        ActorScope scope(this, next.actor);
+        setReplyCtx(next.socket, next.req, next.actor);
+        const Response r = dispatchRequest(next.socket, next.req);
+        if (!r.deferred)
+            completeDeferred(next, r);
+        drainOutpostQueue();
+    });
+}
+
+void ControlServer::outpostHttpAsync(const QString &httpMethod, const QString &path,
+                                     const QJsonObject &body, int timeoutMs,
+                                     std::function<void(bool, QJsonObject)> cb)
+{
+    QString configDir = qEnvironmentVariable("OUTPOST_CONFIG_DIR");
+    if (configDir.isEmpty())
+        configDir = QDir::homePath() + QStringLiteral("/.config/jarvis");
+    QString token;
+    {
+        QFile f(configDir + QStringLiteral("/outpost_mcp_token"));
+        if (f.open(QIODevice::ReadOnly | QIODevice::Text))
+            token = QString::fromUtf8(f.readAll()).trimmed();
+    }
+    if (!m_nam)
+        m_nam = new QNetworkAccessManager(this);
+    QNetworkRequest rq(QUrl(QStringLiteral("http://127.0.0.1:%1%2").arg(outpostPort()).arg(path)));
+    rq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    rq.setTransferTimeout(timeoutMs);
+    if (!token.isEmpty())
+        rq.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
+    const QByteArray data = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    QNetworkReply *reply = httpMethod == QStringLiteral("GET") ? m_nam->get(rq) : m_nam->post(rq, data);
+    connect(reply, &QNetworkReply::finished, this, [reply, cb] {
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status == 0 && reply->error() != QNetworkReply::NoError) {
+            cb(false, QJsonObject());
+            return;
+        }
+        const QJsonDocument d = QJsonDocument::fromJson(reply->readAll());
+        cb(true, d.isObject() ? d.object() : QJsonObject());
+    });
+}
+
+// E43.04: the plain outpost.* proxies answer from a network callback — the
+// main thread never waits, so every other client stays live meanwhile.
+Response ControlServer::outpostProxyAsync(const Request &req, const QString &httpMethod,
+                                          const QString &path, const QJsonObject &body,
+                                          int timeoutMs, const QString &auditName,
+                                          const QString &risk, const QString &auditSummary,
+                                          bool remote, bool auditNeedsRemoteOk)
+{
+    const ReplyCtx ctx = m_replyCtx;
+    if (ctx.req.id != req.id || ctx.req.method != req.method) {
+        // Called outside the dispatcher (no reply target): keep the blocking path.
+        bool ok = false;
+        const QJsonObject r = outpostHttp(httpMethod, path, body, &ok, timeoutMs);
+        m_audit.record(auditName, ok && (!auditNeedsRemoteOk || r.value(QStringLiteral("ok")).toBool()),
+                       risk, auditSummary, QString(), remote);
+        if (!ok)
+            return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
+                                     QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
+        return Response::success(req.id, r);
+    }
+    outpostHttpAsync(httpMethod, path, body, timeoutMs,
+                     [this, ctx, auditName, risk, auditSummary, remote, auditNeedsRemoteOk](bool ok, QJsonObject r) {
+        ActorScope scope(this, ctx.actor);
+        m_audit.record(auditName, ok && (!auditNeedsRemoteOk || r.value(QStringLiteral("ok")).toBool()),
+                       risk, auditSummary, QString(), remote);
+        if (ok && ctx.req.method == QStringLiteral("outpost.list"))
+            m_outpostMachinesCache = r.value(QStringLiteral("machines")).toArray();
+        completeDeferred(ctx, ok ? Response::success(ctx.req.id, r)
+                                 : Response::failure(ctx.req.id, QStringLiteral("outpost_unreachable"),
+                                                     QStringLiteral("outpost-mcp (:%1) unreachable")
+                                                         .arg(outpostPort())));
+    });
+    return Response::deferredReply(req.id);
+}
+
 Response ControlServer::handleOutpostList(const Request &req)
 {
-    bool ok = false;
-    const QJsonObject r = outpostHttp(QStringLiteral("GET"),
-                                      QStringLiteral("/api/machines"), {}, &ok);
-    m_audit.record(QStringLiteral("outpost.list"), ok, QStringLiteral("low"),
-                   QStringLiteral("listed outpost machines"));
-    if (!ok)
-        return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
-                                 QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
-    return Response::success(req.id, r);
+    return outpostProxyAsync(req, QStringLiteral("GET"), QStringLiteral("/api/machines"), {}, 30000,
+                             QStringLiteral("outpost.list"), QStringLiteral("low"),
+                             QStringLiteral("listed outpost machines"), false);
 }
 
 Response ControlServer::handleOutpostPairStart(const Request &req)
@@ -9556,29 +10692,17 @@ Response ControlServer::handleOutpostPairStart(const Request &req)
     QJsonObject body;
     body.insert(QStringLiteral("name"), req.params.value(QStringLiteral("name")).toString());
     body.insert(QStringLiteral("os_hint"), req.params.value(QStringLiteral("os_hint")).toString());
-    bool ok = false;
-    const QJsonObject r = outpostHttp(QStringLiteral("POST"),
-                                      QStringLiteral("/api/pair/start"), body, &ok);
-    m_audit.record(QStringLiteral("outpost.pair_start"), ok, QStringLiteral("medium"),
-                   QStringLiteral("started outpost pairing"));
-    if (!ok)
-        return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
-                                 QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
-    return Response::success(req.id, r);
+    return outpostProxyAsync(req, QStringLiteral("POST"), QStringLiteral("/api/pair/start"), body, 30000,
+                             QStringLiteral("outpost.pair_start"), QStringLiteral("medium"),
+                             QStringLiteral("started outpost pairing"), false);
 }
 
 Response ControlServer::handleOutpostPairStatus(const Request &req)
 {
     const QString bid = req.params.value(QStringLiteral("bootstrap_id")).toString();
-    bool ok = false;
-    const QJsonObject r = outpostHttp(QStringLiteral("GET"),
-                                      QStringLiteral("/api/pair/status/%1").arg(bid), {}, &ok);
-    m_audit.record(QStringLiteral("outpost.pair_status"), ok, QStringLiteral("low"),
-                   QStringLiteral("polled outpost pairing"));
-    if (!ok)
-        return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
-                                 QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
-    return Response::success(req.id, r);
+    return outpostProxyAsync(req, QStringLiteral("GET"), QStringLiteral("/api/pair/status/%1").arg(bid), {},
+                             30000, QStringLiteral("outpost.pair_status"), QStringLiteral("low"),
+                             QStringLiteral("polled outpost pairing"), false);
 }
 
 Response ControlServer::handleOutpostExec(const Request &req, bool remote)
@@ -9596,24 +10720,14 @@ Response ControlServer::handleOutpostExec(const Request &req, bool remote)
         body.insert(QStringLiteral("timeout"), timeoutSec);
     if (req.params.contains(QStringLiteral("shell")))
         body.insert(QStringLiteral("shell"), req.params.value(QStringLiteral("shell")).toString());
-    bool ok = false;
-    // Local wait must outlast the caller's remote timeout (+slack), with the 60s
-    // floor for a bare exec — otherwise a long-running remote step is aborted
-    // client-side while it's still running on the machine. Clamp to a 10-min
-    // ceiling (covers the 180s/300s Proxmox install steps) so a caller-supplied
-    // timeout can't pin outpostHttp's nested event loop open for days. Bound the
-    // double BEFORE the int cast to avoid overflow on an absurd value.
+    // Local wait outlasts the caller's remote timeout (+slack), 60 s floor,
+    // 10-min ceiling. E43.04: answered from the network callback — the daemon
+    // keeps serving every other client while a long remote step runs.
     const int localMs = int(qBound(60000.0, (timeoutSec + 10) * 1000.0, 600000.0));
-    const QJsonObject r = outpostHttp(QStringLiteral("POST"),
-                                      QStringLiteral("/api/exec"), body, &ok, localMs);
-    m_audit.record(QStringLiteral("outpost.exec"), ok && r.value(QStringLiteral("ok")).toBool(),
-                   QStringLiteral("high"),
-                   QStringLiteral("outpost %1: %2").arg(machine, cmd.left(80)),
-                   QString(), remote);
-    if (!ok)
-        return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
-                                 QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
-    return Response::success(req.id, r);
+    return outpostProxyAsync(req, QStringLiteral("POST"), QStringLiteral("/api/exec"), body, localMs,
+                             QStringLiteral("outpost.exec"), QStringLiteral("high"),
+                             QStringLiteral("outpost %1: %2").arg(machine, cmd.left(80)), remote,
+                             /*auditNeedsRemoteOk=*/true);
 }
 
 Response ControlServer::handleOutpostScreenshot(const Request &req)
@@ -9624,16 +10738,10 @@ Response ControlServer::handleOutpostScreenshot(const Request &req)
                                  QStringLiteral("machine is required"));
     QJsonObject body;
     body.insert(QStringLiteral("machine"), machine);
-    bool ok = false;
-    const QJsonObject r = outpostHttp(QStringLiteral("POST"),
-                                      QStringLiteral("/api/screenshot"), body, &ok);
-    m_audit.record(QStringLiteral("outpost.screenshot"),
-                   ok && r.value(QStringLiteral("ok")).toBool(), QStringLiteral("medium"),
-                   QStringLiteral("outpost screenshot %1").arg(machine));
-    if (!ok)
-        return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
-                                 QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
-    return Response::success(req.id, r);
+    return outpostProxyAsync(req, QStringLiteral("POST"), QStringLiteral("/api/screenshot"), body, 60000,
+                             QStringLiteral("outpost.screenshot"), QStringLiteral("medium"),
+                             QStringLiteral("outpost screenshot %1").arg(machine), false,
+                             /*auditNeedsRemoteOk=*/true);
 }
 
 Response ControlServer::handleOutpostRevoke(const Request &req)
@@ -9644,15 +10752,9 @@ Response ControlServer::handleOutpostRevoke(const Request &req)
                                  QStringLiteral("machine is required"));
     QJsonObject body;
     body.insert(QStringLiteral("machine"), machine);
-    bool ok = false;
-    const QJsonObject r = outpostHttp(QStringLiteral("POST"),
-                                      QStringLiteral("/api/revoke"), body, &ok);
-    m_audit.record(QStringLiteral("outpost.revoke"), ok, QStringLiteral("low"),
-                   QStringLiteral("revoked outpost machine %1").arg(machine));
-    if (!ok)
-        return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
-                                 QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));
-    return Response::success(req.id, r);
+    return outpostProxyAsync(req, QStringLiteral("POST"), QStringLiteral("/api/revoke"), body, 30000,
+                             QStringLiteral("outpost.revoke"), QStringLiteral("low"),
+                             QStringLiteral("revoked outpost machine %1").arg(machine), false);
 }
 
 // --- Proxmox workload manager: install + status/report/restart/blocklist ---
@@ -11891,10 +12993,12 @@ bool ControlServer::gateForInjection(const QString &sessionId, const QString &br
 // --- event fan-out ---------------------------------------------------------
 
 void ControlServer::publishLifecycleEvent(const QString &sessionId,
-                                          const NormalizedBrainEvent &ev)
+                                          const NormalizedBrainEvent &evIn)
 {
+    NormalizedBrainEvent ev = evIn;
     noteFaceEvent(sessionId, ev);
-    m_store.appendEvent(sessionId, ev);
+    ev.seq = m_store.appendEvent(sessionId, ev, &ev.ts); // E05.01: live seq == stored seq
+    noteGlobalEvent(sessionId, ev);
     broadcastSessionEvent(sessionId, ev);
     emit sessionEvent(sessionId, ev);
 }
@@ -11938,6 +13042,32 @@ void ControlServer::noteFaceEvent(const QString &sessionId, const NormalizedBrai
     }
 }
 
+QString ControlServer::executiveFaceState()
+{
+    // Most urgent first: needs-you beats busy beats a recent success beats idle.
+    static const QStringList urgency = {
+        QStringLiteral("alert"), QStringLiteral("blocked"), QStringLiteral("working"),
+        QStringLiteral("talking"), QStringLiteral("thinking"), QStringLiteral("listening"),
+        QStringLiteral("surprised"), QStringLiteral("happy"), QStringLiteral("idle"),
+        QStringLiteral("sleeping")};
+    if (m_emergency.isEngaged())
+        return QStringLiteral("alert");
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    int best = urgency.indexOf(QStringLiteral("idle"));
+    // Registry asks with no session still need the user.
+    for (auto it = m_pendingApprovals.cbegin(); it != m_pendingApprovals.cend(); ++it)
+        if (it->sessionId.isEmpty() && it->expiresAt > now)
+            best = qMin(best, int(urgency.indexOf(QStringLiteral("blocked"))));
+    for (const SessionRow &row : m_store.list()) {
+        if (!row.parentSessionId.isEmpty())
+            continue;
+        const int i = urgency.indexOf(faceStateFor(row.id, now));
+        if (i >= 0)
+            best = qMin(best, i);
+    }
+    return urgency.value(best, QStringLiteral("idle"));
+}
+
 QString ControlServer::faceStateFor(const QString &sessionId, qint64 nowMs) const
 {
     const FaceTrack ft = m_faceTrack.value(sessionId);
@@ -11972,8 +13102,10 @@ QString ControlServer::faceStateFor(const QString &sessionId, qint64 nowMs) cons
     return BotFaceState::computeName(sig);
 }
 
-void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrainEvent &ev)
+void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrainEvent &evIn)
 {
+    // Local copy so the persisted seq/ts (E05.01) ride on the live frames below.
+    NormalizedBrainEvent ev = evIn;
     // The user hit Stop and hasn't sent since: anything still arriving is a
     // straggler from the killed brain (a CLI flushing buffered stdout, an "exited"
     // error). cancelSession already published final{cancelled}; letting these
@@ -11991,8 +13123,17 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
 
     noteFaceEvent(sessionId, ev);
 
-    // Persist first so history is durable even if no client is connected.
-    m_store.appendEvent(sessionId, ev);
+    // Persist first so history is durable even if no client is connected. The
+    // assigned seq is stamped onto the live frame (E05.01).
+    ev.seq = m_store.appendEvent(sessionId, ev, &ev.ts);
+    noteGlobalEvent(sessionId, ev);
+    // E06.03: a worker's own events are its liveness proof — renew its task
+    // lease as they arrive, and remember the thread it runs on (resume target).
+    if (auto qit = m_queueItemBySession.constFind(sessionId); qit != m_queueItemBySession.constEnd()) {
+        m_kanban.renewLease(qit.value(), kTaskLeaseMs);
+        if (ev.kind == NormalizedBrainEvent::Kind::ThreadStarted && !ev.threadId().isEmpty())
+            m_kanban.setThread(qit.value(), ev.threadId());
+    }
 
     // Mirror brain lifecycle into the session row state.
     if (ev.kind == NormalizedBrainEvent::Kind::ThreadStarted) {
@@ -12174,6 +13315,39 @@ void ControlServer::broadcastSessionEvent(const QString &sessionId, const Normal
             continue;
         client->sendTextMessage(payload);
     }
+}
+
+// E05.01: resend every stored event after `sinceSeq` to one client, in order,
+// paged so a long gap never builds one giant frame burst in memory. Ends with
+// a session.replayed{session_id, last_seq} marker so the client knows it is live.
+void ControlServer::replaySessionTo(QWebSocket *client, const QString &sessionId, int sinceSeq)
+{
+    int cursor = sinceSeq;
+    bool more = true;
+    while (more && client) {
+        const QVector<StoredEvent> page = m_store.eventsSince(sessionId, cursor, 500, &more);
+        for (const StoredEvent &se : page) {
+            NormalizedBrainEvent ev = se.ev;
+            ev.seq = se.seq;
+            ev.ts = se.ts;
+            client->sendTextMessage(QString::fromUtf8(
+                QJsonDocument(makeSessionEventFrame(sessionId, ev)).toJson(QJsonDocument::Compact)));
+            cursor = se.seq;
+        }
+        if (page.isEmpty())
+            break;
+    }
+    if (!client)
+        return;
+    QJsonObject data;
+    data.insert(QStringLiteral("session_id"), sessionId);
+    data.insert(QStringLiteral("last_seq"), m_store.lastSeq(sessionId));
+    QJsonObject frame;
+    frame.insert(QStringLiteral("v"), 1);
+    frame.insert(QStringLiteral("event"), QStringLiteral("session.replayed"));
+    frame.insert(QStringLiteral("data"), data);
+    client->sendTextMessage(
+        QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact)));
 }
 
 // --- E07.05 emergency stop / E07.01 audit verify+export -------------------------

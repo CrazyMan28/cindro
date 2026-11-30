@@ -92,7 +92,7 @@ Item {
     // Set by the Replay loader so the Sessions page can drive it (open a session
     // into Mission Control Replay). The Replay page's index in the rail.
     property var replayPanel: null
-    readonly property int replayIndex: 14
+    readonly property int replayIndex: 15   // keep in step with NavRail.items (TASKS at 8)
 
     // Singleton-style access to shared inline widgets (Widgets.PillButton, etc.).
     // QML resolves `Widgets` inside pages because it's in the same module.
@@ -173,18 +173,19 @@ Item {
                             case 5: return canvasComp
                             case 6: return widgetsComp
                             case 7: return sessionsComp
-                            case 8: return memoryComp
-                            case 9: return skillsComp
-                            case 10: return agentsComp
-                            case 11: return schedulesComp
-                            case 12: return activityComp
-                            case 13: return memGraphComp
-                            case 14: return replayComp
-                            case 15: return mcpComp
-                            case 16: return pluginsComp
-                            case 17: return outpostComp
-                            case 18: return phoneComp
-                            case 19: return settingsComp
+                            case 8: return tasksComp
+                            case 9: return memoryComp
+                            case 10: return skillsComp
+                            case 11: return agentsComp
+                            case 12: return schedulesComp
+                            case 13: return activityComp
+                            case 14: return memGraphComp
+                            case 15: return replayComp
+                            case 16: return mcpComp
+                            case 17: return pluginsComp
+                            case 18: return outpostComp
+                            case 19: return phoneComp
+                            case 20: return settingsComp
                             }
                             return pageWrap.index === shell.faceGalleryIndex ? faceGalleryComp : null
                         }
@@ -244,8 +245,8 @@ Item {
             onRequestComputerPage: shell.currentIndex = shell.computerIndex
             // Slash-command navigation: /voice, /agents, /skills jump to their pages.
             onRequestVoice: shell.currentIndex = 2
-            onRequestAgents: shell.currentIndex = 10
-            onRequestSkills: shell.currentIndex = 9
+            onRequestAgents: shell.currentIndex = 11
+            onRequestSkills: shell.currentIndex = 10
         }
     }
     Component { id: voiceComp;    VoiceMode {} }
@@ -269,6 +270,7 @@ Item {
     }
     Component { id: schedulesComp; SchedulesPage {} }
     Component { id: activityComp; ActivityPage {} }
+    Component { id: tasksComp; TasksPage {} }
     Component { id: outpostComp;  OutpostPage {} }
     Component { id: memoryComp;   MemoryPage {} }
     Component { id: memGraphComp; MemoryGraphPage {} }

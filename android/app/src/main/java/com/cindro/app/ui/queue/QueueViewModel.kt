@@ -21,7 +21,7 @@ data class QueueUiState(
     val error: String? = null,
 )
 
-/** Lists queued tasks (task.list) and enqueues new ones (task.queue). */
+/** The Tasks view (E06.10): task.list, task.queue, and hold/resume/retry/cancel/reassign. */
 class QueueViewModel(private val repo: JarvisRepository) : ViewModel() {
 
     private val _uiState = MutableStateFlow(QueueUiState())
@@ -49,6 +49,18 @@ class QueueViewModel(private val repo: JarvisRepository) : ViewModel() {
                     refresh()
                 }
                 .onFailure { e -> _uiState.update { it.copy(queueing = false, error = e.message) } }
+        }
+    }
+
+    /** E06.10 controls call the real task.* API, then re-sync. */
+    fun action(action: String, id: String) = mutate { repo.taskAction(action, id) }
+    fun reassign(id: String, affinity: String) = mutate { repo.taskReassign(id, affinity) }
+
+    private fun mutate(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { block() } }
+                .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
+            refresh()
         }
     }
 

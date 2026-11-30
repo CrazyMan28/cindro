@@ -79,7 +79,7 @@ val AppDrawerDestinations = listOf(
     DrawerDestination("phone_permissions", "Phone Permissions", Icons.Filled.Lock),
     DrawerDestination("skills", "Skills", Icons.Filled.AutoAwesome),
     DrawerDestination("agents", "Agents", Icons.Filled.SmartToy),
-    DrawerDestination("queue", "Queue", Icons.Filled.Schedule),
+    DrawerDestination("queue", "Tasks", Icons.Filled.Schedule),
     DrawerDestination("mcp", "MCP servers", Icons.Filled.Hub),
     DrawerDestination("plugins", "Plugins", Icons.Filled.Extension),
     DrawerDestination("memory", "Memory", Icons.Filled.Psychology),

@@ -4,6 +4,7 @@ Steps and checks are the prototype's, word for word; each is tagged with the epi
 makes it real. Pending checks name that epic. Baseline checks run against today's jarvisd.
 """
 
+import probes
 from verifier import scenario, step, pending, live
 
 SCENARIO = scenario(
@@ -28,7 +29,7 @@ SCENARIO = scenario(
         pending("Torch on via the local tool", "E33"),
         pending("Location refused on the device; nothing read", "E33"),
         pending("Coding request started Claude Code on the laptop", "E27"),
-        pending("Web task stayed on Cindro’s own server desktop (no picker)", "E06"),
+        live("Web task stayed on Cindro’s own server desktop (no picker)", probes.web_task_on_server_no_picker, epic="E06"),
         pending("Laptop files were used only because the request named them", "E06"),
         pending("Stop cut the answer short", "E34"),
         pending("Screen share asked consent; cancel captured nothing", "E34"),

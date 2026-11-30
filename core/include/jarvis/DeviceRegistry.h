@@ -14,6 +14,7 @@
 
 #include <QByteArray>
 #include <QDateTime>
+#include <QJsonObject>
 #include <QString>
 #include <QVector>
 #include <optional>
@@ -26,8 +27,19 @@ struct DeviceRow {
     QByteArray pubkey;     // raw ed25519 public key (32 bytes)
     qint64 pairedAt = 0;   // unix ms
     qint64 lastSeen = 0;   // unix ms
+    // E04.01 unified device model (devices.json v2). Legacy v1 rows were all
+    // phones, so they migrate to kind "phone".
+    QString kind = QStringLiteral("phone"); // phone | laptop | pc | vm | server
+    QString platform;      // android | linux | windows | macos | ...
+    QString role = QStringLiteral("phone"); // phone | client (desktop app, E43) | admin
+    // E04.09: one PHYSICAL machine may carry several OS identities (a dual-boot
+    // laptop: Fedora + Windows), never online together. Same machine id = same box.
+    QString machineId;
+    QJsonObject caps;      // last advertised capabilities
+    qint64 lastHeartbeat = 0;
 
-    // {id,name,paired_at,last_seen} — pubkey is NOT echoed to control clients.
+    // {id,name,paired_at,last_seen,kind,platform,role,machine_id,caps,...}
+    // — pubkey is NOT echoed to control clients.
     QJsonObject toJson() const;
 };
 
@@ -51,6 +63,9 @@ public:
     // Short fingerprint of the public key (sha256 -> first 16 hex chars) used as
     // the `fp` in the pairing payload.
     QString identityFingerprint() const;
+    // Detached ed25519 signature with the DAEMON identity key: lets a client
+    // check it is talking to the server it paired with (E43.03 review fix).
+    QByteArray signWithIdentity(const QByteArray &message) const;
 
     // --- device CRUD -------------------------------------------------------
     QVector<DeviceRow> list() const { return m_devices; }
@@ -62,6 +77,12 @@ public:
     bool revoke(const QString &id);
     // Stamp last_seen=now for a device id (persists). No-op if unknown.
     void touch(const QString &id);
+    // E04.01/E04.02: record what the device says it is / can do. Only valid
+    // values are kept (kind/role from fixed sets). Persists.
+    bool describe(const QString &id, const QString &kind, const QString &platform,
+                  const QString &role, const QString &machineId);
+    bool setCaps(const QString &id, const QJsonObject &caps, qint64 heartbeatMs);
+    static constexpr int kSchemaVersion = 2;
 
     // --- crypto -----------------------------------------------------------
     // Verify a detached ed25519 signature over `message` against the stored

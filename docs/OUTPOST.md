@@ -168,13 +168,28 @@ workload manager installed.
   pairing time; only its SHA-256 hash is persisted in
   `~/.config/jarvis/outpost_machines.json` (0600). Losing that file doesn't
   leak usable tokens.
-- **Full-trust exec once paired — no post-pairing command allow-list.**
-  This is a deliberate design choice, not an oversight: the old SSH tab's
-  allow-list gave a false sense of safety while still letting through
-  anything expressible via allowed binaries + shell metacharacters. Outpost
-  instead puts all the control at the *pairing* boundary — only pair
-  machines you trust an agent to fully control, and use `outpost_revoke`
-  the moment that trust should end.
+- **Pairing grants nothing (M1, E04.04).** A freshly paired machine lends no
+  shell exec. The agent advertises what it lends in its `hello`
+  (`caps: ["screenshot"]` by default) and refuses `exec` itself unless the
+  user sets `"allow_exec": true` in that machine's own
+  `~/.config/outpost-agent/agent.json` (`%APPDATA%\outpost-agent\agent.json`
+  on Windows); the relay refuses `exec` for a machine that did not advertise it
+  before anything is sent. The Proxmox host that runs `install_workload` is
+  given the grant explicitly at install time:
+  `OUTPOST_ALLOW_EXEC=1 curl -fsSL …/pair/<id>/sh | bash`. Which commands may
+  run is then the policy engine's decision (M2, E08/E24) — not full trust.
+- **The pairing code is checked (E04.06).** The install script asks for the
+  6-digit code shown in Cindro (or reads `OUTPOST_PAIR_CODE`); the install URL
+  alone cannot pair a machine, and 5 wrong codes burn the bootstrap.
+- **Tailnet or TLS only (E04.06).** `/pair/*` and `/agent/download/*` are served
+  only to tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48) or loopback peers, or over
+  https (`tailscale serve`; set `OUTPOST_ADVERTISE_URL=https://…ts.net` so the
+  one-liners use it). `X-Forwarded-Proto` is not trusted.
+- **Heartbeat (E04.02).** The agent pings every 20 s with exponential reconnect
+  backoff (1 s → 60 s); three missed pings mark the machine offline and drop
+  its socket.
+- **Windows agent runs unelevated.** The Scheduled Task uses `RunLevel Limited`
+  unless `OUTPOST_ELEVATED=1` is set when installing.
 - **Output is capped.** `outpost-agent`'s exec path buffers stdout+stderr
   into a bounded buffer capped at **256 KB** (`maxOutputBytes` in
   `outpost-agent/exec.go`); anything captured beyond the cap is discarded

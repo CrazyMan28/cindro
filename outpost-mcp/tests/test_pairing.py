@@ -19,11 +19,12 @@ def test_start_returns_oneliners_and_code():
 
 def test_redeem_is_one_shot():
     ps = PairingStore()
-    bid = ps.start()["bootstrap_id"]
+    r = ps.start()
+    bid, code = r["bootstrap_id"], r["pairing_code"]
     assert ps.valid(bid) is True
-    assert ps.redeem(bid) is not None
+    assert ps.redeem(bid, code) is not None
     # second redemption fails
-    assert ps.redeem(bid) is None
+    assert ps.redeem(bid, code) is None
     assert ps.valid(bid) is False
 
 
@@ -41,7 +42,7 @@ def test_status_lifecycle():
     assert ps.status("nope")["status"] == "unknown"
     bid = ps.start()["bootstrap_id"]
     assert ps.status(bid)["status"] == "pending"
-    ps.redeem(bid)
+    ps.redeem(bid, ps._bootstraps[bid]["pairing_code"])
     ps.mark_paired(bid, "m123")
     assert ps.status(bid) == {"status": "paired", "machine_id": "m123"}
 
@@ -55,7 +56,13 @@ def test_render_scripts_embed_ids():
     assert "systemd" in sh
     assert bid in ps1 and "Invoke-WebRequest" in ps1
     # Windows: Scheduled Task in the interactive session, not a service.
-    assert "LogonType Interactive" in ps1 and "RunLevel Highest" in ps1
+    # E04.04: no admin rights by default (Limited unless OUTPOST_ELEVATED=1).
+    assert "LogonType Interactive" in ps1 and "RunLevel $level" in ps1 and "'Limited'" in ps1
+    # E04.06: both scripts send the pairing code the user typed.
+    assert "pairing_code" in sh and "OUTPOST_PAIR_CODE" in sh
+    assert "pairing_code" in ps1 and "Read-Host" in ps1
+    # E04.04: exec only by an explicit per-machine grant at install time.
+    assert "OUTPOST_ALLOW_EXEC" in sh and "allow_exec" in sh and "OUTPOST_ALLOW_EXEC" in ps1
 
 
 def test_reinstall_safe_while_old_agent_running():

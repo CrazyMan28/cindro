@@ -98,6 +98,9 @@ private:
         QSet<QString> pinnedWidgets;      // live widget ids pinned to this phone's
                                           // home screen (relayed even with no
                                           // session subscription, throttled).
+        // E04.01: what the device said it is at hello (kind/platform/role/
+        // machine_id); applied to the registry once it is authenticated.
+        QJsonObject helloInfo;
     };
 
     // One running MJPEG read of an agent desktop's engine /video/mjpeg, fanned
@@ -110,6 +113,19 @@ private:
     };
 
     void handleHello(QWebSocket *client, Conn &c, const QJsonObject &obj);
+    // E04.01/E04.02/E04.09: a device finished authenticating — record what it
+    // is, mark it online, take any dual-boot sibling offline.
+    void onDeviceAuthed(QWebSocket *client, Conn &c);
+    Response devHeartbeat(Conn &c, const Request &req);
+    void sweepOffline();
+    void closeDeviceSockets(const QString &deviceId, const QString &why);
+    QTimer *m_sweepTimer = nullptr;
+public:
+    // Devices ping this often (30 s; JARVIS_DEVICE_HEARTBEAT_MS overrides it for
+    // smoke tests only).
+    static qint64 heartbeatMs();
+    static constexpr int kMissedBeforeOffline = 3;
+private:
     void handleChallengeResponse(QWebSocket *client, Conn &c, const QJsonObject &obj);
     void dispatchAuthed(QWebSocket *client, Conn &c, const Request &req);
 
@@ -120,6 +136,7 @@ private:
     Response devSessionCancel(const Request &req);
     Response devSessionDelete(const Request &req);
     Response devSessionHistory(const Request &req);
+    Response devSessionSubscribe(QWebSocket *client, Conn &c, const Request &req);
     Response devSessionSearch(const Request &req);
     Response devTaskQueue(Conn &c, const Request &req);
     Response devTaskList(Conn &c, const Request &req);

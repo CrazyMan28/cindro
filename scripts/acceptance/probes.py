@@ -346,6 +346,68 @@ async def pairing_codes_for_laptop_and_phone(ctx) -> None:
 
 
 # Env switches for checks that need more than a reachable daemon.
+# --- E05 / E06: one event stream, durable task fabric -------------------------------------------
+
+async def resend_dropped(ctx) -> None:
+    """E05.02: a request re-sent with the same request_id (a client's outbox replay after a
+    reconnect) is executed once; the resend gets the first answer back, flagged."""
+    rid = f"acceptance-resend-{int(time.time() * 1000)}"
+    params = {"title": "acceptance resend probe", "prompt": "acceptance probe: do nothing",
+              "request_id": rid}
+    first = await ctx.call("task.create", dict(params, spec={"not_before": 4102444800000}))
+    second = await ctx.call("task.create", dict(params, spec={"not_before": 4102444800000}))
+    try:
+        _require(first.get("id") and first["id"] == second.get("id"), f"two tasks for one request: {first} {second}")
+        _require(second.get("idempotent_replay") is True and "idempotent_replay" not in first,
+                 f"resend not flagged as a replay: {second}")
+        ctx.note("task id", first["id"])
+    finally:
+        await ctx.call("task.cancel", {"id": first.get("id", "")})
+
+
+async def one_task_per_dispatch(ctx) -> None:
+    """E06.02: a duplicate dispatch (same idempotency key) yields the SAME task, not a second one."""
+    key = f"acceptance-dispatch-{int(time.time() * 1000)}"
+    spec = {"not_before": 4102444800000}  # parked far in the future: the probe never runs work
+    a = await ctx.call("task.create", {"title": "dup", "prompt": "acceptance probe", "idempotency_key": key, "spec": spec})
+    b = await ctx.call("task.create", {"title": "dup", "prompt": "acceptance probe", "idempotency_key": key, "spec": spec})
+    try:
+        _require(a.get("id") == b.get("id") and b.get("existed") is True, f"duplicate dispatch made two tasks: {a} {b}")
+    finally:
+        await ctx.call("task.cancel", {"id": a.get("id", "")})
+
+
+async def real_screen_only_in_words(ctx) -> None:
+    """E06.11: the real screen is chosen only when the user's words ask for it."""
+    plain = await ctx.call("task.route", {"text": "click through the settings dialog"})
+    asked = await ctx.call("task.route", {"text": "use my real screen to click through the settings dialog"})
+    ctx.note("routes", {"plain": plain, "asked": asked})
+    _require(plain.get("where") != "real_screen", f"real screen chosen without being asked: {plain}")
+    _require(asked.get("where") in ("real_screen", "queue_until_online", "none"),
+             f"explicit request for the real screen not honoured: {asked}")
+    if asked.get("where") == "real_screen":
+        _require("asks" in asked.get("label", "").lower(), f"real screen must ask first: {asked}")
+
+
+async def web_task_on_server_no_picker(ctx) -> None:
+    """E06.04/E06.11: web work runs on the bot's own server desktop; a target picker field is refused."""
+    r = await ctx.call("task.route", {"text": "open the Canvas page and list this week's due dates"})
+    _require(r.get("where") == "server_desktop", f"web task not on the server desktop: {r}")
+    err = await ctx.expect_error("task.create", {"title": "x", "prompt": "x", "target": "agent"})
+    _require(err.get("code") == "bad_request", f"unexpected refusal: {err}")
+
+
+async def laptop_files_only_when_named(ctx) -> None:
+    """E06.04: laptop files are borrowed only because the task names them."""
+    plain = await ctx.call("task.route", {"text": "summarise the release notes"})
+    named = await ctx.call("task.route", {"text": "summarise notes.md on my laptop"})
+    ctx.note("routes", {"plain": plain, "named": named})
+    _require(plain.get("where") == "server_desktop", f"plain task left the server: {plain}")
+    _require(named.get("where") in ("laptop", "queue_until_online", "none")
+             and named.get("where") != "server_desktop" or "synced" in named.get("reason", ""),
+             f"named laptop files were not routed to the laptop: {named}")
+
+
 NEEDS_BRAIN = ("JARVIS_ACCEPT_BRAIN",)            # a brain signed in on the daemon (a real turn)
 NEEDS_RESTART = ("JARVIS_ACCEPT_RESTART_CMD",)    # e.g. "systemctl --user restart jarvisd"
 NEEDS_WATCHDOG = ("JARVIS_ACCEPT_KILL_CMD", "JARVIS_ACCEPT_WATCHDOG_CMD")  # disposable daemons only

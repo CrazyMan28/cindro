@@ -220,6 +220,44 @@ int main(int argc, char **argv)
               "unknown session pages empty");
     }
 
+    // --- E05.01 resume: eventsSince / lastSeq / seq+ts on the live frame -------
+    {
+        SessionRow r;
+        r.id = QStringLiteral("sess-resume");
+        check(store.create(r), "resume session created");
+        check(store.lastSeq(r.id) == -1, "lastSeq is -1 for an empty session");
+        for (int i = 0; i < 7; ++i) {
+            qint64 ts = 0;
+            const int seq = store.appendEvent(
+                r.id, NormalizedBrainEvent::message(QStringLiteral("assistant"),
+                                                    QStringLiteral("m%1").arg(i)), &ts);
+            check(seq == i && ts > 0, "appendEvent returns seq and ts");
+        }
+        check(store.lastSeq(r.id) == 6, "lastSeq is the newest seq");
+        bool more = true;
+        auto rows = store.eventsSince(r.id, 3, 100, &more);
+        check(rows.size() == 3 && rows.first().seq == 4 && rows.last().seq == 6 && !more,
+              "eventsSince(3) returns exactly seq 4..6");
+        rows = store.eventsSince(r.id, -1, 2, &more);
+        check(rows.size() == 2 && rows.first().seq == 0 && more,
+              "eventsSince pages with hasMore");
+        rows = store.eventsSince(r.id, 6, 10, &more);
+        check(rows.isEmpty() && !more, "eventsSince(last) is empty — nothing missed");
+
+        NormalizedBrainEvent ev = NormalizedBrainEvent::message(QStringLiteral("assistant"),
+                                                                QStringLiteral("x"));
+        QJsonObject f = jarvis::makeSessionEventFrame(r.id, ev).value(QStringLiteral("data")).toObject();
+        check(!f.contains(QStringLiteral("seq")), "unpersisted event frame carries no seq");
+        ev.seq = 9;
+        ev.ts = 1234;
+        f = jarvis::makeSessionEventFrame(r.id, ev).value(QStringLiteral("data")).toObject();
+        check(f.value(QStringLiteral("seq")).toInt() == 9
+                  && f.value(QStringLiteral("ts")).toInteger() == 1234,
+              "live frame carries seq + ts");
+        check(!ev.toJson().contains(QStringLiteral("seq")),
+              "seq stays out of the persisted event json");
+    }
+
     // --- delete clears the FTS mirror ----------------------------------------
     check(store.deleteSession(a.id), "delete session alpha");
     {

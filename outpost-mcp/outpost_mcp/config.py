@@ -94,4 +94,10 @@ def resolve_advertise_host() -> str:
 
 
 def advertise_base_url() -> str:
+    """E04.06: OUTPOST_ADVERTISE_URL (e.g. https://cindro-core.<tailnet>.ts.net via
+    `tailscale serve`) wins; otherwise plain HTTP on the TAILNET address, which the
+    server only answers for tailnet/loopback peers (server.py _pairing_peer_ok)."""
+    env = os.environ.get("OUTPOST_ADVERTISE_URL", "").strip().rstrip("/")
+    if env:
+        return env
     return f"http://{resolve_advertise_host()}:{port()}"

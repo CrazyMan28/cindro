@@ -527,6 +527,59 @@ Item {
                 }
             }
 
+            // ===== Server (E43.03) ==========================================
+            // This app can drive a REMOTE cindro-core (the R710 VM) over the
+            // tailnet with its own device key, instead of a daemon on this machine.
+            Widgets.SectionCard {
+                id: serverCard
+                Layout.fillWidth: true
+                property string result: ""
+                Connections {
+                    target: bridge
+                    function onPairingResult(ok, message) { serverCard.result = (ok ? "✓ " : "✗ ") + message }
+                }
+                Text {
+                    text: "// SERVER"
+                    color: Theme.accent
+                    font.family: Theme.fontDisplay; font.pixelSize: 11
+                    font.letterSpacing: Theme.trackMid; font.weight: Font.DemiBold
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "Connected to: " + bridge.serverLabel
+                    color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 13
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: !bridge.remote
+                    text: "To use cindro-core from this computer: on the server run “Pair a desktop app” (it shows a 6-digit code), then enter its address and the code here."
+                    color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.WordWrap
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: !bridge.remote
+                    spacing: 8
+                    Widgets.StyledField { id: serverUrl; Layout.fillWidth: true; placeholder: "cindro-core.tailnet:8796" }
+                    Widgets.StyledField { id: serverCode; Layout.preferredWidth: 110; placeholder: "123456" }
+                    Widgets.PillButton {
+                        label: "Pair"; primary: true
+                        enabledBtn: serverUrl.text.trim().length > 0 && serverCode.text.trim().length === 6
+                        onClicked: { serverCard.result = "Pairing…"; bridge.pairWithServer(serverUrl.text, serverCode.text) }
+                    }
+                }
+                Widgets.PillButton {
+                    visible: bridge.remote
+                    label: "Use this computer's daemon instead"
+                    onClicked: bridge.forgetServer()
+                }
+                Text {
+                    visible: serverCard.result.length > 0
+                    text: serverCard.result
+                    color: serverCard.result.indexOf("✓") === 0 ? Theme.success : Theme.amber
+                    font.family: Theme.fontSans; font.pixelSize: 12
+                }
+            }
+
             // ===== Identity =================================================
             Widgets.SectionCard {
                 Layout.fillWidth: true

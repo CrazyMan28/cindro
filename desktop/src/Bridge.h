@@ -8,6 +8,9 @@
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
 
+#include "jarvis/ClientOutbox.h"
+#include "RemoteServer.h"
+
 class QJsonObject;
 class QWebSocket;
 class QNetworkAccessManager;
@@ -41,6 +44,13 @@ class Bridge : public QObject
     Q_PROPERTY(bool connected READ isConnected NOTIFY connectedChanged)
     Q_PROPERTY(QString sessionId READ sessionId NOTIFY sessionIdChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    // E05.05: messages typed while the server is unreachable, held on this device
+    // and sent once (same request_id) after reconnecting.
+    Q_PROPERTY(int outboxCount READ outboxCount NOTIFY outboxChanged)
+    // E43.03: connected to a REMOTE cindro-core as a paired client (device key),
+    // and the title-bar label "Streaming from cindro-core · 23 ms".
+    Q_PROPERTY(bool remote READ isRemote NOTIFY serverChanged)
+    Q_PROPERTY(QString serverLabel READ serverLabel NOTIFY serverChanged)
     // Windowed chat history (fast open): an older page exists / is being fetched.
     Q_PROPERTY(bool historyHasMore READ historyHasMore NOTIFY historyPagingChanged)
     Q_PROPERTY(bool historyLoadingOlder READ historyLoadingOlder NOTIFY historyPagingChanged)
@@ -106,6 +116,16 @@ public:
     void setFrameProvider(FrameProvider *provider) { m_frameProvider = provider; }
 
     bool isConnected() const { return m_connected; }
+    int outboxCount() const { return m_outbox.size(); }
+    bool isRemote() const { return m_remoteMode; }
+    QString serverLabel() const;
+
+    // E43.03: pair this desktop app with a remote cindro-core as a CLIENT
+    // (code from devices.pair_start{role:"client"} on the server). On success the
+    // app reconnects to it with its own device key; forgetServer() goes back to
+    // the local daemon.
+    Q_INVOKABLE void pairWithServer(const QString &url, const QString &code);
+    Q_INVOKABLE void forgetServer();
     bool historyHasMore() const { return m_historyHasMore; }
     bool historyLoadingOlder() const { return m_historyLoadingOlder; }
     QString sessionBrain() const { return m_sessionBrain; }
@@ -453,6 +473,19 @@ public:
     //   {ts,tool,ok,risk,summary}.
     Q_INVOKABLE void auditList(int limit = 100);
 
+    // ---- E06.10 Tasks (durable task fabric) ---------------------------------
+    // task.list -> tasksListed(QVariantList of task objects).
+    Q_INVOKABLE void taskList();
+    // action: hold | resume | retry | cancel. Refreshes the list after.
+    Q_INVOKABLE void taskAction(const QString &action, const QString &id);
+    // affinity: "" (any) | server | laptop | phone
+    Q_INVOKABLE void taskReassign(const QString &id, const QString &affinity);
+    Q_INVOKABLE void taskCreate(const QString &title, const QString &prompt);
+
+    // ---- E04.07 Devices card ---------------------------------------------------
+    Q_INVOKABLE void devicesOverview();
+    Q_INVOKABLE void lendSet(const QString &deviceId, const QVariantMap &patch);
+
     // ---- Diff review actions (chat diff panel) -----------------------------
     // diff.stage / diff.commit / diff.revert / diff.open_pr {path?,message?} for the
     // active session. Best-effort: the daemon/brain may not implement these yet, so
@@ -718,6 +751,9 @@ public:
 
 signals:
     void connectedChanged();
+    void serverChanged();
+    void pairingResult(bool ok, const QString &message);
+    void outboxChanged();
     void sessionIdChanged();
     void statusChanged();
     void agentModeChanged();
@@ -894,6 +930,9 @@ signals:
 
     // ---- Audit results ------------------------------------------------------
     void auditListed(const QVariantList &entries);
+    void tasksListed(const QVariantList &tasks);
+    void devicesOverviewLoaded(const QVariantMap &overview);
+    void taskActionFailed(const QString &message);
 
     // ---- Diff review results ------------------------------------------------
     void diffActionResult(const QString &action, const QString &path,
@@ -1048,7 +1087,7 @@ private:
     // change; on a fresh, sessionless chat the set is empty (we receive nothing).
     // Older daemons answer unknown_method, which is swallowed (we then rely on the
     // existing client-side session filter as before).
-    void syncSubscriptions();
+    void syncSubscriptions(bool resume = false);
 
     // COMPUTER page helpers.
     void setDriving(bool d);
@@ -1128,6 +1167,27 @@ private:
 
     QWebSocket *m_socket = nullptr;
     bool m_connected = false;
+    // E05.05 server-unreachable state: held outbox, per-session seq cursor,
+    // auto-reconnect with backoff, resume with since_seq.
+    jarvis::ClientOutbox m_outbox;
+    QHash<int, QString> m_inflightRequestIds; // message id -> outbox request_id
+    QTimer *m_reconnectTimer = nullptr;
+    int m_reconnectDelayMs = 1000;
+    bool m_everConnected = false;
+    void flushOutbox();
+    void scheduleReconnect();
+    // E43.03 remote client state.
+    RemoteServer m_remote;
+    bool m_remoteMode = false;
+    bool m_remoteAuthed = false;
+    bool m_remoteBlocked = false;    // refused / identity changed: wait for re-pair
+    QString m_pairUrl, m_pairCode;   // a pairing in progress
+    QTimer *m_liveTimer = nullptr;   // latency ping + heartbeat
+    qint64 m_pingSentMs = 0;
+    int m_latencyMs = -1;
+    int m_liveTicks = 0;
+    void onSessionReady();
+    bool handleRemoteHandshake(const QJsonObject &obj);
     int m_idCounter = 0;
     QString m_sessionId;
     QString m_status = QStringLiteral("disconnected");

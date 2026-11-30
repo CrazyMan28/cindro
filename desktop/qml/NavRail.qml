@@ -36,6 +36,8 @@ Item {
         { key: "canvas",    label: "CANVAS",    section: "WORKSPACE" },
         { key: "widgets",   label: "WIDGETS",   section: "WORKSPACE" },
         { key: "sessions",  label: "SESSIONS",  section: "WORKSPACE" },
+        // E06.10: the durable task fabric (hold / resume / retry / reassign).
+        { key: "tasks",     label: "TASKS",     section: "WORKSPACE" },
         { key: "memory",    label: "MEMORY",    section: "MIND" },
         { key: "skills",    label: "SKILLS",    section: "MIND" },
         { key: "agents",    label: "AGENTS",    section: "MIND" },
@@ -424,6 +426,16 @@ Item {
                     ctx.moveTo(2, 9); ctx.lineTo(16, 9)
                     ctx.moveTo(3.2, 5.5); ctx.lineTo(14.8, 5.5)
                     ctx.moveTo(3.2, 12.5); ctx.lineTo(14.8, 12.5); ctx.stroke()
+                    break
+                case "tasks":
+                    // checklist: three ticked rows
+                    ctx.beginPath()
+                    ctx.moveTo(2.5, 4.5); ctx.lineTo(4, 6); ctx.lineTo(6.5, 3)
+                    ctx.moveTo(8.5, 4.5); ctx.lineTo(15.5, 4.5)
+                    ctx.moveTo(2.5, 9.5); ctx.lineTo(4, 11); ctx.lineTo(6.5, 8)
+                    ctx.moveTo(8.5, 9.5); ctx.lineTo(15.5, 9.5)
+                    ctx.moveTo(8.5, 14.5); ctx.lineTo(15.5, 14.5)
+                    ctx.stroke()
                     break
                 case "schedules":
                     // clock face with hands

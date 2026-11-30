@@ -25,7 +25,17 @@ import com.cindro.app.protocol.Tier
 import com.cindro.app.protocol.TodayItem
 import com.cindro.app.protocol.TrustRule
 import com.cindro.app.protocol.WsResponse
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
@@ -41,12 +51,72 @@ class JarvisRepository(
     private val identity: DeviceIdentity,
     private val pairingStore: PairingStore,
     private val secretStore: SecretStore,
+    outboxFile: java.io.File? = null,
 ) {
     private val client = DeviceClient(
         identity = identity,
         pairingStore = pairingStore,
         onAuthFailure = { /* surfaced via state; pairing screen handles re-pair */ },
     )
+
+    // --- E05.05: server unreachable -> cached view + held outbox ---------------
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val outbox = Outbox(outboxFile)
+    private val flushLock = Mutex()
+    private val _outboxCount = MutableStateFlow(outbox.size())
+    /** Messages typed while cindro-core was unreachable, waiting to be sent once. */
+    val outboxCount: StateFlow<Int> = _outboxCount.asStateFlow()
+    /** Sessions the UI is showing; on reconnect they resume from their last seq. */
+    private val viewed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    init {
+        // Track the newest rendered seq per session (resume cursor).
+        client.events.onEach { if (it.seq >= 0) outbox.noteSeq(it.sessionId, it.seq) }.launchIn(scope)
+        // Every (re)authentication: resume viewed sessions, then flush the outbox.
+        client.state.onEach { st ->
+            if (st == DeviceClient.State.CONNECTED) {
+                scope.launch { resumeAndFlush() }
+                startHeartbeat()
+            } else {
+                heartbeatJob?.cancel()
+            }
+        }.launchIn(scope)
+    }
+
+    // E04.02: tell the server this phone is alive every 30 s (3 missed => offline).
+    private var heartbeatJob: kotlinx.coroutines.Job? = null
+    private fun startHeartbeat() {
+        heartbeatJob?.cancel()
+        heartbeatJob = scope.launch {
+            while (true) {
+                val next = runCatching { client.request("device.heartbeat", JsonObject(), timeoutMs = 10_000) }
+                    .getOrNull()?.result?.get("next_heartbeat_ms")?.takeIf { it.isJsonPrimitive }?.asLong
+                kotlinx.coroutines.delay((next ?: 30_000L).coerceIn(5_000L, 60_000L))
+            }
+        }
+    }
+
+    private suspend fun resumeAndFlush() {
+        val ids = viewed.toList()
+        if (ids.isNotEmpty()) {
+            val params = Params.of("mode" to "add")
+            params.add("session_ids", JsonArray().apply { ids.forEach { add(it) } })
+            val since = outbox.sinceSeqFor(ids)
+            if (since.size() > 0) params.add("since_seq", since)
+            runCatching { client.request("session.subscribe", params) }
+        }
+        flushOutbox()
+    }
+
+    private suspend fun flushOutbox() = flushLock.withLock {
+        for (item in outbox.items()) {
+            val resp = runCatching { client.request(item.method, item.params) }.getOrNull()
+                ?: return@withLock // still unreachable: keep everything, retry next connect
+            // A definite answer (accepted, idempotent replay, or refused) clears it.
+            outbox.ack(item.requestId)
+            _outboxCount.value = outbox.size()
+        }
+    }
 
     val connectionState: StateFlow<DeviceClient.State> get() = client.state
     val lastError: StateFlow<String?> get() = client.lastError
@@ -69,6 +139,12 @@ class JarvisRepository(
     /** session.opened pushes: a new session was created (any surface) — open its chat. */
     val sessionOpened: SharedFlow<SessionOpened> get() = client.sessionOpened
 
+    /** E04.07: devices.changed pushes (refresh the Devices card). */
+    val devicesChanged: SharedFlow<Unit> get() = client.devicesChanged
+
+    /** E04.01: server + laptop + phone with lent tools and work waiting. */
+    suspend fun devicesOverview(): JsonObject = client.request("devices.overview").orThrow()
+
     /** auth.challenge pushes (no-Firebase unlock requests) for the background service. */
     val authChallenges: SharedFlow<com.cindro.app.protocol.AuthChallenge> get() = client.authChallenges
 
@@ -82,8 +158,10 @@ class JarvisRepository(
     fun disconnect() = client.shutdown()
 
     /** Events scoped to one session, mapped to their BrainEvent payload. */
-    fun eventsFor(sessionId: String): Flow<BrainEvent> =
-        events.filter { it.sessionId == sessionId }.map { it.event }
+    fun eventsFor(sessionId: String): Flow<BrainEvent> {
+        viewed += sessionId
+        return events.filter { it.sessionId == sessionId }.map { it.event }
+    }
 
     // --- read tier ---------------------------------------------------------
 
@@ -101,6 +179,12 @@ class JarvisRepository(
             "session.history",
             Params.of("session_id" to sessionId, "limit" to limit, "compact" to true),
         ).orThrow()
+        // E05.05 review fix: what history painted is the resume cursor too (a quiet
+        // chat with no live events would otherwise resume from nothing).
+        r.getAsJsonArray("events")?.toObjects()?.forEach { row ->
+            row.get("seq")?.takeIf { it.isJsonPrimitive }?.asInt?.let { outbox.noteSeq(sessionId, it) }
+        }
+        viewed += sessionId
         return r.getAsJsonArray("events")?.toObjects()?.map { evObj ->
             // history events may be wrapped as {ev:{...}} or be the raw event.
             BrainEvent.from(evObj.getAsJsonObject("ev") ?: evObj)
@@ -181,7 +265,16 @@ class JarvisRepository(
             }
             params.add("images", arr)
         }
-        client.request("session.send", params).orThrow()
+        // E05.05: every send carries a request_id and sits in the outbox until the
+        // server answers. Unreachable => it stays held (no error) and is sent once
+        // after reconnecting; the daemon deduplicates by request_id (E05.02).
+        val rid = outbox.enqueue("session.send", params)
+        _outboxCount.value = outbox.size()
+        viewed += sessionId
+        val resp = runCatching { client.request("session.send", params) }.getOrNull() ?: return
+        outbox.ack(rid)
+        _outboxCount.value = outbox.size()
+        resp.orThrow()
     }
 
     suspend fun cancel(sessionId: String) {
@@ -191,6 +284,17 @@ class JarvisRepository(
     /** Permanently delete a session (daemon cancels/tears it down first, then drops the row). */
     suspend fun deleteSession(sessionId: String) {
         client.request("session.delete", Params.of("session_id" to sessionId)).orThrow()
+    }
+
+    /** E06.10: hold | resume | retry | cancel on a task of the fabric. */
+    suspend fun taskAction(action: String, id: String) {
+        require(action in setOf("hold", "resume", "retry", "cancel")) { "bad task action" }
+        client.request("task.$action", Params.of("id" to id)).orThrow()
+    }
+
+    /** E06.10: pin a task to a device ("" = anywhere, "server", "laptop"). */
+    suspend fun taskReassign(id: String, affinity: String) {
+        client.request("task.reassign", Params.of("id" to id, "device_affinity" to affinity)).orThrow()
     }
 
     suspend fun queueTask(text: String, whenAt: Long? = null) {

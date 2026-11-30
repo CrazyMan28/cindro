@@ -8,6 +8,7 @@ itself: a systemd --user unit on Linux/macOS, a Scheduled Task in the
 INTERACTIVE session on Windows (a session-0 service captures a blank desktop —
 see windows/testlab/winlab.py)."""
 
+import hmac
 import secrets
 import time
 from typing import Any, Optional
@@ -36,12 +37,24 @@ curl -fsSL "$BASE/agent/download/$BID/$OS/$ARCH" -o "$TMP"
 chmod +x "$TMP"
 mv -f "$TMP" "$BIN"
 trap - EXIT
+# E04.06: the 6-digit code shown in Cindro proves the person at THIS machine
+# started the pairing (the install URL alone is not enough).
+CODE="${OUTPOST_PAIR_CODE:-}"
+if [ -z "$CODE" ] && [ -r /dev/tty ]; then
+  printf 'Outpost: enter the 6-digit pairing code shown in Cindro: ' > /dev/tty
+  read -r CODE < /dev/tty
+fi
 echo "Outpost: registering this machine..."
 RESP=$(curl -fsSL -X POST "$BASE/pair/$BID/complete" \
   -H 'Content-Type: application/json' \
-  -d "{\"name\":\"$(hostname)\",\"os\":\"$OS\",\"arch\":\"$ARCH\"}")
+  -d "{\"name\":\"$(hostname)\",\"os\":\"$OS\",\"arch\":\"$ARCH\",\"pairing_code\":\"$CODE\"}")
 CFG="$HOME/.config/outpost-agent"
 mkdir -p "$CFG"
+# E04.04: shell exec is OFF unless explicitly granted for THIS machine — e.g.
+# the Proxmox host that runs install_workload: OUTPOST_ALLOW_EXEC=1 curl ... | bash
+if [ "${OUTPOST_ALLOW_EXEC:-0}" = 1 ]; then
+  RESP=$(printf '%s' "$RESP" | sed 's/}[[:space:]]*$/,"allow_exec":true}/')
+fi
 printf '%s' "$RESP" > "$CFG/agent.json"
 chmod 600 "$CFG/agent.json"
 UNIT="$HOME/.config/systemd/user/outpost-agent.service"
@@ -93,10 +106,16 @@ Write-Host "Outpost: downloading agent (windows/$arch)..."
 # agent untouched instead of an agentless machine.
 Invoke-WebRequest "$Base/agent/download/$Bid/windows/$arch" -OutFile $tmp
 Write-Host "Outpost: registering this machine..."
-$body = @{ name = $env:COMPUTERNAME; os = 'windows'; arch = $arch } | ConvertTo-Json
+# E04.06: the 6-digit code shown in Cindro proves the person at THIS machine
+# started the pairing (the install URL alone is not enough).
+$code = $env:OUTPOST_PAIR_CODE
+if (-not $code) { $code = Read-Host 'Outpost: enter the 6-digit pairing code shown in Cindro' }
+$body = @{ name = $env:COMPUTERNAME; os = 'windows'; arch = $arch; pairing_code = $code } | ConvertTo-Json
 $resp = Invoke-RestMethod -Method Post "$Base/pair/$Bid/complete" -ContentType 'application/json' -Body $body
 $cfgdir = Join-Path $env:APPDATA 'outpost-agent'
 New-Item -ItemType Directory -Force -Path $cfgdir | Out-Null
+# E04.04: shell exec is OFF unless explicitly granted ($env:OUTPOST_ALLOW_EXEC=1).
+if ($env:OUTPOST_ALLOW_EXEC -eq '1') { $resp | Add-Member -NotePropertyName allow_exec -NotePropertyValue $true -Force }
 ($resp | ConvertTo-Json) | Set-Content -Path (Join-Path $cfgdir 'agent.json') -Encoding UTF8
 # Only now stop any agent left from a previous pairing so the locked exe can
 # be swapped. Match by image name — reading a process's Path property can
@@ -120,7 +139,10 @@ if (-not $moved) { Move-Item -Force $tmp $bin }
 # real desktop (a session-0 service returns a blank capture).
 $act  = New-ScheduledTaskAction -Execute $bin
 $me   = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-$prin = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
+# E04.04: a lent laptop is NOT handed admin rights: Limited (standard user)
+# unless the user explicitly asks for elevation (OUTPOST_ELEVATED=1).
+$level = if ($env:OUTPOST_ELEVATED -eq '1') { 'Highest' } else { 'Limited' }
+$prin = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel $level
 $trig = New-ScheduledTaskTrigger -AtLogOn
 Register-ScheduledTask -TaskName 'OutpostAgent' -Action $act -Trigger $trig -Principal $prin -Force | Out-Null
 Start-ScheduledTask -TaskName 'OutpostAgent'
@@ -169,10 +191,19 @@ class PairingStore:
             return {"status": "expired"}
         return {"status": "pending", "expires_at": int(b["expires_at"] * 1000)}
 
-    def redeem(self, bootstrap_id: str) -> Optional[dict[str, Any]]:
+    MAX_CODE_FAILURES = 5
+
+    def redeem(self, bootstrap_id: str, pairing_code: str = "") -> Optional[dict[str, Any]]:
+        """One-shot redeem. E04.06: the 6-digit pairing_code must match
+        (constant-time); MAX_CODE_FAILURES wrong codes burn the bootstrap."""
         if not self.valid(bootstrap_id):
             return None
         b = self._bootstraps[bootstrap_id]
+        if not hmac.compare_digest(str(pairing_code or "").strip(), b["pairing_code"]):
+            b["failures"] = b.get("failures", 0) + 1
+            if b["failures"] >= self.MAX_CODE_FAILURES:
+                b["expires_at"] = 0  # burned
+            return None
         b["redeemed"] = True
         return b
 

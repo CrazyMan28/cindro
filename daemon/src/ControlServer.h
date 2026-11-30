@@ -25,6 +25,16 @@
 #include "jarvis/AgentStore.h"
 #include "jarvis/Protocol.h"
 #include "jarvis/KanbanStore.h"
+#include "jarvis/ApprovalStore.h"
+#include <optional>
+#include <functional>
+#include <QPointer>
+#include <QWebSocket>
+#include <QNetworkAccessManager>
+#include "jarvis/EventLog.h"
+#include "jarvis/LendPolicyStore.h"
+#include "jarvis/TaskRouter.h"
+#include "jarvis/WorktreeManager.h"
 #include "jarvis/Scheduler.h"
 #include "jarvis/SessionStore.h"
 #include "jarvis/SettingsStore.h"
@@ -192,6 +202,11 @@ public:
     // channel (queue.add/list/get/cancel/remove/set_priority).
     Response dispatchQueueMethod(const Request &req);
     static bool isQueueMethod(const QString &method);
+    // E06.10 durable task fabric: task.create/get/list/events/hold/resume/retry/
+    // reassign/cancel/deps/checkpoint/route (queue.* stay as aliases). remote =
+    // device channel (the tier map in DeviceServer gates which).
+    Response dispatchTaskMethod(const Request &req, bool remote);
+    static bool isTaskMethod(const QString &method);
 
     // E07.05 emergency stop -- emergency.stop / emergency.resume /
     // emergency.status. No model, provider or network is involved. Reached from
@@ -278,7 +293,23 @@ public:
     // Idempotent w.r.t. a missing row; false only on a store error.
     bool deleteSession(const QString &sessionId, QString *err);
     bool respondApprovalFor(const QString &sessionId, const QString &approvalId,
-                            const QString &decision, QString *err);
+                            const QString &decision, QString *err,
+                            QString *errCode = nullptr);
+
+    // E05.02 request idempotency, shared by the control and device channels: a
+    // request carrying params.request_id runs at most once per (actor, method,
+    // request_id); retries get the first (successful) response back verbatim.
+    std::optional<Response> idempotentReplay(const QString &actor, const Request &req);
+    void idempotentStore(const QString &actor, const Request &req, const Response &resp);
+    EventLog &eventLog() { return m_eventLog; }
+    KanbanStore &kanban() { return m_kanban; }
+    Response eventsSinceResponse(const Request &req);
+    Response lendResponse(const Request &req);
+    // E04.01/E04.07: server + laptop + phone + Outpost machines in one view,
+    // with lent tools, state and work waiting for each.
+    Response devicesOverviewResponse(const Request &req);
+    QJsonObject devicesOverview();
+    QString executiveFaceState();
 
     // 2FA + fingerprint cross-device unlock (FEATURE). Called by the DeviceServer
     // when a paired phone (already passed BiometricPrompt) sends auth.approve over
@@ -295,7 +326,22 @@ public:
     // phone dials in the pairing payload and the device WS binds.
     static QString tailnetHost();
 
+    // E05.01: resend stored events with seq > sinceSeq to one socket (control or
+    // device channel), then a session.replayed{session_id,last_seq} marker.
+    void replaySessionTo(QWebSocket *client, const QString &sessionId, int sinceSeq);
+
 signals:
+    // E05.03: an approval was resolved (first-valid-wins) — the device channel
+    // fans {approval_id, decision, session_id, by_device} to every authed device.
+    void approvalResolved(const QJsonObject &ev);
+    // E04.03: a device was revoked — the device channel drops its sockets NOW.
+    void deviceRevoked(const QString &deviceId);
+    // E43.01: an admin-only event (approval.*, devices.changed) — forwarded to
+    // client-role devices on the device channel.
+    void adminEvent(const QString &event, const QJsonObject &data);
+    // E04.05/E04.07: a device came online / went offline / changed what it lends
+    // (lent tools appear and disappear live). data = devices.overview delta.
+    void devicesChanged(const QJsonObject &data);
     // Fired after every brain event is persisted (Contract C device fan-out).
     void sessionEvent(const QString &sessionId, const jarvis::NormalizedBrainEvent &ev);
     // A phone-server event (incoming_call/call_message/...) for device mirror.
@@ -334,6 +380,45 @@ private slots:
 
 private:
     void handleRequest(QWebSocket *client, const Request &req);
+public:
+    // E43.02: the shared Contract A dispatcher (no gating, no send).
+    Response dispatchRequest(QWebSocket *client, const Request &req);
+    // E43.01: role scope for a remote desktop client (paired device, role
+    // "client"): everything the local admin app can do EXCEPT the methods that
+    // must stay on the server host or behind the phone's fingerprint.
+    static bool clientMayCall(const QString &method, QString *why);
+    // E43.04 deferred replies: the dispatcher records WHO asked (socket, id,
+    // actor) before dispatch; an async handler takes it and answers later via
+    // completeDeferred() — no nested event loop on the main thread.
+    struct ReplyCtx {
+        QPointer<QWebSocket> socket;
+        Request req;
+        QString actor;
+    };
+    void setReplyCtx(QWebSocket *socket, const Request &req, const QString &actor);
+    void forgetSocket(QWebSocket *client);
+    void completeDeferred(const ReplyCtx &ctx, const Response &resp);
+    // Role a pairing code was minted for ("phone" if unknown). One-shot.
+    QString takePairRole(const QString &code);
+private:
+    QHash<QString, QString> m_pairCodeRole;
+    QSet<QString> m_inflightIdempotency; // request_id keys being answered right now
+    ReplyCtx m_replyCtx;
+    QNetworkAccessManager *m_nam = nullptr; // E43.04 async outpost proxy
+    // Async outpost-mcp HTTP: cb(reachable, body) runs on the main thread when
+    // the reply (or the timeout) lands.
+    void outpostHttpAsync(const QString &httpMethod, const QString &path, const QJsonObject &body,
+                          int timeoutMs, std::function<void(bool, QJsonObject)> cb);
+    Response outpostProxyAsync(const Request &req, const QString &httpMethod, const QString &path,
+                               const QJsonObject &body, int timeoutMs, const QString &auditName,
+                               const QString &risk, const QString &auditSummary, bool remote,
+                               bool auditNeedsRemoteOk = false);
+    // Outpost/Proxmox flows still on the blocking helper run ONE at a time: a
+    // second one is queued until the first returns instead of nesting inside it.
+    int m_outpostNestDepth = 0;
+    QList<ReplyCtx> m_outpostQueue;
+    static bool isBlockingOutpostFamily(const QString &method);
+    void drainOutpostQueue();
     void sendResponse(QWebSocket *client, const Response &resp);
     void broadcastSessionEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
     // Persist + fan out a DAEMON-synthesized lifecycle event (turn_started on
@@ -994,6 +1079,55 @@ private:
     static constexpr int kMaxQueueWorkers = 2;
     static constexpr qint64 kQueueStaleMs = 3 * 60 * 1000;
     KanbanStore m_kanban;
+    // E05.03: persisted approvals (first-valid-wins); E05.02: global event log +
+    // request_id idempotency.
+    ApprovalStore m_approvalStore;
+    // E04.04 per-device lend settings; E04.02 live device state (filled by the
+    // device channel's hello/heartbeat; read by the TaskRouter).
+    LendPolicyStore m_lend;
+    WorktreeManager m_worktrees; // E06.05
+public:
+    struct DeviceLive {
+        QString kind;      // phone | laptop | pc | vm | server
+        QString platform;  // android | linux | windows | ...
+        QString name;
+        QJsonObject caps;
+        QJsonObject resources;
+        qint64 lastHeartbeat = 0;
+        bool online = false;
+        // Sent device.heartbeat at least once on this connection. Only those are
+        // swept for missed heartbeats; an older app that never heartbeats counts
+        // as online while its socket is open (no disconnect loop after an update).
+        bool heartbeats = false;
+    };
+    void noteDeviceLive(const QString &deviceId, const DeviceLive &d);
+    void noteDeviceOffline(const QString &deviceId);
+    QHash<QString, DeviceLive> deviceLive() const { return m_deviceLive; }
+    LendPolicyStore &lend() { return m_lend; }
+    RouteDevices routeDevices() const;
+    LendSettings routeLend() const;
+    // Re-route waiting tasks (a device came online / lend changed).
+    void rerouteWaitingTasks();
+private:
+    QHash<QString, DeviceLive> m_deviceLive;
+    QJsonArray m_outpostMachinesCache; // last /api/machines answer (E04.01 overview)
+    QJsonArray lentTools(const QString &deviceId, const DeviceLive &live) const;
+    void announceDevicesChanged(const QString &deviceId, const QString &state);
+    static constexpr qint64 kTaskLeaseMs = 3 * 60 * 1000;
+    // E06.07: worker sessions are children of a standing session so the roster
+    // only shows permanent bots. agent name ("" = the shared work queue) -> sid.
+    QString standingSessionFor(const QString &agent);
+    void startOrResumeTask(const WorkItem &item);
+    // E06.08 runaway-delegation guard. Returns an error message, empty if allowed.
+    QString delegationRefusal(const QString &callerSession, bool spawningSubagent);
+    static constexpr int kMaxChildrenPerSession = 4;
+    static constexpr int kMaxLiveSubagents = 8;
+    static constexpr int kMaxTasksPerSessionPerHour = 20;
+    QHash<QString, QList<qint64>> m_taskCreatesBySession;
+    EventLog m_eventLog;
+    void restorePersistedApprovals();
+    void noteGlobalEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
+    void announceApprovalResolved(const QJsonObject &ev);
     QTimer *m_queueTimer = nullptr;
     QTimer *m_proxmoxMailboxTimer = nullptr;
     QHash<QString, QString> m_queueItemBySession; // sessionId -> work item id
@@ -1089,6 +1223,7 @@ private:
         QString subject;      // install: what was approved
         bool consumed = false;
         qint64 at = 0;
+        QString by;           // E05.03: actor that resolved it ("device:<id>", "admin")
     };
     QHash<QString, ResolvedApproval> m_resolvedApprovals;
     QString registerAsk(const QString &kind, const QString &askKind,

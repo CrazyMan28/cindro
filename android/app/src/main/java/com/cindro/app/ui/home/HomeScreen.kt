@@ -3,6 +3,7 @@ package com.cindro.app.ui.home
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -189,6 +190,11 @@ fun HomeContent(
                     }
                 }
                 Spacer(Modifier.height(18.dp))
+                // E04.07: Devices card — server / laptop / phone, live.
+                if (state.devices.isNotEmpty()) {
+                    DevicesCard(state.devices, state.workWaiting)
+                    Spacer(Modifier.height(18.dp))
+                }
                 SectionHeader("Jump back in", action = "All sessions", onAction = onAllSessions)
             }
 
@@ -201,6 +207,37 @@ fun HomeContent(
                 Spacer(Modifier.height(8.dp))
                 SectionHeader("Live widget", action = "Canvas", onAction = onCanvas)
                 LiveWidgetCard(state.latestCanvas)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DevicesCard(devices: List<DeviceSummary>, workWaiting: Int) {
+    GlowCard(modifier = Modifier.fillMaxWidth()) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("DEVICES", style = MaterialTheme.typography.labelSmall,
+                    color = JarvisPalette.TextSecondary, modifier = Modifier.weight(1f))
+                if (workWaiting > 0) {
+                    Text("$workWaiting waiting for a device", style = MaterialTheme.typography.labelSmall,
+                        color = JarvisPalette.Warning)
+                }
+            }
+            devices.forEach { d ->
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).background(
+                        if (d.online) JarvisPalette.Success else JarvisPalette.TextSecondary,
+                        androidx.compose.foundation.shape.CircleShape))
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("${d.name} · ${d.kind}", style = MaterialTheme.typography.bodyMedium,
+                            color = JarvisPalette.TextPrimary, fontWeight = FontWeight.Medium)
+                        Text(d.tools + if (d.waiting > 0 && d.kind != "server") " · ${d.waiting} waiting" else "",
+                            style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                    }
+                }
             }
         }
     }

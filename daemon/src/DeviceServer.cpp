@@ -109,10 +109,64 @@ bool DeviceServer::start()
         m_tailnetRetryTimer->start();
     }
 
+    // E04.02 offline sweep.
+    m_sweepTimer = new QTimer(this);
+    m_sweepTimer->setInterval(int(qMin<qint64>(10 * 1000, heartbeatMs() / 2)));
+    connect(m_sweepTimer, &QTimer::timeout, this, &DeviceServer::sweepOffline);
+    m_sweepTimer->start();
+
     // Fan brain events out to subscribed device sockets + push.
     if (m_control) {
+        // E04.03: a revoked device loses its live sockets at once.
+        connect(m_control, &ControlServer::deviceRevoked, this, [this](const QString &id) {
+            closeDeviceSockets(id, QStringLiteral("device revoked"));
+        });
+        // E43.01: admin-only cards (approval.requested/resolved, ...) also reach
+        // remote desktop CLIENTS — the local app gets them on the control channel.
+        connect(m_control, &ControlServer::adminEvent, this,
+                [this](const QString &event, const QJsonObject &data) {
+            if (event == QStringLiteral("devices.changed") || event == QStringLiteral("approval.resolved"))
+                return; // already fanned out to every authed device
+            QJsonObject frame;
+            frame.insert(QStringLiteral("v"), 1);
+            frame.insert(QStringLiteral("event"), event);
+            frame.insert(QStringLiteral("data"), data);
+            const QString payload =
+                QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
+            for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it) {
+                if (!it.value().authed)
+                    continue;
+                const auto row = m_control->devices().get(it.value().deviceId);
+                if (row && row->role == QStringLiteral("client"))
+                    it.key()->sendTextMessage(payload);
+            }
+        });
+        connect(m_control, &ControlServer::devicesChanged, this, [this](const QJsonObject &d) {
+            QJsonObject frame;
+            frame.insert(QStringLiteral("v"), 1);
+            frame.insert(QStringLiteral("event"), QStringLiteral("devices.changed"));
+            frame.insert(QStringLiteral("data"), d);
+            const QString payload =
+                QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
+            for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it)
+                if (it.value().authed)
+                    it.key()->sendTextMessage(payload);
+        });
         connect(m_control, &ControlServer::sessionEvent,
                 this, &DeviceServer::onSessionEvent);
+        // E05.03: approval.resolved{by_device} to EVERY authed device, so a
+        // second phone/laptop showing the same prompt marks it stale at once.
+        connect(m_control, &ControlServer::approvalResolved, this, [this](const QJsonObject &ev) {
+            QJsonObject frame;
+            frame.insert(QStringLiteral("v"), 1);
+            frame.insert(QStringLiteral("event"), QStringLiteral("approval.resolved"));
+            frame.insert(QStringLiteral("data"), ev);
+            const QString payload =
+                QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
+            for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it)
+                if (it.value().authed)
+                    it.key()->sendTextMessage(payload);
+        });
         // device->phone file push -> 'file.offer' event to phones.
         connect(m_control, &ControlServer::filePushed,
                 this, &DeviceServer::onFilePushed);
@@ -339,6 +393,18 @@ void DeviceServer::onSocketDisconnected()
             m_control->widgetLeases().clearSource(QStringLiteral("phone:") + deviceId);
             m_control->widgetLeases().clearSource(QStringLiteral("pin:") + deviceId);
         }
+        // Remote desktop clients registered this socket in ControlServer's
+        // sets through the shared dispatcher — drop those references too.
+        if (m_control)
+            m_control->forgetSocket(client);
+        // E04.02: the device's last socket closed => offline.
+        if (!deviceId.isEmpty() && m_control && it.value().authed) {
+            bool other = false;
+            for (auto o = m_conns.cbegin(); o != m_conns.cend(); ++o)
+                other |= o.key() != client && o.value().authed && o.value().deviceId == deviceId;
+            if (!other)
+                m_control->noteDeviceOffline(deviceId);
+        }
         // Drop this device's pin-throttle entries.
         if (!deviceId.isEmpty()) {
             const QString prefix = deviceId + QStringLiteral("|");
@@ -408,6 +474,11 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
         return;
     }
     c.pubkey = pubkey;
+    QJsonObject info;
+    for (const char *k : {"kind", "platform", "role", "machine_id"})
+        if (obj.value(QLatin1String(k)).isString())
+            info.insert(QLatin1String(k), obj.value(QLatin1String(k)).toString());
+    c.helloInfo = info;
 
     const QString pairCode = obj.value(QStringLiteral("pair_code")).toString();
     if (!pairCode.isEmpty()) {
@@ -423,6 +494,11 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
         const DeviceRow row = m_control->devices().pair(pubkey, c.name);
         c.authed = true;
         c.deviceId = row.id;
+        // E43.01: the role comes from the code the admin minted, never from hello.
+        const QString pairedRole = m_control->takePairRole(pairCode);
+        m_control->devices().describe(row.id, QString(), QString(),
+                                      pairedRole.isEmpty() ? QStringLiteral("phone") : pairedRole,
+                                      QString());
         // Leave a visible trail for every successful pairing (mirrors
         // auth.verify_pin / outpost.pair_start). remote=true: it came in over
         // the device channel.
@@ -437,8 +513,10 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
         ack.insert(QStringLiteral("paired"), true);
         ack.insert(QStringLiteral("device_id"), row.id);
         ack.insert(QStringLiteral("fp"), m_control->devices().identityFingerprint());
+        ack.insert(QStringLiteral("server_pk"), m_control->devices().identityPublicKeyB64());
         ack.insert(QStringLiteral("capabilities"), capabilityMap());
         sendJson(client, ack);
+        onDeviceAuthed(client, c);
         return;
     }
 
@@ -460,6 +538,15 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
     QJsonObject ch;
     ch.insert(QStringLiteral("challenge"),
               QString::fromLatin1(c.challenge.toBase64()));
+    // A client may ask the SERVER to prove its identity: sign its nonce + our
+    // challenge with the daemon key it pinned at pairing (review fix).
+    const QByteArray nonce = QByteArray::fromBase64(obj.value(QStringLiteral("client_nonce")).toString().toLatin1());
+    if (nonce.size() == 32) {
+        const QByteArray msg = QByteArrayLiteral("cindro-server-auth-v1") + nonce + c.challenge;
+        ch.insert(QStringLiteral("server_sig"),
+                  QString::fromLatin1(m_control->devices().signWithIdentity(msg).toBase64()));
+        ch.insert(QStringLiteral("server_pk"), m_control->devices().identityPublicKeyB64());
+    }
     sendJson(client, ch);
 }
 
@@ -496,7 +583,107 @@ void DeviceServer::handleChallengeResponse(QWebSocket *client, Conn &c, const QJ
     // pinned from the QR. Field name matches the pairing ack exactly ("fp").
     ack.insert(QStringLiteral("fp"), m_control->devices().identityFingerprint());
     ack.insert(QStringLiteral("capabilities"), capabilityMap());
+    ack.insert(QStringLiteral("heartbeat_ms"), heartbeatMs()); // E04.02
     sendJson(client, ack);
+    onDeviceAuthed(client, c);
+}
+
+// --- E04.01 / E04.02 / E04.09 device liveness -------------------------------
+
+void DeviceServer::onDeviceAuthed(QWebSocket *client, Conn &c)
+{
+    DeviceRegistry &reg = m_control->devices();
+    const QJsonObject &h = c.helloInfo;
+    // kind/platform/machine come from the device; its ROLE never does (E43.01).
+    reg.describe(c.deviceId, h.value(QStringLiteral("kind")).toString(),
+                 h.value(QStringLiteral("platform")).toString(), QString(),
+                 h.value(QStringLiteral("machine_id")).toString());
+    const auto row = reg.get(c.deviceId);
+    if (!row)
+        return;
+    // E04.09: a dual-boot laptop is two identities on ONE machine — they are
+    // never online together. The identity that just connected wins.
+    if (!row->machineId.isEmpty()) {
+        for (const DeviceRow &other : reg.list()) {
+            if (other.id != row->id && other.machineId == row->machineId) {
+                m_control->noteDeviceOffline(other.id);
+                closeDeviceSockets(other.id, QStringLiteral("the same machine came online as another OS"));
+            }
+        }
+    }
+    ControlServer::DeviceLive live = m_control->deviceLive().value(c.deviceId);
+    live.kind = row->kind;
+    live.platform = row->platform;
+    live.name = row->name;
+    live.caps = row->caps;
+    live.lastHeartbeat = QDateTime::currentMSecsSinceEpoch(); // connecting is a heartbeat
+    live.online = true;
+    live.heartbeats = false; // until this connection sends one
+    m_control->noteDeviceLive(c.deviceId, live);
+    Q_UNUSED(client);
+}
+
+Response DeviceServer::devHeartbeat(Conn &c, const Request &req)
+{
+    // device.heartbeat{caps?, resources?} / device.capabilities{caps}: the device
+    // is alive and says what it can do right now (battery, network, lent tools).
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    ControlServer::DeviceLive live = m_control->deviceLive().value(c.deviceId);
+    const auto row = m_control->devices().get(c.deviceId);
+    if (req.params.contains(QStringLiteral("caps"))) {
+        live.caps = req.params.value(QStringLiteral("caps")).toObject();
+        m_control->devices().setCaps(c.deviceId, live.caps, now);
+    }
+    if (req.params.contains(QStringLiteral("resources")))
+        live.resources = req.params.value(QStringLiteral("resources")).toObject();
+    if (row) {
+        live.kind = row->kind;
+        live.platform = row->platform;
+        live.name = row->name;
+    }
+    live.lastHeartbeat = now;
+    live.online = true;
+    live.heartbeats = true;
+    m_control->noteDeviceLive(c.deviceId, live);
+    QJsonObject r;
+    r.insert(QStringLiteral("ok"), true);
+    r.insert(QStringLiteral("next_heartbeat_ms"), heartbeatMs());
+    return Response::success(req.id, r);
+}
+
+qint64 DeviceServer::heartbeatMs()
+{
+    static const qint64 ms = [] {
+        bool ok = false;
+        const qint64 v = qEnvironmentVariable("JARVIS_DEVICE_HEARTBEAT_MS").toLongLong(&ok);
+        return ok && v >= 200 ? v : qint64(30 * 1000);
+    }();
+    return ms;
+}
+
+void DeviceServer::sweepOffline()
+{
+    // E04.02: three missed heartbeats => offline (and its tools are withdrawn).
+    const qint64 cutoff = QDateTime::currentMSecsSinceEpoch() - heartbeatMs() * kMissedBeforeOffline;
+    const auto live = m_control->deviceLive();
+    for (auto it = live.cbegin(); it != live.cend(); ++it) {
+        if (it.value().online && it.value().heartbeats && it.value().lastHeartbeat < cutoff) {
+            m_control->noteDeviceOffline(it.key());
+            closeDeviceSockets(it.key(), QStringLiteral("missed heartbeats"));
+        }
+    }
+}
+
+void DeviceServer::closeDeviceSockets(const QString &deviceId, const QString &why)
+{
+    QList<QWebSocket *> victims;
+    for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it)
+        if (it.value().deviceId == deviceId)
+            victims << it.key();
+    for (QWebSocket *ws : victims) {
+        m_conns[ws].authed = false; // nothing more is served on it, even before close lands
+        ws->close(QWebSocketProtocol::CloseCodePolicyViolated, why.left(120));
+    }
 }
 
 // --- capability tiers -------------------------------------------------------
@@ -505,10 +692,19 @@ QString DeviceServer::tierFor(const QString &method)
 {
     if (method == QStringLiteral("session.list") ||
         method == QStringLiteral("session.history") ||
+        method == QStringLiteral("session.subscribe") ||
+        method == QStringLiteral("events.since") ||
+        method == QStringLiteral("device.heartbeat") ||
+        method == QStringLiteral("device.capabilities") ||
+        method == QStringLiteral("devices.overview") ||
         method == QStringLiteral("session.search") ||
         method == QStringLiteral("queue.list") ||
         method == QStringLiteral("queue.get") ||
         method == QStringLiteral("task.list") ||
+        method == QStringLiteral("task.get") ||
+        method == QStringLiteral("devices.lend.get") ||
+        method == QStringLiteral("task.events") ||
+        method == QStringLiteral("task.route") ||
         method == QStringLiteral("memory.list") ||
         method == QStringLiteral("memory.search") ||
         method == QStringLiteral("skills.list") ||
@@ -547,6 +743,14 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("session.delete") ||
         method == QStringLiteral("session.set_goals") ||
         method == QStringLiteral("task.queue") ||
+        // E06.10 task controls from the phone (create/hold/resume/retry/
+        // reassign/cancel are deliberate user actions on the user's own work).
+        method == QStringLiteral("task.create") ||
+        method == QStringLiteral("task.hold") ||
+        method == QStringLiteral("task.resume") ||
+        method == QStringLiteral("task.retry") ||
+        method == QStringLiteral("task.reassign") ||
+        method == QStringLiteral("task.cancel") ||
         method == QStringLiteral("push.register") ||
         method == QStringLiteral("memory.add") ||
         method == QStringLiteral("memory.remove") ||
@@ -601,6 +805,8 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("settings.set") ||
         method == QStringLiteral("mcp.add") ||
         method == QStringLiteral("devices.revoke") ||
+        // E04.04: what this device lends is a security setting.
+        method == QStringLiteral("devices.lend.set") ||
         // Editing the permission guardrails is itself security-sensitive.
         method == QStringLiteral("policy.add") ||
         method == QStringLiteral("policy.update") ||
@@ -652,8 +858,17 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("session.send"),    QStringLiteral("session.cancel"),
         QStringLiteral("session.delete"),
         QStringLiteral("session.history"), QStringLiteral("session.search"),
+        QStringLiteral("session.subscribe"), QStringLiteral("events.since"),
+        QStringLiteral("device.heartbeat"), QStringLiteral("device.capabilities"),
+        QStringLiteral("devices.overview"),
         QStringLiteral("task.queue"),
         QStringLiteral("task.list"),       QStringLiteral("push.register"),
+        QStringLiteral("task.get"),        QStringLiteral("task.events"),
+        QStringLiteral("task.route"),      QStringLiteral("task.create"),
+        QStringLiteral("task.hold"),       QStringLiteral("task.resume"),
+        QStringLiteral("task.retry"),      QStringLiteral("task.reassign"),
+        QStringLiteral("task.cancel"),
+        QStringLiteral("devices.lend.get"), QStringLiteral("devices.lend.set"),
         QStringLiteral("approval.respond"),
         QStringLiteral("mirror.start"),    QStringLiteral("mirror.stop"),
         // Contract A v3 mirrored to the phone: memory + self-authored skills.
@@ -746,6 +961,58 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
     const QString actor = QStringLiteral("device:") + c.deviceId;
     ControlServer::ActorScope actorScope(m_control, actor);
 
+    // E05.02: a retried request (same request_id) returns the first answer.
+    if (auto replay = m_control->idempotentReplay(actor, req)) {
+        sendResponse(clientGuard, *replay);
+        return;
+    }
+
+    // E43.01: a desktop app paired as a CLIENT (Linux laptop / Windows PC) drives
+    // the full Contract A surface over this authenticated device socket — routed
+    // into the same dispatcher as the local admin app (E43.02), minus host-only
+    // methods. Device-native verbs (subscribe/resume, heartbeat, mirror, auth,
+    // approvals) keep their device-channel handling below.
+    static const QSet<QString> deviceNative = {
+        QStringLiteral("ping"), QStringLiteral("session.subscribe"),
+        QStringLiteral("events.since"), QStringLiteral("device.heartbeat"),
+        QStringLiteral("device.capabilities"), QStringLiteral("mirror.start"),
+        QStringLiteral("mirror.stop"), QStringLiteral("auth.approve"), QStringLiteral("auth.deny"),
+        QStringLiteral("approval.respond"), QStringLiteral("push.register"),
+        QStringLiteral("devices.overview"),
+    };
+    const auto selfRow = m_control->devices().get(c.deviceId);
+    if (selfRow && selfRow->role == QStringLiteral("client")
+        && (m == QStringLiteral("auth.approve") || m == QStringLiteral("auth.deny")
+            || m == QStringLiteral("emergency.resume"))) {
+        // The phone is the second factor: a desktop cannot approve its own unlock.
+        sendResponse(clientGuard, Response::failure(req.id, QStringLiteral("forbidden"),
+                                                    QStringLiteral("only your phone can approve this")));
+        return;
+    }
+    if (const auto &row = selfRow;
+        row && row->role == QStringLiteral("client") && !deviceNative.contains(m)) {
+        QString why;
+        if (!ControlServer::clientMayCall(m, &why)) {
+            resp = Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("forbidden: ") + why);
+        } else {
+            // session.create from a client: subscribe this socket to the new chat.
+            m_control->setReplyCtx(client, req, actor);
+            resp = m_control->dispatchRequest(client, req);
+            if (resp.deferred)
+                return; // E43.04: answered later by completeDeferred()
+            if (resp.ok && !clientGuard.isNull() && m_conns.contains(client)) {
+                const QString sid = resp.result.value(QStringLiteral("session_id")).toString();
+                if (!sid.isEmpty())
+                    m_conns[client].subscribedSessions.insert(sid);
+            }
+        }
+        if (ControlServer::isAuthorityMutation(m))
+            m_control->auditRpc(req, resp, actor);
+        m_control->idempotentStore(actor, req, resp);
+        sendResponse(clientGuard, resp);
+        return;
+    }
+
     if (m == QStringLiteral("ping")) {
         QJsonObject r;
         r.insert(QStringLiteral("pong"), true);
@@ -762,6 +1029,16 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devSessionDelete(req);
     } else if (m == QStringLiteral("session.history")) {
         resp = devSessionHistory(req);
+    } else if (m == QStringLiteral("session.subscribe")) {
+        resp = devSessionSubscribe(client, c, req);
+    } else if (m == QStringLiteral("events.since")) {
+        resp = m_control->eventsSinceResponse(req);
+    } else if (m == QStringLiteral("device.heartbeat") || m == QStringLiteral("device.capabilities")) {
+        resp = devHeartbeat(c, req);
+    } else if (m == QStringLiteral("devices.overview")) {
+        resp = m_control->devicesOverviewResponse(req);
+    } else if (m == QStringLiteral("devices.lend.get") || m == QStringLiteral("devices.lend.set")) {
+        resp = m_control->lendResponse(req);
     } else if (m == QStringLiteral("session.search")) {
         resp = devSessionSearch(req);
     } else if (m == QStringLiteral("session.set_goals")) {
@@ -791,6 +1068,9 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devTaskQueue(c, req);
     } else if (m == QStringLiteral("task.list")) {
         resp = devTaskList(c, req);
+    } else if (ControlServer::isTaskMethod(m)) {
+        // E06.10: the same task fabric API as the control channel.
+        resp = m_control->dispatchTaskMethod(req, /*remote=*/true);
     } else if (m == QStringLiteral("push.register")) {
         resp = devPushRegister(c, req);
     } else if (m == QStringLiteral("approval.respond")) {
@@ -924,6 +1204,7 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
     // E44.02: audit every authority/config mutation from the phone, with actor.
     if (ControlServer::isAuthorityMutation(m))
         m_control->auditRpc(req, resp, actor);
+    m_control->idempotentStore(actor, req, resp);
     // clientGuard is nullptr if a nested-event-loop handler above let this
     // socket's disconnect free it; sendResponse() no-ops on nullptr.
     sendResponse(clientGuard, resp);
@@ -1064,6 +1345,48 @@ Response DeviceServer::devSessionHistory(const Request &req)
     return ControlServer::sessionHistoryResponse(m_control->store(), req);
 }
 
+// E05.01: watch a session started elsewhere (phone starts, laptop watches) and
+// resume after a drop. Additive by default on the device channel (a phone has
+// one socket for many screens): mode add|remove|replace. since_seq{sid: n}
+// replays every stored event after n, seq-stamped, then session.replayed.
+Response DeviceServer::devSessionSubscribe(QWebSocket *client, Conn &c, const Request &req)
+{
+    const QString mode =
+        req.params.value(QStringLiteral("mode")).toString(QStringLiteral("add"));
+    if (mode != QStringLiteral("add") && mode != QStringLiteral("remove")
+        && mode != QStringLiteral("replace"))
+        return Response::failure(req.id, QStringLiteral("bad_request"),
+                                 QStringLiteral("mode must be add, remove or replace"));
+    QSet<QString> ids;
+    for (const QJsonValue &v : req.params.value(QStringLiteral("session_ids")).toArray()) {
+        const QString sid = v.toString();
+        if (!sid.isEmpty() && m_control->store().get(sid))
+            ids.insert(sid);
+    }
+    if (mode == QStringLiteral("replace"))
+        c.subscribedSessions = ids;
+    else if (mode == QStringLiteral("add"))
+        c.subscribedSessions.unite(ids);
+    else
+        c.subscribedSessions.subtract(ids);
+
+    const QJsonObject since = req.params.value(QStringLiteral("since_seq")).toObject();
+    QJsonObject replaying;
+    for (auto it = since.constBegin(); it != since.constEnd(); ++it)
+        if (c.subscribedSessions.contains(it.key()))
+            replaying.insert(it.key(), it.value().toInt(-1));
+    // Replay synchronously so no live frame overtakes the replay (review fix).
+    for (auto it = replaying.constBegin(); it != replaying.constEnd(); ++it)
+        m_control->replaySessionTo(client, it.key(), it.value().toInt(-1));
+    QJsonObject result;
+    result.insert(QStringLiteral("subscribed"),
+                  QJsonArray::fromStringList(
+                      QStringList(c.subscribedSessions.cbegin(), c.subscribedSessions.cend())));
+    if (!replaying.isEmpty())
+        result.insert(QStringLiteral("replaying"), replaying);
+    return Response::success(req.id, result);
+}
+
 Response DeviceServer::devSessionSearch(const Request &req)
 {
     // Same shape as the control-channel session.search (jarvis#76 item 1) —
@@ -1085,36 +1408,48 @@ Response DeviceServer::devSessionSearch(const Request &req)
 
 Response DeviceServer::devTaskQueue(Conn &c, const Request &req)
 {
+    // E06.06: the phone's "queue a task" goes into the ONE task fabric and is
+    // executed by the dispatcher (the old Contract C tasks table was written
+    // but never run). A user task; `when` (unix ms) becomes spec.not_before.
     const QString text = req.params.value(QStringLiteral("text")).toString();
-    if (text.isEmpty())
+    if (text.trimmed().isEmpty())
         return Response::failure(req.id, QStringLiteral("bad_request"),
                                  QStringLiteral("text is required"));
-
-    TaskRow t;
-    t.id = genTaskId();
-    t.deviceId = c.deviceId;
-    t.text = text;
-    // `when` accepts a unix-ms timestamp; absent/<=0 => run asap.
-    t.whenAt = qint64(req.params.value(QStringLiteral("when")).toDouble(0));
-    t.state = QStringLiteral("queued");
-    t.created = QDateTime::currentMSecsSinceEpoch();
-    t.updated = t.created;
-
-    if (!m_control->store().createTask(t))
+    TaskSpec ts;
+    ts.title = text.left(60);
+    ts.prompt = text;
+    ts.type = QStringLiteral("user");
+    const qint64 when = qint64(req.params.value(QStringLiteral("when")).toDouble(0));
+    if (when > 0)
+        ts.spec.insert(QStringLiteral("not_before"), double(when));
+    ts.spec.insert(QStringLiteral("origin"), QStringLiteral("device:") + c.deviceId);
+    bool existed = false;
+    const QString id = m_control->kanban().create(ts, &existed);
+    if (id.isEmpty())
         return Response::failure(req.id, QStringLiteral("store_error"),
-                                 m_control->store().lastError());
-
+                                 m_control->kanban().lastError());
+    m_control->kanban().logEvent(id, QStringLiteral("device:") + c.deviceId,
+                                 QStringLiteral("queued_from_phone"));
     QJsonObject result;
-    result.insert(QStringLiteral("task_id"), t.id);
-    result.insert(QStringLiteral("state"), t.state);
+    result.insert(QStringLiteral("task_id"), id);
+    result.insert(QStringLiteral("state"), QStringLiteral("queued"));
     return Response::success(req.id, result);
 }
 
 Response DeviceServer::devTaskList(Conn &c, const Request &req)
 {
+    // The phone sees the whole task fabric (its own queued tasks included),
+    // in the legacy row shape {id, text, state, ...} plus the full task.
+    Q_UNUSED(c);
     QJsonArray arr;
-    for (const TaskRow &t : m_control->store().listTasks(c.deviceId))
-        arr.append(t.toJson());
+    for (const WorkItem &w : m_control->kanban().list(QString(),
+                                                      req.params.value(QStringLiteral("limit")).toInt(200))) {
+        QJsonObject o = w.toJson();
+        o.insert(QStringLiteral("text"), w.prompt);
+        o.insert(QStringLiteral("state"), w.status == QStringLiteral("pending")
+                                              ? QStringLiteral("queued") : w.status);
+        arr.append(o);
+    }
     QJsonObject result;
     result.insert(QStringLiteral("tasks"), arr);
     return Response::success(req.id, result);
@@ -1146,9 +1481,10 @@ Response DeviceServer::devApprovalRespond(const Request &req)
     const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
     const QString approvalId = req.params.value(QStringLiteral("approval_id")).toString();
     const QString decision = req.params.value(QStringLiteral("decision")).toString();
-    QString err;
-    if (!m_control->respondApprovalFor(sessionId, approvalId, decision, &err))
-        return Response::failure(req.id, QStringLiteral("no_session"), err);
+    QString err, code;
+    if (!m_control->respondApprovalFor(sessionId, approvalId, decision, &err, &code))
+        return Response::failure(req.id, code.isEmpty() ? QStringLiteral("no_session") : code,
+                                 err);
     return Response::success(req.id);
 }
 

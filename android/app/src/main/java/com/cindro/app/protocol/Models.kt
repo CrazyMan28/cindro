@@ -72,15 +72,40 @@ data class QueuedTask(
     val text: String,
     val state: String?,
     val whenAt: Long?,
+    // E06.10 task fabric fields (absent on an older daemon).
+    val title: String = "",
+    val type: String = "agent",       // user | agent | side_effect
+    val status: String = "",          // pending | running | waiting | held | blocked | error | done | cancelled
+    val location: String = "",        // E06.11 where it runs
+    val whereLabel: String = "",
+    val reason: String = "",
+    val attempt: Int = 0,
+    val result: String = "",
+    val affinity: String = "",
 ) {
+    val isOpen: Boolean get() = (status.ifEmpty { state ?: "" }) !in setOf("done", "cancelled")
+
     companion object {
-        fun from(o: JsonObject): QueuedTask = QueuedTask(
-            id = o.get("id")?.asString.orEmpty(),
-            text = o.get("text")?.takeIf { !it.isJsonNull }?.asString.orEmpty(),
-            state = o.get("state")?.takeIf { !it.isJsonNull }?.asString,
-            whenAt = o.get("when")?.takeIf { !it.isJsonNull }?.asLong
-                ?: o.get("when_at")?.takeIf { !it.isJsonNull }?.asLong,
-        )
+        private fun JsonObject.str(k: String) = get(k)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString.orEmpty()
+        fun from(o: JsonObject): QueuedTask {
+            val route = o.get("route")?.takeIf { it.isJsonObject }?.asJsonObject
+            return QueuedTask(
+                id = o.str("id"),
+                text = o.str("text").ifEmpty { o.str("prompt") },
+                state = o.get("state")?.takeIf { !it.isJsonNull }?.asString,
+                whenAt = o.get("when")?.takeIf { !it.isJsonNull }?.asLong
+                    ?: o.get("when_at")?.takeIf { !it.isJsonNull }?.asLong,
+                title = o.str("title"),
+                type = o.str("type").ifEmpty { "agent" },
+                status = o.str("status"),
+                location = o.str("location"),
+                whereLabel = route?.str("label").orEmpty(),
+                reason = route?.str("reason").orEmpty(),
+                attempt = o.get("attempt")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
+                result = o.str("result"),
+                affinity = o.str("device_affinity"),
+            )
+        }
     }
 }
 

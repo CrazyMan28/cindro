@@ -1,0 +1,158 @@
+// ctest: E06.02 TaskStore — typed tasks, deps (no cycles), idempotent create,
+// leases + same-session reclaim with checkpoint kept, hold/resume/retry/reassign,
+// waiting-for-device, per-task audit trail, and migration of a v1 work_queue.
+
+#include "jarvis/KanbanStore.h"
+
+#include <QCoreApplication>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QTemporaryDir>
+#include <QThread>
+
+#include <cstdio>
+
+using namespace jarvis;
+
+namespace {
+int g_failures = 0;
+void check(bool cond, const char *msg)
+{
+    if (!cond) { std::fprintf(stderr, "FAIL: %s\n", msg); ++g_failures; }
+    else { std::fprintf(stderr, "ok: %s\n", msg); }
+}
+TaskSpec spec(const char *title, const char *type = "agent")
+{
+    TaskSpec t;
+    t.title = QString::fromLatin1(title);
+    t.prompt = QStringLiteral("do ") + t.title;
+    t.type = QString::fromLatin1(type);
+    return t;
+}
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    QTemporaryDir tmp;
+    const QString db = tmp.path() + QStringLiteral("/j.db");
+
+    // --- a v1 database (pre-TaskStore) migrates in place ----------------------
+    {
+        QSqlDatabase raw = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("raw"));
+        raw.setDatabaseName(db);
+        raw.open();
+        QSqlQuery q(raw);
+        q.exec(QStringLiteral(
+            "CREATE TABLE work_queue (id TEXT PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL,"
+            " status TEXT NOT NULL DEFAULT 'pending', priority INTEGER NOT NULL DEFAULT 0,"
+            " brain TEXT DEFAULT '', model TEXT DEFAULT '', profile TEXT DEFAULT '',"
+            " session_id TEXT DEFAULT '', parent_item_id TEXT DEFAULT '', result TEXT DEFAULT '',"
+            " heartbeat_at INTEGER NOT NULL DEFAULT 0, created INTEGER, updated INTEGER,"
+            " started INTEGER NOT NULL DEFAULT 0, ended INTEGER NOT NULL DEFAULT 0, tags TEXT DEFAULT '')"));
+        q.exec(QStringLiteral("INSERT INTO work_queue (id,title,prompt,created,updated)"
+                              " VALUES ('work_old','old','legacy item',1,1)"));
+        raw.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("raw"));
+
+    TaskStore st;
+    check(st.open(db, QStringLiteral("t1")), "TaskStore opens and migrates a v1 work_queue");
+    {
+        auto old = st.get(QStringLiteral("work_old"));
+        check(old && old->type == QStringLiteral("agent") && old->status == QStringLiteral("pending"),
+              "legacy item survives the migration with default type");
+    }
+
+    // --- typed create + idempotency (E06.02 / E06.09) --------------------------
+    TaskSpec a = spec("send the invoice", "side_effect");
+    a.idempotencyKey = QStringLiteral("invoice-2026-11");
+    bool existed = true;
+    const QString ida = st.create(a, &existed);
+    if (ida.isEmpty()) std::fprintf(stderr, "create error: %s\n", qPrintable(st.lastError()));
+    check(!ida.isEmpty() && !existed, "create a side_effect task");
+    const QString again = st.create(a, &existed);
+    check(again == ida && existed, "same idempotency key => the same task, no duplicate side effect");
+    check(st.list(QString(), 100).size() == 2, "still exactly two rows");
+    {
+        TaskSpec bad = spec("x");
+        bad.type = QStringLiteral("whatever");
+        check(st.create(bad).isEmpty(), "unknown type refused");
+    }
+    check(st.get(ida)->type == QStringLiteral("side_effect"), "type visible on the task");
+
+    // --- deps ----------------------------------------------------------------
+    st.cancel(QStringLiteral("work_old"));
+    TaskSpec b = spec("write the report", "user");
+    b.deps = {ida};
+    const QString idb = st.create(b);
+    check(st.get(idb)->deps == QStringList{ida}, "deps recorded");
+    QString cerr;
+    check(!st.addDep(ida, idb, &cerr), "a cycle is refused");
+    {
+        TaskSpec bad = spec("y");
+        bad.deps = {QStringLiteral("work_nope")};
+        check(st.create(bad).isEmpty(), "unknown dep refused");
+    }
+
+    // claimReady skips b (dep not done) and takes a
+    auto c1 = st.claimReady(QStringLiteral("disp"), 60'000);
+    check(c1 && c1->id == ida && c1->attempt == 1 && c1->leaseUntil > 0,
+          "claimReady takes the ready task with a lease (dep-blocked one waits)");
+    check(!st.claimReady(QStringLiteral("disp"), 60'000), "nothing else is ready while the dep runs");
+
+    // worker records progress, then dies (lease lapses)
+    st.setSession(ida, QStringLiteral("sess-1"));
+    st.setThread(ida, QStringLiteral("thread-1"));
+    st.setCheckpoint(ida, QJsonObject{{QStringLiteral("step"), QStringLiteral("drafted")},
+                                     {QStringLiteral("sent"), false}});
+    check(st.findBySession(QStringLiteral("sess-1"))->id == ida, "findBySession");
+    check(st.renewLease(ida, 1), "event-driven lease renewal");
+    QThread::msleep(5);
+    const QStringList reclaimed = st.reclaimExpiredLeases();
+    check(reclaimed == QStringList{ida}, "expired lease reclaimed");
+    auto c2 = st.claimReady(QStringLiteral("disp"), 60'000);
+    check(c2 && c2->id == ida && c2->attempt == 2, "reclaimed task is claimable again (attempt 2)");
+    check(c2 && c2->sessionId == QStringLiteral("sess-1") && c2->threadId == QStringLiteral("thread-1"),
+          "reclaim resumes the SAME session and thread");
+    check(c2 && c2->checkpoint.value(QStringLiteral("step")).toString() == QStringLiteral("drafted"),
+          "checkpoint kept across the reclaim");
+    st.updateStatus(ida, QStringLiteral("done"));
+    auto c3 = st.claimReady(QStringLiteral("disp"), 60'000);
+    check(c3 && c3->id == idb, "dependent task becomes ready once its dep is done");
+
+    // --- controls --------------------------------------------------------------
+    TaskSpec d = spec("laptop job");
+    d.deviceAffinity = QStringLiteral("laptop");
+    const QString idd = st.create(d);
+    check(!st.claimReady(QStringLiteral("disp"), 60'000, {QString(), QStringLiteral("server")}),
+          "server dispatcher never claims laptop-affine work");
+    check(st.queueUntilOnline(idd, QStringLiteral("laptop-files")), "router parks it: waiting");
+    check(st.waiting().size() == 1, "waiting() lists it");
+    check(st.releaseWaiting(idd) && st.get(idd)->status == QStringLiteral("pending"), "device online => released");
+    check(st.hold(idd) && st.get(idd)->status == QStringLiteral("held"), "hold");
+    check(!st.claimReady(QStringLiteral("laptop"), 60'000, {QStringLiteral("laptop")}), "held work is not claimed");
+    check(st.resume(idd), "resume");
+    check(st.reassign(idd, QString()), "reassign to any device");
+    auto c4 = st.claimReady(QStringLiteral("disp"), 60'000);
+    check(c4 && c4->id == idd, "reassigned work runs on the server");
+    st.updateStatus(idd, QStringLiteral("error"), QString(), QStringLiteral("boom"));
+    check(st.retry(idd) && st.get(idd)->status == QStringLiteral("pending")
+              && st.get(idd)->sessionId.isEmpty(),
+          "retry = fresh run");
+    check(st.setLocation(idd, QStringLiteral("laptop"), QJsonObject{{QStringLiteral("reason"), QStringLiteral("files")}})
+              && st.get(idd)->toJson().value(QStringLiteral("location")).toString() == QStringLiteral("laptop"),
+          "location label on the task (E06.11)");
+
+    const auto evs = st.events(ida);
+    QStringList actions;
+    for (const TaskEvent &e : evs)
+        actions << e.action;
+    check(actions.contains(QStringLiteral("created")) && actions.contains(QStringLiteral("lease_expired"))
+              && actions.count(QStringLiteral("claimed")) == 2 && actions.contains(QStringLiteral("checkpoint")),
+          "per-task audit trail");
+
+    if (g_failures == 0)
+        std::fprintf(stderr, "task_store_test: all checks passed\n");
+    return g_failures == 0 ? 0 : 1;
+}

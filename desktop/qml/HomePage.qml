@@ -350,6 +350,9 @@ Item {
                 }
             }
 
+            // ---- E04.07: devices (server / laptop / phone), live -----------
+            DevicesCard { Layout.fillWidth: true }
+
             // ---- recent + live dashboard (two columns) --------------------
             RowLayout {
                 Layout.fillWidth: true
