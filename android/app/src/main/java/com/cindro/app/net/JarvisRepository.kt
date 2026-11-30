@@ -635,6 +635,60 @@ class JarvisRepository(
 
     // --- agents (custom subagents) -----------------------------------------
 
+    // ---- E14 brains ---------------------------------------------------------------
+    suspend fun brains(): com.cindro.app.ui.brains.BrainsData {
+        fun com.google.gson.JsonObject.s(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        val auth = client.request("auth.health").orThrow()
+        val usage = client.request("usage.summary", Params.of("by" to "provider", "hours" to 24)).orThrow()
+        val adm = client.request("admission.queue").orThrow()
+        val prof = client.request("profile.list").orThrow()
+        val caps = client.request("models.capabilities").orThrow()
+        val bots = runCatching { listBots(false) }.getOrDefault(emptyList())
+        val authRows = auth.entrySet().filter { !it.key.startsWith("_") && it.value.isJsonObject }.map { (k, v) ->
+            val o = v.asJsonObject
+            Triple(k, o.get("ok")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true, o.s("detail"))
+        }
+        val usageRows = usage.getAsJsonArray("rows")?.map { it.asJsonObject }?.map { r ->
+            val tok = (r.get("in_tokens")?.asLong ?: 0) + (r.get("out_tokens")?.asLong ?: 0)
+            "${r.s("provider")}: $tok tokens · ${r.s("turns")} turns · reported ${r.s("reported")} / estimated ${r.s("estimated")}"
+        }.orEmpty()
+        val limits = usage.getAsJsonObject("rate_limits")?.entrySet()?.map { (k, v) ->
+            "$k reported a ${v.asJsonObject.s("type")} limit"
+        }.orEmpty()
+        val deferred = adm.getAsJsonArray("deferred")?.take(8)?.map { it.asJsonObject.let { o -> "${o.s("title")} — ${o.s("reason")}" } }.orEmpty()
+        val providers = prof.getAsJsonArray("providers")?.map { it.asString }.orEmpty()
+        val efforts = prof.getAsJsonObject("efforts")?.entrySet()?.associate { (k, v) -> k to v.asJsonArray.map { it.asString } }.orEmpty()
+        val models = caps.getAsJsonArray("models")?.map { it.asJsonObject.let { o -> o.s("provider") to o.s("id") } }.orEmpty()
+        val profiles = prof.getAsJsonArray("profiles")?.map { it.asJsonObject }?.associateBy { it.s("role_key") }.orEmpty()
+        val roleKeys = prof.getAsJsonArray("roles")?.map { it.asString }.orEmpty() + bots.map { "agent:${it.id}" }
+        val cards = roleKeys.map { rk ->
+            val p = profiles[rk]
+            com.cindro.app.ui.brains.ProfileCardData(
+                roleKey = rk,
+                title = if (rk.startsWith("agent:")) bots.firstOrNull { "agent:${it.id}" == rk }?.name ?: rk else rk,
+                provider = p?.s("provider").orEmpty(), model = p?.s("model").orEmpty(), effort = p?.s("effort").orEmpty(),
+                unsupported = p?.s("unsupported")?.takeIf { it.isNotBlank() },
+            )
+        }
+        return com.cindro.app.ui.brains.BrainsData(authRows, usageRows, limits, deferred, providers, efforts, models, cards)
+    }
+
+    suspend fun setProfile(roleKey: String, provider: String, model: String, effort: String): String {
+        val p = com.google.gson.JsonObject().apply {
+            addProperty("role_key", roleKey); addProperty("provider", provider)
+            addProperty("model", model); addProperty("effort", effort)
+        }
+        val r = client.request("profile.set", Params.of("profile" to p)).orThrow()
+        return if (r.get("state")?.asString == "needs_approval") "Approve the change with your fingerprint" else "Saved"
+    }
+
+    suspend fun authProblems(): List<String> {
+        val a = client.request("auth.health").orThrow()
+        return a.entrySet().filter { !it.key.startsWith("_") && it.value.isJsonObject &&
+            it.value.asJsonObject.get("ok")?.takeIf { v -> v.isJsonPrimitive }?.asBoolean == false }
+            .map { (k, v) -> "$k: ${v.asJsonObject.get("detail")?.asString.orEmpty()}" }
+    }
+
     // ---- E13 the team -------------------------------------------------------------
     suspend fun listBots(detailed: Boolean): List<com.cindro.app.protocol.Bot> {
         val r = client.request("bots.list", Params.of("detailed" to detailed)).orThrow()

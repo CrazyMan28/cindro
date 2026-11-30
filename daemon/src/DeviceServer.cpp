@@ -755,6 +755,12 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("inbox.list") || method == QStringLiteral("inbox.threads") ||
         method == QStringLiteral("inbox.thread") || method == QStringLiteral("ledger.list") ||
         method == QStringLiteral("team.links.list") ||
+        // E14 reads.
+        method == QStringLiteral("auth.health") || method == QStringLiteral("usage.summary") ||
+        method == QStringLiteral("usage.by_agent") || method == QStringLiteral("usage.by_task") ||
+        method == QStringLiteral("profile.list") || method == QStringLiteral("profile.get") ||
+        method == QStringLiteral("models.capabilities") || method == QStringLiteral("capacity.get") ||
+        method == QStringLiteral("admission.queue") ||
         method == QStringLiteral("agents.running") ||
         method == QStringLiteral("agents.result") ||
         // Wave 8 ops reads.
@@ -946,6 +952,13 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("inbox.threads"), QStringLiteral("inbox.thread"),
         QStringLiteral("team.links.set"), QStringLiteral("team.links.list"),
         QStringLiteral("ledger.hold"), QStringLiteral("ledger.list"), QStringLiteral("ledger.release"),
+        // E14 brains: usage, capacity, sign-in health, model profiles (the judge's
+        // profile change is itself a fingerprint approval).
+        QStringLiteral("auth.health"), QStringLiteral("usage.summary"), QStringLiteral("usage.by_agent"),
+        QStringLiteral("usage.by_task"), QStringLiteral("profile.list"), QStringLiteral("profile.get"),
+        QStringLiteral("profile.set"), QStringLiteral("profile.remove"), QStringLiteral("profile.test"),
+        QStringLiteral("models.capabilities"), QStringLiteral("capacity.get"), QStringLiteral("capacity.set"),
+        QStringLiteral("admission.queue"),
         // Wave 8 co-worker ops mirrored to the phone: scheduler and the audit
         // log. schedule.create/schedule.update are biometric (editing a job is
         // equivalent risk to creating one — see tierFor() above).

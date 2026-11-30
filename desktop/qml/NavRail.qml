@@ -50,6 +50,7 @@ Item {
         { key: "outpost",   label: "OUTPOST",   section: "SYSTEM" },
         // E08.10: Policy Studio (rules, grants, modes, dry-run / explain).
         { key: "policy",    label: "POLICY",    section: "SYSTEM" },
+        { key: "brains",    label: "BRAINS",    section: "SYSTEM" },
         { key: "phone",     label: "PHONE",     section: "SYSTEM" },
         { key: "settings",  label: "SETTINGS",  section: "SYSTEM" }
     ]
@@ -485,6 +486,15 @@ Item {
                     ctx.beginPath()
                     ctx.moveTo(7, 5.5); ctx.lineTo(13, 9); ctx.lineTo(7, 12.5)
                     ctx.closePath(); ctx.stroke()
+                    break
+                case "brains":
+                    // a chip: square core + pins
+                    ctx.strokeRect(5, 5, 8, 8)
+                    for (var bp = 0; bp < 3; bp++) {
+                        var o = 6.5 + bp * 2.5
+                        ctx.beginPath(); ctx.moveTo(o, 2); ctx.lineTo(o, 5); ctx.stroke()
+                        ctx.beginPath(); ctx.moveTo(o, 13); ctx.lineTo(o, 16); ctx.stroke()
+                    }
                     break
                 case "settings":
                     ctx.beginPath(); ctx.arc(w/2, h/2, 3.2, 0, Math.PI*2); ctx.stroke()

@@ -47,6 +47,7 @@ add_library(jarvis-core STATIC
     src/TeamStore.cpp
     src/ToolLabeler.cpp
     src/Intelligence.cpp
+    src/CodexAppServerBrain.cpp
     src/RecoveryPin.cpp
     src/Config.cpp
     # E44.01 admin vs engine control tokens (admin/admin_token vs control_token).
@@ -149,6 +150,7 @@ add_library(jarvis-core STATIC
     include/jarvis/CodexParser.h
     include/jarvis/Brain.h
     include/jarvis/CodexBrain.h
+    include/jarvis/CodexAppServerBrain.h
     include/jarvis/ClaudeParser.h
     include/jarvis/ClaudeBrain.h
     include/jarvis/ApiBrain.h
@@ -393,6 +395,9 @@ add_test(NAME team_store_test COMMAND team_store_test)
 add_executable(intelligence_test tests/intelligence_test.cpp)
 target_link_libraries(intelligence_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
 add_test(NAME intelligence_test COMMAND intelligence_test)
+add_executable(codex_app_server_test tests/codex_app_server_test.cpp)
+target_link_libraries(codex_app_server_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME codex_app_server_test COMMAND codex_app_server_test)
 # E08.11 negative test pack (injection, confused deputy, path escape, schema
 # change, lost connectivity, delegation, direct CLI bypass).
 add_executable(policy_negative_test tests/policy_negative_test.cpp)

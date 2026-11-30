@@ -1,0 +1,559 @@
+// E14 — model profiles, the capability catalog, the usage ledger, the
+// admission controller (queue + scheduler), provider auth health.
+// See core/include/jarvis/Intelligence.h and docs/USAGE_PROVIDERS.md.
+
+#include "ControlServer.h"
+
+#include "jarvis/ApiBrain.h"
+#include "jarvis/Brain.h"
+#include "jarvis/Config.h"
+#include "jarvis/ControlTokens.h"
+#include "jarvis/PolicyEngine.h"
+#include "jarvis/DataPaths.h"
+#include "jarvis/ServerClaudePolicy.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QProcess>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QTimer>
+
+namespace jarvis {
+
+namespace {
+bool isHuman(const QString &a) { return a == QStringLiteral("admin") || a.startsWith(QStringLiteral("device:")); }
+QString str(const QJsonObject &o, const char *k) { return o.value(QString::fromLatin1(k)).toString(); }
+
+QJsonObject defaultCapacity()
+{
+    // Claude-subscription concurrency is capped (one Pro/Max login); one slot
+    // per provider is always kept for the user's interactive work.
+    return QJsonObject{{QStringLiteral("provider_caps"), QJsonObject{{QStringLiteral("server_claude"), 2},
+                                                                    {QStringLiteral("claude"), 2},
+                                                                    {QStringLiteral("codex"), 3},
+                                                                    {QStringLiteral("chatgpt"), 3}}},
+                       {QStringLiteral("reserved_interactive"), 1},
+                       {QStringLiteral("agent_budgets"), QJsonObject()}};
+}
+} // namespace
+
+bool ControlServer::isIntelMethod(const QString &m)
+{
+    return m.startsWith(QStringLiteral("profile.")) || m.startsWith(QStringLiteral("usage."))
+           || m.startsWith(QStringLiteral("capacity.")) || m.startsWith(QStringLiteral("admission."))
+           || m == QStringLiteral("models.capabilities") || m == QStringLiteral("auth.health");
+}
+
+void ControlServer::initIntel()
+{
+    m_modelProfiles.setPath(Config::configDir() + QStringLiteral("/profiles.json"));
+    if (!m_usage.open(dataDir() + QStringLiteral("/usage.db")))
+        qWarning("jarvisd: usage ledger unavailable");
+    QFile cf(Config::configDir() + QStringLiteral("/capacity.json"));
+    m_capacity = cf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(cf.readAll()).object() : QJsonObject();
+    if (m_capacity.isEmpty())
+        m_capacity = defaultCapacity();
+    QFile kf(Config::configDir() + QStringLiteral("/model_caps.json"));
+    if (kf.open(QIODevice::ReadOnly))
+        for (const QJsonValue &v : QJsonDocument::fromJson(kf.readAll()).array()) {
+            const QJsonObject o = v.toObject();
+            ModelCapability c;
+            c.id = str(o, "id");
+            c.provider = str(o, "provider");
+            for (const QJsonValue &e : o.value(QStringLiteral("efforts")).toArray())
+                c.efforts << e.toString();
+            c.vision = o.value(QStringLiteral("vision")).toBool();
+            c.tools = o.value(QStringLiteral("tools")).toBool(true);
+            c.source = str(o, "source");
+            c.fetchedAt = qint64(o.value(QStringLiteral("fetched_at")).toDouble());
+            c.status = str(o, "status");
+            c.note = str(o, "note");
+            m_caps.upsert(c);
+        }
+    seedCapabilities();
+    refreshAuthHealth();
+    auto *t = new QTimer(this);
+    t->setInterval(5 * 60 * 1000);
+    connect(t, &QTimer::timeout, this, [this] { refreshAuthHealth(); });
+    t->start();
+}
+
+void ControlServer::saveCapabilities()
+{
+    QSaveFile f(Config::configDir() + QStringLiteral("/model_caps.json"));
+    if (f.open(QIODevice::WriteOnly)) {
+        f.write(QJsonDocument(m_caps.toJson()).toJson(QJsonDocument::Compact));
+        f.commit();
+    }
+}
+
+void ControlServer::seedCapabilities()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QStringList codexEff = ProfileStore::efforts(QStringLiteral("codex"));
+    const QStringList claudeEff = ProfileStore::efforts(QStringLiteral("claude"));
+    for (const QJsonValue &v : mergedModelsForBrain(QStringLiteral("codex"))) {
+        const QString id = v.isObject() ? v.toObject().value(QStringLiteral("id")).toString() : v.toString();
+        if (id.isEmpty())
+            continue;
+        m_caps.upsert(ModelCapability{id, QStringLiteral("codex"), codexEff, true, true, QStringLiteral("bundled"), now});
+        m_caps.upsert(ModelCapability{id, QStringLiteral("chatgpt"), codexEff, true, true, QStringLiteral("bundled"), now});
+    }
+    // E14.12: on cindro-core the pinned Claude Code 2.1.112 resolves its OWN
+    // aliases to the newest models it supports; explicit ids appear only once a
+    // profile.test proved them on this server (no silent model failures).
+    for (const char *alias : {"sonnet", "opus", "haiku"})
+        m_caps.upsert(ModelCapability{QString::fromLatin1(alias), QStringLiteral("server_claude"), claudeEff, true, true,
+                                      QStringLiteral("pinned-2.1.112"), now, QStringLiteral("verified"),
+                                      QStringLiteral("an alias the pinned CLI resolves itself")});
+    // The laptop's current Claude Code: its catalog is whatever the laptop
+    // advertises (devices capability "claude_models"), never the server's
+    // credentials (E14.02).
+    for (auto it = m_deviceLive.cbegin(); it != m_deviceLive.cend(); ++it)
+        for (const QJsonValue &v : it->caps.value(QStringLiteral("claude_models")).toArray())
+            if (!v.toString().isEmpty())
+                m_caps.upsert(ModelCapability{v.toString(), QStringLiteral("claude"), claudeEff, true, true,
+                                              QStringLiteral("laptop"), now});
+}
+
+// The provider a session's turns are billed to.
+QString ControlServer::providerOf(const QString &sid)
+{
+    if (auto it = m_sessionProfile.constFind(sid); it != m_sessionProfile.constEnd())
+        return it->provider;
+    const auto row = m_store.get(sid);
+    if (!row)
+        return QString();
+    if (row->brain == QStringLiteral("codex"))
+        return QStringLiteral("codex");
+    if (row->brain == QStringLiteral("claude"))
+        return m_config.isServer() ? QStringLiteral("server_claude") : QStringLiteral("claude");
+    ApiBrain::Options o;
+    o.model = row->model;
+    return QStringLiteral("api:") + ApiBrain::resolveProvider(o);
+}
+
+std::optional<ModelProfile> ControlServer::profileForNewSession(const QString &agentName, const QString &parentSid)
+{
+    if (m_nextSessionProfile) {
+        auto p = m_nextSessionProfile;
+        m_nextSessionProfile.reset();
+        return p;
+    }
+    QString bot;
+    QString role;
+    if (!parentSid.isEmpty()) {
+        const auto pb = botRowOf(parentSid);
+        bot = pb ? pb->id : QString();
+        role = QStringLiteral("worker.default");
+        // a worker runs on worker.default unless its parent bot set its own
+        if (auto p = m_modelProfiles.get(QStringLiteral("worker.default")))
+            return p;
+    } else if (!m_creatingStandingFor.isEmpty()) {
+        bot = m_creatingStandingFor;
+    } else if (!agentName.isEmpty()) {
+        if (auto b = m_team.bot(AgentStore::slug(agentName)))
+            bot = b->id;
+    } else {
+        bot = QStringLiteral("exec");
+    }
+    if (bot == QStringLiteral("exec"))
+        role = QStringLiteral("executive");
+    return m_modelProfiles.resolve(bot, role);
+}
+
+void ControlServer::noteUsage(const QString &sid, const NormalizedBrainEvent &ev)
+{
+    if (!m_usage.isOpen() || ev.kind != NormalizedBrainEvent::Kind::Usage)
+        return;
+    UsageRow r;
+    r.provider = providerOf(sid);
+    r.session = sid;
+    r.agent = botOf(sid);
+    if (auto it = m_queueItemBySession.constFind(sid); it != m_queueItemBySession.constEnd())
+        r.task = it.value();
+    if (auto row = m_store.get(sid))
+        r.model = row->model;
+    r.host = m_config.isServer() ? QStringLiteral("cindro-core") : QStringLiteral("laptop");
+    if (auto it = m_sessionProfile.constFind(sid); it != m_sessionProfile.constEnd())
+        r.account = it->authRef;
+    const QJsonObject rl = ev.fields.value(QStringLiteral("rate_limit")).toObject();
+    if (!rl.isEmpty()) {
+        r.source = QStringLiteral("unavailable"); // a limit notice carries no token counts
+        r.rateLimitReset = qint64(rl.value(QStringLiteral("resets_at")).toDouble());
+        r.rateLimitType = rl.value(QStringLiteral("type")).toString();
+        m_usage.add(r);
+        return;
+    }
+    r.inTokens = ev.fields.value(QStringLiteral("input_tokens")).toInteger();
+    r.outTokens = ev.fields.value(QStringLiteral("output_tokens")).toInteger();
+    if (r.inTokens == 0 && r.outTokens == 0) {
+        // Some brains report nothing: estimate from the turn text (~4 chars/token).
+        const auto hist = m_store.listEvents(sid, 6);
+        qint64 chars = 0;
+        for (const auto &e : hist)
+            chars += e.ev.fields.value(QStringLiteral("text")).toString().size();
+        r.outTokens = chars / 4;
+        r.source = chars > 0 ? QStringLiteral("estimated") : QStringLiteral("unavailable");
+    }
+    r.costEst = UsageLedger::estimateCost(r.provider, r.model, r.inTokens, r.outTokens);
+    m_usage.add(r);
+}
+
+AdmissionState ControlServer::admissionState()
+{
+    AdmissionState s;
+    const QJsonObject caps = m_capacity.value(QStringLiteral("provider_caps")).toObject();
+    for (auto it = caps.begin(); it != caps.end(); ++it)
+        s.providerCap.insert(it.key(), it.value().toInt());
+    s.reservedInteractive = m_capacity.value(QStringLiteral("reserved_interactive")).toInt(1);
+    for (auto it = m_brains.cbegin(); it != m_brains.cend(); ++it) {
+        if (!it.value() || !it.value()->isBusy())
+            continue;
+        ++s.runningByProvider[providerOf(it.key())];
+        const QString b = botOf(it.key());
+        if (!b.isEmpty())
+            ++s.runningByAgent[b];
+    }
+    for (const ModelProfile &p : m_modelProfiles.all())
+        if (p.roleKey.startsWith(QStringLiteral("agent:")) && p.concurrency > 0)
+            s.agentCap.insert(p.roleKey.mid(6), p.concurrency);
+    const qint64 dayStart = QDateTime::currentDateTime().date().startOfDay().toMSecsSinceEpoch();
+    const QJsonObject budgets = m_capacity.value(QStringLiteral("agent_budgets")).toObject();
+    for (auto it = budgets.begin(); it != budgets.end(); ++it)
+        s.agentBudgetLeft.insert(it.key(), qint64(it.value().toDouble()) - m_usage.tokensSince(QStringLiteral("agent"), it.key(), dayStart));
+    const QJsonObject rl = m_usage.isOpen() ? m_usage.rateLimits(QDateTime::currentMSecsSinceEpoch()) : QJsonObject();
+    for (auto it = rl.begin(); it != rl.end(); ++it)
+        s.providersLimited.insert(it.key());
+    for (auto it = m_authHealth.begin(); it != m_authHealth.end(); ++it)
+        if (it.value().toObject().value(QStringLiteral("ok")).toBool(true) == false)
+            s.providersAuthBad.insert(it.key());
+    return s;
+}
+
+// Admission for one piece of background work owned by `bot`. On a rate limit
+// or expired auth it may switch to an APPROVED fallback profile (never an
+// unapproved, paid or weaker one); *fallback is set when it does.
+AdmissionDecision ControlServer::admitWork(const QString &cls, const QString &bot, const QString &title,
+                                           std::optional<ModelProfile> *fallback)
+{
+    const auto prof = m_modelProfiles.resolve(bot, bot == QStringLiteral("exec") ? QStringLiteral("executive") : QString());
+    AdmissionRequest r;
+    r.cls = cls;
+    r.agent = bot;
+    r.provider = prof ? prof->provider : (m_config.isServer() && m_config.defaultBrain == QStringLiteral("claude")
+                                               ? QStringLiteral("server_claude")
+                                               : m_config.defaultBrain);
+    const AdmissionState st = admissionState();
+    AdmissionDecision d = AdmissionController::admit(r, st);
+    if (!d.admit && prof && fallback && (d.deferUntilHint == QStringLiteral("rate_limit") || d.deferUntilHint == QStringLiteral("auth"))) {
+        for (const QString &fb : prof->fallback) {
+            const auto fp = m_modelProfiles.get(fb);
+            if (!fp)
+                continue;
+            AdmissionRequest r2 = r;
+            r2.provider = fp->provider;
+            const AdmissionDecision d2 = AdmissionController::admit(r2, st);
+            if (d2.admit) {
+                *fallback = fp;
+                AdmissionDecision ok;
+                ok.admit = true;
+                ok.reason = QStringLiteral("approved fallback %1 (%2) because %3").arg(fb, fp->provider, d.reason);
+                return ok;
+            }
+        }
+    }
+    if (!d.admit) {
+        QJsonObject rec{{QStringLiteral("at"), QDateTime::currentMSecsSinceEpoch()}, {QStringLiteral("class"), cls},
+                        {QStringLiteral("bot"), bot}, {QStringLiteral("provider"), r.provider}, {QStringLiteral("title"), title},
+                        {QStringLiteral("reason"), d.reason}, {QStringLiteral("wait_for"), d.deferUntilHint}};
+        m_deferrals.prepend(rec);
+        while (m_deferrals.size() > 50)
+            m_deferrals.removeLast();
+    }
+    return d;
+}
+
+void ControlServer::refreshAuthHealth()
+{
+    // E14.09: is each provider still signed in? Expired auth blocks only the
+    // work that needs that provider (AdmissionState.providersAuthBad).
+    QJsonObject h;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    {
+        const QString codexHome = qEnvironmentVariable("CODEX_HOME", QDir::homePath() + QStringLiteral("/.codex"));
+        QFile f(codexHome + QStringLiteral("/auth.json"));
+        QJsonObject o;
+        if (!QStandardPaths::findExecutable(QStringLiteral("codex")).isEmpty() || f.exists()) {
+            if (f.open(QIODevice::ReadOnly)) {
+                const QJsonObject a = QJsonDocument::fromJson(f.readAll()).object();
+                const bool apiKey = !a.value(QStringLiteral("OPENAI_API_KEY")).toString().isEmpty();
+                const bool chatgpt = !a.value(QStringLiteral("tokens")).toObject().value(QStringLiteral("refresh_token")).toString().isEmpty();
+                o = QJsonObject{{QStringLiteral("ok"), apiKey || chatgpt},
+                                {QStringLiteral("detail"), apiKey ? QStringLiteral("API key") : chatgpt ? QStringLiteral("Signed in with ChatGPT")
+                                                                                                    : QStringLiteral("not signed in — run codex login")}};
+            } else {
+                // No auth.json: codex may still run on OPENAI_API_KEY; unknown is
+                // not "expired" (only a credential file without credentials is).
+                o = QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("unknown"), true},
+                                {QStringLiteral("detail"), QStringLiteral("no ChatGPT sign-in found (codex login, or OPENAI_API_KEY)")}};
+            }
+            h.insert(QStringLiteral("codex"), o);
+            h.insert(QStringLiteral("chatgpt"), o);
+        }
+    }
+    if (m_config.isServer()) {
+        // The server's own setup-token login (the guard keeps it 0600 in its dir).
+        QFileInfo fi(qEnvironmentVariable("JARVIS_SERVER_CLAUDE_TOKEN", QStringLiteral("/srv/cindro/state/claude/oauth_token")));
+        const qint64 age = fi.exists() ? fi.lastModified().msecsTo(QDateTime::currentDateTime()) : -1;
+        // setup-token tokens last about a year: warn a month before.
+        const bool ok = fi.exists() && fi.size() > 0 && age < 365LL * 86400 * 1000;
+        h.insert(QStringLiteral("server_claude"),
+                 QJsonObject{{QStringLiteral("ok"), ok},
+                             {QStringLiteral("detail"), !fi.exists() ? QStringLiteral("not signed in — run the installer's claude-login step")
+                                                        : !ok ? QStringLiteral("the setup token is over a year old — sign in again")
+                                                        : age > 335LL * 86400 * 1000 ? QStringLiteral("expires within a month")
+                                                                                    : QStringLiteral("signed in (setup token)")},
+                             {QStringLiteral("expires_at"), fi.exists() ? fi.lastModified().toMSecsSinceEpoch() + 365LL * 86400 * 1000 : 0}});
+    }
+    // The laptop's Claude Code, as the laptop reports it.
+    for (auto it = m_deviceLive.cbegin(); it != m_deviceLive.cend(); ++it) {
+        const QJsonObject ca = it->caps.value(QStringLiteral("claude_auth")).toObject();
+        if (!ca.isEmpty())
+            h.insert(QStringLiteral("claude"), QJsonObject{{QStringLiteral("ok"), ca.value(QStringLiteral("ok")).toBool()},
+                                                           {QStringLiteral("detail"), ca.value(QStringLiteral("detail")).toString()},
+                                                           {QStringLiteral("device"), it.key()}});
+    }
+    for (const char *p : {"anthropic", "openai", "gemini", "mistral"}) {
+        const QString prov = QString::fromLatin1(p);
+        if (m_settings.hasApiKey(prov))
+            h.insert(QStringLiteral("api:") + prov, QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("detail"), QStringLiteral("API key set")}});
+    }
+    // test hook: a provider forced bad (smokes only; never set in production)
+    for (const QString &p : qEnvironmentVariable("JARVIS_TEST_AUTH_BAD").split(QLatin1Char(','), Qt::SkipEmptyParts))
+        h.insert(p, QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("detail"), QStringLiteral("sign-in expired")}});
+    h.insert(QStringLiteral("_checked_at"), now);
+    if (h.value(QStringLiteral("_checked_at")) != m_authHealth.value(QStringLiteral("_checked_at"))) {
+        QJsonObject withoutTs = h, oldWithoutTs = m_authHealth;
+        withoutTs.remove(QStringLiteral("_checked_at"));
+        oldWithoutTs.remove(QStringLiteral("_checked_at"));
+        m_authHealth = h;
+        if (withoutTs != oldWithoutTs)
+            broadcastAdminEvent(QStringLiteral("auth.health"), h);
+    }
+}
+
+void ControlServer::runProfileTest(const QString &provider, const QString &model)
+{
+    // E14.08 health/test: one tiny real turn through the provider's CLI.
+    QString program;
+    QStringList args;
+    if (provider == QStringLiteral("codex") || provider == QStringLiteral("chatgpt")) {
+        program = QStringLiteral("codex");
+        args << QStringLiteral("exec") << QStringLiteral("--skip-git-repo-check");
+        if (!model.isEmpty())
+            args << QStringLiteral("-m") << model;
+        args << QStringLiteral("Reply with exactly: OK");
+    } else if (provider == QStringLiteral("claude") || provider == QStringLiteral("server_claude")) {
+        const ServerClaudeLaunch l = resolveServerClaudeLaunch(m_config, QStringLiteral("claude"));
+        if (!l.allowed) {
+            m_caps.markTested(provider, model, false, l.reason);
+            saveCapabilities();
+            broadcastAdminEvent(QStringLiteral("profile.test.result"),
+                                QJsonObject{{QStringLiteral("provider"), provider}, {QStringLiteral("model"), model},
+                                            {QStringLiteral("ok"), false}, {QStringLiteral("detail"), l.reason}});
+            return;
+        }
+        program = l.program;
+        args << QStringLiteral("-p") << QStringLiteral("--output-format") << QStringLiteral("text");
+        if (!model.isEmpty())
+            args << QStringLiteral("--model") << model;
+        args << QStringLiteral("Reply with exactly: OK");
+    } else {
+        const QString prov = provider.mid(4);
+        const bool ok = m_settings.hasApiKey(prov);
+        m_caps.markTested(provider, model, ok, ok ? QStringLiteral("key present") : QStringLiteral("no API key"));
+        saveCapabilities();
+        broadcastAdminEvent(QStringLiteral("profile.test.result"),
+                            QJsonObject{{QStringLiteral("provider"), provider}, {QStringLiteral("model"), model},
+                                        {QStringLiteral("ok"), ok}});
+        return;
+    }
+    auto *proc = new QProcess(this);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    ControlTokens::scrubChildEnvironment(env);
+    proc->setProcessEnvironment(env);
+    auto *timer = new QTimer(proc);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
+    connect(proc, &QProcess::finished, this, [this, proc, provider, model](int code, QProcess::ExitStatus st) {
+        const QString out = QString::fromUtf8(proc->readAllStandardOutput() + proc->readAllStandardError()).trimmed();
+        const bool ok = st == QProcess::NormalExit && code == 0;
+        m_caps.markTested(provider, model, ok, ok ? QStringLiteral("answered") : out.right(240));
+        saveCapabilities();
+        broadcastAdminEvent(QStringLiteral("profile.test.result"),
+                            QJsonObject{{QStringLiteral("provider"), provider}, {QStringLiteral("model"), model},
+                                        {QStringLiteral("ok"), ok}, {QStringLiteral("detail"), ok ? QString() : out.right(240)}});
+        proc->deleteLater();
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc, provider, model](QProcess::ProcessError) {
+        if (proc->state() != QProcess::NotRunning)
+            return;
+        m_caps.markTested(provider, model, false, QStringLiteral("could not start: ") + proc->errorString());
+        saveCapabilities();
+        broadcastAdminEvent(QStringLiteral("profile.test.result"),
+                            QJsonObject{{QStringLiteral("provider"), provider}, {QStringLiteral("model"), model},
+                                        {QStringLiteral("ok"), false}, {QStringLiteral("detail"), proc->errorString()}});
+        proc->deleteLater();
+    });
+    proc->start(program, args);
+    proc->closeWriteChannel();
+    timer->start(90000);
+}
+
+Response ControlServer::dispatchIntel(const Request &req)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    const bool human = isHuman(currentActor());
+    auto ok = [&](const QJsonObject &o) { return Response::success(req.id, o); };
+    auto fail = [&](const QString &c, const QString &w) { return Response::failure(req.id, c, w); };
+    static const QSet<QString> reads = {QStringLiteral("profile.list"), QStringLiteral("profile.get"),
+                                        QStringLiteral("usage.summary"), QStringLiteral("usage.by_agent"),
+                                        QStringLiteral("usage.by_task"), QStringLiteral("capacity.get"),
+                                        QStringLiteral("capacity.reservations.get"), QStringLiteral("admission.queue"),
+                                        QStringLiteral("models.capabilities"), QStringLiteral("auth.health")};
+    if (!human && !reads.contains(m))
+        return fail(QStringLiteral("forbidden"), QStringLiteral("forbidden: only the user changes model profiles and limits"));
+
+    if (m == QStringLiteral("profile.list")) {
+        QJsonArray profs;
+        for (const ModelProfile &pr : m_modelProfiles.all()) {
+            QJsonObject o = pr.toJson();
+            const QString why = m_caps.unsupportedReason(pr);
+            if (!why.isEmpty())
+                o.insert(QStringLiteral("unsupported"), why);
+            profs.append(o);
+        }
+        QJsonObject eff;
+        for (const QString &prov : ProfileStore::providers())
+            eff.insert(prov, QJsonArray::fromStringList(ProfileStore::efforts(prov)));
+        return ok(QJsonObject{{QStringLiteral("profiles"), profs},
+                              {QStringLiteral("roles"), QJsonArray::fromStringList(ProfileStore::roleKeys())},
+                              {QStringLiteral("providers"), QJsonArray::fromStringList(ProfileStore::providers())},
+                              {QStringLiteral("efforts"), eff}});
+    }
+    if (m == QStringLiteral("profile.get")) {
+        const auto pr = m_modelProfiles.get(str(p, "role_key"));
+        if (!pr)
+            return fail(QStringLiteral("not_found"), QStringLiteral("no profile for that role"));
+        QJsonObject o = pr->toJson();
+        o.insert(QStringLiteral("unsupported"), m_caps.unsupportedReason(*pr));
+        return ok(o);
+    }
+    if (m == QStringLiteral("profile.set")) {
+        QString err;
+        auto pr = ModelProfile::fromJson(p.value(QStringLiteral("profile")).toObject(), &err);
+        if (!pr)
+            return fail(QStringLiteral("bad_request"), err);
+        // Unsupported combinations are flagged; with force:false they're refused.
+        const QString why = m_caps.unsupportedReason(*pr);
+        if (!why.isEmpty() && !p.value(QStringLiteral("force")).toBool())
+            return fail(QStringLiteral("unsupported"), why);
+        // The judge / escalation profiles are security-relevant: a change asks
+        // for the fingerprint (same binding as every approval).
+        if ((pr->roleKey == QStringLiteral("classifier") || pr->roleKey == QStringLiteral("escalation"))
+            && !p.value(QStringLiteral("approval_id")).isString()) {
+            CanonicalAction a;
+            a.tool = QStringLiteral("profile.set");
+            a.actor = QStringLiteral("you");
+            a.actorKind = QStringLiteral("user");
+            a.args = pr->toJson();
+            Decision d;
+            d.decision = QStringLiteral("ask");
+            d.reason = QStringLiteral("Change the %1 model to %2 %3").arg(pr->roleKey, pr->provider, pr->model);
+            d.policyRev = m_policy.rev();
+            const QString aid = registerAsk(
+                QStringLiteral("ask"), QStringLiteral("profile"), QString(), d.reason,
+                QJsonArray{QStringLiteral("Change it"), QStringLiteral("Keep")}, QStringLiteral("high"),
+                QJsonObject{{QStringLiteral("profile_set"), pr->toJson()},
+                            {QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                                                    {QStringLiteral("action_hash"), a.hash()},
+                                                                    {QStringLiteral("actor"), a.actor},
+                                                                    {QStringLiteral("policy_rev"), d.policyRev}}},
+                            {QStringLiteral("card"), PolicyEngine::approvalCard(a, d, QStringLiteral("high"))}},
+                600000);
+            return ok(QJsonObject{{QStringLiteral("state"), QStringLiteral("needs_approval")}, {QStringLiteral("approval_id"), aid}});
+        }
+        if (!m_modelProfiles.set(*pr, &err))
+            return fail(QStringLiteral("bad_request"), err);
+        m_audit.record(m, true, QStringLiteral("medium"),
+                       QStringLiteral("%1 -> %2 %3 %4").arg(pr->roleKey, pr->provider, pr->model, pr->effort));
+        broadcastAdminEvent(QStringLiteral("profile.changed"), pr->toJson());
+        return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("warning"), why}});
+    }
+    if (m == QStringLiteral("profile.remove"))
+        return ok(QJsonObject{{QStringLiteral("ok"), m_modelProfiles.remove(str(p, "role_key"))}});
+    if (m == QStringLiteral("profile.test")) {
+        runProfileTest(str(p, "provider"), str(p, "model"));
+        return ok(QJsonObject{{QStringLiteral("state"), QStringLiteral("testing")}});
+    }
+    if (m == QStringLiteral("models.capabilities")) {
+        if (p.value(QStringLiteral("refresh")).toBool())
+            seedCapabilities();
+        QJsonArray out;
+        const QString prov = str(p, "provider");
+        for (const QJsonValue &v : m_caps.toJson())
+            if (prov.isEmpty() || v.toObject().value(QStringLiteral("provider")).toString() == prov)
+                out.append(v);
+        return ok(QJsonObject{{QStringLiteral("models"), out}});
+    }
+    if (m.startsWith(QStringLiteral("usage."))) {
+        const QString by = m == QStringLiteral("usage.by_agent") ? QStringLiteral("agent")
+                           : m == QStringLiteral("usage.by_task") ? QStringLiteral("task")
+                                                                  : (str(p, "by").isEmpty() ? QStringLiteral("provider") : str(p, "by"));
+        const qint64 since = QDateTime::currentMSecsSinceEpoch() - qint64(p.value(QStringLiteral("hours")).toInt(24)) * 3600000;
+        return ok(QJsonObject{{QStringLiteral("by"), by},
+                              {QStringLiteral("rows"), m_usage.isOpen() ? m_usage.summary(by, since) : QJsonArray()},
+                              {QStringLiteral("rate_limits"), m_usage.isOpen() ? m_usage.rateLimits(QDateTime::currentMSecsSinceEpoch()) : QJsonObject()}});
+    }
+    if (m == QStringLiteral("capacity.get") || m == QStringLiteral("capacity.reservations.get"))
+        return ok(m_capacity);
+    if (m == QStringLiteral("capacity.set") || m == QStringLiteral("capacity.reservations.set")) {
+        QJsonObject c = m_capacity;
+        for (const char *k : {"provider_caps", "agent_budgets"})
+            if (p.value(QString::fromLatin1(k)).isObject())
+                c.insert(QString::fromLatin1(k), p.value(QString::fromLatin1(k)).toObject());
+        if (p.contains(QStringLiteral("reserved_interactive")))
+            c.insert(QStringLiteral("reserved_interactive"), qBound(0, p.value(QStringLiteral("reserved_interactive")).toInt(), 4));
+        m_capacity = c;
+        QSaveFile f(Config::configDir() + QStringLiteral("/capacity.json"));
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write(QJsonDocument(c).toJson(QJsonDocument::Indented));
+            f.commit();
+        }
+        m_audit.record(m, true, QStringLiteral("medium"), QString::fromUtf8(QJsonDocument(c).toJson(QJsonDocument::Compact)));
+        return ok(c);
+    }
+    if (m == QStringLiteral("admission.queue")) {
+        const AdmissionState s = admissionState();
+        QJsonObject running;
+        for (auto it = s.runningByProvider.cbegin(); it != s.runningByProvider.cend(); ++it)
+            running.insert(it.key(), it.value());
+        return ok(QJsonObject{{QStringLiteral("deferred"), m_deferrals},
+                              {QStringLiteral("running"), running},
+                              {QStringLiteral("capacity"), m_capacity}});
+    }
+    if (m == QStringLiteral("auth.health")) {
+        if (p.value(QStringLiteral("refresh")).toBool())
+            refreshAuthHealth();
+        return ok(m_authHealth);
+    }
+    return fail(QStringLiteral("unknown_method"), m);
+}
+
+} // namespace jarvis

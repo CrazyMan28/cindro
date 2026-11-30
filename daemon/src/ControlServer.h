@@ -33,6 +33,7 @@
 #include "jarvis/Judge.h"
 #include "jarvis/VaultStore.h"
 #include "jarvis/TeamStore.h"
+#include "jarvis/Intelligence.h"
 #include <optional>
 #include <functional>
 #include <QPointer>
@@ -1532,6 +1533,30 @@ private:
     void annotateToolEvent(const QString &sid, NormalizedBrainEvent &ev);
     void noteDecisionForDetail(const QString &sid, const CanonicalAction &a, const Decision &d);
     QString callerBot(const QJsonObject &p);
+
+    // ---- E14 intelligence (ControlServerIntel.cpp) -------------------------------
+    ProfileStore m_modelProfiles;
+    ModelCapabilities m_caps;
+    UsageLedger m_usage;
+    QHash<QString, ModelProfile> m_sessionProfile;   // session -> the profile it was created with
+    std::optional<ModelProfile> m_nextSessionProfile; // an approved fallback for the next createSession
+    QJsonObject m_capacity;                          // provider caps, reserved interactive slots, budgets
+    QJsonObject m_authHealth;                        // provider -> {ok, detail}
+    QJsonArray m_deferrals;                          // recent admission deferrals (newest first)
+    QHash<QString, QString> m_lastAdmissionNote;     // work item -> last deferral reason logged
+    void initIntel();
+    static bool isIntelMethod(const QString &m);
+    Response dispatchIntel(const Request &req);
+    void saveCapabilities();
+    void seedCapabilities();
+    QString providerOf(const QString &sid);
+    std::optional<ModelProfile> profileForNewSession(const QString &agentName, const QString &parentSid);
+    void noteUsage(const QString &sid, const NormalizedBrainEvent &ev);
+    AdmissionState admissionState();
+    AdmissionDecision admitWork(const QString &cls, const QString &bot, const QString &title,
+                                std::optional<ModelProfile> *fallback = nullptr);
+    void refreshAuthHealth();
+    void runProfileTest(const QString &provider, const QString &model);
     void noteFaceEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
     QString faceStateFor(const QString &sessionId, qint64 nowMs) const;
 

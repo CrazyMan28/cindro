@@ -38,6 +38,8 @@ data class HomeUiState(
     val workWaiting: Int = 0,
     /** E11.04/E11.07: the latest incidents and the stop report. */
     val incidents: List<IncidentSummary> = emptyList(),
+    /** E14.09: providers whose sign-in expired (only their work waits). */
+    val authProblems: List<String> = emptyList(),
     val stopReport: String? = null,
 )
 
@@ -237,6 +239,8 @@ class HomeViewModel(
                     )
                 }?.take(5).orEmpty()
             }.onSuccess { list -> _uiState.update { it.copy(incidents = list) } }
+            runCatching { withContext(Dispatchers.IO) { repo.authProblems() } }
+                .onSuccess { p -> _uiState.update { it.copy(authProblems = p) } }
         }
     }
 

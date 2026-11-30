@@ -173,6 +173,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/TeamStore.cpp      # M3 E13
     ${CORE_DIR}/src/ToolLabeler.cpp    # M3 E13
     ${CORE_DIR}/src/Intelligence.cpp   # M3 E14
+    ${CORE_DIR}/src/CodexAppServerBrain.cpp # M3 E14.14
     ${CORE_DIR}/src/PolicyStore.cpp   # M2 E08 (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/ClientOutbox.cpp   # M1 E05 (must match core/CMakeLists.txt)
     # Headers (AUTOMOC) — same set as core/CMakeLists.txt.
@@ -190,6 +191,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/include/jarvis/CodexParser.h
     ${CORE_DIR}/include/jarvis/Brain.h
     ${CORE_DIR}/include/jarvis/CodexBrain.h
+    ${CORE_DIR}/include/jarvis/CodexAppServerBrain.h
     ${CORE_DIR}/include/jarvis/ClaudeParser.h
     ${CORE_DIR}/include/jarvis/ClaudeBrain.h
     ${CORE_DIR}/include/jarvis/ApiBrain.h
@@ -251,6 +253,7 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/main.cpp
     ${DAEMON_DIR}/src/ControlServer.cpp
     ${DAEMON_DIR}/src/ControlServerTeam.cpp
+    ${DAEMON_DIR}/src/ControlServerIntel.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
     ${DAEMON_DIR}/src/ControlServer.h
     ${DAEMON_DIR}/src/DeviceServer.h

@@ -498,6 +498,9 @@ public:
     Q_INVOKABLE void policyCall(const QString &method, const QVariantMap &params = {});
     // E13 the team: bots.* / inbox.* / ledger.* / team.* -> teamResult(method, result, error).
     Q_INVOKABLE void teamCall(const QString &method, const QVariantMap &params = {});
+    // E14: profiles / usage / capacity / admission / capabilities / auth health
+    // -> intelResult(method, result, error).
+    Q_INVOKABLE void intelCall(const QString &method, const QVariantMap &params = {});
     // action: hold | resume | retry | cancel. Refreshes the list after.
     Q_INVOKABLE void taskAction(const QString &action, const QString &id);
     // affinity: "" (any) | server | laptop | phone
@@ -781,6 +784,8 @@ signals:
     void policyResult(const QString &method, const QVariantMap &result, const QString &error);
     void teamResult(const QString &method, const QVariantMap &result, const QString &error);
     void teamChanged();
+    void intelResult(const QString &method, const QVariantMap &result, const QString &error);
+    void intelChanged();
     void connectedChanged();
     void serverChanged();
     void pairingResult(bool ok, const QString &message);
@@ -1110,6 +1115,10 @@ private slots:
     void onSocketError();
 
 private:
+    void probeLaptopClaude();
+    QVariantMap laptopCaps() const;
+    QString m_laptopClaudeVersion;
+
     QString m_pinSetupChallenge, m_pinSetupPin; // E10.12: unlock right after the first PIN is set
     QVariantList m_lastSwitches, m_lastIncidents; // E11
     QVariantList m_vaultEntries, m_vaultProfiles; // E12
