@@ -18,6 +18,8 @@
 #include "jarvis/FcmSender.h"
 #include "jarvis/McpRegistry.h"
 #include "jarvis/MemoryStore.h"
+#include "jarvis/ContextCompiler.h"
+#include "jarvis/ApiBrain.h"
 #include "jarvis/NotifyService.h"
 #include "jarvis/PairingManager.h"
 #include "jarvis/PluginRegistry.h"
@@ -1608,6 +1610,35 @@ private:
 
     // ---- E17 personal modes (ControlServerModes.cpp) ----------------------------------
     ModeStore m_modes;
+    // ---- M3 E16 layered memory (ControlServerMemory.cpp) ----
+public:
+    static bool isMemoryV2Method(const QString &m);
+private:
+    Response dispatchMemoryV2(const Request &req);
+    void initMemoryLayers();
+    void saveMemorySettings();
+    MemoryAccess memoryAccessForSession(const QString &sid);
+    MemoryAccess memoryAccessForRequest(const Request &req);
+    QString memoryEpoch(const QString &sid);
+    QString compileTurnContext(const QString &sid, const QString &text);
+    void noteMemoryEvent(const QString &sid, const NormalizedBrainEvent &ev);
+    void noteTurnEpisode(const QString &sid);
+    void noteTaskEpisode(const QString &sid, const QString &itemId, const QString &title,
+                         const QString &summary, bool failed);
+    void configureApiBrainMemory(ApiBrain::Options &opts, const QString &sid);
+    QJsonArray sessionTranscript(const QString &sid, int maxMessages);
+    void sweepMemoryRetention();
+    ContextCompiler m_compiler;
+    HashEmbedder m_embedder;
+    QJsonObject m_memSettings;
+    QString m_memSettingsPath;
+    QString m_memBootNonce;
+    QHash<QString, int> m_memTurn;
+    QHash<QString, int> m_histTokens;
+    QHash<QString, QJsonObject> m_ctxMeter;
+    QHash<QString, QString> m_handoff;
+    QHash<QString, QString> m_lastUserText;
+    QHash<QString, QString> m_turnAssistantText;
     QHash<QString, qint64> m_modeSignals; // signal -> until ms
     void initModes();
     ResolvedMode resolveMode(qint64 nowMs);

@@ -51,6 +51,7 @@ add_library(jarvis-core STATIC
     src/Proactive.cpp
     src/ConnectorBroker.cpp
     src/Modes.cpp
+    src/ContextCompiler.cpp
     src/RecoveryPin.cpp
     src/Config.cpp
     # E44.01 admin vs engine control tokens (admin/admin_token vs control_token).
@@ -616,3 +617,7 @@ add_test(NAME e44_security_test COMMAND e44_security_test)
 add_executable(server_claude_policy_test tests/server_claude_policy_test.cpp)
 target_link_libraries(server_claude_policy_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME server_claude_policy_test COMMAND server_claude_policy_test)
+
+add_executable(memory_layers_test tests/memory_layers_test.cpp)
+target_link_libraries(memory_layers_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME memory_layers_test COMMAND memory_layers_test)

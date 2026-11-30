@@ -1,4 +1,5 @@
 #include "jarvis/ApiBrain.h"
+#include "jarvis/ContextCompiler.h"
 
 #include <QPointer>
 #include <memory>
@@ -551,6 +552,45 @@ int ApiBrain::pruneToolImages(QJsonArray &history, int keepLatest, bool removeAl
     return changed;
 }
 
+QString ApiBrain::systemText() const
+{
+    if (m_opts.immutableRules.trimmed().isEmpty())
+        return m_opts.systemPrompt;
+    return m_opts.systemPrompt.isEmpty() ? m_opts.immutableRules
+                                         : m_opts.systemPrompt + QStringLiteral("\n\n") + m_opts.immutableRules;
+}
+
+QJsonArray ApiBrain::historyFromTranscript(const QJsonArray &transcript)
+{
+    QJsonArray out;
+    for (const QJsonValue &v : transcript) {
+        const QJsonObject t = v.toObject();
+        const QString role = t.value(QStringLiteral("role")).toString();
+        const QString text = t.value(QStringLiteral("text")).toString();
+        if ((role != QStringLiteral("user") && role != QStringLiteral("assistant")) || text.trimmed().isEmpty())
+            continue;
+        if (out.isEmpty() && role == QStringLiteral("assistant"))
+            continue; // a conversation starts with the user
+        if (!out.isEmpty() && out.last().toObject().value(QStringLiteral("role")).toString() == role) {
+            QJsonObject last = out.last().toObject();
+            last.insert(QStringLiteral("content"), last.value(QStringLiteral("content")).toString() + QStringLiteral("\n\n") + text);
+            out.replace(out.size() - 1, last);
+            continue;
+        }
+        out.append(QJsonObject{{QStringLiteral("role"), role}, {QStringLiteral("content"), text}});
+    }
+    if (!out.isEmpty() && out.last().toObject().value(QStringLiteral("role")).toString() == QStringLiteral("user"))
+        out.removeLast();
+    return out;
+}
+
+void ApiBrain::seedHistory(const QJsonArray &transcript)
+{
+    if (m_busy)
+        return;
+    m_history = historyFromTranscript(transcript);
+}
+
 int ApiBrain::compressHistory(QJsonArray &history, int keepTail, const QString &digest)
 {
     if (keepTail < 1)
@@ -581,6 +621,14 @@ int ApiBrain::compressHistory(QJsonArray &history, int keepTail, const QString &
         return 0;
 
     QString summary = digest.trimmed();
+    if (summary.isEmpty()) {
+        // E16.15 compaction contract: decisions, constraints, unfinished work
+        // and evidence references survive verbatim; the rest becomes a gist.
+        QJsonArray dropped;
+        for (int i = 0; i < cut; ++i)
+            dropped.append(history.at(i));
+        summary = Compactor::compact(dropped, 6000).digest;
+    }
     if (summary.isEmpty()) {
         // Built-in heuristic digest: one clipped line per dropped entry. A
         // PreCompact hook can replace this with a real LLM summary.
@@ -613,7 +661,8 @@ int ApiBrain::compressHistory(QJsonArray &history, int keepTail, const QString &
     digestMsg.insert(QStringLiteral("content"),
                      QStringLiteral("[CONTEXT DIGEST — %1 earlier message(s) were "
                                     "compressed to stay within the context budget. "
-                                    "Summary of what happened:]\n%2")
+                                    "Summary of what happened (history_expand "
+                                    "returns the exact original turns):]\n%2")
                          .arg(cut).arg(summary));
     kept.append(digestMsg);
     for (int i = cut; i < history.size(); ++i)
@@ -648,10 +697,23 @@ void ApiBrain::compressIfNeeded()
         hookDigest = ho.injectedContext;
     }
 
+    QJsonArray before = m_history;
     const int dropped = compressHistory(m_history, 8, hookDigest);
-    if (dropped > 0)
+    if (dropped > 0) {
         qInfo("ApiBrain: compressed %d old message(s) (~%d tokens > %d budget)",
               dropped, estimated, m_opts.contextMaxTokens);
+        if (m_opts.onCompacted) {
+            QJsonArray gone;
+            for (int i = 0; i < dropped && i < before.size(); ++i)
+                gone.append(before.at(i));
+            const CompactionResult cr = Compactor::compact(gone, 6000);
+            m_opts.onCompacted(QJsonObject{{QStringLiteral("before_tokens"), estimated},
+                                           {QStringLiteral("after_tokens"), estimateHistoryTokens(m_history)},
+                                           {QStringLiteral("dropped"), dropped},
+                                           {QStringLiteral("kept"), cr.keptJson()},
+                                           {QStringLiteral("summary"), hookDigest.isEmpty() ? cr.digest : hookDigest}});
+        }
+    }
 }
 
 void ApiBrain::startOpenAi(const QString &text)
@@ -666,10 +728,10 @@ void ApiBrain::startOpenAi(const QString &text)
         rq.setRawHeader("Authorization", QByteArray("Bearer ") + key.toUtf8());
 
     QJsonArray messages;
-    if (!m_opts.systemPrompt.isEmpty()) {
+    if (!systemText().isEmpty()) {
         QJsonObject sys;
         sys.insert(QStringLiteral("role"), QStringLiteral("system"));
-        sys.insert(QStringLiteral("content"), m_opts.systemPrompt);
+        sys.insert(QStringLiteral("content"), systemText());
         messages.append(sys);
     }
     for (const QJsonValue &m : m_history)
@@ -740,8 +802,8 @@ void ApiBrain::startAnthropic(const QString &text)
     }
     body.insert(QStringLiteral("messages"), messages);
     body.insert(QStringLiteral("stream"), true);
-    if (!m_opts.systemPrompt.isEmpty())
-        body.insert(QStringLiteral("system"), m_opts.systemPrompt);
+    if (!systemText().isEmpty())
+        body.insert(QStringLiteral("system"), systemText());
 
     m_reply = m_nam->post(rq, QJsonDocument(body).toJson(QJsonDocument::Compact));
     connect(m_reply, &QNetworkReply::readyRead, this, &ApiBrain::onReadyRead);

@@ -90,10 +90,37 @@ fun MemoryScreen(viewModel: MemoryViewModel, onOpenDrawer: () -> Unit) {
                 }
             }
 
+            Row(Modifier.padding(horizontal = 16.dp)) {
+                listOf("memories" to "Memories", "timeline" to "Timeline").forEach { (k, l) ->
+                    TextButton(onClick = { viewModel.setTab(k) }) {
+                        Text(l, color = if (state.tab == k) JarvisPalette.Accent else JarvisPalette.TextSecondary)
+                    }
+                }
+            }
             state.error?.let {
                 Text(it, color = JarvisPalette.Error, modifier = Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
             }
 
+            if (state.tab == "timeline") {
+                LazyColumn(
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(state.episodes) { ep ->
+                        GlowCard(modifier = Modifier.fillMaxWidth()) {
+                            Column {
+                                Text(ep.get("kind")?.asString.orEmpty().uppercase(), style = MaterialTheme.typography.labelSmall,
+                                    color = if (ep.get("kind")?.asString == "decision") JarvisPalette.Accent else JarvisPalette.TextSecondary)
+                                Text(ep.get("title")?.asString.orEmpty(), color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+                                ep.get("summary")?.asString?.takeIf { it.isNotBlank() }?.let {
+                                    Text(it, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+                                }
+                            }
+                        }
+                    }
+                }
+                return@Column
+            }
             Box(Modifier.fillMaxSize()) {
                 if (state.entries.isEmpty()) {
                     Text(
@@ -107,7 +134,16 @@ fun MemoryScreen(viewModel: MemoryViewModel, onOpenDrawer: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(state.entries, key = { it.id }) { entry ->
-                            MemoryRow(entry, onRemove = { viewModel.remove(entry.id) })
+                            MemoryRow(
+                                entry,
+                                open = state.openId == entry.id,
+                                revisions = state.revisions,
+                                onRemove = { viewModel.remove(entry.id) },
+                                onPin = { viewModel.pin(entry) },
+                                onShare = { viewModel.share(entry) },
+                                onHistory = { viewModel.toggleHistory(entry) },
+                                onCorrect = { t -> viewModel.correct(entry, t) },
+                            )
                         }
                     }
                 }
@@ -124,9 +160,21 @@ fun MemoryScreen(viewModel: MemoryViewModel, onOpenDrawer: () -> Unit) {
 }
 
 @Composable
-private fun MemoryRow(entry: MemoryEntry, onRemove: () -> Unit) {
+private fun MemoryRow(
+    entry: MemoryEntry,
+    open: Boolean,
+    revisions: List<String>,
+    onRemove: () -> Unit,
+    onPin: () -> Unit,
+    onShare: () -> Unit,
+    onHistory: () -> Unit,
+    onCorrect: (String) -> Unit,
+) {
+    var fix by remember(entry.id) { mutableStateOf("") }
     GlowCard(modifier = Modifier.fillMaxWidth()) {
         Column {
+            Text(entry.badge(), style = MaterialTheme.typography.labelSmall,
+                color = if (entry.pinned) JarvisPalette.Accent else JarvisPalette.TextSecondary)
             Text(entry.content, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyLarge)
             Spacer(Modifier.height(4.dp))
             Row(
@@ -135,8 +183,21 @@ private fun MemoryRow(entry: MemoryEntry, onRemove: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 entry.target?.let { Text(it.uppercase(), style = MaterialTheme.typography.labelLarge, color = JarvisPalette.TextSecondary) }
-                IconButton(onClick = onRemove, modifier = Modifier.height(28.dp)) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Remove", tint = JarvisPalette.Error)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onPin) { Text(if (entry.pinned) "Unpin" else "Pin") }
+                    if (entry.owner.isNotBlank()) TextButton(onClick = onShare) { Text(if (entry.shared) "Private" else "Share") }
+                    TextButton(onClick = onHistory) { Text(if (open) "Close" else "History") }
+                    IconButton(onClick = onRemove, modifier = Modifier.height(28.dp)) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Forget", tint = JarvisPalette.Error)
+                    }
+                }
+            }
+            if (open) {
+                revisions.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = fix, onValueChange = { fix = it }, modifier = Modifier.weight(1f),
+                        placeholder = { Text("Correct it: the right fact is…") }, singleLine = true)
+                    TextButton(onClick = { onCorrect(fix.trim()); fix = "" }, enabled = fix.isNotBlank()) { Text("Correct") }
                 }
             }
         }

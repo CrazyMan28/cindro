@@ -2002,7 +2002,17 @@ static bool isIntelMethodName(const QString &m)
            || m.startsWith(QStringLiteral("notify.")) || m.startsWith(QStringLiteral("proactive."))
            || m.startsWith(QStringLiteral("review.")) || m.startsWith(QStringLiteral("mode."))
            || m.startsWith(QStringLiteral("connector.")) || m == QStringLiteral("command.center")
-           || m == QStringLiteral("events.list");
+           || m == QStringLiteral("events.list")
+           // E16 layered memory (the legacy memory.list/search/add/remove keep their own signals)
+           || m == QStringLiteral("memory.get") || m == QStringLiteral("memory.edit")
+           || m == QStringLiteral("memory.supersede") || m == QStringLiteral("memory.revisions")
+           || m == QStringLiteral("memory.pin") || m == QStringLiteral("memory.share")
+           || m == QStringLiteral("memory.timeline") || m == QStringLiteral("memory.usage")
+           || m == QStringLiteral("memory.compactions") || m == QStringLiteral("memory.expand")
+           || m == QStringLiteral("memory.life") || m == QStringLiteral("memory.life.set")
+           || m.startsWith(QStringLiteral("memory.settings.")) || m == QStringLiteral("memory.export")
+           || m == QStringLiteral("memory.bots") || m == QStringLiteral("history.expand")
+           || m == QStringLiteral("context.budget") || m == QStringLiteral("session.switch_brain");
 }
 
 // E45.07: connect Google from THIS computer for the (maybe headless) server:

@@ -46,14 +46,19 @@ def _err(exc: Exception) -> str:
     return json.dumps({"error": str(exc)})
 
 
-def remember(text: str, tags: list[str] | None = None, agent: str = "") -> str:
-    """Save a fact to Cindro's long-term memory so it persists across sessions
-    (preferences, project facts, decisions). Pass `agent` (an agent name or a
-    paired-machine id, e.g. "ci-runner-104") to scope the fact to THAT agent so
-    it is only recalled with recall(agent=...); omit it for global memory.
-    Returns {id}."""
+def remember(text: str, tags: list[str] | None = None, agent: str = "", kind: str = "fact",
+             private: bool = False, evidence: list[dict] | None = None, verified: bool = False) -> str:
+    """Save a fact to Cindro's long-term memory so it persists across sessions.
+    `kind`: fact | preference | person | project | responsibility | deadline |
+    goal | procedure | engineering | instruction. For engineering findings set
+    `verified` only when you actually tested it, and add `evidence`
+    ([{type: file|commit|pr|url|log, ref}]). `private=True` keeps it to you (your
+    bot). `agent` scopes it to a paired machine. Passwords, tokens and keys are
+    refused — they belong in the vault. Returns {id}."""
     try:
-        params: dict = {"text": text, "tags": tags or []}
+        params: dict = {"text": text, "tags": tags or [], "kind": kind, "private": private,
+                        "evidence": evidence or [], "verified": verified,
+                        "session_id": os.environ.get("JARVIS_AGENT_SESSION", "")}
         if agent:
             params["agent"] = agent
         return json.dumps(daemon_client.call("memory.add", params))
@@ -61,15 +66,16 @@ def remember(text: str, tags: list[str] | None = None, agent: str = "") -> str:
         return _err(exc)
 
 
-def recall(query: str = "", agent: str = "", limit: int = 20) -> str:
-    """Full-text search Cindro's long-term memory for relevant facts. Pass
-    `agent` (an agent name / paired-machine id) to recall ONLY that agent's
-    scoped memories (empty `query` + `agent` returns that agent's recent
-    state — the condition-polling pattern). Omit `agent` for global recall."""
+def recall(query: str = "", agent: str = "", limit: int = 20, kind: str = "") -> str:
+    """Search Cindro's long-term memory (only what your bot may read). Pass
+    `agent` (a paired-machine id) for that machine's scoped memories, `kind` to
+    filter (e.g. "engineering" before touching code you've worked on)."""
     try:
-        params: dict = {"q": query, "limit": limit}
+        params: dict = {"q": query, "limit": limit, "session_id": os.environ.get("JARVIS_AGENT_SESSION", "")}
         if agent:
             params["agent"] = agent
+        if kind:
+            params["kind"] = kind
         return json.dumps(daemon_client.call("memory.search", params))
     except Exception as exc:  # noqa: BLE001
         return _err(exc)
@@ -374,6 +380,93 @@ def register(mcp: FastMCP) -> None:
         try:
             return json.dumps(daemon_client.call("ledger.hold", {
                 "target": target, "reason": reason, "scope": scope, "minutes": minutes, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    # ---- E16 layered memory: correct, expand, capture, life model ------------
+    @mcp.tool()
+    def memory_correct(id: str, text: str, reason: str = "") -> str:
+        """Correct a memory that turned out wrong or outdated. The old version is
+        kept in its history (superseded), the new one is used from now on."""
+        try:
+            return json.dumps(daemon_client.call("memory.supersede", {"id": id, "text": text, "reason": reason,
+                                                                      "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def memory_expand(id: str) -> str:
+        """Everything behind one memory: its revisions, linked entities, source and
+        evidence. Use when a memory in your context is too terse."""
+        try:
+            return json.dumps(daemon_client.call("memory.expand", {"id": id, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def history_expand(query: str = "", from_seq: int = -1, to_seq: int = -1, limit: int = 40,
+                       session: str = "") -> str:
+        """The exact original turns and tool output of this conversation (or one of
+        your own earlier sessions) — use it when a summary/digest isn't enough,
+        e.g. to recover an exact error message, number or decision."""
+        try:
+            return json.dumps(daemon_client.call("history.expand", {
+                "q": query, "from_seq": from_seq, "to_seq": to_seq, "limit": limit,
+                "session": session, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def memory_timeline(query: str = "", kind: str = "", limit: int = 20) -> str:
+        """Past episodes: finished tasks, decisions (with evidence), mistakes and
+        model handoffs. kind: task | decision | mistake | handoff | turn."""
+        try:
+            return json.dumps(daemon_client.call("memory.timeline", {"q": query, "kind": kind, "limit": limit,
+                                                                     "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def memory_capture(text: str, project: str = "", kind: str = "engineering", verified: bool = False,
+                       evidence: list[dict] | None = None, source: str = "claude_code") -> str:
+        """Hand Cindro something you learned while working (a bug and its root
+        cause, an edge case, a failed approach and why, the fix and how it was
+        verified). `project` scopes it to a repo/project; `verified` only if you
+        tested it. Laptop Claude Code / Codex call this through the gateway so
+        Cindro remembers it next time."""
+        try:
+            return json.dumps(daemon_client.call("memory.capture", {
+                "text": text, "project": project, "kind": kind, "verified": verified,
+                "evidence": evidence or [], "source": source, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def session_context(project: str) -> str:
+        """Project context to start a coding session with: project notes and
+        engineering findings Cindro has for `project` (never private memories)."""
+        try:
+            return json.dumps(daemon_client.call("memory.session_context", {"project": project, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def life_update(kind: str, text: str, replaces: str = "") -> str:
+        """(Executive) Keep the user's life model current: kind = responsibility |
+        preference | project | deadline | goal. Pass `replaces` (a memory id) when
+        this updates an existing item — the old one stays in history."""
+        try:
+            return json.dumps(daemon_client.call("memory.life.set", {"kind": kind, "text": text, "replaces": replaces,
+                                                                     "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def context_budget() -> str:
+        """How full this conversation's context is (window, used tokens, memory
+        tokens this turn, compactions so far)."""
+        try:
+            return json.dumps(daemon_client.call("context.budget", {"session_id": _sid()}))
         except Exception as exc:  # noqa: BLE001
             return _err(exc)
 
