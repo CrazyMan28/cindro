@@ -42,6 +42,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QRandomGenerator>
+#include <QScopedValueRollback>
 #include <QElapsedTimer>
 #include <QSaveFile>
 #include <QCryptographicHash>
@@ -910,6 +911,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handleAuthVerifyPin(req);
     else if (m == QStringLiteral("voice.stt"))
         resp = handleVoiceStt(req);
+    else if (m == QStringLiteral("voice.config"))
+        resp = handleVoiceConfig(req);
     else if (m == QStringLiteral("voice.tts"))
         resp = handleVoiceTts(req);
     else if (m == QStringLiteral("voice.list_voices"))
@@ -1096,6 +1099,7 @@ bool ControlServer::isAuthorityMutation(const QString &m)
         QStringLiteral("policy.remove"), QStringLiteral("policy.set_default"),
         QStringLiteral("phone.policy.set"), QStringLiteral("phone.policy.reset"),
         QStringLiteral("phone.config"),
+        QStringLiteral("voice.config"),
         QStringLiteral("hooks.add"), QStringLiteral("hooks.remove"),
         QStringLiteral("hooks.test"),
         QStringLiteral("plan.approve"),
@@ -9175,16 +9179,155 @@ QString ControlServer::mistralKey() const
     return m_settings.apiKey(QStringLiteral("mistral"));
 }
 
+QJsonObject ControlServer::speechConfig() const
+{
+    return QJsonDocument::fromJson(
+        QByteArray::fromBase64(m_settings.apiKey(QStringLiteral("mistral_speech")).toLatin1())).object();
+}
+
+bool ControlServer::isConfiguredVoice(const QString &id)
+{
+    if (id.isEmpty())
+        return true;
+    const auto catalog = handleVoiceListVoices(Request{}).result;
+    for (const QJsonValue &entry : catalog.value(QStringLiteral("voices")).toArray())
+        if (entry.toObject().value(QStringLiteral("id")).toString() == id)
+            return true;
+    return false;
+}
+
+Response ControlServer::handleVoiceConfig(const Request &req)
+{
+    const QString action = req.params.value(QStringLiteral("action")).toString(QStringLiteral("get"));
+    const auto state = [this] {
+        const QJsonObject saved = speechConfig();
+        return QJsonObject{
+            {QStringLiteral("mistral_configured"), !saved.isEmpty()},
+            {QStringLiteral("models"), saved.value(QStringLiteral("models")).toObject()},
+            {QStringLiteral("stt_model"), saved.value(QStringLiteral("stt_model")).toString()},
+            {QStringLiteral("tts_model"), saved.value(QStringLiteral("tts_model")).toString()},
+            {QStringLiteral("stt_provider"), m_settings.sttProvider()},
+            {QStringLiteral("tts_provider"), m_settings.ttsProvider()},
+            {QStringLiteral("local_available"),
+             VoiceProvider::sttLocalUsable(QStringLiteral("whisper"))
+                 && VoiceProvider::ttsLocalUsable(QStringLiteral("piper"))}};
+    };
+    const auto fail = [&](const QString &code, const QString &message) {
+        return Response::failure(req.id, code, message);
+    };
+    if (action == QStringLiteral("get"))
+        return Response::success(req.id, state());
+    if (m_configuringSpeech)
+        return fail(QStringLiteral("busy"), QStringLiteral("Speech configuration is already being verified."));
+    QScopedValueRollback configuring(m_configuringSpeech, true);
+
+    if (action == QStringLiteral("local")) {
+        if (!state().value(QStringLiteral("local_available")).toBool())
+            return fail(QStringLiteral("voice_unavailable"), QStringLiteral("Install Whisper and Piper on the server to use local speech."));
+        const QString previousStt = m_settings.sttProvider();
+        const QString previousTts = m_settings.ttsProvider();
+        m_settings.setSttProvider(QStringLiteral("whisper"));
+        m_settings.setTtsProvider(QStringLiteral("piper"));
+        if (!m_settings.saveConfig()) {
+            m_settings.setSttProvider(previousStt);
+            m_settings.setTtsProvider(previousTts);
+            return fail(QStringLiteral("unavailable"), QStringLiteral("Could not save speech settings."));
+        }
+        return Response::success(req.id, state());
+    }
+    if (action != QStringLiteral("mistral"))
+        return fail(QStringLiteral("bad_request"), QStringLiteral("Unknown speech configuration action."));
+
+    const QString key = req.params.value(QStringLiteral("api_key")).toString().trimmed();
+    static const QRegularExpression bearer(QStringLiteral("^[A-Za-z0-9._~+/=-]{8,512}$"));
+    if (!bearer.match(key).hasMatch())
+        return fail(QStringLiteral("bad_request"), QStringLiteral("Enter a Mistral API key."));
+
+    VoiceService voice(key);
+    const QJsonObject catalog = voice.models();
+    if (!catalog.value(QStringLiteral("data")).isArray())
+        return fail(QStringLiteral("mistral_unavailable"),
+                    QStringLiteral("Mistral could not verify this key. Check the key and the server’s internet connection."));
+    const QJsonObject models = VoiceService::speechModels(catalog.value(QStringLiteral("data")).toArray());
+    const auto select = [&](const QString &kind, const QString &preferred) {
+        const QJsonArray available = models.value(kind).toArray();
+        if (available.contains(preferred))
+            return preferred;
+        return available.isEmpty() ? QString() : available.first().toString();
+    };
+    const QString stt = select(QStringLiteral("stt"), QStringLiteral("voxtral-mini-transcribe-3-0"));
+    const QString tts = select(QStringLiteral("tts"), QStringLiteral("voxtral-mini-tts-3-0"));
+    if (stt.isEmpty() || tts.isEmpty())
+        return fail(QStringLiteral("voice_unavailable"),
+                    QStringLiteral("This Mistral key must have access to both speech recognition and speech synthesis."));
+
+    QJsonArray voices;
+    for (const QJsonValue &entry : voice.presetVoices().value(QStringLiteral("data")).toArray()) {
+        const QJsonObject row = entry.toObject();
+        const QString id = row.value(QStringLiteral("slug")).toString(row.value(QStringLiteral("id")).toString());
+        const QString name = row.value(QStringLiteral("name")).toString();
+        if (!id.isEmpty() && !name.isEmpty() && id.size() <= 128)
+            voices.append(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("label"), name},
+                                      {QStringLiteral("custom"), false}});
+    }
+    if (voices.isEmpty())
+        return fail(QStringLiteral("voice_unavailable"), QStringLiteral("Mistral did not return any preset voices for this key."));
+
+    QString defaultVoice = voices.first().toObject().value(QStringLiteral("id")).toString();
+    for (const QJsonValue &entry : voices) {
+        const QString id = entry.toObject().value(QStringLiteral("id")).toString();
+        if (id == VoiceService::defaultVoice()) {
+            defaultVoice = id;
+            break;
+        }
+    }
+    const auto sample = voice.tts(QStringLiteral("Cindro speech test."), defaultVoice,
+                                  QStringLiteral("wav"), tts, 12000);
+    if (!sample.ok)
+        return fail(QStringLiteral("voice_unavailable"), QStringLiteral("The selected Mistral model did not generate test audio."));
+    const auto transcript = voice.stt(sample.audio, sample.mime, QString(), stt, 12000);
+    if (!transcript.ok || transcript.text.trimmed().isEmpty())
+        return fail(QStringLiteral("voice_unavailable"), QStringLiteral("The selected Mistral model did not transcribe the test audio."));
+
+    const QString slot = QStringLiteral("mistral_speech");
+    const QString previous = m_settings.apiKey(slot);
+    const QJsonObject verified{{QStringLiteral("key"), key}, {QStringLiteral("models"), models},
+                               {QStringLiteral("stt_model"), stt}, {QStringLiteral("tts_model"), tts},
+                               {QStringLiteral("voices"), voices}, {QStringLiteral("default_voice"), defaultVoice}};
+    m_settings.setApiKey(slot,
+                         QString::fromLatin1(QJsonDocument(verified).toJson(QJsonDocument::Compact).toBase64()));
+    if (!m_settings.saveSecrets()) {
+        m_settings.setApiKey(slot, previous);
+        return fail(QStringLiteral("unavailable"), QStringLiteral("Could not save the Mistral key in the server vault."));
+    }
+    const QString previousStt = m_settings.sttProvider();
+    const QString previousTts = m_settings.ttsProvider();
+    m_settings.setSttProvider(QStringLiteral("voxtral"));
+    m_settings.setTtsProvider(QStringLiteral("voxtral"));
+    if (!m_settings.saveConfig()) {
+        m_settings.setSttProvider(previousStt);
+        m_settings.setTtsProvider(previousTts);
+        m_settings.setApiKey(slot, previous);
+        m_settings.saveSecrets();
+        return fail(QStringLiteral("unavailable"), QStringLiteral("Could not save speech settings."));
+    }
+    return Response::success(req.id, state());
+}
+
 Response ControlServer::handleVoiceStt(const Request &req)
 {
-    const QString key = mistralKey();
+    const QJsonObject speech = speechConfig();
     // The effective provider: explicit param, else the persisted setting.
     QString provider = req.params.value(QStringLiteral("provider")).toString();
     if (provider.isEmpty())
         provider = m_settings.sttProvider();
+    const bool local = provider == QStringLiteral("whisper");
+    const QString key = local ? QString() : speech.value(QStringLiteral("key")).toString(mistralKey());
     // Only hard-fail on a missing Mistral key when the effective provider would
     // need it (i.e. it isn't a usable local provider — local whisper needs no key).
-    if (key.isEmpty() && !VoiceProvider::sttLocalUsable(provider))
+    if (local && !VoiceProvider::sttLocalUsable(provider))
+        return Response::failure(req.id, QStringLiteral("voice_unavailable"), QStringLiteral("Local Whisper is unavailable."));
+    if (!local && key.isEmpty())
         return Response::failure(req.id, QStringLiteral("no_voice_key"),
                                  QStringLiteral("Mistral API key not configured"));
 
@@ -9195,12 +9338,14 @@ Response ControlServer::handleVoiceStt(const Request &req)
                                  QStringLiteral("audio_b64 is required"));
     const QString mime = req.params.value(QStringLiteral("mime")).toString();
     const QString lang = req.params.value(QStringLiteral("lang")).toString();
-    const QString model = req.params.value(QStringLiteral("model")).toString();
+    const QString model = req.params.value(QStringLiteral("model")).toString(
+        local ? QString() : speech.value(QStringLiteral("stt_model")).toString());
 
     const VoiceService::Result r =
         VoiceProvider::sttWithProvider(provider, key, audio, mime, lang, model, 30000);
     if (!r.ok)
-        return Response::failure(req.id, QStringLiteral("voice_stt_failed"), r.error);
+        return Response::failure(req.id, QStringLiteral("voice_stt_failed"),
+                                 r.error.isEmpty() ? QStringLiteral("The speech provider could not transcribe the audio.") : r.error);
 
     QJsonObject result;
     result.insert(QStringLiteral("text"), r.text);
@@ -9216,14 +9361,18 @@ Response ControlServer::handleVoiceStt(const Request &req)
 
 Response ControlServer::handleVoiceTts(const Request &req)
 {
-    const QString key = mistralKey();
+    const QJsonObject speech = speechConfig();
     // The effective provider: explicit param, else the persisted setting.
     QString provider = req.params.value(QStringLiteral("provider")).toString();
     if (provider.isEmpty())
         provider = m_settings.ttsProvider();
+    const bool local = provider == QStringLiteral("piper");
+    const QString key = local ? QString() : speech.value(QStringLiteral("key")).toString(mistralKey());
     // Only hard-fail on a missing Mistral key when the effective provider would
     // need it (i.e. it isn't a usable local provider — local piper needs no key).
-    if (key.isEmpty() && !VoiceProvider::ttsLocalUsable(provider))
+    if (local && !VoiceProvider::ttsLocalUsable(provider))
+        return Response::failure(req.id, QStringLiteral("voice_unavailable"), QStringLiteral("Local Piper is unavailable."));
+    if (!local && key.isEmpty())
         return Response::failure(req.id, QStringLiteral("no_voice_key"),
                                  QStringLiteral("Mistral API key not configured"));
 
@@ -9234,28 +9383,43 @@ Response ControlServer::handleVoiceTts(const Request &req)
     // Effective voice: explicit param, else the persisted tts_voice setting, else
     // the product default (the cloned "jarvice" voice).
     QString vc = req.params.value(QStringLiteral("voice")).toString();
+    if (vc.isEmpty()) {
+        const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
+        if (const auto bot = botRowOf(sessionId))
+            vc = bot->voiceId;
+    }
+    if (vc.isEmpty())
+        vc = req.params.value(QStringLiteral("fallback_voice")).toString();
+    const bool chosenVoice = !vc.isEmpty();
     if (vc.isEmpty())
         vc = m_settings.ttsVoice();
-    if (vc.isEmpty())
-        vc = kCloneVoiceDefault;
+    if (vc.isEmpty() && !local)
+        vc = speech.value(QStringLiteral("default_voice")).toString(kCloneVoiceDefault);
     const QString format = req.params.value(QStringLiteral("format")).toString();
-    const QString model = req.params.value(QStringLiteral("model")).toString();
+    const QString model = req.params.value(QStringLiteral("model")).toString(
+        local ? QString() : speech.value(QStringLiteral("tts_model")).toString());
 
     // A cloned voice synths from a reference clip (ref_audio) and clears the named
-    // voice. If the clip is missing on disk, fall back to a stock voice so the
-    // assistant still speaks rather than erroring on an unknown slug.
-    QString refB64 = cloneRefAudioB64(vc);
+    // voice. The inherited default can use a stock voice if its clip is absent.
+    // An explicit voice or preview should report the missing clip.
+    QString refB64 = vc.isEmpty() ? QString() : cloneRefAudioB64(vc);
+    if (local && !refB64.isEmpty())
+        return Response::failure(req.id, QStringLiteral("voice_unavailable"), QStringLiteral("Choose a Piper voice for local speech."));
     if (refB64.isEmpty() && (vc == kCloneVoiceDefault || vc.startsWith(QStringLiteral("clone:")))) {
+        if (chosenVoice)
+            return Response::failure(req.id, QStringLiteral("voice_unavailable"),
+                                     QStringLiteral("The selected voice’s reference audio is unavailable."));
         qWarning("voice.tts: clone voice '%s' has no reference clip "
                  "(~/.config/jarvis/voices/) — using stock voice", qPrintable(vc));
-        vc = VoiceService::defaultVoice();
+        vc = speech.value(QStringLiteral("default_voice")).toString(VoiceService::defaultVoice());
     }
     const QString effVoice = refB64.isEmpty() ? vc : QString();
 
     const VoiceService::Result r =
         VoiceProvider::ttsWithProvider(provider, key, text, effVoice, format, model, 30000, refB64);
     if (!r.ok)
-        return Response::failure(req.id, QStringLiteral("voice_tts_failed"), r.error);
+        return Response::failure(req.id, QStringLiteral("voice_tts_failed"),
+                                 r.error.isEmpty() ? QStringLiteral("The speech provider could not synthesize the audio.") : r.error);
 
     QJsonObject result;
     result.insert(QStringLiteral("audio_b64"), QString::fromLatin1(r.audio.toBase64()));
@@ -9297,7 +9461,9 @@ Response ControlServer::handleVoiceListVoices(const Request &req)
     QJsonArray voxtralVoices;
     for (const QJsonValue &c : m_voiceLib.toListJson())
         voxtralVoices.append(c);
-    for (const QJsonValue &v : stockVoices)
+    const QJsonObject speech = speechConfig();
+    const QJsonArray presets = speech.value(QStringLiteral("voices")).toArray();
+    for (const QJsonValue &v : (presets.isEmpty() ? stockVoices : presets))
         voxtralVoices.append(v);
 
     // Provider-aware: the active TTS provider decides which voice list is
@@ -9314,7 +9480,7 @@ Response ControlServer::handleVoiceListVoices(const Request &req)
     // VoiceService default slug.
     const QString cur = m_settings.ttsVoice();
     result.insert(QStringLiteral("default"),
-                  cur.isEmpty() ? kCloneVoiceDefault : cur);
+                  cur.isEmpty() ? speech.value(QStringLiteral("default_voice")).toString(kCloneVoiceDefault) : cur);
     // Provider lists so a single call gives the picker both, plus a per-provider
     // voice map so the desktop can switch provider client-side without a round-trip.
     result.insert(QStringLiteral("stt_providers"), VoiceProvider::sttProviders());
@@ -9323,9 +9489,6 @@ Response ControlServer::handleVoiceListVoices(const Request &req)
     byProvider.insert(QStringLiteral("voxtral"), voxtralVoices);
     byProvider.insert(QStringLiteral("piper"), piperVoices);
     result.insert(QStringLiteral("voices_by_provider"), byProvider);
-    result.insert(QStringLiteral("note"),
-                  QStringLiteral("Voxtral preset speakers; if a slug is rejected, "
-                                 "voice.tts falls back to en_paul_neutral."));
     return Response::success(req.id, result);
 }
 

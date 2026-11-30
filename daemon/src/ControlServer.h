@@ -192,6 +192,9 @@ public:
     // Voice (Mistral Voxtral, laptop-proxied). Shared by Contract A + Contract C.
     Response handleVoiceStt(const Request &req);
     Response handleVoiceTts(const Request &req);
+    Response handleVoiceConfig(const Request &req);
+    QJsonObject speechConfig() const;
+    bool isConfiguredVoice(const QString &id);
     // Curated list of Mistral Voxtral voice slugs for the TTS picker, plus the
     // user's NAMED cloned voices (the library) and the current default.
     Response handleVoiceListVoices(const Request &req);
@@ -1005,6 +1008,7 @@ private:
     // parsing). Created in start() once m_store is open.
     SettingsStore m_settings;
     VoiceLibrary m_voiceLib; // named cloned-voice library (manifest + clips)
+    bool m_configuringSpeech = false;
     // Cross-platform self-update: runs packaging/update.sh / windows/update.ps1
     // and parses their JSON. A QTimer re-checks `main` on the auto_update interval
     // and NOTIFIES on "behind" (never auto-applies). Configured in start().

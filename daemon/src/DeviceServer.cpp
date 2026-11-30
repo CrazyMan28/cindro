@@ -1078,7 +1078,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("bots.list"), QStringLiteral("bots.get"), QStringLiteral("bots.panel"),
         QStringLiteral("bots.propose"), QStringLiteral("bots.hire"), QStringLiteral("bots.identity.set"),
         QStringLiteral("bots.archive"), QStringLiteral("bots.restore"), QStringLiteral("bots.stage.set"),
-        QStringLiteral("bots.standing"), QStringLiteral("bots.suggestion.hide"),
+        QStringLiteral("bots.standing"), QStringLiteral("bots.suggestion.hide"), QStringLiteral("bots.voice.set"),
         QStringLiteral("inbox.send"), QStringLiteral("inbox.list"), QStringLiteral("inbox.ack"),
         QStringLiteral("inbox.threads"), QStringLiteral("inbox.thread"),
         QStringLiteral("team.links.set"), QStringLiteral("team.links.list"),

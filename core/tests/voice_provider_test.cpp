@@ -57,6 +57,17 @@ int main(int argc, char **argv)
 
     QCoreApplication app(argc, argv);
 
+    const auto voiceModels = VoiceService::speechModels(QJsonArray{
+        QJsonObject{{"id", "transcribe"}, {"capabilities", QJsonObject{{"audio_transcription", true}}}},
+        QJsonObject{{"id", "realtime"}, {"capabilities", QJsonObject{{"audio_transcription_realtime", true}}}},
+        QJsonObject{{"id", "synthesize"}, {"capabilities", QJsonObject{{"audio_speech", true}}}},
+        QJsonObject{{"id", "archived"}, {"archived", true}, {"capabilities", QJsonObject{{"audio_speech", true}}}},
+        QJsonObject{{"id", "vision-only"}, {"capabilities", QJsonObject{{"audio", true}}}}
+    });
+    check(voiceModels.value("stt").toArray() == QJsonArray{"transcribe"}, "file transcription requires its own capability");
+    check(voiceModels.value("tts").toArray() == QJsonArray{"synthesize"}, "TTS excludes archived and audio-input-only models");
+    check(voiceModels.value("realtime_stt").toArray() == QJsonArray{"realtime"}, "realtime STT is recognized independently");
+
     // --- (a) provider enumeration always includes voxtral(available) --------
     {
         const QJsonArray stt = VP::sttProviders();

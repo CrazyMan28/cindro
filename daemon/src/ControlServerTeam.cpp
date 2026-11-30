@@ -344,7 +344,7 @@ QJsonObject ControlServer::botPanel(const BotRow &b)
         vb.insert(QStringLiteral("model"), row->model);
     }
     vb.insert(QStringLiteral("profile_ref"), b.profileRef);
-    vb.insert(QStringLiteral("voice"), m_settings.ttsVoice());
+    vb.insert(QStringLiteral("voice"), b.voiceId.isEmpty() ? m_settings.ttsVoice() : b.voiceId);
     p.insert(QStringLiteral("voice_brain"), vb);
     // Suggestions: real pending work for this bot (queued messages, its asks),
     // minus those the user hid.
@@ -586,6 +586,19 @@ Response ControlServer::dispatchTeam(const Request &req)
         o.insert(QStringLiteral("sessions"), QJsonArray::fromStringList(m_team.sessionsForBot(b->id)));
         return ok(o);
     }
+    if (m == QStringLiteral("bots.voice.set")) {
+        auto bot = m_team.bot(str(p, "id"));
+        const QJsonValue voice = p.value(QStringLiteral("voice_id"));
+        if (!bot || bot->archived || bot->kind == QStringLiteral("worker"))
+            return fail(QStringLiteral("not_found"), QStringLiteral("no active permanent bot found"));
+        if (!voice.isString() || !isConfiguredVoice(voice.toString()))
+            return fail(QStringLiteral("bad_request"), QStringLiteral("choose an available voice or inherit the default"));
+        bot->voiceId = voice.toString();
+        if (!m_team.upsertBot(*bot))
+            return fail(QStringLiteral("unavailable"), QStringLiteral("could not save the bot voice"));
+        broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), bot->id}});
+        return ok(bot->toJson());
+    }
     if (m == QStringLiteral("bots.identity.set")) {
         auto b = m_team.bot(str(p, "id"));
         if (!b)
@@ -626,6 +639,8 @@ Response ControlServer::dispatchTeam(const Request &req)
         BotRow b = BotRow::fromJson(p.value(QStringLiteral("bot")).toObject());
         if (b.name.trimmed().isEmpty())
             return fail(QStringLiteral("bad_request"), QStringLiteral("a bot needs a name"));
+        if (!isConfiguredVoice(b.voiceId))
+            return fail(QStringLiteral("bad_request"), QStringLiteral("choose an available voice"));
         if (human && !b.workspaceRoot.isEmpty())
             return fail(QStringLiteral("approval_required"),
                         QStringLiteral("hire the bot first, then use workspace.request_root to approve a folder"));

@@ -109,6 +109,7 @@ qt_add_qml_module(cindro-sidebar
         qml/ManifestPage.qml
         qml/NotYet.qml
         qml/OnboardingChat.qml
+        qml/SpeechSetupCard.qml
         qml/BotFolderRow.qml
         qml/ConnectSetup.qml
         qml/Card.qml

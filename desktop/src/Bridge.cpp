@@ -1014,6 +1014,14 @@ void Bridge::listVoices()
     request(QStringLiteral("voice.list_voices"), {});
 }
 
+void Bridge::voiceConfig(const QString &action, const QString &key)
+{
+    QVariantMap params{{QStringLiteral("action"), action}};
+    if (action == QStringLiteral("mistral"))
+        params.insert(QStringLiteral("api_key"), key);
+    request(QStringLiteral("voice.config"), params, action);
+}
+
 // ---- Contract A v2 ---------------------------------------------------------
 
 void Bridge::openSession(const QString &sessionId)
@@ -2555,8 +2563,6 @@ void Bridge::finishDictationWav(const QByteArray &wav)
     QVariantMap params;
     params.insert(QStringLiteral("audio_b64"), QString::fromLatin1(wav.toBase64()));
     params.insert(QStringLiteral("mime"), QStringLiteral("audio/wav"));
-    if (!m_sttProvider.isEmpty())
-        params.insert(QStringLiteral("provider"), m_sttProvider);
     request(QStringLiteral("voice.stt"), params);
 }
 
@@ -2783,7 +2789,7 @@ void Bridge::voiceSpeak(const QString &text)
     // replies never overlap or jump order (one request in flight at a time).
     if (text.trimmed().isEmpty())
         return;
-    m_ttsReqQueue.append(TtsReq{text.trimmed(), /*voiceMode=*/false});
+    m_ttsReqQueue.append(TtsReq{text.trimmed(), /*voiceMode=*/false, m_sessionId});
     pumpTtsRequests();
 }
 
@@ -2927,8 +2933,6 @@ void Bridge::stopListening()
     QVariantMap params;
     params.insert(QStringLiteral("audio_b64"), QString::fromLatin1(wav.toBase64()));
     params.insert(QStringLiteral("mime"), QStringLiteral("audio/wav"));
-    if (!m_sttProvider.isEmpty())
-        params.insert(QStringLiteral("provider"), m_sttProvider);
     request(QStringLiteral("voice.stt"), params, QStringLiteral("__voicemode__"));
 }
 
@@ -3155,8 +3159,6 @@ void Bridge::handsFreeFeed(const QByteArray &chunk)
     QVariantMap params;
     params.insert(QStringLiteral("audio_b64"), QString::fromLatin1(wav.toBase64()));
     params.insert(QStringLiteral("mime"), QStringLiteral("audio/wav"));
-    if (!m_sttProvider.isEmpty())
-        params.insert(QStringLiteral("provider"), m_sttProvider);
     request(QStringLiteral("voice.stt"), params, QStringLiteral("__voicemode__"));
     if (m_vadWatchdog)
         m_vadWatchdog->start(20000);     // resume if no TTS arrives within 20s
@@ -3170,7 +3172,7 @@ void Bridge::speak(const QString &text)
     // the single shared player guarantees no two clips ever overlap.
     if (text.trimmed().isEmpty())
         return;
-    m_ttsReqQueue.append(TtsReq{text.trimmed(), /*voiceMode=*/true});
+    m_ttsReqQueue.append(TtsReq{text.trimmed(), /*voiceMode=*/true, m_sessionId});
     pumpTtsRequests();
 }
 
@@ -3185,10 +3187,8 @@ void Bridge::pumpTtsRequests()
     m_ttsRequested = true;
     QVariantMap params;
     params.insert(QStringLiteral("text"), req.text);
-    if (req.voiceMode && !m_ttsVoice.isEmpty())
-        params.insert(QStringLiteral("voice"), m_ttsVoice);
-    if (!m_ttsProvider.isEmpty())
-        params.insert(QStringLiteral("provider"), m_ttsProvider);
+    if (!req.sessionId.isEmpty())
+        params.insert(QStringLiteral("session_id"), req.sessionId);
     params.insert(QStringLiteral("format"), QStringLiteral("mp3"));
     // Voice mode tags __voicemode__ so the reply drives the orb + hands-free
     // resume; the chat "Speak replies" path uses no ctx.
@@ -4927,6 +4927,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit onboardingState(ok ? result : QVariantMap(), ok ? QString() : error.value(QStringLiteral("message")).toString());
         return;
     }
+    if (method == QStringLiteral("voice.config")) {
+        emit voiceConfigResult(ctx, ok ? result : QVariantMap(),
+                               ok ? QString() : error.value(QStringLiteral("message")).toString());
+        return;
+    }
     if (ctx == QStringLiteral("__manifest__")) {
         if (ok) {
             m_uiManifest = result;
@@ -5434,16 +5439,6 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             result.value(QStringLiteral("tts_providers")).toList(),
             result.value(QStringLiteral("voices_by_provider")).toMap());
     } else if (method == QStringLiteral("settings.get")) {
-        // Cache the preferred TTS voice slug so Voice Mode's speak() can pass it.
-        m_ttsVoice = result.value(QStringLiteral("tts_voice")).toString();
-        // Cache the STT/TTS provider so runtime voice calls pass it explicitly
-        // (defense in depth — the daemon already defaults from settings).
-        m_sttProvider = result.contains(QStringLiteral("stt_provider"))
-                            ? result.value(QStringLiteral("stt_provider")).toString()
-                            : QStringLiteral("voxtral");
-        m_ttsProvider = result.contains(QStringLiteral("tts_provider"))
-                            ? result.value(QStringLiteral("tts_provider")).toString()
-                            : QStringLiteral("voxtral");
         // Cache the agent mode (plan|build|coworker) for the live HUD chip.
         {
             const QString am = result.contains(QStringLiteral("agent_mode"))
@@ -5883,9 +5878,6 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             setVoiceCloneState(QStringLiteral("idle"));
             m_voiceClipBytes.clear(); // consumed
         }
-        // Keep the cached default in sync so Voice Mode's speak() uses the new one.
-        if (result.contains(QStringLiteral("default")))
-            m_ttsVoice = result.value(QStringLiteral("default")).toString();
         emit voiceLibraryChanged(result.value(QStringLiteral("voices")).toList(),
                                  result.value(QStringLiteral("default")).toString());
         emit voiceCloneResult(true, QString());

@@ -17,7 +17,7 @@
 //                                         answers + the connected accounts; only what the user
 //                                         keeps (maybe edited) goes into memory, tagged reviewed
 //   pair         {}                       phone paired (the QR is devices.pair_start, client side)
-//   voice        {voice?: slug}           E21.08: optional spoken voice (settings tts_voice)
+//   voice        {voice?: slug}           Optional spoken voice for the executive.
 //   brief        {time: "HH:MM"}          the morning briefing — creates the schedule
 // then "done". Every stage's effect is idempotent, so re-answering after a
 // restart (or from another device) never duplicates anything.
@@ -63,7 +63,7 @@ QJsonObject cardFor(const QString &stage, const QString &botName, const QString 
         text = QStringLiteral("Here’s what I picked up so far. Keep what’s right, fix what isn’t. "
                               "Only what you keep goes into my memory.");
     else if (stage == QStringLiteral("voice"))
-        text = QStringLiteral("Want me to talk out loud too? Pick a voice, or skip it. You can change it any time.");
+        text = QStringLiteral("Want me to listen and talk out loud? We can set up Mistral speech and try a few voices.");
     else if (stage == QStringLiteral("pair"))
         text = QStringLiteral("Your server is running. Let’s pair your phone so I can reach you and you can approve things with your fingerprint.");
     else if (stage == QStringLiteral("brief"))
@@ -213,7 +213,7 @@ Response ControlServer::dispatchOnboarding(const Request &req)
                         || stage == QStringLiteral("connect") || stage == QStringLiteral("brief")))
             return fail(QStringLiteral("forbidden"), QStringLiteral("answer this one in the desktop app"));
     }
-    const QJsonObject a = p.value(QStringLiteral("answer")).toObject();
+    QJsonObject a = p.value(QStringLiteral("answer")).toObject();
     auto exec = m_team.isOpen() ? m_team.bot(QStringLiteral("exec")) : std::nullopt;
 
     if (stage == QStringLiteral("look")) {
@@ -295,11 +295,17 @@ Response ControlServer::dispatchOnboarding(const Request &req)
                            QStringLiteral("first-run chat: %1 reviewed facts").arg(keep.size()));
     } else if (stage == QStringLiteral("voice")) {
         const QString v = a.value(QStringLiteral("voice")).toString().trimmed();
+        a = {};
         if (!v.isEmpty()) {
-            if (v.size() > 80)
+            if (!isConfiguredVoice(v))
                 return fail(QStringLiteral("bad_request"), QStringLiteral("unknown voice"));
-            m_settings.setTtsVoice(v);
-            m_settings.saveConfig();
+            if (!exec)
+                return fail(QStringLiteral("unavailable"), QStringLiteral("executive is unavailable"));
+            exec->voiceId = v;
+            if (!m_team.upsertBot(*exec))
+                return fail(QStringLiteral("unavailable"), QStringLiteral("could not save the executive’s voice"));
+            a.insert(QStringLiteral("voice"), v);
+            broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), exec->id}});
         }
     } else if (stage == QStringLiteral("pair")) {
         // The QR / pairing itself is devices.pair_start on the client; this just
