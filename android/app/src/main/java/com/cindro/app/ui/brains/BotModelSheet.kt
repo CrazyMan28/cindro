@@ -153,7 +153,7 @@ internal fun ModelProfileSheet(
                         security -> "Changes require fingerprint approval"
                         technical -> "Role profile"
                         saved != null -> "Bot override"
-                        else -> "Inherits ${overview.roleName(bot?.settings?.s("source").orEmpty())}"
+                        else -> "Inherits ${overview.roleName(bot.settings.s("source"))}"
                     })
                 }
             }

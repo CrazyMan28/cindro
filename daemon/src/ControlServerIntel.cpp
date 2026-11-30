@@ -302,7 +302,10 @@ bool ControlServer::syncStandingModel(const QString &sid, QString *error)
     const auto previous = m_sessionProfile.contains(sid)
         ? std::optional<ModelProfile>(m_sessionProfile.value(sid)) : ModelProfile::fromJson(stored.toObject());
     const auto next = profileForBot(*bot);
-    if (!next && !previous && !stored.isString())
+    const auto manual = stored.toObject().value(QStringLiteral("manual"));
+    if (manual.isObject() && manual.toObject() == (next ? next->toJson() : QJsonObject()))
+        return true;
+    if (!next && !previous && !stored.isString() && !manual.isObject())
         return true;
     const auto row = m_store.get(sid);
     if (!row)

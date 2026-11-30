@@ -154,6 +154,12 @@ async def smoke(d):
                and e["ev"].get("role") == "assistant"]
     ok(len(replies) == 3 and replies[2].startswith("reply "),
        "a saved model changes the next turn in the same standing conversation", replies)
+    await adm.call("session.switch_brain", {"session_id": gs, "brain": "codex", "model": "gpt-5-codex"})
+    await adm.call("session.send", {"session_id": gs, "text": "use my conversation override"})
+    await asyncio.sleep(1.0)
+    with open(os.path.join(d.home, ".codex_args")) as fh:
+        args = fh.read().splitlines()[-1]
+    ok("-m gpt-5-codex" in args, "an explicit conversation override still works for a standing chat", args)
     saved = await adm.call("profile.get", {"role_key": f"agent:{gpt}"})
     ok(saved.get("fallback") == ["fallback.default"], "fallback choice persists", saved.get("fallback"))
     phone, _, _, _ = await pair_device(d, adm, "Models test phone")

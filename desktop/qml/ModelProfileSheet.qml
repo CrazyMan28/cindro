@@ -50,6 +50,7 @@ Popup {
     height: Math.max(180, Math.min(parent.height - 28, form.implicitHeight + padding * 2))
     padding: 20
     modal: true
+    focus: true
     closePolicy: Popup.CloseOnEscape
     background: Rectangle { color: Tokens.s1; border.color: Tokens.line2; radius: Tokens.radiusR3 }
     Overlay.modal: Rectangle { color: "#b0000000" }
@@ -193,7 +194,12 @@ Popup {
                               : Models.sourceLabel(panel.settings)
                     }
                 }
-                ToolButton { text: "×"; Accessible.name: "Close model settings"; onClicked: panel.close(); palette.buttonText: Tokens.fg; font.pixelSize: 22 }
+                ToolButton {
+                    id: closeModel
+                    text: "×"; Accessible.name: "Close model settings"
+                    onClicked: panel.close(); palette.buttonText: Tokens.fg; font.pixelSize: 20
+                    background: Rectangle { color: closeModel.hovered ? Tokens.s3 : Tokens.s2; radius: Tokens.radiusR1 }
+                }
             }
 
             Text {

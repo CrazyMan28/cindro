@@ -19,7 +19,7 @@ ColumnLayout {
         model: root.options
         textRole: "label"
         valueRole: "key"
-        currentIndex: indexOfValue(root.key)
+        currentIndex: root.options.findIndex(option => option.key === root.key)
         onActivated: root.picked(currentValue)
         Accessible.name: root.label
         font.family: Tokens.fontSans

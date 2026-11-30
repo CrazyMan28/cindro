@@ -187,7 +187,7 @@ Item {
                             subtitle: "Select a bot to change its model, reasoning and fallback."
                             Copy { visible: page.bots.length === 0; text: "No bots are available." }
                             GridLayout {
-                                columns: content.width >= 700 ? 2 : 1
+                                columns: content.width >= 1010 ? 3 : content.width >= 700 ? 2 : 1
                                 rowSpacing: 9; columnSpacing: 9; Layout.fillWidth: true
                                 Repeater {
                                     model: page.bots
@@ -457,7 +457,7 @@ Item {
         x: Math.round((parent.width - width) / 2); y: Math.round((parent.height - height) / 2)
         width: Math.max(240, Math.min(490, parent.width - 28))
         height: Math.min(providerForm.implicitHeight + 36, parent.height - 28)
-        padding: 18; modal: true
+        padding: 18; modal: true; focus: true
         background: Rectangle { color: Tokens.s1; border.color: Tokens.line2; radius: Tokens.radiusR3 }
         Overlay.modal: Rectangle { color: "#b0000000" }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.reducedMotion ? 0 : Tokens.motionFast } }
@@ -473,7 +473,12 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     LabelText { text: Models.name(page.providerId); font.pixelSize: 22; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                    ToolButton { text: "×"; font.pixelSize: 22; palette.buttonText: Tokens.fg; Accessible.name: "Close provider"; onClicked: providerPopup.close() }
+                    ToolButton {
+                        id: closeProvider
+                        text: "×"; font.pixelSize: 20; palette.buttonText: Tokens.fg
+                        Accessible.name: "Close provider"; onClicked: providerPopup.close()
+                        background: Rectangle { color: closeProvider.hovered ? Tokens.s3 : Tokens.s2; radius: Tokens.radiusR1 }
+                    }
                 }
                 Copy { text: page.statusHere.label + " · " + Models.location(page.providerId, page.snapshot.host) }
                 Copy { visible: !!page.statusHere.detail; text: page.statusHere.detail }

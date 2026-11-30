@@ -823,6 +823,18 @@ Response ControlServer::dispatchMemoryV2(const Request &req)
             return fail(QStringLiteral("busy"), QStringLiteral("wait for the current turn to finish (or stop it)"));
         if (!switchSessionModel(*row, to, s_(p, "model")))
             return fail(QStringLiteral("unavailable"), m_store.lastError());
+        // A deliberate per-conversation switch stays in effect until the user
+        // changes the bot's configured profile again.
+        QJsonObject sessions = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
+        if (const auto bot = botRowOf(sid); bot && m_team.standingSession(bot->id) == sid) {
+            const auto profile = profileForBot(*bot);
+            sessions.insert(sid, QJsonObject{{QStringLiteral("manual"), profile ? profile->toJson() : QJsonObject()}});
+        } else {
+            sessions.remove(sid);
+        }
+        m_sessionProfile.remove(sid);
+        m_memSettings.insert(QStringLiteral("session_profiles"), sessions);
+        saveMemorySettings();
         const QString pkg = m_handoff.value(sid);
         return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("brain"), to}, {QStringLiteral("handoff"), pkg},
                               {QStringLiteral("handoff_tokens"), TokenEstimator::estimate(pkg)}});
