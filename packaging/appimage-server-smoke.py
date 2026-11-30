@@ -64,6 +64,8 @@ def selftest(image, home):
 async def server_checks(app, host_libs, codex):
     daemon = Daemon(str(app / "usr/bin/jarvisd"), "appimage-server-", fake_codex=CODEX,
                     extra_env={"JARVIS_ROLE": "server", "LD_LIBRARY_PATH": f"{app}/usr/lib:{host_libs}",
+                               "QT_FORCE_STDERR_LOGGING": "1",
+                               "QT_LOGGING_RULES": "qt.sql.qsqlquery.warning=true",
                                "CINDRO_TEST_HOST_LIBS": str(host_libs), "CINDRO_TEST_CODEX": str(codex)})
     daemon.extra_env.update(JARVIS_CONFIG_DIR=daemon.cfg, JARVIS_DATA_DIR=str(Path(daemon.home, "data")))
     bridge = asyncio.get_running_loop().create_future()
@@ -79,9 +81,8 @@ async def server_checks(app, host_libs, codex):
             Path(daemon.cfg, "phone.env").write_text(f"DEVICE_TOKEN=test-phone-token\nSERVER_PORT={port}\n")
             daemon.start()
             await daemon.wait_ready()
-            log = Path(daemon.home, "jarvisd.log")
-            assert "database not open" not in log.read_text().lower()
-            assert "database is not open" not in log.read_text().lower()
+            startup = Path(daemon.home, "jarvisd.log").read_text().lower()
+            assert "database not open" not in startup and "database is not open" not in startup
 
             async with AsyncExitStack() as sockets:
                 ctl = await control(daemon)
@@ -113,17 +114,16 @@ async def server_checks(app, host_libs, codex):
 
 async def check_phone_events(ctl, remote, phone, bridge):
     method = "phone.event.subscribe"
-    for client in (ctl, remote):
-        result = await client.call(method, {"on": True})
-        assert result.get("subscribed") is True and result.get("bridge_connected") is True, result
+    result = await ctl.call(method, {"on": True})
+    assert result.get("subscribed") is True and result.get("bridge_connected") is True, result
 
     def received(client, call_id):
         return [event for event in client.events if event.get("event") == "phone.event"
                 and event.get("data", {}).get("call_id") == call_id]
 
-    for call_id, on in (("subscribed", True), ("unsubscribed", False)):
+    for call_id, on in (("subscribed", True), ("unsubscribed", False), ("resubscribed", True)):
         result = await remote.call(method, {"on": on})
-        assert result.get("subscribed") is on, result
+        assert result.get("subscribed") is on and result.get("bridge_connected") is True, result
         await bridge.send(json.dumps({"type": "incoming_call", "call_id": call_id}))
         assert await wait_for(lambda: received(ctl, call_id) and received(phone, call_id), 5)
         # The ping reply follows any call event queued for this socket.

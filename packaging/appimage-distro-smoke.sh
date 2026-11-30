@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 #
 # E03.09: run a Cindro AppImage UNPATCHED on another distro (inside a plain
-# debian:trixie or fedora:44 container). Installs only the host libraries an
-# AppImage is supposed to take from the host (the AppImage excludelist set:
-# GL/EGL, glib, X/xcb, wayland, dbus, audio clients, ...), then:
+# debian:trixie or fedora:44 container). Installs its host-provided libraries
+# (GL/EGL, glib, X/xcb, wayland, dbus, audio clients, ...) and smoke-test tools:
 #   1. AppImage --selftest (offscreen) must exit 0
 #   2. the bundled jarvisd must serve RPCs in server mode and launch host CLIs
 #
