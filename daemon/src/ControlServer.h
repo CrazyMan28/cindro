@@ -1120,6 +1120,10 @@ public:
     LendSettings routeLend() const;
     // Re-route waiting tasks (a device came online / lend changed).
     void rerouteWaitingTasks();
+public:
+    // E08.04 (public for tests/smokes)
+    static QString nativeHookCommand(const QString &sessionId);
+    QString writeNativeHookSettings(const QString &sessionId);
 private:
     QHash<QString, DeviceLive> m_deviceLive;
     QJsonArray m_outpostMachinesCache; // last /api/machines answer (E04.01 overview)

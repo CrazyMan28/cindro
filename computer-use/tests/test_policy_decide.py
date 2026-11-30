@@ -1,0 +1,71 @@
+"""E08.03: policy.py asks the daemon's PolicyEngine; fails closed when it is down."""
+
+import pytest
+
+from computer_use_mcp import daemon_client, policy
+
+
+@pytest.fixture(autouse=True)
+def _rules(tmp_path, monkeypatch):
+    f = tmp_path / "trust_policies.json"
+    f.write_text('{"version":1,"default":"allow","rules":[]}')
+    monkeypatch.setenv("JARVIS_TRUST_POLICIES_FILE", str(f))
+    policy._cache.update(mtime=None, path=None, doc=None)
+    monkeypatch.setattr(policy, "_log", lambda *a, **k: None)
+
+
+def _daemon(monkeypatch, reply=None, exc=None):
+    seen = []
+
+    def call(method, params=None, timeout=15.0):
+        seen.append((method, params))
+        if exc:
+            raise exc
+        return reply
+
+    monkeypatch.setattr(daemon_client, "call", call)
+    return seen
+
+
+def test_daemon_down_denies_writes(monkeypatch):
+    _daemon(monkeypatch, exc=RuntimeError("connection refused"))
+    for tool in ("bash", "browser_click", "type_text", "write_file", "bg_start"):
+        with pytest.raises(PermissionError, match="fails closed"):
+            policy._decide_gate(tool, {})
+
+
+def test_daemon_down_reads_still_run(monkeypatch):
+    _daemon(monkeypatch, exc=RuntimeError("connection refused"))
+    for tool in ("screenshot", "read_file", "list_windows", "bg_status", "todo_read"):
+        assert policy._decide_gate(tool, {}) is False  # legacy gate decides
+
+
+def test_deny_raises_and_allow_passes(monkeypatch):
+    seen = _daemon(monkeypatch, {"decision": "deny", "layer": "hard_deny", "rule_ids": ["r1"],
+                                 "reason": "nope"})
+    with pytest.raises(PermissionError, match="r1"):
+        policy._decide_gate("browser_click", {"x": 1})
+    assert seen[0][0] == "policy.decide"
+    assert seen[0][1]["action"]["tool"] == "browser.click"
+    _daemon(monkeypatch, {"decision": "allow", "layer": "allow"})
+    assert policy._decide_gate("browser_click", {}) is True
+
+
+def test_ask_routes_to_approval(monkeypatch):
+    _daemon(monkeypatch, {"decision": "ask", "layer": "mandatory_ask", "rule_ids": ["builtin.restart"]})
+    monkeypatch.setattr(policy, "_approve", lambda q, k: {"approved": False, "decision": "deny"})
+    with pytest.raises(PermissionError, match="denied"):
+        policy._decide_gate("outpost_service_restart", {})
+    monkeypatch.setattr(policy, "_approve", lambda q, k: {"approved": True})
+    assert policy._decide_gate("outpost_service_restart", {}) is True
+
+
+def test_shadow_judge_ask_keeps_legacy_behaviour(monkeypatch):
+    _daemon(monkeypatch, {"decision": "ask", "layer": "fail_closed", "by": "default"})
+    monkeypatch.setattr(policy, "_approve", lambda q, k: pytest.fail("must not ask"))
+    assert policy._decide_gate("type_text", {}) is False
+
+
+def test_old_daemon_falls_back(monkeypatch):
+    _daemon(monkeypatch, exc=RuntimeError("unknown method policy.decide"))
+    assert policy._decide_gate("bash", {}) is False

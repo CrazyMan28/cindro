@@ -44,6 +44,11 @@ public:
         // EVERY MCP tool call with no allowlist override, which would also break
         // present_plan/agent_start/todo_write.
         QStringList disallowedTools; // empty => nothing removed
+        // E08.04: a Claude Code settings file (`--settings <path>`) carrying the
+        // blocking PreToolUse hook that sends native Bash/Write/Edit/Task/WebFetch
+        // through the daemon's policy engine. The daemon sets it whenever the
+        // brain runs with bypassPermissions (hooks still run under bypass).
+        QString settingsPath;
         // CLAUDE_CONFIG_DIR for the spawned `claude` process — pins which OAuth
         // account the brain runs as. DEFAULTS to the Pro account dir (~/.claude)
         // so the brain never accidentally inherits the user's Max account

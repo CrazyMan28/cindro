@@ -102,6 +102,16 @@ QString CodexBrain::sandboxForProfile(const QString &profile)
     return QStringLiteral("workspace-write");
 }
 
+QStringList CodexBrain::nativeExecOverrides(const Options &o)
+{
+    const bool unconfined = o.driveMcp || o.sandboxMode == QStringLiteral("danger-full-access");
+    if (!unconfined || o.nativeExec)
+        return {};
+    return {QStringLiteral("features.shell_tool=false"),
+            QStringLiteral("include_apply_patch_tool=false"),
+            QStringLiteral("features.unified_exec=false")};
+}
+
 CodexBrain::CodexBrain(Options opts, QObject *parent)
     : Brain(parent), m_opts(std::move(opts))
 {
@@ -178,6 +188,9 @@ QStringList CodexBrain::buildArgs(const QString &prompt, const QStringList &imag
         if (!m_opts.cwd.isEmpty())
             args << QStringLiteral("-C") << m_opts.cwd;
     }
+    // E08.04: never danger-full-access together with an ungated native shell.
+    for (const QString &o : nativeExecOverrides(m_opts))
+        args << QStringLiteral("-c") << o;
     if (!m_opts.model.isEmpty())
         args << QStringLiteral("-m") << m_opts.model;
     // Default to the deepest reasoning effort Codex's config schema supports.

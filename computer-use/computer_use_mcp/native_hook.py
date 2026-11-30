@@ -1,0 +1,93 @@
+"""E08.04: Claude Code PreToolUse hook — native tools go through the ONE engine.
+
+Claude's native Bash / Write / Edit / NotebookEdit / Task / WebFetch tools never
+pass through the computer-use MCP, so policy.py cannot see them. The daemon
+installs this as a blocking PreToolUse hook (``--settings``) on every session it
+runs with ``bypassPermissions``:
+
+    stdin   {"tool_name": "Bash", "tool_input": {"command": "..."}, ...}
+    exit 0  allowed (policy allow, or the user approved the ask)
+    exit 2  blocked before execution; stderr is shown to the model
+
+Fails closed: an unreachable daemon, an unknown reply or a crash blocks.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+NATIVE = {
+    "Bash": ("shell.exec", lambda i: {"command": str(i.get("command", ""))}),
+    "Write": ("fs.write", lambda i: {"path": str(i.get("file_path", ""))}),
+    "Edit": ("fs.write", lambda i: {"path": str(i.get("file_path", ""))}),
+    "MultiEdit": ("fs.write", lambda i: {"path": str(i.get("file_path", ""))}),
+    "NotebookEdit": ("fs.write", lambda i: {"path": str(i.get("notebook_path", ""))}),
+    "Task": ("agent.spawn", lambda i: {"description": str(i.get("description", ""))}),
+    "WebFetch": ("web.fetch", lambda i: {"url": str(i.get("url", ""))}),
+}
+MATCHER = "|".join(NATIVE)
+
+
+def action_for(tool_name: str, tool_input: dict) -> dict | None:
+    m = NATIVE.get(tool_name)
+    if not m:
+        return None
+    tool, args = m
+    a = {"tool": tool, "args": args(tool_input or {})}  # the hook IS the gateway here
+    if tool == "fs.write":
+        a["path"] = a["args"]["path"]
+    return a
+
+
+def decide(payload: dict, call, approve) -> tuple[int, str]:
+    """Pure core (tested): returns (exit code, message)."""
+    name = str(payload.get("tool_name", ""))
+    action = action_for(name, payload.get("tool_input") or {})
+    if action is None:
+        return 0, ""  # not a gated native tool (reads)
+    sid = os.environ.get("JARVIS_AGENT_SESSION", "")
+    try:
+        d = call("policy.decide", {"action": action, "session_id": sid}) or {}
+    except Exception as exc:  # noqa: BLE001
+        return 2, (f"Blocked: the policy service is unreachable ({exc}); native '{name}' "
+                   "fails closed. Do not retry in a loop.")
+    dec = d.get("decision")
+    rule = ",".join(d.get("rule_ids") or []) or d.get("layer", "")
+    if dec == "allow":
+        return 0, ""
+    if dec == "deny":
+        return 2, f"Blocked by policy ({rule}): {d.get('reason', '')}. Do not retry '{name}'."
+    if dec != "ask":
+        return 2, f"Blocked: unexpected policy reply for native '{name}'."
+    what = action["args"].get("command") or action["args"].get("path") or action["args"]
+    q = (f"Cindro wants to use its built-in {name} tool: {str(what)[:400]} — "
+         f"{d.get('reason', 'needs your approval')} "
+         f"[action {str(d.get('action_hash', ''))[:12]}, policy rev {d.get('policy_rev')}]. Allow it?")
+    res = approve(q) or {}
+    if res.get("approved"):
+        return 0, ""
+    return 2, (f"The user {'denied' if res.get('decision') == 'deny' else 'did not approve'} "
+               f"native '{name}'. Do not retry; continue without it or ask in chat.")
+
+
+def main() -> int:
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+        from . import ask_bus, daemon_client
+
+        code, msg = decide(
+            payload,
+            lambda m, p: daemon_client.call(m, p, timeout=10),
+            lambda q: ask_bus.request_approval(q, ["Allow", "Deny"], kind="tool",
+                                              timeout=float(os.environ.get("JARVIS_POLICY_ASK_TIMEOUT", "300"))))
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        code, msg = 2, f"Blocked: the policy hook failed ({exc})."
+    if msg:
+        print(msg, file=sys.stderr)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

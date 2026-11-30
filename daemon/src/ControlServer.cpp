@@ -2896,6 +2896,11 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             + QStringLiteral("/codex-home");
         if (!opts.configOverrides.isEmpty())
             opts.driveMcp = true;
+        // E08.04: driveMcp means danger-full-access, so Codex's native shell /
+        // apply_patch are switched off (CodexBrain::nativeExecOverrides) — on
+        // cindro-core always; on a laptop only the user may opt back in.
+        opts.nativeExec = !m_config.isServer()
+                          && qEnvironmentVariable("JARVIS_CODEX_NATIVE_EXEC") == QStringLiteral("1");
         auto *brain = new CodexBrain(opts, this);
         brain->setSessionId(row.id);
         return brain;
@@ -2960,6 +2965,16 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
                                      QStringLiteral("Task")};
         }
         opts.mcpConfigJson = mcpJson;
+        // E08.04: bypassPermissions skips Claude's own prompts, so its NATIVE
+        // tools get the blocking PreToolUse hook -> policy.decide instead.
+        if (opts.permissionMode == QStringLiteral("bypassPermissions")) {
+            opts.settingsPath = writeNativeHookSettings(row.id);
+            if (opts.settingsPath.isEmpty()) { // fail closed: no hook, no bypass brain
+                m_audit.record(QStringLiteral("claude.refused"), false, QStringLiteral("high"),
+                               QStringLiteral("cannot write the native-tool policy hook"), row.id);
+                return nullptr;
+            }
+        }
         // E03.11: on cindro-core (role=server) Claude Code runs ONLY through the
         // pinned-2.1.112 guard with the server's own login; without the guard the
         // brain is refused (and audited) instead of falling back to PATH.
@@ -13751,6 +13766,40 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
     QJsonObject r;
     r.insert(QStringLiteral("rev"), m_policy.rev());
     return Response::success(req.id, r);
+}
+
+// ---------------------------------------------------------------------------
+// E08.04: Claude Code settings with the native-tool PreToolUse hook.
+QString ControlServer::nativeHookCommand(const QString &sessionId)
+{
+    auto q = [](QString v) { return QLatin1Char('\'') + v.replace(QLatin1Char('\''), QStringLiteral("'\\''")) + QLatin1Char('\''); };
+    const QString engine = AgentDesktop::defaultEngineDir();
+    if (!QFileInfo::exists(engine + QStringLiteral("/computer_use_mcp/native_hook.py")))
+        return QStringLiteral("echo 'Blocked: the Cindro policy hook is not installed, so native tools fail closed.' >&2; exit 2");
+    return QStringLiteral("cd %1 && env -u PYTHONPATH JARVIS_AGENT_SESSION=%2 uv run -q python -m computer_use_mcp.native_hook || exit 2")
+        .arg(q(engine), q(sessionId));
+}
+
+QString ControlServer::writeNativeHookSettings(const QString &sessionId)
+{
+    QJsonObject hook{{QStringLiteral("type"), QStringLiteral("command")},
+                     {QStringLiteral("command"), nativeHookCommand(sessionId)},
+                     {QStringLiteral("timeout"), 330}};
+    QJsonObject entry{{QStringLiteral("matcher"),
+                       QStringLiteral("Bash|Write|Edit|MultiEdit|NotebookEdit|Task|WebFetch")},
+                      {QStringLiteral("hooks"), QJsonArray{hook}}};
+    QJsonObject root{{QStringLiteral("hooks"),
+                      QJsonObject{{QStringLiteral("PreToolUse"), QJsonArray{entry}}}}};
+    const QString dir = dataDir() + QStringLiteral("/agent/") + sessionId;
+    QDir().mkpath(dir);
+    const QString path = dir + QStringLiteral("/claude-settings.json");
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return QString();
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    f.close();
+    return path;
 }
 
 } // namespace jarvis

@@ -248,6 +248,18 @@ int main()
               "no system-prompt flag when nothing was appended");
     }
 
+    // Case 8 (E08.04): the native-tool policy hook settings file is passed.
+    {
+        ClaudeBrain::Options opts;
+        opts.configDir = tmpCfg;
+        opts.permissionMode = QStringLiteral("bypassPermissions");
+        opts.settingsPath = QStringLiteral("/tmp/x/claude-settings.json");
+        ClaudeBrain brain(opts);
+        const QStringList args = brain.buildArgs(prompt);
+        const int i = args.indexOf(QStringLiteral("--settings"));
+        check(i >= 0 && args.value(i + 1) == opts.settingsPath, "--settings <hook file> passed");
+    }
+
     if (g_failures) {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);
         return 1;

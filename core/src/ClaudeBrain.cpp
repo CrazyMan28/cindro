@@ -212,6 +212,8 @@ QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &ima
         args << QStringLiteral("--permission-mode") << m_opts.permissionMode;
     if (!m_opts.disallowedTools.isEmpty())
         args << QStringLiteral("--disallowedTools") << m_opts.disallowedTools.join(QStringLiteral(","));
+    if (!m_opts.settingsPath.isEmpty())
+        args << QStringLiteral("--settings") << m_opts.settingsPath;
     // See Options::systemPromptAppend's doc comment: this is the REAL
     // system-prompt channel (as opposed to prepending into the user-turn
     // prompt text below), which Claude actually trusts as a genuine
