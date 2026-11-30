@@ -923,6 +923,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = dispatchUi(req); // E18.01
     else if (isOnboardingMethod(m))
         resp = dispatchOnboarding(req); // E21.02
+    else if (isWorkspaceMethod(m))
+        resp = dispatchWorkspace(req); // E21.09
     else if (isMemoryOrSkillMethod(m))
         resp = dispatchMemoryOrSkill(req);
     else if (isOpsMethod(m))

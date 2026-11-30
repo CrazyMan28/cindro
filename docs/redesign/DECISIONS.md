@@ -125,7 +125,7 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
 ### M4 desktop: honest states (E18.16)
 
 - **What a missing feature shows.** A surface whose feature hasn't landed shows the shared `NotYet` card. It says what's missing and what works instead.
-- **Where those cards are today:** Settings › Files & sync, Usage, Modes, Security center and Backups; Plans › Objectives and Capacity; BigView › App; the Files page's laptop card.
+- **Where those cards are today:** Settings › Usage, Modes, Security center and Backups; Plans › Objectives and Capacity; BigView › App; the Files page's laptop card.
 - **Not connected.** With no server, pages say "cindro-core isn't reachable". They never show sample data, which is only shown with `--demo`.
 - **No dead controls.** Every visible control does something real. Inbox decisions call `review.approve` and `review.reject`.
 - **CI.** `demo_pages_smoke` loads every page and fails on any QML error.
@@ -164,3 +164,23 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
 - **Storing.** Kept facts go into memory tagged `onboarding` and `reviewed`. Re-answering never stores the same fact twice.
 - **Voice.** Optional. Picking one previews it and sets `tts_voice`; Skip leaves the default.
 - **Clipping.** The chat thread renders as a layer, because the rotating faces escaped the scissor clip and drew over the header and composer.
+
+## E21.09 Each bot's laptop folder, synced both ways
+
+- **Where the sync runs.** On the laptop (desktop `FolderSync`). The server only answers `workspace.*`:
+  - `manifest`, `read`, `write` and `remove`, plus `folder.get` and `folder.set`
+  - only for people (the desktop app or a client desktop), never the engine
+  - paths are relative and can't escape the workspace; links aren't followed; files are capped at 16 MB
+  - a stale base hash is a `conflict`, never a silent overwrite
+- **Which folder.** It is kept per bot in this OS's settings, so the dual-boot Victus has one folder per OS. It is also recorded on the server as `host:os → path`.
+  - A bot without an explicit `workspace_root` gets one under the data dir.
+- **Merging.** Three-way, against the last synced hashes, so edits and deletes go the way they happened.
+  - **Edited on both sides:** both are kept. The server's copy keeps the name; this laptop's becomes "name (laptop).ext" on both sides.
+  - **The first sync of a folder** only merges and never deletes.
+  - **What's skipped:** hidden files, links and files over 16 MB.
+- **When it syncs.** On connect, every 30 s, and soon after a `workspace.changed` event.
+- **Where you pick the folder:**
+  - the end of the first-run chat, for the main bot and any bot hired there (`~/Cindro/<name>` by default, or Change)
+  - the Hire dialog, for a new bot
+  - Bot Studio
+  - Settings › Files & sync, which is no longer a "not yet" panel

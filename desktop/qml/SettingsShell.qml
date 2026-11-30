@@ -177,6 +177,7 @@ Item {
                     case "automations": return schedulesPage
                     case "phone": return phonePage
                     case "server": return serverPage
+                    case "files": return filesComp
                     default: return set.cur.indexOf("m:") === 0 ? manifestComp : notYetComp
                     }
                 }
@@ -406,6 +407,9 @@ Item {
                                                 onClicked: bs.setId({ "personality": modelData }) }
                             }
                         }
+                        // E21.09: the bot's folder on this laptop, synced both ways with its server workspace
+                        Text { text: "FOLDER ON THIS LAPTOP"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.letterSpacing: 0.8 }
+                        BotFolderRow { Layout.fillWidth: true; botId: bs.sel; botName: bs.b.name || "Bot" }
                         Text { text: "WHAT IT DOES IN EACH MOMENT"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.letterSpacing: 0.8 }
                         Flow {
                             Layout.fillWidth: true; spacing: 14
@@ -506,6 +510,45 @@ Item {
     Component { id: phonePage; PhonePage {} }
     Component { id: serverPage; SettingsPage {} }
 
+    // ---- Files & sync (E21.09): each bot's folder on this laptop ----
+    Component {
+        id: filesComp
+        Flickable {
+            id: fs
+            contentHeight: fsCol.implicitHeight + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            property var bots: set.demo ? [{ id: "exec", name: "Cindro" }, { id: "forge", name: "Forge" }, { id: "sage", name: "Sage" }] : []
+            Component.onCompleted: if (bridge.connected) bridge.teamCall("bots.list", {})
+            Connections {
+                target: bridge
+                function onTeamResult(method, result, error) {
+                    if (!error && method === "bots.list")
+                        fs.bots = (result.bots || []).filter(function (x) { return x.kind !== "worker" })
+                }
+            }
+            ColumnLayout {
+                id: fsCol
+                x: 36
+                width: Math.min(780, parent.width - 72)
+                spacing: 10
+                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
+                       text: "Each bot works in its own workspace on cindro-core. Give it a folder here and the two stay in sync both ways: what you drop in shows up for the bot, what it makes shows up here. Edited on both sides? Both copies are kept." }
+                Text { visible: fs.bots.length === 0; text: bridge.connected ? "Loading your team…" : "Files & sync needs cindro-core. It isn’t reachable right now."
+                       color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 13 }
+                Repeater {
+                    model: fs.bots
+                    delegate: ColumnLayout {
+                        required property var modelData
+                        Layout.fillWidth: true; spacing: 6
+                        Text { text: modelData.name || (modelData.identity || {}).name || modelData.id; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+                        BotFolderRow { Layout.fillWidth: true; botId: modelData.id; botName: modelData.name || (modelData.identity || {}).name || "Bot" }
+                    }
+                }
+            }
+        }
+    }
+
     // ---- honest "not available yet" (E18.16) ----
     Component {
         id: notYetComp
@@ -517,7 +560,6 @@ Item {
                 NotYet {
                     icon: set.meta(set.cur)[1]
                     text: ({
-                                files: "Per-bot folders and two-way sync with the server workspace aren't wired yet.",
                                 usage: "Usage limits are enforced on the server; this panel for budgets and reserves isn't built yet.",
                                 modes: "Modes work from the mode chip; this panel for editing them isn't built yet.",
                                 security: "Emergency stop works from the title bar; the audit and revoke views aren't built yet.",
