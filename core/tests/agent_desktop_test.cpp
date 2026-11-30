@@ -1,0 +1,132 @@
+#include "jarvis/AgentDesktop.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QTcpServer>
+#include <QTemporaryDir>
+
+#include <cstdio>
+
+using namespace jarvis;
+
+namespace {
+int failures = 0;
+
+void check(bool success, const char *message)
+{
+    if (!success) {
+        std::fprintf(stderr, "FAIL: %s\n", message);
+        ++failures;
+    }
+}
+
+bool write(const QString &path, const QByteArray &contents, bool executable = false)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size())
+        return false;
+    return !executable || file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                               QFileDevice::ExeOwner);
+}
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    QTemporaryDir tmp(QStringLiteral("/tmp/cindro-desk-XXXXXX"));
+    if (!tmp.isValid())
+        return 1;
+    qputenv("XDG_RUNTIME_DIR", tmp.path().toLocal8Bit());
+    qputenv("JARVIS_DATA_DIR", tmp.filePath("data").toLocal8Bit());
+    qputenv("PATH", tmp.path().toLocal8Bit() + ':' + qgetenv("PATH"));
+    QTcpServer port;
+    if (!port.listen(QHostAddress::LocalHost))
+        return 1;
+    AgentDesktop::Options options;
+    options.basePort = port.serverPort();
+    port.close();
+    options.swayProgram = tmp.filePath("sway-fixture");
+    options.uvProgram = tmp.filePath("engine-fixture");
+    options.engineDir = tmp.path();
+    options.startupTimeoutMs = 3000;
+
+    if (!write(options.swayProgram, R"PY(#!/usr/bin/env python3
+import os
+import socket
+import signal
+from pathlib import Path
+
+root = Path(os.environ["XDG_RUNTIME_DIR"])
+sockets = []
+for name in ("wayland-1", f"sway-ipc.{os.getuid()}.{os.getpid()}.sock"):
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(root / name))
+    listener.listen()
+    sockets.append(listener)
+signal.pause()
+)PY", true) || !write(tmp.filePath("swaymsg"),
+                       "#!/bin/sh\nprintf '%s\\n' '[{\"name\":\"HEADLESS-1\"}]'\n", true) ||
+        !write(options.uvProgram, R"PY(#!/usr/bin/env python3
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+profile = os.environ.get("JARVIS_DESKTOP_PROFILE_DIR")
+if profile:
+    Path(profile, os.environ["JARVIS_AGENT_SESSION"]).touch()
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+
+HTTPServer(("127.0.0.1", int(os.environ["COMPUTER_USE_PORT"])), Handler).serve_forever()
+)PY", true))
+        return 1;
+
+    AgentDesktop manager(options);
+    QString error;
+    const auto first = manager.ensureForBot("session-first", "bot-a", "personal", &error);
+    check(first.up, "first session provisions a desktop");
+    const auto second = manager.ensureForBot("session-second", "bot-a", "personal", &error);
+    check(second.up && second.swaysock == first.swaysock,
+          "another session of the same bot reuses the compositor");
+    check(second.port != first.port && second.bearer != first.bearer,
+          "each engine retains its own session identity and bearer");
+    const auto other = manager.ensureForBot("session-other", "bot-b", "personal", &error);
+    check(other.up && other.swaysock != first.swaysock,
+          "another bot gets an isolated compositor");
+    const auto separate = manager.ensureForBot("session-separate", "bot-a", "work", &error);
+    check(separate.up && separate.swaysock != first.swaysock,
+          "another trust domain cannot share the compositor");
+
+    const QString root = tmp.filePath("data/desktops/bot-a");
+    check(QFileInfo::exists(root + "/profile/personal/session-first") &&
+          QFileInfo::exists(root + "/profile/personal/session-second"),
+          "the engines use the same bot profile path");
+    check(QFileInfo::exists(root + "/profile/work/session-separate"),
+          "the other trust domain has its own profile path");
+    check(write(root + "/downloads/personal/downloaded.txt", "download"), "write a download");
+
+    manager.releaseSession("session-first");
+    check(QFileInfo::exists(second.swaysock) && manager.info("session-second").up,
+          "releasing one engine keeps the shared display alive");
+    manager.teardownAll();
+    check(!QFileInfo::exists(second.swaysock), "teardown stops the compositor");
+    AgentDesktop restarted(options);
+    check(restarted.ensureForBot("session-restarted", "bot-a", "personal", &error).up,
+          "restart provisions the bot desktop again");
+    check(QFileInfo::exists(root + "/profile/personal/session-first") &&
+          QFileInfo::exists(root + "/downloads/personal/downloaded.txt"),
+          "bot profile and downloads survive daemon teardown and restart");
+    check(!restarted.ensureForBot("session-invalid", "../bot", "personal", &error).up,
+          "invalid owner cannot create a directory outside the desktops root");
+    const QString legacy = tmp.filePath("data/agent/session-ephemeral/chrome");
+    check(QDir().mkpath(legacy) && write(legacy + "/old", "ephemeral"),
+          "seed an ephemeral browser profile");
+    check(restarted.ensure("session-ephemeral", &error).up, "ephemeral desktop starts");
+    restarted.releaseSession("session-ephemeral");
+    check(!QFileInfo::exists(legacy), "release removes the ephemeral browser profile");
+    return failures != 0;
+}

@@ -9,6 +9,7 @@
 #include <QSet>
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
@@ -24,8 +25,11 @@
 #include <QProcessEnvironment>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <QScopeGuard>
 #include <QStringList>
 #include <QTimer>
+#include <QTemporaryDir>
 #include <QUrl>
 
 namespace jarvis {
@@ -34,6 +38,7 @@ QJsonObject AgentDesktopInfo::toJson() const
 {
     QJsonObject o;
     o.insert(QStringLiteral("session_id"), sessionId);
+    o.insert(QStringLiteral("desk_id"), ownerKey);
     o.insert(QStringLiteral("port"), port);
     o.insert(QStringLiteral("mcp_url"), mcpUrl);
     o.insert(QStringLiteral("wayland_display"), waylandDisplay);
@@ -55,6 +60,33 @@ QString runtimeRoot()
     if (!xdg.isEmpty())
         return QString::fromLocal8Bit(xdg);
     return QStringLiteral("/run/user/") + QString::number(getuid());
+}
+
+bool safeSegment(const QString &id)
+{
+    static const QRegularExpression allowed(QStringLiteral("\\A[A-Za-z0-9_-]{1,80}\\z"));
+    return allowed.match(id).hasMatch();
+}
+
+bool privateChild(const QString &parent, const QString &name)
+{
+    const QDir dir(parent);
+    const QFileInfo child(dir.filePath(name));
+    if (child.isSymLink() || (!child.isDir() && !dir.mkdir(name)))
+        return false;
+    return QFile::setPermissions(child.filePath(), QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                                QFileDevice::ExeOwner);
+}
+
+void removeLegacyProfile(const QString &sessionId)
+{
+    if (!safeSegment(sessionId))
+        return;
+    const QString agentRoot = dataDir() + QStringLiteral("/agent");
+    const QString dir = agentRoot + QLatin1Char('/') + sessionId;
+    const QString profile = dir + QStringLiteral("/chrome");
+    if (!QFileInfo(agentRoot).isSymLink() && !QFileInfo(dir).isSymLink() && !QFileInfo(profile).isSymLink())
+        QDir(profile).removeRecursively();
 }
 
 } // namespace
@@ -149,7 +181,6 @@ QString AgentDesktop::writeSwayConf(const QString &sessionId, int width, int hei
     // size, no idle/lock, no bars. The loud cursor theme makes the agent
     // pointer visually distinct from the user's.
     const QString dir = dataDir() + QStringLiteral("/agent");
-    QDir().mkpath(dir);
     const QString path = QStringLiteral("%1/sway-%2.conf").arg(dir, sessionId);
 
     QString conf;
@@ -167,11 +198,10 @@ QString AgentDesktop::writeSwayConf(const QString &sessionId, int width, int hei
     conf += QStringLiteral("seat * xcursor_theme %1 %2\n")
                 .arg(m_opts.cursorTheme).arg(m_opts.cursorSize);
 
-    QFile f(path);
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-        f.write(conf.toUtf8());
-        f.close();
-    }
+    const QByteArray bytes = conf.toUtf8();
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        return {};
     return path;
 }
 
@@ -189,29 +219,35 @@ void AgentDesktop::killProc(QProcess *p, int graceMs)
     p->deleteLater();
 }
 
-bool AgentDesktop::discoverSockets(Desk &d, int timeoutMs)
+AgentDesktop::Compositor::~Compositor()
+{
+    killProc(process);
+    if (!runtimeDir.isEmpty())
+        QDir(runtimeDir).removeRecursively();
+    if (!confPath.isEmpty())
+        QFile::remove(confPath);
+}
+
+bool AgentDesktop::discoverSockets(Compositor &c, int timeoutMs)
 {
     // The nested sway, launched with its OWN isolated XDG_RUNTIME_DIR
-    // (d.runtimeDir), creates wayland-N + wayland-N.lock and
-    // sway-ipc.<uid>.<pid>.sock THERE. Because the runtime dir is per-session
-    // there is exactly one nested compositor in it, so we take the single
-    // sway-ipc + wayland-N sockets (no pid match needed; sway forks, so its IPC
-    // pid differs from the launched process id). We still record the IPC pid for
-    // diagnostics.
+    // (c.runtimeDir), creates wayland-N + wayland-N.lock and
+    // sway-ipc.<uid>.<pid>.sock. The private runtime directory belongs to a
+    // single compositor, even when several session engines use it.
     QElapsedTimer clock;
     clock.start();
     while (clock.elapsed() < timeoutMs) {
-        if (d.sway && d.sway->state() == QProcess::NotRunning)
+        if (c.process && c.process->state() == QProcess::NotRunning)
             return false; // sway died during startup
-        QDir rd(d.runtimeDir);
+        QDir rd(c.runtimeDir);
         const QStringList ipc = rd.entryList({QStringLiteral("sway-ipc.*.sock")},
                                              QDir::System | QDir::Files);
         if (!ipc.isEmpty()) {
-            d.info.swaysock = rd.absoluteFilePath(ipc.first());
+            c.swaysock = rd.absoluteFilePath(ipc.first());
             const QRegularExpression re(QStringLiteral("sway-ipc\\.\\d+\\.(\\d+)\\.sock"));
             const auto m = re.match(ipc.first());
             if (m.hasMatch())
-                d.info.swayPid = m.captured(1).toLongLong();
+                c.pid = m.captured(1).toLongLong();
         }
         // The wayland display socket is wayland-N (skip the .lock companion).
         const QStringList wl = rd.entryList({QStringLiteral("wayland-*")},
@@ -219,9 +255,9 @@ bool AgentDesktop::discoverSockets(Desk &d, int timeoutMs)
         for (const QString &name : wl) {
             if (name.endsWith(QStringLiteral(".lock")))
                 continue;
-            d.info.waylandDisplay = name;
+            c.waylandDisplay = name;
         }
-        if (!d.info.swaysock.isEmpty() && !d.info.waylandDisplay.isEmpty())
+        if (!c.swaysock.isEmpty() && !c.waylandDisplay.isEmpty())
             return true;
 
         QEventLoop loop;
@@ -231,16 +267,14 @@ bool AgentDesktop::discoverSockets(Desk &d, int timeoutMs)
     return false;
 }
 
-bool AgentDesktop::waitForHeadlessOutput(const Desk &d, int timeoutMs)
+bool AgentDesktop::waitForHeadlessOutput(const Compositor &c, int timeoutMs)
 {
     QElapsedTimer clock;
     clock.start();
     while (clock.elapsed() < timeoutMs) {
         QProcess sm;
-        sm.setProgram(m_opts.swayProgram == QStringLiteral("sway")
-                          ? QStringLiteral("swaymsg")
-                          : QStringLiteral("swaymsg"));
-        sm.setArguments({QStringLiteral("-s"), d.info.swaysock,
+        sm.setProgram(QStringLiteral("swaymsg"));
+        sm.setArguments({QStringLiteral("-s"), c.swaysock,
                          QStringLiteral("-t"), QStringLiteral("get_outputs")});
         sm.start();
         if (sm.waitForFinished(3000) && sm.exitCode() == 0) {
@@ -342,24 +376,90 @@ bool AgentDesktop::waitForEngineReady(const Desk &d, int timeoutMs)
 
 AgentDesktopInfo AgentDesktop::ensure(const QString &sessionId, QString *err)
 {
-    m_lastError.clear();
-    if (sessionId.isEmpty()) {
-        m_lastError = QStringLiteral("empty session id");
+    return ensureDesktop(sessionId, {}, {}, err);
+}
+
+AgentDesktopInfo AgentDesktop::ensureForBot(const QString &sessionId, const QString &botId,
+                                           const QString &trustDomain, QString *err)
+{
+    if (!safeSegment(botId) || !safeSegment(trustDomain)) {
+        m_lastError = QStringLiteral("invalid bot desktop owner or trust domain");
         if (err)
             *err = m_lastError;
         return {};
     }
-    if (auto it = m_desks.find(sessionId); it != m_desks.end() && it->second->info.up)
-        return it->second->info;
+    return ensureDesktop(sessionId, botId, trustDomain, err);
+}
+
+AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QString &botId,
+                                            const QString &trustDomain, QString *err)
+{
+    m_lastError.clear();
+    if (err)
+        err->clear();
+    auto fail = [&](const QString &message) -> AgentDesktopInfo {
+        m_lastError = message;
+        if (err)
+            *err = message;
+        return {};
+    };
+    if (!safeSegment(sessionId))
+        return fail(QStringLiteral("invalid desktop session id"));
+    if (!QDir().mkpath(dataDir()) || !privateChild(dataDir(), QStringLiteral("agent")))
+        return fail(QStringLiteral("cannot create private desktop runtime configuration"));
+
+    const bool persistent = !botId.isEmpty();
+    const QString ownerKey = persistent ? botId + QLatin1Char(':') + trustDomain : sessionId;
+    const AgentDesktopInfo existing = info(sessionId);
+    if (existing.up && existing.ownerKey == ownerKey)
+        return existing;
+    if (m_startingSessions.contains(sessionId) || m_startingOwners.contains(ownerKey))
+        return fail(QStringLiteral("desktop_busy: desktop already provisioning"));
+    if (m_desks.contains(sessionId))
+        teardown(sessionId);
+    m_startingOwners.insert(ownerKey);
+    m_startingSessions.insert(sessionId);
+    const auto startGuard = qScopeGuard([&] {
+        m_startingOwners.remove(ownerKey);
+        m_startingSessions.remove(sessionId);
+        m_cancelledStarts.remove(sessionId);
+        const auto it = m_compositors.find(ownerKey);
+        if (it != m_compositors.end() && it->second.expired())
+            m_compositors.erase(it);
+    });
+
+    QString profileDir;
+    QString downloadsDir;
+    QString scratchDir;
+    QString stateDir;
+    if (persistent) {
+        const QString root = dataDir() + QStringLiteral("/desktops");
+        if (!privateChild(dataDir(), QStringLiteral("desktops")) || !privateChild(root, botId))
+            return fail(QStringLiteral("cannot create the bot desktop directory"));
+        const QString botDir = root + QLatin1Char('/') + botId;
+        for (const QString &name : {QStringLiteral("profile"), QStringLiteral("downloads"),
+                                    QStringLiteral("scratch"), QStringLiteral("state")}) {
+            if (!privateChild(botDir, name) || !privateChild(botDir + QLatin1Char('/') + name, trustDomain))
+                return fail(QStringLiteral("cannot create bot desktop storage: ") + name);
+        }
+        profileDir = botDir + QStringLiteral("/profile/") + trustDomain;
+        downloadsDir = botDir + QStringLiteral("/downloads/") + trustDomain;
+        scratchDir = botDir + QStringLiteral("/scratch/") + trustDomain;
+        stateDir = botDir + QStringLiteral("/state/") + trustDomain;
+    }
 
     auto desk = std::make_unique<Desk>();
     Desk &d = *desk;
     d.info.sessionId = sessionId;
+    d.info.ownerKey = ownerKey;
     d.info.width = m_opts.width;
     d.info.height = m_opts.height;
-    // Reuse this session's reserved (port, bearer) if it has one, so a re-provision
-    // after an idle teardown is identical to what the brain was told at spawn. Else
-    // allocate fresh and reserve it.
+    auto cleanup = qScopeGuard([&] {
+        killProc(d.engine);
+        if (!d.configDir.isEmpty())
+            QDir(d.configDir).removeRecursively();
+    });
+    // Reuse an engine endpoint only for the same authenticated session.
     if (auto r = m_reserved.find(sessionId); r != m_reserved.end()) {
         d.info.port = r->second.first;
         d.info.bearer = r->second.second;
@@ -370,72 +470,78 @@ AgentDesktopInfo AgentDesktop::ensure(const QString &sessionId, QString *err)
     }
     d.info.mcpUrl = QStringLiteral("http://127.0.0.1:%1/mcp").arg(d.info.port);
 
-    // Per-session XDG_RUNTIME_DIR for the nested stack so its wayland-N +
-    // sway-ipc sockets are isolated and discoverable. Lives under the real
-    // runtime dir (tmpfs, 0700) to keep socket semantics + permissions.
-    d.runtimeDir = runtimeRoot() + QStringLiteral("/jarvis-agent-") + sessionId;
-    QDir().mkpath(d.runtimeDir);
-    QFile::setPermissions(d.runtimeDir,
-                          QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                              QFileDevice::ExeOwner);
-
-    d.confPath = writeSwayConf(sessionId, d.info.width, d.info.height);
-
-    // --- 1) launch the nested headless sway -------------------------------
-    d.sway = new QProcess(this);
-    {
+    // Many session engines can share one bot's display. Each still carries a
+    // distinct session ID for policy, tool events and the approval registry.
+    d.compositor = m_compositors[ownerKey].lock();
+    if (!d.compositor || d.compositor->process->state() == QProcess::NotRunning) {
+        d.compositor = std::make_shared<Compositor>();
+        Compositor &c = *d.compositor;
+        const QByteArray digest = QCryptographicHash::hash(ownerKey.toUtf8(), QCryptographicHash::Sha256);
+        QTemporaryDir runtime(runtimeRoot() + QStringLiteral("/jarvis-agent-desk-") +
+                              QString::fromLatin1(digest.toHex().left(16)) + QStringLiteral("-XXXXXX"));
+        if (!runtime.isValid())
+            return fail(QStringLiteral("cannot create a private desktop runtime directory"));
+        runtime.setAutoRemove(false);
+        c.runtimeDir = runtime.path();
+        const QString runtimeId = QFileInfo(c.runtimeDir).fileName().mid(QStringLiteral("jarvis-agent-").size());
+        c.confPath = writeSwayConf(runtimeId, d.info.width, d.info.height);
+        if (c.confPath.isEmpty())
+            return fail(QStringLiteral("cannot write nested sway configuration"));
+        c.process = new QProcess(this);
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        ControlTokens::scrubChildEnvironment(env); // E44.01: no admin creds in children
+        ControlTokens::scrubChildEnvironment(env);
         env.remove(QStringLiteral("PYTHONPATH"));
+        env.remove(QStringLiteral("DISPLAY"));
+        env.remove(QStringLiteral("WAYLAND_DISPLAY"));
+        env.remove(QStringLiteral("SWAYSOCK"));
         env.insert(QStringLiteral("WLR_BACKENDS"), QStringLiteral("headless"));
         env.insert(QStringLiteral("WLR_LIBINPUT_NO_DEVICES"), QStringLiteral("1"));
-        // Render with the pixman software renderer so a nested sway works
-        // headless without a real GPU/DRM master.
         env.insert(QStringLiteral("WLR_RENDERER"), QStringLiteral("pixman"));
-        env.insert(QStringLiteral("XDG_RUNTIME_DIR"), d.runtimeDir);
-        // Loud cursor for the agent pointer (also set in the sway config).
+        env.insert(QStringLiteral("XDG_RUNTIME_DIR"), c.runtimeDir);
         env.insert(QStringLiteral("XCURSOR_THEME"), m_opts.cursorTheme);
         env.insert(QStringLiteral("XCURSOR_SIZE"), QString::number(m_opts.cursorSize));
-        // Marker env so session.py's _find_agent_sway() can distinguish this
-        // nested compositor from the host sway by its process environment.
+        // This is only a compositor-discovery marker. Policy attribution comes
+        // from the engine environment and always uses the actual session ID.
         env.insert(QStringLiteral("JARVIS_AGENT_SESSION"), sessionId);
-        d.sway->setProcessEnvironment(env);
+        if (persistent) {
+            QSaveFile userDirs(stateDir + QStringLiteral("/user-dirs.dirs"));
+            QString escaped = downloadsDir;
+            for (const QChar special : {QLatin1Char('\\'), QLatin1Char('"'), QLatin1Char('$'), QLatin1Char('`')})
+                escaped.replace(special, QString(QLatin1Char('\\')) + special);
+            const QByteArray contents = QStringLiteral("XDG_DOWNLOAD_DIR=\"%1\"\n").arg(escaped).toUtf8();
+            if (!userDirs.open(QIODevice::WriteOnly) || userDirs.write(contents) != contents.size() ||
+                !userDirs.commit())
+                return fail(QStringLiteral("cannot configure the bot downloads directory"));
+            env.insert(QStringLiteral("XDG_CONFIG_HOME"), stateDir);
+            env.insert(QStringLiteral("JARVIS_DESKTOP_SCRATCH_DIR"), scratchDir);
+            c.process->setWorkingDirectory(scratchDir);
+        }
+        c.process->setProcessEnvironment(env);
+        c.process->setProgram(m_opts.swayProgram);
+        c.process->setArguments({QStringLiteral("-c"), c.confPath});
+        c.process->setStandardInputFile(QProcess::nullDevice());
+        c.process->start();
+        if (!c.process->waitForStarted(5000))
+            return fail(QStringLiteral("nested sway failed to start: ") + c.process->errorString());
+        if (!discoverSockets(c, qMin(m_opts.startupTimeoutMs, 10000)))
+            return fail(QStringLiteral("nested sway: could not discover wayland/ipc sockets"));
+        if (!waitForHeadlessOutput(c, qMin(m_opts.startupTimeoutMs, 8000)))
+            return fail(QStringLiteral("nested sway: HEADLESS-1 output never appeared"));
+        m_compositors[ownerKey] = d.compositor;
     }
-    d.sway->setProgram(m_opts.swayProgram);
-    d.sway->setArguments({QStringLiteral("-c"), d.confPath});
-    d.sway->setStandardInputFile(QProcess::nullDevice());
-    d.sway->setProcessChannelMode(QProcess::SeparateChannels);
-    d.sway->start();
-    if (!d.sway->waitForStarted(5000)) {
-        m_lastError = QStringLiteral("nested sway failed to start: ") + d.sway->errorString();
-        killProc(d.sway);
-        d.sway = nullptr;
-        if (err)
-            *err = m_lastError;
-        return {};
-    }
-
-    if (!discoverSockets(d, qMin(m_opts.startupTimeoutMs, 10000))) {
-        m_lastError = QStringLiteral("nested sway: could not discover wayland/ipc sockets");
-        killProc(d.sway);
-        if (err)
-            *err = m_lastError;
-        return {};
-    }
-    if (!waitForHeadlessOutput(d, qMin(m_opts.startupTimeoutMs, 8000))) {
-        m_lastError = QStringLiteral("nested sway: HEADLESS-1 output never appeared");
-        killProc(d.sway);
-        if (err)
-            *err = m_lastError;
-        return {};
-    }
+    d.info.waylandDisplay = d.compositor->waylandDisplay;
+    d.info.swaysock = d.compositor->swaysock;
+    d.info.swayPid = d.compositor->pid;
 
     // --- 2) launch the per-session computer-use engine --------------------
     // Its own config dir (so it gets its own bearer + port, NOT the global
     // ~/.computer-use), bound to the nested compositor via the JARVIS_AGENT_*
     // env the engine's session.py detects.
     d.configDir = dataDir() + QStringLiteral("/agent/cu-") + sessionId;
-    QDir().mkpath(d.configDir);
+    if (!privateChild(dataDir() + QStringLiteral("/agent"), QStringLiteral("cu-") + sessionId)) {
+        d.configDir.clear();
+        return fail(QStringLiteral("cannot create a private engine configuration directory"));
+    }
     {
         // Seed a config.yaml with our bearer + port; the engine reads
         // ~/.computer-use/config.yaml, so point HOME-ish via CU_CONFIG_DIR is
@@ -503,9 +609,9 @@ AgentDesktopInfo AgentDesktop::ensure(const QString &sessionId, QString *err)
         // the host /run/user/<uid>. Tell the engine's session.py where to look
         // (UPGRADES.md JARVIS_AGENT_RUNTIME_DIR) so grim/input target the nested
         // socket and don't fall back to the host (KDE/spectacle) path.
-        env.insert(QStringLiteral("JARVIS_AGENT_RUNTIME_DIR"), d.runtimeDir);
+        env.insert(QStringLiteral("JARVIS_AGENT_RUNTIME_DIR"), d.compositor->runtimeDir);
         // The engine itself talks to the nested compositor for grim/input.
-        env.insert(QStringLiteral("XDG_RUNTIME_DIR"), d.runtimeDir);
+        env.insert(QStringLiteral("XDG_RUNTIME_DIR"), d.compositor->runtimeDir);
         env.insert(QStringLiteral("WAYLAND_DISPLAY"), d.info.waylandDisplay);
         env.insert(QStringLiteral("SWAYSOCK"), d.info.swaysock);
         // Per-session config (bearer/port/host) lives here; the engine's
@@ -515,6 +621,13 @@ AgentDesktopInfo AgentDesktop::ensure(const QString &sessionId, QString *err)
         env.insert(QStringLiteral("CU_CONFIG_DIR"), d.configDir);
         env.insert(QStringLiteral("COMPUTER_USE_PORT"), QString::number(d.info.port));
         env.insert(QStringLiteral("COMPUTER_USE_BEARER"), d.info.bearer);
+        env.remove(QStringLiteral("JARVIS_DESKTOP_PROFILE_DIR"));
+        if (persistent) {
+            env.insert(QStringLiteral("JARVIS_DESKTOP_PROFILE_DIR"), profileDir);
+            env.insert(QStringLiteral("JARVIS_DESKTOP_DOWNLOADS_DIR"), downloadsDir);
+            env.insert(QStringLiteral("JARVIS_DESKTOP_SCRATCH_DIR"), scratchDir);
+            env.insert(QStringLiteral("JARVIS_DESKTOP_STATE_DIR"), stateDir);
+        }
         d.engine->setProcessEnvironment(env);
     }
     d.engine->setWorkingDirectory(m_opts.engineDir);
@@ -538,53 +651,31 @@ AgentDesktopInfo AgentDesktop::ensure(const QString &sessionId, QString *err)
         });
     }
     d.engine->start();
-    if (!d.engine->waitForStarted(5000)) {
-        m_lastError = QStringLiteral("agent engine failed to start: ") + d.engine->errorString();
-        killProc(d.engine);
-        killProc(d.sway);
-        if (err)
-            *err = m_lastError;
-        return {};
-    }
+    if (!d.engine->waitForStarted(5000))
+        return fail(QStringLiteral("agent engine failed to start: ") + d.engine->errorString());
     d.info.enginePid = qint64(d.engine->processId());
-
-    if (!waitForEngineHealth(d, m_opts.startupTimeoutMs)) {
-        m_lastError = QStringLiteral("agent engine /health never became ready on port ") +
-                      QString::number(d.info.port);
-        killProc(d.engine);
-        killProc(d.sway);
-        if (err)
-            *err = m_lastError;
-        return {};
-    }
-
-    // DEEP readiness gate (reliability fix): block until the engine can actually
-    // serve a tool call against the nested compositor — a live grim grab of
-    // HEADLESS-1 via /ready — NOT merely answer /health. This closes the
-    // first-tool-call race (the flaky empty-desktop + single-failed-tool_result
-    // failure) for BOTH codex and claude, because no session is allowed to run a
-    // tool until the engine has proven it can do real work.
-    if (!waitForEngineReady(d, m_opts.startupTimeoutMs)) {
-        m_lastError = QStringLiteral("agent engine /ready (nested compositor not "
-                                     "tool-serviceable) never succeeded on port ") +
-                      QString::number(d.info.port);
-        killProc(d.engine);
-        killProc(d.sway);
-        if (err)
-            *err = m_lastError;
-        return {};
-    }
+    if (!waitForEngineHealth(d, m_opts.startupTimeoutMs))
+        return fail(QStringLiteral("agent engine /health never became ready on port %1").arg(d.info.port));
+    // /ready must perform a live screenshot before the engine can offer tools.
+    if (!waitForEngineReady(d, m_opts.startupTimeoutMs))
+        return fail(QStringLiteral("agent engine /ready never succeeded on port %1").arg(d.info.port));
+    if (m_cancelledStarts.contains(sessionId))
+        return fail(QStringLiteral("agent desktop start cancelled"));
 
     d.info.up = true;
     AgentDesktopInfo result = d.info;
+    cleanup.dismiss();
     m_desks.emplace(sessionId, std::move(desk));
     return result;
 }
 
 AgentDesktopInfo AgentDesktop::info(const QString &sessionId) const
 {
-    if (auto it = m_desks.find(sessionId); it != m_desks.end())
-        return it->second->info;
+    if (auto it = m_desks.find(sessionId); it != m_desks.end()) {
+        const Desk &d = *it->second;
+        if (d.compositor->process->state() == QProcess::Running && d.engine->state() == QProcess::Running)
+            return d.info;
+    }
     return {};
 }
 
@@ -604,34 +695,33 @@ QString AgentDesktop::bearer(const QString &sessionId) const
 
 void AgentDesktop::teardown(const QString &sessionId)
 {
+    if (m_startingSessions.contains(sessionId))
+        m_cancelledStarts.insert(sessionId);
     auto it = m_desks.find(sessionId);
     if (it == m_desks.end())
         return;
-    Desk &d = *it->second;
-    killProc(d.engine);
-    d.engine = nullptr;
-    killProc(d.sway);
-    d.sway = nullptr;
-    // Best-effort cleanup of the per-session runtime + config dirs.
-    if (!d.runtimeDir.isEmpty())
-        QDir(d.runtimeDir).removeRecursively();
-    if (!d.configDir.isEmpty())
-        QDir(d.configDir).removeRecursively();
-    if (!d.confPath.isEmpty())
-        QFile::remove(d.confPath);
+    const QString ownerKey = it->second->info.ownerKey;
+    auto desk = std::move(it->second);
     m_desks.erase(it);
-    // NB: the (port, bearer) reservation is intentionally KEPT so a later ensure()
-    // re-provisions an identical engine. releaseSession() drops it for good.
+    killProc(desk->engine);
+    if (!desk->configDir.isEmpty())
+        QDir(desk->configDir).removeRecursively();
+    desk.reset();
+    if (const auto owner = m_compositors.find(ownerKey);
+        owner != m_compositors.end() && owner->second.expired())
+        m_compositors.erase(owner);
 }
 
 void AgentDesktop::releaseSession(const QString &sessionId)
 {
     teardown(sessionId);
     m_reserved.erase(sessionId);
+    removeLegacyProfile(sessionId);
 }
 
 void AgentDesktop::teardownAll()
 {
+    m_cancelledStarts.unite(m_startingSessions);
     QStringList ids;
     for (const auto &[id, desk] : m_desks)
         ids << id;
@@ -694,8 +784,8 @@ int AgentDesktop::sweepOrphans()
             tracked.insert(desk->info.swayPid);
         if (desk->info.enginePid > 0)
             tracked.insert(desk->info.enginePid);
-        if (desk->sway && desk->sway->processId() > 0)
-            tracked.insert(desk->sway->processId());
+        if (desk->compositor->process->processId() > 0)
+            tracked.insert(desk->compositor->process->processId());
         if (desk->engine && desk->engine->processId() > 0)
             tracked.insert(desk->engine->processId());
     }
@@ -770,6 +860,14 @@ int AgentDesktop::sweepOrphans()
             QFile::remove(ad.absoluteFilePath(conf));
             QDir(rt).removeRecursively();
             QDir(cu).removeRecursively();
+        }
+    }
+    for (const QString &conf : ad.entryList({QStringLiteral("sway-desk-*.conf")}, QDir::Files)) {
+        const QString runtimeId = conf.mid(5, conf.size() - 10);
+        const QString runtimeDir = runtimeRoot() + QStringLiteral("/jarvis-agent-") + runtimeId;
+        if (isOrphanDir(ad.absoluteFilePath(conf)) && isOrphanDir(runtimeDir)) {
+            QFile::remove(ad.absoluteFilePath(conf));
+            QDir(runtimeDir).removeRecursively();
         }
     }
     return reaped;

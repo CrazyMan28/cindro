@@ -283,9 +283,16 @@ bool ControlServer::start()
     m_profiles.setDir(dataDir() + QStringLiteral("/browser-profiles"));
     // E12.05: migrate away from per-session Chrome profiles — sweep the ones whose
     // session no longer exists (they used to leak forever).
-    for (const QString &sid : QDir(dataDir() + QStringLiteral("/agent")).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
-        if (!m_store.get(sid))
-            QDir(dataDir() + QStringLiteral("/agent/") + sid + QStringLiteral("/chrome")).removeRecursively();
+    const QDir legacyDesktops(dataDir() + QStringLiteral("/agent"));
+    if (!QFileInfo(legacyDesktops.path()).isSymLink()) {
+        const auto oldSessions = legacyDesktops.entryInfoList({QStringLiteral("sess_*")},
+            QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+        for (const QFileInfo &dir : oldSessions) {
+            const QString profile = dir.absoluteFilePath() + QStringLiteral("/chrome");
+            if (!m_store.get(dir.fileName()) && !QFileInfo(profile).isSymLink())
+                QDir(profile).removeRecursively();
+        }
+    }
     if (!m_approvalStore.open())
         qWarning("jarvisd: approval store unavailable: %s",
                  qPrintable(m_approvalStore.lastError()));
@@ -3395,10 +3402,24 @@ CodexMcpOverrides ControlServer::agentMcpOverridesFor(const AgentDesktopInfo &de
     return out;
 }
 
+AgentDesktopInfo ControlServer::ensureAgentDesktop(const QString &sessionId, QString *err)
+{
+#ifdef Q_OS_LINUX
+    if (m_config.isServer()) {
+        const auto bot = botRowOf(sessionId);
+        if (bot && !bot->archived && bot->kind != QStringLiteral("worker")) {
+            const QString domain = bot->trustDomain.isEmpty() ? QStringLiteral("personal") : bot->trustDomain;
+            return m_agentDesktops.ensureForBot(sessionId, bot->id, domain, err);
+        }
+    }
+#endif
+    return m_agentDesktops.ensure(sessionId, err);
+}
+
 CodexMcpOverrides ControlServer::provisionAutoComputerDesktop(const SessionRow &row)
 {
     QString deskErr;
-    const AgentDesktopInfo desk = m_agentDesktops.ensure(row.id, &deskErr);
+    const AgentDesktopInfo desk = ensureAgentDesktop(row.id, &deskErr);
     if (desk.up) {
         m_autoComputerSessions.insert(row.id);
         return agentMcpOverridesFor(desk);
@@ -3991,7 +4012,7 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
             return QString();
         }
         QString deskErr;
-        const AgentDesktopInfo desk = m_agentDesktops.ensure(row.id, &deskErr);
+        const AgentDesktopInfo desk = ensureAgentDesktop(row.id, &deskErr);
         if (!desk.up) {
             // Explicit co-work is fatal ONLY when this platform/build can
             // actually provision an isolated desktop (AgentDesktop.h's
@@ -4017,12 +4038,17 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
             // "never available" case above, or every coworker session (Android/
             // phone/new-chat all omit target, landing here) hard-fails the
             // moment a second one is requested while the first is still busy.
-            const bool transientBusy = deskErr.startsWith(QStringLiteral("sandbox_busy:"));
+            const bool desktopStarting = deskErr.startsWith(QStringLiteral("desktop_busy:"));
+            const bool transientBusy = desktopStarting || deskErr.startsWith(QStringLiteral("sandbox_busy:"));
             if (AgentDesktop::nestedDesktopSupported() && !transientBusy) {
                 m_store.updateState(row.id, QStringLiteral("error"));
                 if (err)
                     *err = QStringLiteral("agent desktop failed: ") + deskErr;
                 return QString();
+            }
+            if (desktopStarting) {
+                m_autoComputerSessions.insert(row.id);
+                m_pendingComputerUseRebind.insert(row.id);
             }
             // An explicit co-work request on a platform that can't isolate at
             // all (or is transiently busy): degrade gracefully — the chat
@@ -4518,7 +4544,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // works again. ensure() is a no-op if the desktop is already up.
     if (m_autoComputerSessions.contains(sessionId) && !m_agentDesktops.has(sessionId)) {
         QString deskErr;
-        m_agentDesktops.ensure(sessionId, &deskErr);
+        ensureAgentDesktop(sessionId, &deskErr);
     }
     // Codex review (PR #130): a brain constructed while its desktop was
     // transiently busy (createSession()'s sandbox_busy branch) has NO
@@ -5190,7 +5216,11 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     // E12.05: a deleted session gives back its browser profile and leaves no
     // stray per-session Chrome profile behind.
     m_profiles.release(sessionId);
-    QDir(dataDir() + QStringLiteral("/agent/") + sessionId + QStringLiteral("/chrome")).removeRecursively();
+#ifndef Q_OS_LINUX
+    const QString oldDesktop = dataDir() + QStringLiteral("/agent/") + sessionId;
+    if (!QFileInfo(oldDesktop).isSymLink())
+        QDir(oldDesktop + QStringLiteral("/chrome")).removeRecursively();
+#endif
     m_vaultLoginAt.remove(sessionId);
     // 1) Tear down any live brain for this session (cancel its turn first so a
     //    running tool loop is asked to stop, then delete + drop the map entry).

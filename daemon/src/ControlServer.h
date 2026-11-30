@@ -932,6 +932,7 @@ private:
     // desktop for `sessionId`, tracks it in the right set for BATTERY
     // re-provision / rebind, and returns the overrides to feed makeBrain().
     // Returns empty overrides if `row` doesn't want computer-use at all.
+    AgentDesktopInfo ensureAgentDesktop(const QString &sessionId, QString *err);
     CodexMcpOverrides provisionAutoComputerDesktop(const SessionRow &row);
 
     // Claude `--mcp-config` JSON ({"mcpServers":{...}}) for a coworker session:
