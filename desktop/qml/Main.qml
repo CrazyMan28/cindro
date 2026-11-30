@@ -181,6 +181,20 @@ Window {
             }
         }
 
+        // ---- M4 / E18.12: the boot sequence (above everything, once per launch) ----
+        Loader {
+            id: bootLoader
+            anchors.fill: parent
+            z: 10000
+            property bool done: false
+            readonly property bool wanted: typeof shotMode !== "undefined" && shotMode === true
+                                           ? (typeof startPageName !== "undefined" && startPageName === "boot")
+                                           : true
+            active: !done && wanted && WindowController.mode !== "dock"
+                    && !(bridge.uiPrefs && bridge.uiPrefs.boot === false)
+            sourceComponent: BootSequence { onFinished: bootLoader.done = true }
+        }
+
         // ---- SetupWizard overlay (first-launch; below the LockGate) --------
         Loader {
             anchors.fill: parent

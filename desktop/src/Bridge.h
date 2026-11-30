@@ -511,6 +511,8 @@ public:
     Q_INVOKABLE void intelCall(const QString &method, const QVariantMap &params = {});
     // E18.01: patch the interface prefs (detail, screens, motion, boot, pins).
     Q_INVOKABLE void setUiPrefs(const QVariantMap &patch);
+    // E18.12: the boot sequence's real status (status.get {boot:true}).
+    Q_INVOKABLE void bootStatus() { request(QStringLiteral("status.get"), QVariantMap{{QStringLiteral("boot"), true}}, QStringLiteral("__boot__")); }
     // E18.10: decide one ask from any card. choice: once | task | standing | deny.
     // An allow is forwarded to the phone (E10.06): the card then waits.
     Q_INVOKABLE void decideApproval(const QString &approvalId, const QString &choice, const QString &note = QString());
@@ -807,6 +809,7 @@ signals:
     void intelResult(const QString &method, const QVariantMap &result, const QString &error);
     void uiPrefsChanged();
     void approvalsChanged();
+    void bootStatusLoaded(const QVariantMap &boot);
     void intelChanged();
     void connectedChanged();
     void serverChanged();
