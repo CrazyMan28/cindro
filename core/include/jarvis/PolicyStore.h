@@ -33,6 +33,11 @@ public:
     int rev() const { return m_rev; }
     QString mode() const { return m_mode; }
     bool setMode(const QString &mode, QString *err = nullptr);
+    // E08.05: custom scoped profiles {name: {base, groups[]}}; mode "custom:<name>".
+    QJsonObject profiles() const { return m_profiles; }
+    bool setProfile(const QString &name, const QString &base, const QStringList &groups,
+                    QString *err = nullptr);
+    bool removeProfile(const QString &name, QString *err = nullptr);
     bool judgeShadow() const { return m_judgeShadow; }
     void setJudgeShadow(bool shadow) { m_judgeShadow = shadow; bump(); }
 
@@ -62,6 +67,7 @@ private:
     int m_rev = 1;
     QString m_mode = QStringLiteral("Auto");
     bool m_judgeShadow = true;
+    QJsonObject m_profiles;
     QVector<PolicyRule> m_rules;
     QVector<StandingGrant> m_standing;
     QHash<QString, QHash<QString, QString>> m_grants;

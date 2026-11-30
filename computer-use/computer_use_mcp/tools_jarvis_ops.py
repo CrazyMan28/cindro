@@ -610,7 +610,7 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def agent_start(name: str, task: str, brain: str = "", model: str = "",
-                    system_prompt: str = "") -> str:
+                    system_prompt: str = "", scope: list[str] | None = None) -> str:
         """DISPATCH a sub-task to a SUBAGENT — spawns a child session that runs the
         `task` on its own and reports back (shows under this session in the
         sub-agent tree). Returns {session_id} — pass it to agent_stop to cancel.
@@ -632,7 +632,11 @@ def register(mcp: FastMCP) -> None:
         and `model` it runs on, and give it a one-off `system_prompt` (its
         role/instructions for the task). Don't just narrate that you delegated;
         call this tool. A stored agent's def fills any of these
-        you leave blank."""
+        you leave blank.
+
+        `scope` (optional) narrows what the subagent may touch to these tool
+        groups, e.g. ["github", "files"]. Its permissions are then YOUR grant
+        intersected with that scope — it can never do more than you can."""
         try:
             params = {"agent": name, "task": task}
             if brain:
@@ -641,6 +645,8 @@ def register(mcp: FastMCP) -> None:
                 params["model"] = model
             if system_prompt:
                 params["system_prompt"] = system_prompt
+            if scope is not None:
+                params["scope"] = [str(g) for g in scope]
             parent = os.environ.get("JARVIS_AGENT_SESSION")
             if parent:
                 params["parent_session_id"] = parent

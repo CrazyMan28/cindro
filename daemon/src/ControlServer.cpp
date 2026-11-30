@@ -214,6 +214,19 @@ bool ControlServer::start()
         m_eventLog.pruneIdempotency(QDateTime::currentMSecsSinceEpoch() - 7LL * 24 * 3600 * 1000);
     };
     pruneLog();
+    // E08.06: temporary grants / rules expire (the engine also checks expiry at
+    // decide time); old hourly-limit buckets are dropped.
+    auto *grantTimer = new QTimer(this);
+    grantTimer->setInterval(60 * 1000);
+    connect(grantTimer, &QTimer::timeout, this, [this] {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (m_policy.pruneExpired(now) > 0)
+            onPolicyChanged(QStringLiteral("grant expired"));
+        const QString cur = QLatin1Char(':') + QString::number(now / (3600 * 1000));
+        for (auto it = m_policyCumulative.begin(); it != m_policyCumulative.end();)
+            it = it.key().endsWith(cur) ? std::next(it) : m_policyCumulative.erase(it);
+    });
+    grantTimer->start();
     auto *pruneTimer = new QTimer(this);
     pruneTimer->setInterval(3600 * 1000);
     connect(pruneTimer, &QTimer::timeout, this, pruneLog);
@@ -904,7 +917,7 @@ bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, Q
         // it never writes rules, grants or the mode.
         QStringLiteral("policy.decide"), QStringLiteral("policy.explain"),
         QStringLiteral("policy.rev"), QStringLiteral("policy.rules.list"),
-        QStringLiteral("grants.list"), QStringLiteral("policy.mode.get"),
+        QStringLiteral("grants.list"), QStringLiteral("policy.mode.get"), QStringLiteral("policy.consume"),
         QStringLiteral("phone.policy.list"), QStringLiteral("phone.policy.test"),
         // phone.mcp is hard-gated daemon-side by Phone Permissions.
         QStringLiteral("phone.mcp"),
@@ -5656,10 +5669,36 @@ Response ControlServer::handleApprovalRespond(const Request &req)
     const QString approvalId = req.params.value(QStringLiteral("approval_id")).toString();
     const QString decision = req.params.value(QStringLiteral("decision")).toString();
 
+    // E08.09: "once" (default) | "task" | "standing" — only choices the card offered.
+    const QString scope = req.params.value(QStringLiteral("scope")).toString(QStringLiteral("once"));
+    const QJsonObject pendPayload = m_pendingApprovals.value(approvalId).payload;
+    if (scope != QStringLiteral("once") && decision == QStringLiteral("allow")) {
+        const QJsonArray offered = pendPayload.value(QStringLiteral("card")).toObject()
+                                       .value(QStringLiteral("choices")).toArray();
+        if (!offered.contains(QJsonValue(scope)))
+            return Response::failure(req.id, QStringLiteral("bad_request"),
+                                     QStringLiteral("this approval does not offer a %1 grant").arg(scope));
+    }
     QString err, code;
     if (!respondApprovalFor(sessionId, approvalId, decision, &err, &code))
         return Response::failure(req.id, code.isEmpty() ? QStringLiteral("no_session") : code,
                                  err);
+    if (decision == QStringLiteral("allow") && scope != QStringLiteral("once")) {
+        const CanonicalAction a = CanonicalAction::fromJson(
+            pendPayload.value(QStringLiteral("binding")).toObject().value(QStringLiteral("action")).toObject());
+        StandingGrant g;
+        g.id = QStringLiteral("G-") + approvalId;
+        g.tool = a.tool;
+        g.target = a.target;
+        g.task = scope == QStringLiteral("task") ? a.task : QString();
+        // A task grant lives as long as a working day; a standing one until revoked.
+        g.until = scope == QStringLiteral("task") ? QDateTime::currentMSecsSinceEpoch() + 24LL * 3600 * 1000 : 0;
+        m_policy.addGrant(g);
+        m_audit.record(QStringLiteral("grants.add"), true, QStringLiteral("high"),
+                       QStringLiteral("%1 grant %2 for %3 %4 from approval %5 by %6")
+                           .arg(scope, g.id, g.tool, g.target, approvalId, currentActor()));
+        onPolicyChanged(QStringLiteral("grant from approval"));
+    }
     // E44.03: a DENY may carry the user's free-text note (present_plan's
     // "Request Changes" feedback). Text can only ever revise — never approve.
     if (auto it = m_resolvedApprovals.find(approvalId);
@@ -5756,6 +5795,9 @@ QJsonObject ControlServer::pendingAskJson(const QString &id, const PendingApprov
     o.insert(QStringLiteral("risk"), pa.risk);
     o.insert(QStringLiteral("created_at"), pa.createdAt);
     o.insert(QStringLiteral("expires_at"), pa.expiresAt);
+    // E08.09: the same structured card on every surface.
+    if (pa.payload.contains(QStringLiteral("card")))
+        o.insert(QStringLiteral("card"), pa.payload.value(QStringLiteral("card")));
     return o;
 }
 
@@ -5994,15 +6036,47 @@ Response ControlServer::handleApprovalRequest(const Request &req)
     const qint64 ttl = qBound<qint64>(5000, qint64(p.value(QStringLiteral("timeout_ms"))
                                                        .toDouble(plan ? 86400000.0 : 120000.0)),
                                       maxTtl);
+    // E08.07: an ask for a concrete action is BOUND to it (canonical action +
+    // hash, actor, single-use nonce, expiry, policy rev). Executing it later
+    // needs policy.consume with the same action; a denied action is not askable.
+    QJsonObject askPayload;
+    if (p.value(QStringLiteral("action")).isObject()) {
+        const CanonicalAction a = callerAction(p.value(QStringLiteral("action")).toObject());
+        if (a.tool.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("action.tool is required"));
+        PolicyContext ctx = buildPolicyContext();
+        const Decision d = PolicyEngine::decide(a, ctx);
+        if (d.decision == QStringLiteral("deny"))
+            return Response::failure(req.id, QStringLiteral("policy_denied"),
+                                     QStringLiteral("policy denies this action (%1): %2")
+                                         .arg(d.ruleIds.join(QLatin1Char(',')), d.reason));
+        QByteArray nonce(16, Qt::Uninitialized);
+        for (char &c : nonce)
+            c = char(QRandomGenerator::system()->bounded(256));
+        askPayload.insert(QStringLiteral("binding"),
+                          QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                      {QStringLiteral("action_hash"), a.hash()},
+                                      {QStringLiteral("actor"), a.actor},
+                                      {QStringLiteral("nonce"), QString::fromLatin1(nonce.toHex())},
+                                      {QStringLiteral("policy_rev"), d.policyRev},
+                                      {QStringLiteral("layer"), d.layer},
+                                      {QStringLiteral("rule_ids"), QJsonArray::fromStringList(d.ruleIds)},
+                                      {QStringLiteral("reason"), d.reason}});
+        askPayload.insert(QStringLiteral("card"),
+                          PolicyEngine::approvalCard(a, d, p.value(QStringLiteral("risk")).toString()));
+    }
     const QString id = registerAsk(plan ? QStringLiteral("plan") : QStringLiteral("ask"),
                                    askKind, sessionId, question, options,
                                    p.value(QStringLiteral("risk")).toString(QStringLiteral("high")),
-                                   QJsonObject(), ttl);
+                                   askPayload, ttl);
     m_audit.record(QStringLiteral("approval.request"), true, QStringLiteral("medium"),
                    askKind + QStringLiteral(": ") + question.left(80), sessionId);
     QJsonObject r;
     r.insert(QStringLiteral("approval_id"), id);
     r.insert(QStringLiteral("expires_at"), m_pendingApprovals.value(id).expiresAt);
+    if (askPayload.contains(QStringLiteral("binding")))
+        r.insert(QStringLiteral("action_hash"),
+                 askPayload.value(QStringLiteral("binding")).toObject().value(QStringLiteral("action_hash")));
     return Response::success(req.id, r);
 }
 
@@ -8406,6 +8480,23 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
         inheritSelfPlanMode);
     if (sid.isEmpty())
         return Response::failure(req.id, QStringLiteral("dispatch_failed"), err);
+    // E08.06: the subagent's grant = the parent's grant ∩ this task scope (tool
+    // groups). A nested worker can only narrow further (∩ its parent's scope).
+    if (p.contains(QStringLiteral("scope"))) {
+        QStringList scope;
+        for (const QJsonValue &v : p.value(QStringLiteral("scope")).toArray())
+            if (!v.toString().isEmpty() && v.toString() != QStringLiteral("*"))
+                scope << v.toString();
+        if (m_workerScopes.contains(parent)) {
+            const QStringList ps = m_workerScopes.value(parent);
+            scope.erase(std::remove_if(scope.begin(), scope.end(),
+                                       [&](const QString &g) { return !ps.contains(g); }),
+                        scope.end());
+        }
+        m_workerScopes.insert(sid, scope);
+    } else if (m_workerScopes.contains(parent)) {
+        m_workerScopes.insert(sid, m_workerScopes.value(parent)); // never wider than its parent
+    }
     // Every subagent MUST end with a summary so the parent can act on its result.
     const QString taskWithSummary = task +
         QStringLiteral("\n\n[IMPORTANT] When you finish, end your final reply with a "
@@ -13588,7 +13679,8 @@ bool ControlServer::isPolicyV2Method(const QString &m)
         QStringLiteral("policy.rev"), QStringLiteral("policy.rules.list"), QStringLiteral("policy.rules.add"),
         QStringLiteral("policy.rules.remove"), QStringLiteral("grants.list"), QStringLiteral("grants.add"),
         QStringLiteral("grants.revoke"), QStringLiteral("grants.set_agent"), QStringLiteral("policy.mode.get"),
-        QStringLiteral("policy.mode.set")};
+        QStringLiteral("policy.mode.set"), QStringLiteral("policy.profile.set"), QStringLiteral("policy.consume"),
+        QStringLiteral("policy.profile.remove")};
     return ms.contains(m);
 }
 
@@ -13621,7 +13713,30 @@ PolicyContext ControlServer::buildPolicyContext()
 
 Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId)
 {
-    const PolicyContext ctx = buildPolicyContext();
+    PolicyContext ctx = buildPolicyContext();
+    // E08.05: a session in Plan mode (global agent_mode=plan, or the agent put
+    // itself in plan) is Plan for the engine too, until Approve & Build.
+    if (!sessionId.isEmpty() && !m_planApprovedSessions.contains(sessionId)
+        && (m_settings.agentMode() == QStringLiteral("plan") || m_selfPlanModeSessions.contains(sessionId)))
+        ctx.sessionMode = QStringLiteral("Plan");
+    // E08.06: a subagent session acts as a WORKER of its parent: its grant is
+    // the parent's grant ∩ the task scope it was dispatched with.
+    if (!sessionId.isEmpty()) {
+        if (auto row = m_store.get(sessionId); row && !row->parentSessionId.isEmpty()) {
+            a.worker = sessionId; // bound to the session, not caller-chosen
+            if (a.actorKind == QStringLiteral("agent"))
+                a.actorKind = QStringLiteral("worker");
+            if (m_workerScopes.contains(sessionId)) {
+                QHash<QString, QString> parentGrant;
+                for (const QString &g : m_workerScopes.value(sessionId))
+                    parentGrant.insert(g, ctx.grantedGroups.contains(g)
+                                              ? ctx.grants.value(a.actor).value(g, QStringLiteral("n"))
+                                              : QStringLiteral("y"));
+                ctx.workerScope.insert(a.worker,
+                                       PolicyEngine::intersectGrants(parentGrant, m_workerScopes.value(sessionId)).keys());
+            }
+        }
+    }
     const Decision d = PolicyEngine::decide(a, ctx);
     if (d.decision == QStringLiteral("allow")) {
         // Count what the hourly / batch limits watch.
@@ -13656,18 +13771,11 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
     const QString actor = currentActor();
     const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
 
-    auto actionFromParams = [&]() {
-        CanonicalAction a = CanonicalAction::fromJson(p.value(QStringLiteral("action")).toObject());
-        if (!human) {
-            // The engine never speaks as the user and cannot vouch for its own
-            // identity: it is an agent acting for the session it serves.
-            if (a.actor.isEmpty() || a.actor == QStringLiteral("you"))
-                a.actor = QStringLiteral("cindro");
-            a.actorKind = a.worker.isEmpty() ? QStringLiteral("agent") : QStringLiteral("worker");
-        }
-        return a;
-    };
+    Q_UNUSED(human);
+    auto actionFromParams = [&]() { return callerAction(p.value(QStringLiteral("action")).toObject()); };
 
+    if (m == QStringLiteral("policy.consume"))
+        return handlePolicyConsume(req);
     if (m == QStringLiteral("policy.decide")) {
         const CanonicalAction a = actionFromParams();
         if (a.tool.isEmpty())
@@ -13706,6 +13814,9 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
         r.insert(QStringLiteral("rev"), m_policy.rev());
         r.insert(QStringLiteral("mode"), m_policy.mode());
         r.insert(QStringLiteral("judge_shadow"), m_policy.judgeShadow());
+        r.insert(QStringLiteral("profiles"), m_policy.profiles());
+        r.insert(QStringLiteral("modes"), QJsonArray{QStringLiteral("Auto"), QStringLiteral("Ask"),
+                                                     QStringLiteral("Read-only"), QStringLiteral("Plan")});
         return Response::success(req.id, r);
     }
     if (m == QStringLiteral("policy.rules.list") || m == QStringLiteral("grants.list")) {
@@ -13757,12 +13868,20 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
             err = QStringLiteral("agent, group and mode (y|a|n) are required");
     } else if (m == QStringLiteral("policy.mode.set")) {
         ok = m_policy.setMode(p.value(QStringLiteral("mode")).toString(), &err);
+    } else if (m == QStringLiteral("policy.profile.set")) {
+        QStringList gs;
+        for (const QJsonValue &v : p.value(QStringLiteral("groups")).toArray())
+            gs << v.toString();
+        ok = m_policy.setProfile(p.value(QStringLiteral("name")).toString(),
+                                 p.value(QStringLiteral("base")).toString(), gs, &err);
+    } else if (m == QStringLiteral("policy.profile.remove")) {
+        ok = m_policy.removeProfile(p.value(QStringLiteral("name")).toString(), &err);
     }
     if (!ok)
         return Response::failure(req.id, QStringLiteral("bad_request"), err.isEmpty() ? m_policy.lastError() : err);
     m_audit.record(m, true, QStringLiteral("high"),
                    QStringLiteral("policy changed by %1 -> rev %2").arg(actor).arg(m_policy.rev()));
-    broadcastAdminEvent(QStringLiteral("policy.changed"), QJsonObject{{QStringLiteral("rev"), m_policy.rev()}});
+    onPolicyChanged(m);
     QJsonObject r;
     r.insert(QStringLiteral("rev"), m_policy.rev());
     return Response::success(req.id, r);
@@ -13800,6 +13919,123 @@ QString ControlServer::writeNativeHookSettings(const QString &sessionId)
     f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
     f.close();
     return path;
+}
+
+// ---------------------------------------------------------------------------
+// E08.07: approval binding.
+CanonicalAction ControlServer::callerAction(const QJsonObject &o)
+{
+    CanonicalAction a = CanonicalAction::fromJson(o);
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+    if (!human) {
+        // The engine never speaks as the user and cannot vouch for its own
+        // identity: it is an agent acting for the session it serves.
+        if (a.actor.isEmpty() || a.actor == QStringLiteral("you"))
+            a.actor = QStringLiteral("cindro");
+        a.actorKind = a.worker.isEmpty() ? QStringLiteral("agent") : QStringLiteral("worker");
+        a.authValid = true;
+    }
+    return a;
+}
+
+Response ControlServer::handlePolicyConsume(const Request &req)
+{
+    // The executor presents {approval_id, action} right before it runs the
+    // action. Allowed only when ALL hold:
+    //   * the approval was answered "allow" by a human, not consumed (nonce is
+    //     single use) and answered within the last 10 minutes
+    //   * the action hashes to the bound action_hash (no substitution)
+    //   * the policy NOW still does not deny it (re-decide at execution: TOCTOU)
+    const QJsonObject p = req.params;
+    const QString id = p.value(QStringLiteral("approval_id")).toString();
+    const CanonicalAction a = callerAction(p.value(QStringLiteral("action")).toObject());
+    auto refuse = [&](const QString &code, const QString &why) {
+        m_audit.record(QStringLiteral("policy.consume"), false, QStringLiteral("high"),
+                       QStringLiteral("%1 %2: %3").arg(id, a.tool, why));
+        return Response::failure(req.id, code, why);
+    };
+    if (!m_approvalStore.isOpen())
+        return refuse(QStringLiteral("unavailable"), QStringLiteral("approval store unavailable"));
+    const auto row = m_approvalStore.get(id);
+    if (!row)
+        return refuse(QStringLiteral("not_found"), QStringLiteral("no such approval"));
+    const QJsonObject b = row->payload.value(QStringLiteral("binding")).toObject();
+    if (b.isEmpty())
+        return refuse(QStringLiteral("unbound"), QStringLiteral("that approval is not bound to an action"));
+    if (row->state != QStringLiteral("allow"))
+        return refuse(QStringLiteral("not_approved"), QStringLiteral("the approval is %1").arg(row->state));
+    if (row->consumed)
+        return refuse(QStringLiteral("replayed"), QStringLiteral("that approval was already used"));
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (row->resolvedAt > 0 && now - row->resolvedAt > 10 * 60 * 1000)
+        return refuse(QStringLiteral("expired"), QStringLiteral("the approval is too old; ask again"));
+    if (a.hash() != b.value(QStringLiteral("action_hash")).toString())
+        return refuse(QStringLiteral("mismatch"),
+                      QStringLiteral("the action differs from the one that was approved"));
+    if (a.actor != b.value(QStringLiteral("actor")).toString())
+        return refuse(QStringLiteral("mismatch"), QStringLiteral("a different actor asked for this"));
+    const Decision d = decideAction(a, row->sessionId);
+    if (d.decision == QStringLiteral("deny"))
+        return refuse(QStringLiteral("policy_denied"),
+                      QStringLiteral("policy changed since the approval and now denies it (%1)")
+                          .arg(d.ruleIds.join(QLatin1Char(','))));
+    if (!m_approvalStore.consume(id))
+        return refuse(QStringLiteral("replayed"), QStringLiteral("that approval was already used"));
+    m_audit.record(QStringLiteral("policy.consume"), true, QStringLiteral("medium"),
+                   QStringLiteral("%1 %2 [%3] approved by %4, policy rev %5 -> %6")
+                       .arg(id, a.tool, a.hash().left(12), row->resolvedBy)
+                       .arg(b.value(QStringLiteral("policy_rev")).toInt())
+                       .arg(d.policyRev),
+                   row->sessionId);
+    QJsonObject r;
+    r.insert(QStringLiteral("ok"), true);
+    r.insert(QStringLiteral("action_hash"), a.hash());
+    r.insert(QStringLiteral("policy_rev"), d.policyRev);
+    return Response::success(req.id, r);
+}
+
+void ControlServer::onPolicyChanged(const QString &reason)
+{
+    // E08.07: a policy change rechecks every pending bound ask. One the policy
+    // now DENIES is withdrawn (the user can no longer approve it by accident).
+    broadcastAdminEvent(QStringLiteral("policy.changed"),
+                        QJsonObject{{QStringLiteral("rev"), m_policy.rev()},
+                                    {QStringLiteral("reason"), reason}});
+    QStringList withdraw;
+    for (auto it = m_pendingApprovals.constBegin(); it != m_pendingApprovals.constEnd(); ++it) {
+        const QJsonObject b = it->payload.value(QStringLiteral("binding")).toObject();
+        if (b.isEmpty())
+            continue;
+        CanonicalAction a = CanonicalAction::fromJson(b.value(QStringLiteral("action")).toObject());
+        PolicyContext ctx = buildPolicyContext();
+        if (PolicyEngine::decide(a, ctx).decision == QStringLiteral("deny"))
+            withdraw << it.key();
+    }
+    for (const QString &id : std::as_const(withdraw)) {
+        auto it = m_pendingApprovals.find(id);
+        if (it == m_pendingApprovals.end())
+            continue;
+        ResolvedApproval ra;
+        ra.decision = QStringLiteral("cancelled");
+        ra.kind = it->kind;
+        ra.sessionId = it->sessionId;
+        ra.at = QDateTime::currentMSecsSinceEpoch();
+        ra.by = QStringLiteral("policy");
+        ra.note = QStringLiteral("withdrawn: the policy changed (%1) and now denies this").arg(reason);
+        if (m_approvalStore.isOpen())
+            m_approvalStore.resolve(id, ra.decision, ra.by, ra.note, ra.at);
+        m_pendingApprovals.erase(it);
+        m_resolvedApprovals.insert(id, ra);
+        QJsonObject ev;
+        ev.insert(QStringLiteral("approval_id"), id);
+        ev.insert(QStringLiteral("decision"), ra.decision);
+        ev.insert(QStringLiteral("session_id"), ra.sessionId);
+        ev.insert(QStringLiteral("by_device"), ra.by);
+        ev.insert(QStringLiteral("note"), ra.note);
+        announceApprovalResolved(ev);
+        m_audit.record(QStringLiteral("approval.withdrawn"), true, QStringLiteral("medium"), ra.note, ra.sessionId);
+    }
 }
 
 } // namespace jarvis

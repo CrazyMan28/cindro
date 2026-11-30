@@ -113,7 +113,13 @@ struct PolicyContext {
     bool estop = false;
     QSet<QString> killedActors, killedDomains, killedTools;
     QVector<PolicyRule> rules;
-    QString mode = QStringLiteral("Auto"); // Auto | Ask | Read-only | Plan
+    QString mode = QStringLiteral("Auto"); // Auto | Ask | Read-only | Plan | custom:<name>
+    // E08.05: a custom scoped profile ("custom:<name>") = a base mode plus the
+    // ONLY tool groups it may use; anything outside them is a hard deny. The
+    // store resolves the name into these two fields (decide() stays pure).
+    QString profileBase;           // Auto | Ask | Read-only | Plan
+    QStringList profileGroups;     // empty with a custom mode = nothing allowed
+    QString sessionMode;           // per-session override (session Plan mode); the stricter wins
     // grants[actor][toolGroup] = "y" (granted) | "a" (granted, asks) | "n"
     QHash<QString, QHash<QString, QString>> grants;
     QSet<QString> grantedGroups; // groups governed by grants (others need no grant)
@@ -153,6 +159,8 @@ public:
 
     // Tool -> group ("outpost", "github", "mail", ...), as the prototype.
     static QString toolGroup(const QString &tool);
+    // E08.05: the mode decide() applies (custom base, stricter session mode).
+    static QString effectiveMode(const PolicyContext &ctx);
     static bool isMutation(const QString &tool);
     static bool isRoutine(const QString &tool);
     static bool globMatch(const QString &glob, const QString &s);
@@ -164,6 +172,12 @@ public:
     // "Never a broad shell allow": an allow rule for shell/exec with no
     // argument constraint is refused when loaded.
     static bool isBroadShellAllow(const PolicyRule &r);
+    // E08.09: the ONE approval card every surface renders (desktop, Android,
+    // phone widget): {title, why, what, target, detail{kind: command|diff|args,
+    // text}, destinations[], risk, safer[], choices[once|task|standing|deny],
+    // action_hash, policy_rev, rule_ids}.
+    static QJsonObject approvalCard(const CanonicalAction &a, const Decision &d,
+                                    const QString &risk = QString());
 };
 
 } // namespace jarvis

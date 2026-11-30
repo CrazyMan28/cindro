@@ -370,8 +370,24 @@ QHash<QString, QString> PolicyEngine::intersectGrants(const QHash<QString, QStri
     return out;
 }
 
-Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx)
+QString PolicyEngine::effectiveMode(const PolicyContext &ctx)
 {
+    static const QStringList strictness = {QStringLiteral("Auto"), QStringLiteral("Ask"),
+                                           QStringLiteral("Read-only"), QStringLiteral("Plan")};
+    QString m = ctx.mode.startsWith(QStringLiteral("custom:")) ? ctx.profileBase : ctx.mode;
+    if (!strictness.contains(m))
+        m = QStringLiteral("Ask"); // unknown / missing base: never looser than Ask
+    if (strictness.contains(ctx.sessionMode) && strictness.indexOf(ctx.sessionMode) > strictness.indexOf(m))
+        m = ctx.sessionMode;
+    return m;
+}
+
+Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctxIn)
+{
+    // E08.05: resolve the mode once (custom profile base, session override).
+    PolicyContext ctxCopy = ctxIn;
+    ctxCopy.mode = effectiveMode(ctxIn);
+    const PolicyContext &ctx = ctxCopy;
     const QString &t = a.tool;
     const QString argStr = QString::fromUtf8(QJsonDocument(a.args).toJson(QJsonDocument::Compact));
     const QString g = toolGroup(t);
@@ -441,6 +457,11 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     }
     if (t.contains(QStringLiteral("desktop.real")) && ctx.lendReal == QStringLiteral("never"))
         return make(a, ctx, "deny", "hard_deny", QStringLiteral("You set real-screen use to Never"), QStringLiteral("LEND"));
+    if (ctxIn.mode.startsWith(QStringLiteral("custom:")) && !isUser && !isRoutine(t)
+        && !ctxIn.profileGroups.contains(g))
+        return make(a, ctx, "deny", "hard_deny",
+                    QStringLiteral("The %1 profile doesn’t include %2").arg(ctxIn.mode.mid(7), g),
+                    QStringLiteral("MODE-PROFILE"));
     if ((ctx.mode == QStringLiteral("Read-only") || ctx.mode == QStringLiteral("Plan")) && mutation && !isRequest)
         return make(a, ctx, "deny", "hard_deny",
                     ctx.mode == QStringLiteral("Plan") ? QStringLiteral("Plan mode: read and propose only")
@@ -510,6 +531,78 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
                       QStringLiteral("Judge: ") + v.reason.left(200), QStringLiteral("CLASSIFIER"), "classifier");
     d.shadowVerdict = vj;
     return d;
+}
+
+QJsonObject PolicyEngine::approvalCard(const CanonicalAction &a, const Decision &d, const QString &riskIn)
+{
+    const QString g = toolGroup(a.tool);
+    const QString verb = a.tool.contains(QLatin1Char('.')) ? a.tool.section(QLatin1Char('.'), 1).replace(QLatin1Char('.'), QLatin1Char(' '))
+                                                          : a.tool;
+    auto str = [&](const char *k) { return a.args.value(QLatin1String(k)).toString(); };
+    QJsonObject detail;
+    if (!str("diff").isEmpty() || !str("patch").isEmpty()) {
+        detail = {{QStringLiteral("kind"), QStringLiteral("diff")},
+                  {QStringLiteral("text"), (str("diff").isEmpty() ? str("patch") : str("diff")).left(20000)}};
+    } else if (!str("command").isEmpty() || !str("cmd").isEmpty()) {
+        detail = {{QStringLiteral("kind"), QStringLiteral("command")},
+                  {QStringLiteral("text"), (str("command").isEmpty() ? str("cmd") : str("command")).left(4000)}};
+    } else if (!a.args.isEmpty()) {
+        detail = {{QStringLiteral("kind"), QStringLiteral("args")},
+                  {QStringLiteral("text"), QString::fromUtf8(QJsonDocument(a.args).toJson(QJsonDocument::Indented)).left(4000)}};
+    }
+    QJsonArray dest;
+    for (const char *k : {"to", "url", "host", "recipient", "recipients", "channel", "repo", "domain"}) {
+        const QJsonValue v = a.args.value(QLatin1String(k));
+        if (v.isString() && !v.toString().isEmpty())
+            dest.append(v.toString().left(200));
+        else if (v.isArray())
+            for (const QJsonValue &x : v.toArray())
+                if (x.isString() && dest.size() < 20)
+                    dest.append(x.toString().left(200));
+    }
+    QString risk = riskIn;
+    if (risk.isEmpty())
+        risk = has("delete|destroy|drop|wipe|force|restart|merge|send|post|install|exec|shell|payment|transfer", a.tool)
+                   ? QStringLiteral("high")
+                   : isMutation(a.tool) ? QStringLiteral("medium") : QStringLiteral("low");
+    QJsonArray safer;
+    if (has("delete|destroy|drop|wipe", a.tool))
+        safer.append(QStringLiteral("Snapshot or back up first, then delete"));
+    if (has("restart|stop|reboot", a.tool))
+        safer.append(QStringLiteral("Check health first and restart only the failing unit"));
+    if (has("shell|exec|bash|terminal", a.tool))
+        safer.append(QStringLiteral("Run it in the agent's own desktop instead of this machine"));
+    if (has("send|post|comment|mail", a.tool))
+        safer.append(QStringLiteral("Save it as a draft for you to send"));
+    if (has("merge|push|deploy|release", a.tool))
+        safer.append(QStringLiteral("Open a PR or stage it for review instead"));
+    if (safer.isEmpty() && isMutation(a.tool))
+        safer.append(QStringLiteral("Do a dry run and show me the result first"));
+    QJsonObject card;
+    card.insert(QStringLiteral("title"), QStringLiteral("%1 wants to %2").arg(a.actor.isEmpty() ? QStringLiteral("Cindro") : a.actor, verb));
+    card.insert(QStringLiteral("why"), d.reason);
+    card.insert(QStringLiteral("what"), a.tool);
+    card.insert(QStringLiteral("group"), g);
+    card.insert(QStringLiteral("target"), a.target.isEmpty() ? (a.path.isEmpty() ? str("app") : a.path) : a.target);
+    if (!detail.isEmpty())
+        card.insert(QStringLiteral("detail"), detail);
+    card.insert(QStringLiteral("destinations"), dest);
+    card.insert(QStringLiteral("risk"), risk);
+    card.insert(QStringLiteral("safer"), safer);
+    // Standing/task grants are never offered for a broad shell or for a
+    // credential-class action (they could not be narrowed meaningfully).
+    QJsonArray choices{QStringLiteral("once")};
+    const bool narrowable = !has("shell|exec|bash|terminal|vault|credential|token", a.tool);
+    if (narrowable && !a.task.isEmpty())
+        choices.append(QStringLiteral("task"));
+    if (narrowable)
+        choices.append(QStringLiteral("standing"));
+    choices.append(QStringLiteral("deny"));
+    card.insert(QStringLiteral("choices"), choices);
+    card.insert(QStringLiteral("action_hash"), d.actionHash.isEmpty() ? a.hash() : d.actionHash);
+    card.insert(QStringLiteral("policy_rev"), d.policyRev);
+    card.insert(QStringLiteral("rule_ids"), QJsonArray::fromStringList(d.ruleIds));
+    return card;
 }
 
 } // namespace jarvis

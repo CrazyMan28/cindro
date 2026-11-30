@@ -1123,8 +1123,12 @@ public:
 public:
     // E08.04 (public for tests/smokes)
     static QString nativeHookCommand(const QString &sessionId);
+    CanonicalAction callerAction(const QJsonObject &o);   // E08.07
+    Response handlePolicyConsume(const Request &req);
+    void onPolicyChanged(const QString &reason);
     QString writeNativeHookSettings(const QString &sessionId);
 private:
+    QHash<QString, QStringList> m_workerScopes; // E08.06: subagent session -> task scope (tool groups)
     QHash<QString, DeviceLive> m_deviceLive;
     QJsonArray m_outpostMachinesCache; // last /api/machines answer (E04.01 overview)
     QJsonArray lentTools(const QString &deviceId, const DeviceLive &live) const;

@@ -1,4 +1,6 @@
 #include "jarvis/PolicyStore.h"
+
+#include <QRegularExpression>
 #include "jarvis/Config.h"
 
 #include <QDir>
@@ -28,6 +30,7 @@ bool PolicyStore::load()
     m_rev = qMax(1, o.value(QStringLiteral("rev")).toInt(1));
     m_mode = o.value(QStringLiteral("mode")).toString(QStringLiteral("Auto"));
     m_judgeShadow = o.value(QStringLiteral("judge")).toObject().value(QStringLiteral("shadow")).toBool(true);
+    m_profiles = o.value(QStringLiteral("profiles")).toObject();
     m_rules.clear();
     for (const QJsonValue &v : o.value(QStringLiteral("rules")).toArray()) {
         QString err;
@@ -62,6 +65,7 @@ QJsonObject PolicyStore::toJson() const
     QJsonObject o;
     o.insert(QStringLiteral("rev"), m_rev);
     o.insert(QStringLiteral("mode"), m_mode);
+    o.insert(QStringLiteral("profiles"), m_profiles);
     QJsonArray rules;
     for (const PolicyRule &r : m_rules)
         rules.append(r.toJson());
@@ -110,11 +114,13 @@ bool PolicyStore::save()
 
 bool PolicyStore::setMode(const QString &mode, QString *err)
 {
+    // No global bypass: the mode list is closed. A custom profile must exist.
     static const QStringList modes = {QStringLiteral("Auto"), QStringLiteral("Ask"),
                                       QStringLiteral("Read-only"), QStringLiteral("Plan")};
-    if (!modes.contains(mode)) {
+    const bool custom = mode.startsWith(QStringLiteral("custom:")) && m_profiles.contains(mode.mid(7));
+    if (!modes.contains(mode) && !custom) {
         if (err)
-            *err = QStringLiteral("mode must be Auto, Ask, Read-only or Plan");
+            *err = QStringLiteral("mode must be Auto, Ask, Read-only, Plan or custom:<existing profile>");
         return false;
     }
     m_mode = mode;
@@ -222,10 +228,52 @@ bool PolicyStore::revokeAgentGroup(const QString &agent, const QString &group)
     return true;
 }
 
+bool PolicyStore::setProfile(const QString &name, const QString &base, const QStringList &groups,
+                             QString *err)
+{
+    static const QRegularExpression okName(QStringLiteral("^[a-z0-9][a-z0-9_-]{0,31}$"));
+    static const QStringList bases = {QStringLiteral("Auto"), QStringLiteral("Ask"),
+                                      QStringLiteral("Read-only"), QStringLiteral("Plan")};
+    if (!okName.match(name).hasMatch() || !bases.contains(base)) {
+        if (err)
+            *err = QStringLiteral("profile needs a short lowercase name and base Auto|Ask|Read-only|Plan");
+        return false;
+    }
+    QStringList gs;
+    for (const QString &g : groups)
+        if (!g.trimmed().isEmpty() && g != QStringLiteral("*")) // "*" would be a bypass
+            gs << g.trimmed();
+    gs.removeDuplicates();
+    m_profiles.insert(name, QJsonObject{{QStringLiteral("base"), base},
+                                        {QStringLiteral("groups"), QJsonArray::fromStringList(gs)}});
+    bump();
+    return true;
+}
+
+bool PolicyStore::removeProfile(const QString &name, QString *err)
+{
+    if (m_mode == QStringLiteral("custom:") + name) {
+        if (err)
+            *err = QStringLiteral("that profile is the active mode; switch modes first");
+        return false;
+    }
+    if (!m_profiles.contains(name))
+        return false;
+    m_profiles.remove(name);
+    bump();
+    return true;
+}
+
 void PolicyStore::applyTo(PolicyContext &ctx) const
 {
     ctx.policyRev = m_rev;
     ctx.mode = m_mode;
+    if (m_mode.startsWith(QStringLiteral("custom:"))) {
+        const QJsonObject pr = m_profiles.value(m_mode.mid(7)).toObject();
+        ctx.profileBase = pr.value(QStringLiteral("base")).toString(); // missing -> Ask (engine)
+        for (const QJsonValue &v : pr.value(QStringLiteral("groups")).toArray())
+            ctx.profileGroups << v.toString();
+    }
     ctx.rules += m_rules;
     ctx.standing = m_standing;
     ctx.grants = m_grants;

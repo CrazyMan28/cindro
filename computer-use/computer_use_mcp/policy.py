@@ -156,12 +156,16 @@ def _log(tool: str, app: str, action: str, rule: dict | None, allowed: bool) -> 
         pass  # audit must never break the tool path
 
 
-def _approve(question: str, kind: str) -> dict:
+def _approve(question: str, kind: str, action: dict | None = None) -> dict:
     """Security ask via the daemon approval registry (never the file bus).
-    Fails closed: any error is a non-approval."""
+    With `action` the approval is bound to it (E08.07). Fails closed: any error
+    is a non-approval."""
     try:
+        if action is None:
+            return ask_bus.request_approval(question, ["Allow", "Deny"], kind=kind,
+                                            timeout=_ASK_TIMEOUT)
         return ask_bus.request_approval(question, ["Allow", "Deny"], kind=kind,
-                                        timeout=_ASK_TIMEOUT)
+                                        timeout=_ASK_TIMEOUT, action=action)
     except Exception:  # noqa: BLE001
         return {"approved": False, "decision": "error"}
 
@@ -674,7 +678,7 @@ def _decide_gate(tool: str, arguments: Any) -> bool:
         return True
     q = (f"Cindro wants to run '{tool}' — {d.get('reason', 'needs your approval')} "
          f"[action {str(d.get('action_hash', ''))[:12]}, policy rev {d.get('policy_rev')}]. Allow it?")
-    res = _approve(q, "tool")
+    res = _approve(q, "tool", action)
     if res.get("approved"):
         _log(tool, "", "ask", rule, True)
         return True

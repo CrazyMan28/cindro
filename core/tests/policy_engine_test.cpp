@@ -4,6 +4,7 @@
 
 #include "jarvis/ActionCanon.h"
 #include "jarvis/PolicyEngine.h"
+#include "jarvis/PolicyStore.h"
 #include "jarvis/TrustPolicyStore.h"
 
 #include <QCoreApplication>
@@ -216,6 +217,61 @@ int main(int argc, char **argv)
     const QHash<QString, QString> parent{{"github", "y"}, {"mail", "a"}, {"outpost", "n"}};
     const auto inter = PolicyEngine::intersectGrants(parent, {"github", "outpost", "calendar"});
     check(inter.size() == 1 && inter.value("github") == "y", "subagent grant = parent ∩ task scope");
+
+    // ---- E08.05 modes: Auto still asks on high impact; profiles; no bypass -----------------
+    {
+        auto act = [](const char *tool) {
+            CanonicalAction a;
+            a.tool = QString::fromLatin1(tool);
+            a.actor = "cindro";
+            return a;
+        };
+        PolicyContext c;
+        c.nowMs = 1000;
+        c.mode = "Auto";
+        check(PolicyEngine::decide(act("outpost.service.restart"), c).decision == "ask",
+              "Auto mode still asks on a restart (mandatory ask)");
+        check(PolicyEngine::decide(act("github.pr.merge"), c).decision == "ask", "Auto asks on merge");
+        check(PolicyEngine::decide(act("mail.send"), c).decision == "ask", "Auto asks on an external send");
+        check(PolicyEngine::decide(act("files.read"), c).decision == "allow", "Auto: routine read allowed");
+
+        c.mode = "custom:repo-only";
+        c.profileBase = "Auto";
+        c.profileGroups = {"github"};
+        check(PolicyEngine::decide(act("outpost.vm.start"), c).decision == "deny",
+              "custom profile: a group outside the profile is a hard deny");
+        check(PolicyEngine::decide(act("github.pr.merge"), c).decision == "ask",
+              "custom profile: inside the profile, Auto still asks on merge");
+        c.profileBase = "Bogus";
+        check(PolicyEngine::effectiveMode(c) == "Ask", "a custom profile with a bad base is never looser than Ask");
+        c.profileBase = "Auto";
+        c.sessionMode = "Plan";
+        check(PolicyEngine::decide(act("github.issue.create"), c).decision == "deny",
+              "session Plan mode wins over a looser global mode");
+        c.mode = "Plan";
+        c.sessionMode = "Auto";
+        check(PolicyEngine::effectiveMode(c) == "Plan", "a looser session mode never relaxes the global one");
+
+        QTemporaryDir td;
+        PolicyStore ps(td.filePath("policy_v2.json"));
+        QString err;
+        check(!ps.setMode("Bypass", &err) && !ps.setMode("Off") && !ps.setMode("yolo"),
+              "no global bypass mode exists");
+        check(!ps.setMode("custom:nope"), "a custom mode needs an existing profile");
+        check(ps.setProfile("repo-only", "Auto", {"github", "*"}, &err), "profile saved");
+        check(!ps.profiles().value("repo-only").toObject().value("groups").toArray().contains(QJsonValue("*")),
+              "a '*' group (bypass) is dropped from a profile");
+        check(ps.setMode("custom:repo-only"), "custom mode selectable");
+        PolicyContext pc;
+        ps.applyTo(pc);
+        check(pc.profileBase == "Auto" && pc.profileGroups == QStringList{"github"}, "store resolves the profile");
+        check(!ps.removeProfile("repo-only", &err), "the active profile cannot be removed");
+        PolicyRule broad;
+        broad.id = "all";
+        broad.layer = "allow";
+        broad.match.insert("tool", "*");
+        check(!ps.addRule(broad, &err), "a tool='*' allow (global bypass rule) is refused");
+    }
 
     if (g_failures == 0)
         std::fprintf(stderr, "policy_engine_test: all checks passed\n");

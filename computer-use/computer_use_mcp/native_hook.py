@@ -65,7 +65,7 @@ def decide(payload: dict, call, approve) -> tuple[int, str]:
     q = (f"Cindro wants to use its built-in {name} tool: {str(what)[:400]} — "
          f"{d.get('reason', 'needs your approval')} "
          f"[action {str(d.get('action_hash', ''))[:12]}, policy rev {d.get('policy_rev')}]. Allow it?")
-    res = approve(q) or {}
+    res = approve(q, action) or {}
     if res.get("approved"):
         return 0, ""
     return 2, (f"The user {'denied' if res.get('decision') == 'deny' else 'did not approve'} "
@@ -80,7 +80,7 @@ def main() -> int:
         code, msg = decide(
             payload,
             lambda m, p: daemon_client.call(m, p, timeout=10),
-            lambda q: ask_bus.request_approval(q, ["Allow", "Deny"], kind="tool",
+            lambda q, a: ask_bus.request_approval(q, ["Allow", "Deny"], kind="tool", action=a,
                                               timeout=float(os.environ.get("JARVIS_POLICY_ASK_TIMEOUT", "300"))))
     except Exception as exc:  # noqa: BLE001 - fail closed
         code, msg = 2, f"Blocked: the policy hook failed ({exc})."

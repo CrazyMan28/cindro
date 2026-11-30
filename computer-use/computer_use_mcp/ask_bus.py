@@ -165,7 +165,8 @@ _POLL_INTERVAL = float(os.environ.get("JARVIS_APPROVAL_POLL_SEC", "0.5"))
 
 def request_approval(question: str, options: list[str] | None = None, *,
                      kind: str = "tool", timeout: float = 120.0,
-                     session_id: str | None = None, risk: str = "high") -> dict:
+                     session_id: str | None = None, risk: str = "high",
+                     action: dict | None = None) -> dict:
     """Ask the USER to approve a security-relevant action and BLOCK for the
     answer. Goes through the daemon approval registry, never the file bus.
 
@@ -191,6 +192,7 @@ def request_approval(question: str, options: list[str] | None = None, *,
             "session_id": sid or "", "kind": kind, "question": str(question),
             "options": opts, "risk": risk,
             "timeout_ms": int(max(5.0, float(timeout)) * 1000),
+            **({"action": action} if action else {}),
         }, timeout=10)
         aid = str((res or {}).get("approval_id", "") or "")
     except Exception as exc:  # noqa: BLE001 — daemon down => fail closed
@@ -214,6 +216,15 @@ def request_approval(question: str, options: list[str] | None = None, *,
             continue
         state = str(st.get("state", "") or "")
         if state == "allow":
+            if action:
+                # E08.07: bound approval — redeem it for THIS exact action; the
+                # daemon re-decides (TOCTOU) and burns the single-use nonce.
+                try:
+                    daemon_client.call("policy.consume", {"approval_id": aid, "action": action},
+                                       timeout=10)
+                except Exception as exc:  # noqa: BLE001 — mismatch / now denied / replay
+                    return {"approved": False, "decision": "deny",
+                            "note": f"approval could not be redeemed: {exc}", "approval_id": aid}
             return {"approved": True, "decision": "allow", "note": "", "approval_id": aid}
         if state in ("deny", "cancelled", "expired", "unknown"):
             decision = {"deny": "deny", "expired": "timeout"}.get(state, state)

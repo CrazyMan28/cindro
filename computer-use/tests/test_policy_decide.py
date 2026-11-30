@@ -53,16 +53,16 @@ def test_deny_raises_and_allow_passes(monkeypatch):
 
 def test_ask_routes_to_approval(monkeypatch):
     _daemon(monkeypatch, {"decision": "ask", "layer": "mandatory_ask", "rule_ids": ["builtin.restart"]})
-    monkeypatch.setattr(policy, "_approve", lambda q, k: {"approved": False, "decision": "deny"})
+    monkeypatch.setattr(policy, "_approve", lambda q, k, a=None: {"approved": False, "decision": "deny"})
     with pytest.raises(PermissionError, match="denied"):
         policy._decide_gate("outpost_service_restart", {})
-    monkeypatch.setattr(policy, "_approve", lambda q, k: {"approved": True})
+    monkeypatch.setattr(policy, "_approve", lambda q, k, a=None: {"approved": True})
     assert policy._decide_gate("outpost_service_restart", {}) is True
 
 
 def test_shadow_judge_ask_keeps_legacy_behaviour(monkeypatch):
     _daemon(monkeypatch, {"decision": "ask", "layer": "fail_closed", "by": "default"})
-    monkeypatch.setattr(policy, "_approve", lambda q, k: pytest.fail("must not ask"))
+    monkeypatch.setattr(policy, "_approve", lambda q, k, a=None: pytest.fail("must not ask"))
     assert policy._decide_gate("type_text", {}) is False
 
 
