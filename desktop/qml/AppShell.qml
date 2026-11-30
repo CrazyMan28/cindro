@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
+import QtQuick.Effects
 import CindroSidebar
 
 // AppShell — the full multi-page application body. A slim left NavRail routes
@@ -24,6 +25,28 @@ Item {
     id: shell
 
     property int currentIndex: 0
+
+    // ---- M4 / E18.05: keyed routing ------------------------------------------
+    // The rail speaks keys (home · bots · inbox · settings, + search = palette);
+    // every older page stays reachable by its key from the palette and Settings.
+    // "bots" is the chat page until the Bots page lands (E18.07).
+    readonly property var keyAlias: ({ "bots": "chat", "graph": "memgraph" })
+    function indexOfKey(key) {
+        var k = keyAlias[key] || key
+        for (var i = 0; i < rail.items.length; i++) if (rail.items[i].key === k) return i
+        return -1
+    }
+    readonly property string currentKey: {
+        var k = currentIndex >= 0 && currentIndex < rail.items.length ? rail.items[currentIndex].key : ""
+        return k === "chat" ? "bots" : k
+    }
+    function go(key) {
+        if (key === "search") { openPalette(); return }
+        var i = indexOfKey(key)
+        if (i >= 0) currentIndex = i
+    }
+    function openPalette() { cmdPalette.show() }
+    property int needsYouCount: 0
     // The NavRail/switch index of the Voice page (used by the --voice CLI flag in
     // Main.qml to boot straight onto it). Keep in sync with the page order in the
     // header comment above.
@@ -101,8 +124,19 @@ Item {
         anchors.fill: parent
         spacing: 0
 
+        // The prototype rail (visual). NavRail below is the route table only.
+        Rail {
+            Layout.fillHeight: true
+            currentKey: shell.currentKey
+            homeBadge: shell.needsYouCount
+            onNavigate: function(key) { shell.go(key) }
+            onSearch: shell.openPalette()
+        }
+
         NavRail {
             id: rail
+            visible: false
+            Layout.preferredWidth: 0
             Layout.fillHeight: true
             currentIndex: shell.currentIndex
             // Surface the COMPUTER item whenever a live agent desktop exists — and
@@ -139,7 +173,7 @@ Item {
                     anchors.fill: parent
                     readonly property bool active: shell.currentIndex === index
                     visible: opacity > 0.01
-                    opacity: active ? 1.0 : 0.0
+                    opacity: enterT
                     enabled: active
                     z: active ? 1 : 0
 
@@ -149,13 +183,18 @@ Item {
                     property bool loadedOnce: index === 0 || index === 1
                     onActiveChanged: if (active) loadedOnce = true
 
-                    transform: Translate {
-                        // active page rests at 0; inactive pages sit slightly to
-                        // the right so the transition reads as a soft push-in.
-                        x: pageWrap.active ? 0 : 18
-                        Behavior on x { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
-                    }
-                    Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                    // M4: the prototype's pgIn — from opacity 0, translateY(10px),
+                    // scale .995, blur 6px — .42s cubic-bezier(.2,.8,.2,1). Leaving
+                    // pages fade out fast underneath.
+                    property real enterT: active ? 1 : 0
+                    Behavior on enterT { NumberAnimation { duration: Theme.reducedMotion ? 0 : (pageWrap.active ? 420 : 160); easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0.8, 0.2, 1, 1, 1] } }
+                    transform: [
+                        Translate { y: (1 - pageWrap.enterT) * 10 },
+                        Scale { origin.x: pageWrap.width / 2; origin.y: pageWrap.height / 2
+                                xScale: 0.995 + 0.005 * pageWrap.enterT; yScale: xScale }
+                    ]
+                    layer.enabled: !Theme.reducedMotion && pageWrap.enterT > 0.01 && pageWrap.enterT < 0.99
+                    layer.effect: MultiEffect { blurEnabled: true; blurMax: 12; blur: (1 - pageWrap.enterT) * 0.5 }
 
                     Loader {
                         anchors.fill: parent
@@ -188,6 +227,7 @@ Item {
                             case 20: return brainsComp
                             case 21: return phoneComp
                             case 22: return settingsComp
+                            case 23: return inboxComp
                             }
                             return pageWrap.index === shell.faceGalleryIndex ? faceGalleryComp : null
                         }
@@ -324,6 +364,24 @@ Item {
     Component { id: phoneComp;    PhonePage {} }
     Component { id: faceGalleryComp; FaceGallery {} }
     Component { id: settingsComp; SettingsPage {} }
+    // E18.16 honest state until the Inbox page lands (E18.13)
+    Component {
+        id: inboxComp
+        Item {
+            ColumnLayout {
+                anchors.centerIn: parent
+                spacing: 10
+                width: Math.min(parent.width - 48, 440)
+                Icon { Layout.alignment: Qt.AlignHCenter; name: "inbox"; size: 28; color: Tokens.faint }
+                Text { Layout.alignment: Qt.AlignHCenter; text: "Inbox"; color: Tokens.fg; font.pixelSize: 20; font.weight: Font.DemiBold; font.family: Theme.fontSans }
+                Text {
+                    Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                    text: "Capture — photos, PDFs, links and voice notes the bots file for you — arrives in a later update. Nothing is hidden here yet; messages from bots appear in their chats."
+                    color: Tokens.mut; font.pixelSize: 13; font.family: Theme.fontSans; lineHeight: 1.3
+                }
+            }
+        }
+    }
     Component { id: mcpComp;      McpPage {} }
     Component { id: pluginsComp;  PluginsPage {} }
     Component {

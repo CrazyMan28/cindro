@@ -52,7 +52,9 @@ Item {
         { key: "policy",    label: "POLICY",    section: "SYSTEM" },
         { key: "brains",    label: "BRAINS",    section: "SYSTEM" },
         { key: "phone",     label: "PHONE",     section: "SYSTEM" },
-        { key: "settings",  label: "SETTINGS",  section: "SYSTEM" }
+        { key: "settings",  label: "SETTINGS",  section: "SYSTEM" },
+        // M4 / E18.05: the rail's Inbox (honest placeholder until E18.13)
+        { key: "inbox",     label: "INBOX",     section: "WORKSPACE" }
     ]
 
     // ---- rail background ----------------------------------------------------
