@@ -73,6 +73,10 @@ Item {
     property bool peekOpen: false
     // M4 BotsPage: the page draws the bot header, so drop the status/detail/context pills
     property bool compact: false
+    // M4 / E18.09: the bot this chat is with (face + name on its messages)
+    property string botName: "Cindro"
+    property string botBody: "blob"
+    property string botColour: "#f4f4f5"
     property real peekWidth: 320      // user-resizable (drag the left edge)
     property bool peekResizing: false
     property bool chatSearchOpen: false
@@ -286,8 +290,9 @@ Item {
     function seedDemo() {
         chatModel.append({ "kind":"message","role":"user","text":"Refactor the auth module and add tests.","callId":"","toolName":"","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"message","role":"assistant","text":"On it. I'll inspect the current auth flow, extract the token logic into a service, then add coverage. Starting with a quick scan.","callId":"","toolName":"","approvalId":"","risk":"","ok":true,"streaming":false })
-        chatModel.append({ "kind":"tool_call","role":"tool","text":"{\"cmd\":\"rg -n 'token' src/auth\"}","callId":"c1","toolName":"shell","approvalId":"","risk":"","ok":true,"streaming":false })
-        chatModel.append({ "kind":"tool_result","role":"tool","text":"src/auth/login.ts:42  const token = sign(user)\nsrc/auth/mw.ts:11   verify(token)","callId":"c1","toolName":"","approvalId":"","risk":"","ok":true,"streaming":false })
+        // the unified tool row the live path builds (label from the daemon's ToolLabeler)
+        chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\"cmd\":\"rg -n 'token' src/auth\"}", o: "src/auth/login.ts:42  const token = sign(user)\nsrc/auth/mw.ts:11   verify(token)", d: true, l: "Searching the code" }),"callId":"c1","toolName":"shell","approvalId":"","risk":"","ok":true,"streaming":false })
+        chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\"path\":\"src/auth/token.ts\"}", o: "", d: false, l: "Editing src/auth/token.ts" }),"callId":"c2","toolName":"write_file","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"diff","role":"tool","text":"--- a/src/auth/token.ts\n+++ b/src/auth/token.ts\n+export function sign(user) {\n+  return jwt(user, KEY)\n-  // old inline impl\n }","callId":"","toolName":"src/auth/token.ts","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"approval","role":"system","text":"Run the test suite with network access enabled?","callId":"","toolName":"","approvalId":"a1","risk":"medium","ok":true,"streaming":false })
     }
@@ -1036,6 +1041,9 @@ Item {
         // ===== Sub-header: status line + model picker ========================
         RowLayout {
             Layout.fillWidth: true
+            // Bots page: session switching is one standing chat per bot, the brain
+            // lives in the bot's settings, the computer in the panel / BigView.
+            visible: !panel.compact
             // never let the pill row widen the whole chat column (it overflowed in narrow layouts)
             Layout.minimumWidth: 0
             Layout.maximumWidth: chatColumn.width
@@ -1553,17 +1561,20 @@ Item {
             // plain black-first panel (was HudFrame)
             Layout.fillWidth: true
             Layout.fillHeight: true
-            color: Tokens.s2
+            // M4 / E18.09: in the Bots page the thread sits on the page (the
+            // prototype .thread: no box, 18px between messages)
+            color: panel.compact ? "transparent" : Tokens.s2
             radius: Tokens.radiusR2
-            border.width: 1
+            border.width: panel.compact ? 0 : 1
             border.color: Tokens.line2
 
             ListView {
                 id: chatView
                 anchors.fill: parent
-                anchors.margins: 14
+                anchors.margins: panel.compact ? 0 : 14
+                anchors.topMargin: panel.compact ? 12 : 14
                 clip: true
-                spacing: 12
+                spacing: panel.compact ? 18 : 12
                 model: chatModel
                 // Animated session switch: fade + slide the transcript in when the
                 // session changes (e.g. opening a subagent or jumping back).
@@ -1720,6 +1731,9 @@ Item {
 
                 delegate: ChatDelegate {
                     width: chatView.width
+                    botName: panel.botName
+                    botBody: panel.botBody
+                    botColour: panel.botColour
                     // Entrance fade only for the row appended a moment ago -- never for
                     // delegates recreated by scrolling / re-pinning to the bottom.
                     animateIn: index === chatView.count - 1
@@ -1823,24 +1837,13 @@ Item {
         Rectangle {
             id: composer
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(Math.max(56, inputArea.implicitHeight + 22), 168)
-            radius: Theme.radius
-            color: Theme.surfaceInput
-            border.color: inputArea.activeFocus ? Theme.accent : Theme.hairlineSoft
+            Layout.preferredHeight: Math.min(Math.max(54, inputArea.implicitHeight + 20), 168)
+            // the prototype .composer: s1, line2, 20px corners
+            radius: 20
+            color: Tokens.s1
+            border.color: inputArea.activeFocus ? Tokens.faint : Tokens.line2
             border.width: 1
             Behavior on border.color { ColorAnimation { duration: 140 } }
-
-            // focus neon underline
-            Rectangle {
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left; anchors.right: parent.right
-                anchors.leftMargin: Theme.radius; anchors.rightMargin: Theme.radius
-                anchors.bottomMargin: 1
-                height: 1
-                color: Theme.accent
-                opacity: inputArea.activeFocus ? 0.7 : 0.0
-                Behavior on opacity { NumberAnimation { duration: 140 } }
-            }
 
             // ---- "/" command palette (rises above the composer) -------------
             SlashPalette {
@@ -1870,9 +1873,9 @@ Item {
                     TextArea {
                         id: inputArea
                         placeholderText: bridge.sessionId.length > 0
-                                         ? "Message Cindro…"
-                                         : "Type to start a session…"
-                        placeholderTextColor: Theme.textFaint
+                                         ? "Message " + panel.botName
+                                         : "Message " + panel.botName
+                        placeholderTextColor: Tokens.faint
                         color: Theme.text
                         font.pixelSize: 14
                         font.family: Theme.fontSans
@@ -2042,7 +2045,7 @@ Item {
                     id: sendWrap
                     Layout.alignment: Qt.AlignBottom
                     Layout.bottomMargin: 2
-                    width: 40; height: 40
+                    width: 34; height: 34
                     // Busy with an EMPTY composer -> the button stops the turn. Busy with
                     // text typed -> it SENDS (the daemon queues it behind the running
                     // turn), and the separate stop button beside it stays available.
@@ -2050,7 +2053,8 @@ Item {
                                                  && panel.pendingImages.length === 0
                     property bool ready: stop || (bridge.connected && inputArea.text.trim().length > 0)
 
-                    Rectangle {  // glow halo
+                    Rectangle {  // halo (only while Stop is available)
+                        visible: sendWrap.stop
                         anchors.centerIn: parent
                         width: 48; height: 48; radius: 24
                         color: "transparent"
@@ -2069,17 +2073,13 @@ Item {
                     Rectangle {
                         id: sendCircle
                         anchors.fill: parent
-                        radius: 20
-                        color: sendWrap.stop ? Theme.danger
-                               : (sendWrap.ready ? Theme.accent : Theme.surfaceStrong)
-                        border.color: sendWrap.stop ? Theme.danger
-                                      : (sendWrap.ready ? Theme.accentBright : Theme.hairlineSoft)
-                        border.width: 1
+                        radius: 17
+                        // the prototype .send: a white disc, s4 when there's nothing to send
+                        color: sendWrap.stop ? Tokens.red : (sendWrap.ready ? Tokens.fg : Tokens.s4)
+                        border.width: 0
                         scale: sendMa.pressed && sendWrap.ready ? 0.92 : 1.0
                         Behavior on scale { NumberAnimation { duration: 90 } }
                         Behavior on color { ColorAnimation { duration: 140 } }
-                        layer.enabled: sendWrap.ready
-                        layer.effect: MultiEffect { blurEnabled: true; blur: 0.5; blurMax: 14; brightness: 0.15 }
 
                         // STOP square (shown while busy)
                         Rectangle {
@@ -2093,7 +2093,7 @@ Item {
                             anchors.centerIn: parent
                             width: 18; height: 18
                             visible: !sendWrap.stop
-                            property color ink: sendWrap.ready ? Theme.inkOnAccent : Theme.textFaint
+                            property color ink: sendWrap.ready ? "#000000" : Tokens.faint
                             onInkChanged: requestPaint()
                             onPaint: {
                                 var ctx = getContext("2d")

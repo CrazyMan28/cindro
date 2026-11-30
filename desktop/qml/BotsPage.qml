@@ -186,6 +186,9 @@ Item {
             JarvisPanel {
                 id: chatPanel
                 compact: true
+                botName: page.botOf(page.botId).name
+                botBody: page.botOf(page.botId).body
+                botColour: page.botOf(page.botId).colour
                 Layout.fillWidth: true
                 Layout.preferredWidth: 0
                 Layout.minimumWidth: 0
