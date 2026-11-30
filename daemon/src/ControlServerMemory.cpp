@@ -817,7 +817,7 @@ Response ControlServer::dispatchMemoryV2(const Request &req)
         const auto row = m_store.get(sid);
         if (!row)
             return fail(QStringLiteral("not_found"), QStringLiteral("no such session"));
-        const QString model = s_(p, "model").isEmpty() ? firstModelForBrain(to) : s_(p, "model");
+        const QString model = s_(p, "model").isEmpty() ? coerceModelForBrain(to, {}) : s_(p, "model");
         if (row->brain == to && row->model == model)
             return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("brain"), to},
                                   {QStringLiteral("model"), model}});
