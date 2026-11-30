@@ -75,6 +75,10 @@ for line in sys.stdin:
                 {"kind":"connector.grant","scope":"calendar.read","bot":"exec"},
             ]
             response += "\n" + "\n".join("CINDRO_CARD " + json.dumps(card) for card in cards)
+        if "CHANGE_BOT_MODEL" in actual:
+            bot_id = actual.split("CHANGE_BOT_MODEL ", 1)[1]
+            response += "\nCINDRO_CARD " + json.dumps({"kind":"bot_update", "bot_id":bot_id,
+                "provider":"chatgpt", "model":"fixture-a", "effort":"low"})
         if "REVISE" in actual:
             memory_id = actual.split("REVISE ", 1)[1]
             response += "\nCINDRO_CARD " + json.dumps({"kind":"memory_edit", "memory_id":memory_id,
@@ -219,7 +223,24 @@ async def run(daemon, real=False):
             approved = await approve_phone.approve(aid, session_id=sid)
             ok(not rejected(approved), f"paired approval applies {kind}", approved)
         team = await admin.call("bots.list")
-        ok(sum(bot.get("name") == "Sound Coach" for bot in team.get("bots", [])) == 1, "hire creates exactly one specialist")
+        specialists = [bot for bot in team.get("bots", []) if bot.get("name") == "Sound Coach"]
+        ok(len(specialists) == 1, "hire creates exactly one specialist")
+        if specialists:
+            bid = specialists[0]["id"]
+            role_key = "agent:" + bid
+            profile = await admin.call("profile.get", {"role_key": role_key})
+            ok(profile.get("model") == "fixture-b" and profile.get("effort") == "medium", "the hire uses the edited model and effort")
+            standing = await admin.call("bots.standing", {"id": bid})
+            ok(bool(standing.get("session_id")), "the specialist can open its standing conversation", standing.get("__error__"))
+            if standing.get("session_id"):
+                await turn(admin, sid, "CHANGE_BOT_MODEL " + bid)
+                change = await admin.call("onboarding.get")
+                card = next(c for c in change["cards"].values() if c["kind"] == "bot_update")
+                hold = await admin.call("onboarding.card", {"card_id": card["id"], "action": "apply"})
+                confirmed = await approve_phone.approve(hold["approval_id"], session_id=sid)
+                ok(not rejected(confirmed), "the user can approve a model switch for an existing bot", confirmed)
+                live = (await admin.call("session.history", {"session_id": standing["session_id"]})).get("session", {})
+                ok(live.get("model") == "fixture-a", "the specialist keeps its standing conversation on the new model")
         sched = await admin.call("schedule.list")
         ok("0 8 * * 1-5" in json.dumps(sched), "weekday briefing uses the native schedule")
         memory_id = reviewed.get("cards", {}).get(cards["memory"]["id"], {}).get("result", {}).get("id")

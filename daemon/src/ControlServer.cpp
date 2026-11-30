@@ -3163,7 +3163,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             ao.resumeThreadId = opts.resumeThreadId;
             ao.configOverrides = opts.configOverrides;
             ao.extraEnv = opts.extraEnv;
-            ao.codexHome = opts.codexHome;
+            ao.codexHome = CodexBrain::prepareIsolatedHome(opts.codexHome);
             auto *ab = new CodexAppServerBrain(ao, this);
             ab->setSessionId(row.id);
             return ab;
@@ -3988,9 +3988,12 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
                 *err = QStringLiteral("model profile %1 is unsupported: %2").arg(mprof->roleKey, why);
             return QString(); // never silently run without tools or on a failed model
         }
-        if (effBrain.isEmpty())
+        // A permanent bot's configured profile supersedes model defaults in
+        // its legacy AGENT.md. Explicit choices on session.create still win.
+        const bool botProfile = mprof->roleKey.startsWith(QStringLiteral("agent:"));
+        if (effBrain.isEmpty() || (botProfile && brainName.isEmpty()))
             effBrain = mprof->brainName();
-        if (effModel.isEmpty() && effBrain == mprof->brainName())
+        if ((effModel.isEmpty() || (botProfile && model.isEmpty())) && effBrain == mprof->brainName())
             effModel = mprof->model;
     }
     SessionRow row;

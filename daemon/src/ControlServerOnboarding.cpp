@@ -599,8 +599,24 @@ Response ControlServer::applyOnboardingCard(const Request &req, const QJsonObjec
             if (!profile)
                 return fail(error);
             profile->roleKey = QStringLiteral("agent:") + bot->id;
+            const QString standing = m_team.standingSession(bot->id);
+            const auto current = standing.isEmpty() ? std::optional<SessionRow>() : m_store.get(standing);
+            if (const auto *brain = m_brains.value(standing); brain && brain->isBusy())
+                return Response::failure(req.id, QStringLiteral("busy"), QStringLiteral("Wait for the specialist's turn to finish."));
             if (!m_modelProfiles.set(*profile, &error))
                 return fail(error);
+            if (current) {
+                const Response switched = dispatchMemoryV2(call(QStringLiteral("session.switch_brain"),
+                    {{QStringLiteral("session_id"), standing}, {QStringLiteral("brain"), profile->brainName()},
+                     {QStringLiteral("model"), profile->model}}));
+                if (!switched.ok)
+                    return switched;
+                m_sessionProfile.insert(standing, *profile);
+                QJsonObject bindings = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
+                bindings.insert(standing, profile->roleKey);
+                m_memSettings.insert(QStringLiteral("session_profiles"), bindings);
+                saveMemorySettings();
+            }
             patch.insert(QStringLiteral("profile_ref"), profile->roleKey);
         }
         return dispatchTeam(call(QStringLiteral("bots.identity.set"), patch));
@@ -679,6 +695,7 @@ Response ControlServer::applyOnboardingCard(const Request &req, const QJsonObjec
         applyTeamApproval({{QStringLiteral("op"), QStringLiteral("hire")}, {QStringLiteral("bot"), bot.toJson()},
             {QStringLiteral("agent_def"), QJsonObject{{QStringLiteral("description"), str(card, "reason")},
                 {QStringLiteral("system_prompt"), str(card, "responsibilities")},
+                {QStringLiteral("profile"), QStringLiteral("coder")},
                 {QStringLiteral("brain"), profile->brainName()}, {QStringLiteral("model"), profile->model}}}},
             QStringLiteral("onboarding-") + str(req.params, "card_id"));
         if (!m_team.bot(botId))
