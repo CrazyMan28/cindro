@@ -84,6 +84,18 @@ Item {
                             NumberAnimation { from: 0.4; to: 1.0; duration: 1100; easing.type: Easing.InOutSine }
                         }
                     }
+                    // E05.05: server unreachable -> cached view + held outbox, said plainly.
+                    Text {
+                        Layout.alignment: Qt.AlignVCenter
+                        visible: !bridge.connected || bridge.outboxCount > 0
+                        text: bridge.outboxCount > 0
+                              ? (bridge.connected ? "sending " : "offline · ")
+                                + bridge.outboxCount + " waiting"
+                              : "offline · cached view"
+                        color: Theme.textFaint
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                    }
                 }
             }
         }

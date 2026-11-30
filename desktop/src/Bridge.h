@@ -8,6 +8,8 @@
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
 
+#include "jarvis/ClientOutbox.h"
+
 class QJsonObject;
 class QWebSocket;
 class QNetworkAccessManager;
@@ -41,6 +43,9 @@ class Bridge : public QObject
     Q_PROPERTY(bool connected READ isConnected NOTIFY connectedChanged)
     Q_PROPERTY(QString sessionId READ sessionId NOTIFY sessionIdChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    // E05.05: messages typed while the server is unreachable, held on this device
+    // and sent once (same request_id) after reconnecting.
+    Q_PROPERTY(int outboxCount READ outboxCount NOTIFY outboxChanged)
     // Windowed chat history (fast open): an older page exists / is being fetched.
     Q_PROPERTY(bool historyHasMore READ historyHasMore NOTIFY historyPagingChanged)
     Q_PROPERTY(bool historyLoadingOlder READ historyLoadingOlder NOTIFY historyPagingChanged)
@@ -106,6 +111,7 @@ public:
     void setFrameProvider(FrameProvider *provider) { m_frameProvider = provider; }
 
     bool isConnected() const { return m_connected; }
+    int outboxCount() const { return m_outbox.size(); }
     bool historyHasMore() const { return m_historyHasMore; }
     bool historyLoadingOlder() const { return m_historyLoadingOlder; }
     QString sessionBrain() const { return m_sessionBrain; }
@@ -718,6 +724,7 @@ public:
 
 signals:
     void connectedChanged();
+    void outboxChanged();
     void sessionIdChanged();
     void statusChanged();
     void agentModeChanged();
@@ -1048,7 +1055,7 @@ private:
     // change; on a fresh, sessionless chat the set is empty (we receive nothing).
     // Older daemons answer unknown_method, which is swallowed (we then rely on the
     // existing client-side session filter as before).
-    void syncSubscriptions();
+    void syncSubscriptions(bool resume = false);
 
     // COMPUTER page helpers.
     void setDriving(bool d);
@@ -1128,6 +1135,15 @@ private:
 
     QWebSocket *m_socket = nullptr;
     bool m_connected = false;
+    // E05.05 server-unreachable state: held outbox, per-session seq cursor,
+    // auto-reconnect with backoff, resume with since_seq.
+    jarvis::ClientOutbox m_outbox;
+    QHash<int, QString> m_inflightRequestIds; // message id -> outbox request_id
+    QTimer *m_reconnectTimer = nullptr;
+    int m_reconnectDelayMs = 1000;
+    bool m_everConnected = false;
+    void flushOutbox();
+    void scheduleReconnect();
     int m_idCounter = 0;
     QString m_sessionId;
     QString m_status = QStringLiteral("disconnected");

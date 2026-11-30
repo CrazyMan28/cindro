@@ -18,6 +18,10 @@ qt_add_executable(cindro-sidebar
     src/FrameProvider.h
     src/WindowController.cpp
     src/WindowController.h
+    # E05.05 offline outbox + since_seq cursor (Qt Core only; compiled in directly
+    # because the sidebar does not link jarvis-core; windows/CMakeLists.txt lists it
+    # the same way).
+    ../core/src/ClientOutbox.cpp
 )
 
 # Theme.qml is a QML singleton (declares `pragma Singleton`); flag it so the

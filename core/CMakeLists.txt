@@ -82,6 +82,8 @@ add_library(jarvis-core STATIC
     src/KanbanStore.cpp
     src/ApprovalStore.cpp
     src/EventLog.cpp
+    src/ClientOutbox.cpp
+    src/TaskRouter.cpp
     src/OsvAdvisory.cpp
     src/NotifyService.cpp
     # Live-widget viewer-lease registry (battery gating: a live widget only runs
@@ -331,6 +333,16 @@ add_test(NAME schema_migrator_test COMMAND schema_migrator_test)
 add_executable(approval_store_test tests/approval_store_test.cpp)
 target_link_libraries(approval_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
 add_test(NAME approval_store_test COMMAND approval_store_test)
+
+# E05.05 client outbox (held requests + since_seq cursor).
+add_executable(client_outbox_test tests/client_outbox_test.cpp)
+target_link_libraries(client_outbox_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME client_outbox_test COMMAND client_outbox_test)
+
+# E06.04 TaskRouter: prototype routeWork cases + laptop-only Claude + dual boot.
+add_executable(task_router_test tests/task_router_test.cpp)
+target_link_libraries(task_router_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME task_router_test COMMAND task_router_test)
 
 # E07.01: audit hash chain (tamper detection), redaction, JSONL export/verify.
 add_executable(audit_chain_test tests/audit_chain_test.cpp)

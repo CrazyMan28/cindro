@@ -1,4 +1,5 @@
 #include "Bridge.h"
+#include <algorithm>
 #include "FrameProvider.h"
 #include "jarvis/DataPaths.h"
 
@@ -55,7 +56,14 @@
 Bridge::Bridge(QObject *parent)
     : QObject(parent)
     , m_socket(new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this))
+    , m_outbox(jarvis::dataDir() + QStringLiteral("/desktop_outbox.json"))
 {
+    // E05.05: anything typed while the server was unreachable survives an app
+    // restart and is sent once on the next connection.
+    m_outbox.load();
+    m_reconnectTimer = new QTimer(this);
+    m_reconnectTimer->setSingleShot(true);
+    connect(m_reconnectTimer, &QTimer::timeout, this, &Bridge::connectToDaemon);
     connect(m_socket, &QWebSocket::connected, this, &Bridge::onConnected);
     connect(m_socket, &QWebSocket::disconnected, this, &Bridge::onDisconnected);
     connect(m_socket, &QWebSocket::textMessageReceived, this, &Bridge::onTextMessageReceived);
@@ -444,7 +452,10 @@ void Bridge::connectToDaemon()
 
 void Bridge::onConnected()
 {
+    const bool resumed = m_everConnected;
+    m_everConnected = true;
     m_connected = true;
+    m_reconnectDelayMs = 1000;
     emit connectedChanged();
     setStatus(QStringLiteral("connected"));
     // Liveness check per Contract A.
@@ -457,10 +468,37 @@ void Bridge::onConnected()
     request(QStringLiteral("approval.list"), {});
     // Declare our (currently empty) session view so the daemon scopes event delivery
     // to us from the start — a foreign session's events are never sent here.
-    syncSubscriptions();
+    // E05.05: after a drop, resume each viewed session from the last seq we
+    // rendered (the daemon replays exactly the missed events), then send what
+    // was held in the outbox.
+    syncSubscriptions(resumed);
+    flushOutbox();
 }
 
-void Bridge::syncSubscriptions()
+void Bridge::flushOutbox()
+{
+    if (!m_connected)
+        return;
+    for (const jarvis::OutboxItem &it : m_outbox.items()) {
+        if (std::find(m_inflightRequestIds.cbegin(), m_inflightRequestIds.cend(), it.requestId)
+            != m_inflightRequestIds.cend())
+            continue; // already on the wire on this connection
+        const int id = nextId();
+        m_pending.insert(id, it.method);
+        m_inflightRequestIds.insert(id, it.requestId);
+        send(it.method, it.params.toVariantMap(), id);
+    }
+}
+
+void Bridge::scheduleReconnect()
+{
+    if (m_reconnectTimer->isActive())
+        return;
+    m_reconnectTimer->start(m_reconnectDelayMs);
+    m_reconnectDelayMs = qMin(m_reconnectDelayMs * 2, 30000);
+}
+
+void Bridge::syncSubscriptions(bool resume)
 {
     if (!m_connected)
         return;
@@ -476,6 +514,11 @@ void Bridge::syncSubscriptions()
         ids << m_voiceSessionId;
     QVariantMap params;
     params.insert(QStringLiteral("session_ids"), ids);
+    if (resume) {
+        const QJsonObject since = m_outbox.sinceSeqFor(ids);
+        if (!since.isEmpty())
+            params.insert(QStringLiteral("since_seq"), since.toVariantMap());
+    }
     request(QStringLiteral("session.subscribe"), params);
 }
 
@@ -483,15 +526,33 @@ void Bridge::onDisconnected()
 {
     const bool was = m_connected;
     m_connected = false;
+    // Answers for in-flight requests on the dead socket will never come; the
+    // outbox still holds them and re-sends with the same request_id.
+    for (auto it = m_inflightRequestIds.cbegin(); it != m_inflightRequestIds.cend(); ++it)
+        m_pending.remove(it.key());
+    m_inflightRequestIds.clear();
     if (was)
         emit connectedChanged();
-    setStatus(QStringLiteral("disconnected"));
+    // E05.05: keep the cached view, say so, and keep trying.
+    setStatus(m_outbox.size() > 0
+                  ? QStringLiteral("server unreachable · %1 waiting to send").arg(m_outbox.size())
+                  : QStringLiteral("server unreachable · showing cached view"));
+    scheduleReconnect();
 }
 
 void Bridge::onSocketError()
 {
-    setStatus(QStringLiteral("error"));
-    emit errorOccurred(m_socket->errorString());
+    // A refused/failed connect never reached connected: keep retrying (E05.05)
+    // but don't toast every attempt once we have already said it is unreachable.
+    const bool quiet = m_everConnected && !m_connected;
+    if (!m_connected) {
+        setStatus(QStringLiteral("server unreachable · showing cached view"));
+        scheduleReconnect();
+    } else {
+        setStatus(QStringLiteral("error"));
+    }
+    if (!quiet)
+        emit errorOccurred(m_socket->errorString());
 }
 
 int Bridge::nextId()
@@ -593,7 +654,18 @@ void Bridge::sendMessageWithImages(const QString &text, const QVariantList &imag
         }
         params.insert(QStringLiteral("images"), wire);
     }
-    request(QStringLiteral("session.send"), params);
+    // E05.05: every send goes through the outbox with a request_id. Offline it is
+    // held here; online it is sent now and stays queued until answered, so a
+    // drop mid-flight is retried once on reconnect and deduplicated by the
+    // daemon (E05.02).
+    m_outbox.enqueue(QStringLiteral("session.send"), QJsonObject::fromVariantMap(params));
+    emit outboxChanged();
+    if (!m_connected) {
+        setStatus(QStringLiteral("server unreachable · %1 waiting to send").arg(m_outbox.size()));
+        scheduleReconnect();
+        return;
+    }
+    flushOutbox();
 }
 
 bool Bridge::clipboardHasImage() const
@@ -3991,6 +4063,9 @@ void Bridge::onTextMessageReceived(const QString &message)
         const QJsonObject data = obj.value(QStringLiteral("data")).toObject();
         const QString sid = data.value(QStringLiteral("session_id")).toString();
         const QJsonObject ev = data.value(QStringLiteral("ev")).toObject();
+        // E05.05: remember the newest seq rendered per session for since_seq resume.
+        if (data.contains(QStringLiteral("seq")))
+            m_outbox.noteSeq(sid, data.value(QStringLiteral("seq")).toInt(-1));
 
         QVariantMap evMap = ev.toVariantMap();
         // COMPUTER-page events (agent_pointer / driving.state / mirror.state) are
@@ -4046,6 +4121,12 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
 {
     const QString method = m_pending.take(id);
     const QString ctx = m_pendingCtx.take(id);
+    // E05.05: a definite answer (accepted, replayed, or refused) clears the
+    // held request; only a lost connection keeps it for the next flush.
+    if (const QString rid = m_inflightRequestIds.take(id); !rid.isEmpty()) {
+        m_outbox.ack(rid);
+        emit outboxChanged();
+    }
 
     if (!ok) {
         const QString msg = error.value(QStringLiteral("message")).toString();
@@ -4588,6 +4669,9 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         const QVariantMap sess = result.value(QStringLiteral("session")).toMap();
         setSessionMeta(sess.value(QStringLiteral("brain")).toString(),
                        sess.value(QStringLiteral("model")).toString());
+        // E05.05: the history we just painted is the resume cursor for this chat.
+        for (const QVariant &v : events)
+            m_outbox.noteSeq(sid, v.toMap().value(QStringLiteral("seq"), -1).toInt());
         emit sessionHistory(sid, events);
     } else if (method == QStringLiteral("memory.list")) {
         emit memoriesListed(result.value(QStringLiteral("memories")).toList(), false);

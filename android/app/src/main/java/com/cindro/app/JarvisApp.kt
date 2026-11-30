@@ -49,7 +49,10 @@ class JarvisApp : Application() {
         voiceSettings = VoiceSettings(this)
         appPrefs = AppPrefs(this)
         identity = DeviceIdentity.loadOrCreate(secretStore)
-        repository = JarvisRepository(identity, pairingStore, secretStore)
+        repository = JarvisRepository(
+            identity, pairingStore, secretStore,
+            outboxFile = java.io.File(filesDir, "outbox.json"),
+        )
         fileReceiver = FileReceiver(this, repository)
         fileReceiver.start()
         JarvisNotifier.ensureChannels(this)

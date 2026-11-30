@@ -106,7 +106,7 @@ data class BrainEvent(val kind: String, val fields: JsonObject) {
 }
 
 /** A decoded session.event frame: {session_id, ev}. */
-data class SessionEvent(val sessionId: String, val event: BrainEvent) {
+data class SessionEvent(val sessionId: String, val event: BrainEvent, val seq: Int = -1) {
     companion object {
         /** Returns null if [obj] is not a session.event frame. */
         fun from(obj: JsonObject): SessionEvent? {
@@ -116,7 +116,9 @@ data class SessionEvent(val sessionId: String, val event: BrainEvent) {
             val data = obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
             val sid = data.get("session_id")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
             val ev = data.get("ev")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
-            return SessionEvent(sid, BrainEvent.from(ev))
+            // E05.01: live frames carry the persisted per-session seq (absent = ephemeral).
+            val seq = data.get("seq")?.takeIf { it.isJsonPrimitive }?.asInt ?: -1
+            return SessionEvent(sid, BrainEvent.from(ev), seq)
         }
     }
 }
