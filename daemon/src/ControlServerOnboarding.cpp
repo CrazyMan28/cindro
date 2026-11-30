@@ -234,6 +234,8 @@ void ControlServer::refreshOnboardingCodex()
                         account->accountRequest(method, {{QStringLiteral("cursor"), cursor}});
                         return;
                     }
+                    if (!m_onboardingCodexModels.isEmpty())
+                        saveCapabilities();
                 }
             } else if (method == QStringLiteral("account/read")) {
                 m_onboardingCodexAccount = result.value(QStringLiteral("account")).toObject();
@@ -480,6 +482,8 @@ void ControlServer::commitOnboardingCards(const QString &id)
         bool duplicate = false;
         for (const auto &prior : cards) {
             QJsonObject previous = prior.toObject();
+            if (str(previous, "status") == QStringLiteral("dismissed"))
+                continue;
             previous.remove(QStringLiteral("id"));
             previous.remove(QStringLiteral("status"));
             previous.remove(QStringLiteral("result"));
@@ -739,10 +743,14 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
         if (const Brain *brain = m_brains.value(sid); brain && brain->isBusy())
             return fail(QStringLiteral("busy"), QStringLiteral("Wait for the current response or stop it."));
         QString text;
-        for (const auto &message : sessionTranscript(sid, 0))
+        bool welcomed = false;
+        for (const auto &message : sessionTranscript(sid, 0)) {
             if (str(message.toObject(), "role") == QStringLiteral("user"))
                 text = str(message.toObject(), "text");
-        if (row->state != QStringLiteral("error") && !text.isEmpty())
+            else if (str(message.toObject(), "role") == QStringLiteral("assistant"))
+                welcomed = true;
+        }
+        if (row->state != QStringLiteral("error") && (welcomed || !text.isEmpty()))
             return fail(QStringLiteral("no_failed_turn"), QStringLiteral("Send another message to continue."));
         QString error;
         if (!sendToSession(sid, text, {}, &error, true))

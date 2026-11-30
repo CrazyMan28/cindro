@@ -267,14 +267,14 @@ fun ExecutiveOnboardingScreen(
             }
             if (progressOpen) item {
                 ProposalCard(params("kind" to "progress"), providers, setup.getAsJsonObject("objectives") ?: JsonObject(),
-                    repo, online, onApply = { _, _ -> }, onDismiss = { progressOpen = false }, onOpen = onOpen,
+                    repo, activity, online, onApply = { _, _ -> }, onDismiss = { progressOpen = false }, onOpen = onOpen,
                     onObjective = { key, status -> run {
                         accept(repo.rpc("onboarding.objective", params("objective" to key, "status" to status)))
                     } },
                 )
             }
             if (setup.text("phase") == "active") items(cards, key = { it.text("id") }) { card ->
-                ProposalCard(card, providers, setup.getAsJsonObject("objectives") ?: JsonObject(), repo, online && !busy,
+                ProposalCard(card, providers, setup.getAsJsonObject("objectives") ?: JsonObject(), repo, activity, online && !busy,
                     onApply = { changes, voice -> review(card, "apply", changes, voice) },
                     onDismiss = { review(card, "dismiss") }, onOpen = onOpen,
                     onObjective = { key, status -> run {
@@ -385,6 +385,7 @@ private fun ProposalCard(
     providers: List<JsonObject>,
     objectives: JsonObject,
     repo: JarvisRepository,
+    activity: FragmentActivity,
     enabled: Boolean,
     onApply: (JsonObject, String) -> Unit,
     onDismiss: () -> Unit,
@@ -435,7 +436,7 @@ private fun ProposalCard(
                 onApply(changes, "")
             }
             kind == "voice" -> VoiceControls(repo, enabled, onApply)
-            kind == "connections" -> ConnectionsStatus(repo)
+            kind == "connections" -> OnboardingConnections(repo, activity, enabled)
             kind == "progress" -> objectives.entrySet().sortedBy { it.key }.forEach { (key, value) ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("${key.replaceFirstChar(Char::uppercaseChar)} · ${value.asString}", color = DesignTokens.fg,
@@ -463,23 +464,6 @@ private fun ProposalCard(
         }
         TextButton(onClick = onDismiss, enabled = enabled) { Text("Dismiss") }
     }
-}
-
-@Composable
-private fun ConnectionsStatus(repo: JarvisRepository) {
-    var connections by remember { mutableStateOf(emptyList<JsonObject>()) }
-    var error by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) {
-        try { connections = repo.rpc("connector.list").objects("connections") }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) { error = e.message.orEmpty() }
-    }
-    connections.forEach { connection ->
-        Text(listOf(connection.text("provider"), connection.text("status"), connection.strings("scopes").joinToString())
-            .filter(String::isNotEmpty).joinToString(" · "), color = DesignTokens.mut)
-    }
-    if (error.isNotEmpty()) Text(error, color = DesignTokens.mut)
-    Text("Use the desktop setup conversation to sign in to Google or configure the Cindro GitHub App.", color = DesignTokens.mut)
 }
 
 @Composable

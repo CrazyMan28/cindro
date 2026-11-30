@@ -11,9 +11,9 @@ Rectangle {
     property var setupData: ({})
     property var messages: []
     property var known: ({})
+    property var cardEdits: ({})
     property int lastSeq: -1
     property string errorText: ""
-    property string approvalNotice: ""
     property bool busy: false
     property bool waiting: false
     property string partial: ""
@@ -75,6 +75,7 @@ Rectangle {
     }
     onSidChanged: {
         known = ({})
+        cardEdits = ({})
         messages = []
         lastSeq = -1
         bridge.watchOnboarding(sid)
@@ -93,7 +94,6 @@ Rectangle {
         function onOnboardingState(incoming, error) {
             if (error) { setup.errorText = error; setup.waiting = false; return }
             if (!incoming.phase || (setup.setupData.rev || 0) > incoming.rev) return
-            if (incoming.approval_id) setup.approvalNotice = qsTr("Review this change in Approvals to apply it.")
             setup.setupData = incoming
             setup.busy = incoming.busy || false
         }
@@ -299,7 +299,7 @@ Rectangle {
                     }
                 }
                 Repeater {
-                    model: setup.messages.concat(setup.partial ? [{role: "assistant", text: setup.partial}] : [])
+                    model: setup.messages
                     delegate: Rectangle {
                         id: bubble
                         required property var modelData
@@ -317,6 +317,10 @@ Rectangle {
                             Copy { text: bubble.modelData.text }
                         }
                     }
+                }
+                Copy {
+                    visible: !!setup.partial
+                    text: setup.partial
                 }
                 Copy {
                     visible: setup.busy && !setup.partial
@@ -338,7 +342,7 @@ Rectangle {
                         id: proposal
                         required property var modelData
                         readonly property string kind: modelData.kind
-                        property var changes: ({})
+                        readonly property var changes: setup.cardEdits[modelData.id] || {}
                         readonly property var labels: ({
                             identity: qsTr("Executive identity"), model: qsTr("Executive model"),
                             memory: qsTr("Review a memory"), bot: qsTr("Proposed specialist"),
@@ -371,7 +375,18 @@ Rectangle {
                             anchors.top: parent.top
                             anchors.margins: 12
                             Copy { text: proposal.labels[proposal.kind]; font.weight: Font.DemiBold }
-                            Copy { visible: proposal.kind === "memory"; text: proposal.modelData.reason || qsTr("From this conversation"); color: Tokens.mut }
+                            Copy {
+                                visible: ["memory", "memory_edit"].includes(proposal.kind)
+                                text: proposal.modelData.reason || qsTr("From this conversation")
+                                color: Tokens.mut
+                            }
+                            BotFace {
+                                visible: ["identity", "bot", "bot_update"].includes(proposal.kind)
+                                size: 56
+                                bodyName: proposal.changes.body || proposal.modelData.body || setup.face.body || "blob"
+                                readonly property string choice: proposal.changes.colour || proposal.modelData.colour || setup.face.colour || "#f4f4f5"
+                                color: /^#[0-9a-fA-F]{6}$/.test(choice) ? choice : "#f4f4f5"
+                            }
                             Repeater {
                                 model: proposal.editable.filter(k => !["identity", "bot_update"].includes(proposal.kind) || proposal.modelData[k] !== undefined)
                                 delegate: ColumnLayout {
@@ -382,8 +397,9 @@ Rectangle {
                                     TextField {
                                         Layout.fillWidth: true
                                         Accessible.name: fieldRow.modelData.replaceAll("_", " ")
-                                        text: proposal.modelData[fieldRow.modelData] || ""
-                                        onTextEdited: proposal.changes[fieldRow.modelData] = text
+                                        text: proposal.changes[fieldRow.modelData] ?? proposal.modelData[fieldRow.modelData] ?? ""
+                                        onTextEdited: setup.cardEdits[proposal.modelData.id] =
+                                            Object.assign({}, proposal.changes, {[fieldRow.modelData]: text})
                                     }
                                 }
                             }
@@ -394,13 +410,37 @@ Rectangle {
                                 initial: proposal.modelData
                             }
                             Loader {
-                                active: proposal.kind === "connections" || proposal.kind === "device"
+                                active: ["connections", "device", "workspace"].includes(proposal.kind)
                                 visible: active
                                 Layout.fillWidth: true
-                                sourceComponent: proposal.kind === "connections" ? connections : devices
+                                sourceComponent: proposal.kind === "connections" ? connections : proposal.kind === "workspace" ? workspaces : devices
                             }
                             Component { id: connections; ConnectionsCard {} }
                             Component { id: devices; DevicesCard {} }
+                            Component {
+                                id: workspaces
+                                ColumnLayout {
+                                    id: folderList
+                                    property var bots: []
+                                    Component.onCompleted: bridge.teamCall("bots.list", {})
+                                    Connections {
+                                        target: bridge
+                                        function onTeamResult(method, result, error) {
+                                            if (method === "bots.list" && !error)
+                                                folderList.bots = (result.bots || []).filter(bot => bot.kind !== "worker" && !bot.archived)
+                                        }
+                                    }
+                                    Repeater {
+                                        model: folderList.bots
+                                        delegate: BotFolderRow {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            botId: modelData.id
+                                            botName: modelData.name || modelData.id
+                                        }
+                                    }
+                                }
+                            }
                             Image {
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.preferredWidth: 170
@@ -458,7 +498,7 @@ Rectangle {
                                         voice: setup.voices[voicePicker.currentIndex].id})
                                 }
                                 Btn {
-                                    readonly property var sections: ({workspace: "files", permissions: "permissions",
+                                    readonly property var sections: ({permissions: "permissions",
                                         automation: "automations", memory_review: "memory"})
                                     visible: !!sections[proposal.kind]
                                     text: qsTr("Open settings")
@@ -479,7 +519,6 @@ Rectangle {
             }
         }
         Copy { color: Tokens.mut; visible: !!setup.errorText; text: setup.errorText }
-        Copy { color: Tokens.mut; visible: !!setup.approvalNotice; text: setup.approvalNotice }
         RowLayout {
             Layout.fillWidth: true
             visible: !!setup.sid

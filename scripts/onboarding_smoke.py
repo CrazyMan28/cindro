@@ -75,6 +75,11 @@ for line in sys.stdin:
                 {"kind":"connector.grant","scope":"calendar.read","bot":"exec"},
             ]
             response += "\n" + "\n".join("CINDRO_CARD " + json.dumps(card) for card in cards)
+        if "REVISE" in actual:
+            memory_id = actual.split("REVISE ", 1)[1]
+            response += "\nCINDRO_CARD " + json.dumps({"kind":"memory_edit", "memory_id":memory_id,
+                "text":"Practises flake trumpet on Saturdays", "reason":"User correction"})
+            response += '\nCINDRO_CARD {"kind":"connector_access","bot_id":"exec","scope":"github.read","decision":"grant"}'
         if "PAIR_CARD" in actual:
             response += '\nCINDRO_CARD {"kind":"pair"}'
         emit(id=rid, result=result)
@@ -158,6 +163,12 @@ async def run(daemon, real=False):
         return
 
     ok(rejected(await engine.call("session.send", {"session_id": sid, "text": "forged"})), "engine cannot drive onboarding session")
+    ok(rejected(await engine.call("session.history", {"session_id": sid}), "forbidden"), "engine cannot read private setup history")
+    subscribe = await engine.call("session.subscribe", {"session_ids": [sid], "since_seq": {sid: -1}})
+    ok(sid not in subscribe.get("subscribed", []), "engine cannot replay private setup events")
+    secret = "ghp_" + "d" * 36
+    blocked = await admin.call("session.send", {"session_id": sid, "text": secret})
+    ok(rejected(blocked) and secret not in json.dumps(await history(admin, sid)), "credential-shaped user text is refused before persistence")
     await admin.call("session.subscribe", {"session_ids": [sid]})
     phone, device, _, key = await pair_device(daemon, admin, "setup-phone", {"kind": "phone", "platform": "android"})
     await phone.call("session.subscribe", {"session_ids": [sid]})
@@ -188,6 +199,15 @@ async def run(daemon, real=False):
         ok(not rejected(reviewed) and repeated.get("rev") == reviewed.get("rev"), "memory confirmation is idempotent across devices")
         ok("Practises flake trumpet on Sundays" in json.dumps(memories), "the edited fact is in shared memory")
         approve_phone = await approval_phone(daemon, admin)
+        bad_redirect = await admin.call("connector.google.oauth.begin", {"redirect_uri": "http://127.0.0.1:443@example.invalid/cb",
+            "client_id": "fixture"})
+        ok(rejected(bad_redirect, "bad_request"), "Google OAuth refuses a non-loopback redirect")
+        consent = await admin.call("connector.google.oauth.begin", {"redirect_uri": "http://127.0.0.1:50392/cb",
+            "client_id": "fixture", "services": ["calendar"]})
+        ok("calendar" in consent.get("auth_url", "") and "gmail" not in consent.get("auth_url", ""),
+           "Google consent carries only explicit service scopes")
+        wrong_device = await phone.call("connector.google.oauth.finish", {"state": consent.get("state"), "code": "fixture"})
+        ok(rejected(wrong_device, "bad_request"), "a different paired device cannot finish that OAuth flow")
         for kind, changes in (("bot", {"model": "fixture-b", "effort": "medium"}), ("briefing", {})):
             pending = await admin.call("onboarding.card", {"card_id": cards[kind]["id"], "action": "apply", "changes": changes})
             aid = pending.get("approval_id")
@@ -202,6 +222,23 @@ async def run(daemon, real=False):
         ok(sum(bot.get("name") == "Sound Coach" for bot in team.get("bots", [])) == 1, "hire creates exactly one specialist")
         sched = await admin.call("schedule.list")
         ok("0 8 * * 1-5" in json.dumps(sched), "weekday briefing uses the native schedule")
+        memory_id = reviewed.get("cards", {}).get(cards["memory"]["id"], {}).get("result", {}).get("id")
+        ok(bool(memory_id), "the reviewed memory has a durable ID")
+        if memory_id:
+            await turn(admin, sid, "REVISE " + memory_id)
+            state = await admin.call("onboarding.get")
+            cards = {c["kind"]: c for c in state.get("cards", {}).values()}
+            edited = await admin.call("onboarding.card", {"card_id": cards["memory_edit"]["id"], "action": "apply"})
+            ok(not rejected(edited) and "Practises flake trumpet on Saturdays" in json.dumps(
+                await admin.call("memory.search", {"query": "flake trumpet"})), "a reviewed correction updates the same memory")
+            grant = await admin.call("onboarding.card", {"card_id": cards["connector_access"]["id"], "action": "apply"})
+            aid = grant.get("approval_id")
+            ok(bool(aid), "a connector grant requires a distinct proof")
+            if aid:
+                result = await approve_phone.approve(aid, session_id=sid)
+                ok(rejected(result), "approval cannot grant access to an unconnected account")
+            ok("github.read" not in json.dumps((await admin.call("connector.list")).get("grants", {})),
+               "no connector permissions changed")
         await turn(admin, sid, "FORCE_FAIL")
         state = await admin.call("onboarding.get")
         ok(state.get("session_state") == "error" and not state.get("done"), "provider failure stays visible and leaves onboarding active")
@@ -226,6 +263,10 @@ async def run(daemon, real=False):
     ok(state.get("phase") == "suspended" and state.get("session_id") == sid, "restart retains phase and session")
     ok(await history(resumed, sid) == before, "a reconnecting device reads the same persisted history")
     ok((await resumed.call("onboarding.reset")).get("session_id") == sid, "resume does not create a new conversation")
+    if not real:
+        continued = await turn(resumed, sid, "Tell me the instrument we talked about before the server restart.")
+        ok(any("flake trumpet" in row["ev"].get("text", "").lower() for row in continued
+               if row["ev"].get("role") == "assistant"), "the reconnected provider can continue the conversation")
     done = await resumed.call("onboarding.finish")
     ok(done.get("done") and done.get("session_id") == sid, "completion is an explicit user action")
     reopened = await resumed.call("onboarding.reset")

@@ -80,6 +80,7 @@ void ControlServer::withToken(const QString &conn, std::function<void(const QStr
         form.addQueryItem(QStringLiteral("client_id"), m_broker.secret(QStringLiteral("google"), QStringLiteral("client_id")));
         form.addQueryItem(QStringLiteral("client_secret"), m_broker.secret(QStringLiteral("google"), QStringLiteral("client_secret")));
         QNetworkRequest rq{QUrl(googleTokenUrl())};
+        rq.setTransferTimeout(30000);
         rq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
         QNetworkReply *r = m_brokerNet->post(rq, form.toString(QUrl::FullyEncoded).toUtf8());
         connect(r, &QNetworkReply::finished, this, [this, r, cb] {
@@ -481,6 +482,12 @@ Response ControlServer::dispatchConnectors(const Request &req)
     }
     // ---- Google (E45.07): consent on a paired client, tokens here only --------------
     if (m == QStringLiteral("connector.google.oauth.begin")) {
+        const QString redirect = str(p, "redirect_uri");
+        const QUrl callback(redirect, QUrl::StrictMode);
+        if (!callback.isValid() || callback.scheme() != QStringLiteral("http") || callback.port() <= 0 ||
+            (callback.host() != QStringLiteral("127.0.0.1") && callback.host() != QStringLiteral("localhost")) ||
+            !callback.userInfo().isEmpty() || callback.hasQuery() || callback.hasFragment())
+            return fail(QStringLiteral("bad_request"), QStringLiteral("redirect_uri must be the client's own loopback"));
         const QString clientId = str(p, "client_id").isEmpty() ? m_broker.secret(QStringLiteral("google"), QStringLiteral("client_id")) : str(p, "client_id");
         if (clientId.isEmpty())
             return fail(QStringLiteral("bad_request"), QStringLiteral("add Cindro's Google OAuth client first (client_id / client_secret)"));
@@ -488,9 +495,6 @@ Response ControlServer::dispatchConnectors(const Request &req)
             m_broker.setSecret(QStringLiteral("google"), QStringLiteral("client_id"), str(p, "client_id"));
             m_broker.setSecret(QStringLiteral("google"), QStringLiteral("client_secret"), str(p, "client_secret"));
         }
-        const QString redirect = str(p, "redirect_uri");
-        if (!redirect.startsWith(QStringLiteral("http://127.0.0.1:")) && !redirect.startsWith(QStringLiteral("http://localhost:")))
-            return fail(QStringLiteral("bad_request"), QStringLiteral("redirect_uri must be the client's own loopback"));
         QStringList services;
         for (const QJsonValue &v : p.value(QStringLiteral("services")).toArray())
             if (QStringList{QStringLiteral("calendar"), QStringLiteral("gmail"), QStringLiteral("drive")}.contains(v.toString()))
@@ -500,18 +504,32 @@ Response ControlServer::dispatchConnectors(const Request &req)
         const QString state = rnd(18), verifier = rnd(48);
         const QString challenge = QString::fromLatin1(QCryptographicHash::hash(verifier.toLatin1(), QCryptographicHash::Sha256)
                                                           .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        for (auto it = m_oauthPendingBroker.begin(); it != m_oauthPendingBroker.end();) {
+            if (now - it.value().value(QStringLiteral("at")).toInteger() > 10 * 60 * 1000)
+                it = m_oauthPendingBroker.erase(it);
+            else
+                ++it;
+        }
+        if (m_oauthPendingBroker.size() >= 16)
+            return fail(QStringLiteral("too_many_pending"), QStringLiteral("Wait for an existing Google sign-in to expire."));
         m_oauthPendingBroker.insert(state, QJsonObject{{QStringLiteral("verifier"), verifier}, {QStringLiteral("redirect"), redirect},
                                                        {QStringLiteral("services"), QJsonArray::fromStringList(services)},
-                                                       {QStringLiteral("at"), QDateTime::currentMSecsSinceEpoch()}});
+                                                       {QStringLiteral("actor"), currentActor()}, {QStringLiteral("at"), now}});
         return ok(QJsonObject{{QStringLiteral("auth_url"), ConnectorBroker::googleConsentUrl(clientId, ConnectorBroker::googleScopesFor(services), redirect, state, challenge).toString()},
                               {QStringLiteral("state"), state}});
     }
     if (m == QStringLiteral("connector.google.oauth.finish")) {
-        const QJsonObject pend = m_oauthPendingBroker.take(str(p, "state"));
-        if (pend.isEmpty() || QDateTime::currentMSecsSinceEpoch() - qint64(pend.value(QStringLiteral("at")).toDouble()) > 10 * 60 * 1000)
-            return fail(QStringLiteral("bad_request"), QStringLiteral("that consent expired or was never started"));
+        const QString state = str(p, "state");
+        const QJsonObject pend = m_oauthPendingBroker.value(state);
+        if (pend.isEmpty() || str(pend, "actor") != currentActor() ||
+            QDateTime::currentMSecsSinceEpoch() - pend.value(QStringLiteral("at")).toInteger() > 10 * 60 * 1000)
+            return fail(QStringLiteral("bad_request"), QStringLiteral("that consent expired or was never started on this device"));
+        if (str(p, "code").isEmpty() || str(p, "code").size() > 4096)
+            return fail(QStringLiteral("bad_request"), QStringLiteral("invalid authorization code"));
         if (!m_replyCtx.socket)
             return fail(QStringLiteral("unavailable"), QStringLiteral("needs a live connection"));
+        m_oauthPendingBroker.remove(state);
         const ReplyCtx rc = m_replyCtx;
         QUrlQuery form;
         form.addQueryItem(QStringLiteral("code"), str(p, "code"));

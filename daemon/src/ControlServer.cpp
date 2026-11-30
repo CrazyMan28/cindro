@@ -3293,10 +3293,10 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         ApiBrain::Options opts;
         opts.model = row.model;
         opts.systemPrompt = memorySystemBlock();
-        if (onboarding) {
-            opts.provider = m_sessionProfile.value(row.id).provider.mid(4);
-            opts.streamTextDeltas = true;
-        }
+        const QString profileProvider = m_sessionProfile.value(row.id).provider;
+        if (profileProvider.startsWith(QStringLiteral("api:")))
+            opts.provider = profileProvider.mid(4);
+        opts.streamTextDeltas = onboarding;
         // Resolve a key (or pool of keys — jarvis#76 item 5) for the model's
         // provider from secrets.json. Ollama needs none; every other provider
         // family (incl. gemini/xai/deepseek — jarvis#76 item 11) reads its own
@@ -6195,8 +6195,12 @@ Response ControlServer::handleSessionSearch(const Request &req)
     const QString sessionFilter =
         req.params.value(QStringLiteral("session_id")).toString();
     QJsonObject result;
-    result.insert(QStringLiteral("hits"),
-                  searchHitsToJson(m_store.searchEvents(q, limit, ctxWin, sessionFilter)));
+    auto hits = m_store.searchEvents(q, limit, ctxWin, sessionFilter);
+    if (currentActor() == QStringLiteral("engine")) {
+        const QString setupId = onboardingState().value(QStringLiteral("session_id")).toString();
+        hits.removeIf([&](const SessionSearchHit &hit) { return hit.sessionId == setupId; });
+    }
+    result.insert(QStringLiteral("hits"), searchHitsToJson(hits));
     return Response::success(req.id, result);
 }
 
@@ -6216,10 +6220,12 @@ Response ControlServer::handleSessionSubscribe(QWebSocket *client, const Request
     //         event with seq > last_seq_seen is replayed to THIS client as ordinary
     //         session.event frames (seq-stamped), then a session.replayed marker.
     QSet<QString> ids;
+    const QString setupId = currentActor() == QStringLiteral("engine")
+        ? onboardingState().value(QStringLiteral("session_id")).toString() : QString();
     const QJsonArray arr = req.params.value(QStringLiteral("session_ids")).toArray();
     for (const QJsonValue &v : arr) {
         const QString s = v.toString();
-        if (!s.isEmpty())
+        if (!s.isEmpty() && s != setupId)
             ids.insert(s);
     }
     const QString mode = req.params.value(QStringLiteral("mode")).toString(QStringLiteral("replace"));
@@ -14401,7 +14407,10 @@ void ControlServer::broadcastSessionEvent(const QString &sessionId, const Normal
     const QJsonObject frame = makeSessionEventFrame(sessionId, ev);
     const QString payload =
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
+    const bool setup = sessionId == m_onboarding.value(QStringLiteral("session_id")).toString();
     for (QWebSocket *client : std::as_const(m_clients)) {
+        if (setup && !m_adminClients.contains(client))
+            continue;
         // Scoped clients (those that sent session.subscribe) only receive events for
         // the session ids they are viewing; everything else is filtered out HERE, at
         // the source, so a foreign session can never reach them. Clients that never
