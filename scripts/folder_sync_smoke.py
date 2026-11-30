@@ -116,6 +116,30 @@ async def smoke(d):
     run_sync("a sync with nothing new")
     ok(await server_files() == sv, "nothing changes when nothing changed")
 
+    # review fixes: a second conflict keeps BOTH earlier copies; hidden files are
+    # never offered or deleted; no write escapes through a planted symlink
+    await adm.call("workspace.write", {"bot": bot, "path": "plan.md", "data_b64": b64("# v4 server\n"), "base_sha": sha("# Plan v3 (server)\n")})
+    with open(os.path.join(local, "plan.md"), "w") as fh:
+        fh.write("# v4 laptop\n")
+    run_sync("a second conflict on the same file")
+    sv = await server_files()
+    ok(sv.get("plan (laptop).md") == sha("# Plan v3 (laptop)\n") and sv.get("plan (laptop 2).md") == sha("# v4 laptop\n"),
+       "the earlier conflict copy is never overwritten", sv)
+    root = (await adm.call("workspace.manifest", {"bot": bot})).get("root")
+    os.makedirs(os.path.join(root, "src"), exist_ok=True)
+    for hp in (".gitignore", "src/.env"):
+        with open(os.path.join(root, hp), "w") as fh:
+            fh.write("secret\n")
+    run_sync("sync with hidden files on the server")
+    run_sync("and again")
+    ok(os.path.exists(os.path.join(root, ".gitignore")) and os.path.exists(os.path.join(root, "src", ".env")),
+       "hidden server files are never deleted by the laptop", os.listdir(root))
+    ok(".gitignore" not in await server_files(), "hidden files aren't offered for sync")
+    outside = tempfile.mkdtemp(prefix="outside-")
+    os.symlink(outside, os.path.join(root, "link"))
+    r = await adm.call("workspace.write", {"bot": bot, "path": "link/new/pwn.txt", "data_b64": b64("x")})
+    ok(err(r) == "bad_path" and not os.path.exists(os.path.join(outside, "new")), "no write escapes through a symlink", r)
+
     r = await adm.call("workspace.folder.set", {"bot": bot, "host": "victus", "os": "fedora", "path": local})
     r2 = await adm.call("workspace.folder.set", {"bot": bot, "host": "victus", "os": "windows", "path": "C:/Users/sam/Cindro/Atlas"})
     g = await adm.call("workspace.folder.get", {"bot": bot})

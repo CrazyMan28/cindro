@@ -7,6 +7,8 @@
 //   track    true | false                      (faces follow the pointer, desktop)
 //   pins     [ "<bot id>", ... ]               (pinned bots, in order)
 #include "ControlServer.h"
+
+#include <QSaveFile>
 #include "jarvis/DataPaths.h"
 
 #include <QDir>
@@ -146,9 +148,11 @@ Response ControlServer::dispatchUi(const Request &req)
     cur.insert(QStringLiteral("rev"), cur.value(QStringLiteral("rev")).toInt() + 1);
     m_uiPrefs = cur;
     QDir().mkpath(dataDir());
-    QFile f(dataDir() + QStringLiteral("/ui_prefs.json"));
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    QSaveFile f(dataDir() + QStringLiteral("/ui_prefs.json")); // atomic: a crash never loses prefs
+    if (f.open(QIODevice::WriteOnly)) {
         f.write(QJsonDocument(cur).toJson(QJsonDocument::Indented));
+        f.commit();
+    }
     broadcastAdminEvent(QStringLiteral("ui.prefs.changed"), cur);
     emit uiPrefsChanged(cur);
     return Response::success(req.id, cur);

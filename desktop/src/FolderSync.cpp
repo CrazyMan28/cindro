@@ -18,12 +18,12 @@ constexpr qint64 kMaxFile = 16LL * 1024 * 1024;
 
 QString sha256(const QByteArray &d) { return QString::fromLatin1(QCryptographicHash::hash(d, QCryptographicHash::Sha256).toHex()); }
 
-QString conflictName(const QString &rel)
+QString conflictName(const QString &rel, int n = 1)
 {
     const QFileInfo fi(rel);
     const QString dir = fi.path() == QStringLiteral(".") ? QString() : fi.path() + QLatin1Char('/');
     const QString suffix = fi.completeSuffix();
-    return dir + fi.baseName() + QStringLiteral(" (laptop)") + (suffix.isEmpty() ? QString() : QLatin1Char('.') + suffix);
+    return dir + fi.baseName() + (n <= 1 ? QStringLiteral(" (laptop)") : QStringLiteral(" (laptop %1)").arg(n)) + (suffix.isEmpty() ? QString() : QLatin1Char('.') + suffix);
 }
 } // namespace
 
@@ -32,6 +32,8 @@ struct FolderSync::Run {
     Done done;
     QJsonObject state;                  // {dir, base:{path:sha}, cache:{path:{size,mtime,sha}}}
     QHash<QString, QString> base, local, remote;
+    QSet<QString> skipped;              // present on a side but not synced (too big, link, unreadable)
+    bool truncated = false;             // the server listed only part of the workspace
     QJsonObject cache;
     bool first = false;
     QStringList todo;                   // paths still to handle
@@ -110,16 +112,25 @@ void FolderSync::sync(const QString &bot, const QString &localDir, Done done)
         const QString abs = it.next();
         const QFileInfo fi(abs);
         const QString rel = QDir(r->dir).relativeFilePath(abs);
-        if (fi.isSymLink() || fi.size() > kMaxFile || rel.split(QLatin1Char('/')).first().startsWith(QLatin1Char('.')))
+        bool hidden = false;
+        for (const QString &part : rel.split(QLatin1Char('/')))
+            hidden = hidden || part.startsWith(QLatin1Char('.'));
+        if (hidden)
+            continue; // never synced, on either side
+        if (fi.isSymLink() || fi.size() > kMaxFile) {
+            r->skipped.insert(rel); // present here: never read as "deleted here"
             continue;
+        }
         const qint64 mt = fi.lastModified().toMSecsSinceEpoch();
         QJsonObject c = r->cache.value(rel).toObject();
         QString sha = c.value(QStringLiteral("sha")).toString();
         if (sha.isEmpty() || qint64(c.value(QStringLiteral("size")).toDouble()) != fi.size()
             || qint64(c.value(QStringLiteral("mtime")).toDouble()) != mt) {
             QFile f(abs);
-            if (!f.open(QIODevice::ReadOnly))
+            if (!f.open(QIODevice::ReadOnly)) {
+                r->skipped.insert(rel);
                 continue;
+            }
             sha = sha256(f.readAll());
         }
         cache.insert(rel, QJsonObject{{QStringLiteral("size"), double(fi.size())}, {QStringLiteral("mtime"), double(mt)},
@@ -132,6 +143,9 @@ void FolderSync::sync(const QString &bot, const QString &localDir, Done done)
           [this, r](bool ok, const QVariantMap &res, const QString &err) {
               if (!ok)
                   return finish(r, false, err);
+              r->truncated = res.value(QStringLiteral("truncated")).toBool();
+              for (const QVariant &v : res.value(QStringLiteral("skipped")).toList())
+                  r->skipped.insert(v.toString());
               for (const QVariant &v : res.value(QStringLiteral("files")).toList()) {
                   const QVariantMap f = v.toMap();
                   r->remote.insert(f.value(QStringLiteral("path")).toString(), f.value(QStringLiteral("sha256")).toString());
@@ -152,6 +166,10 @@ void FolderSync::step(std::shared_ptr<Run> r)
         const QString rel = r->todo.takeFirst();
         const QString l = r->local.value(rel), rm = r->remote.value(rel), b = r->base.value(rel);
         const QString abs = r->dir + QLatin1Char('/') + rel;
+        // Absent is not deleted when that side skipped the path or listed only part
+        // of itself: leave it alone (and keep its base) until both sides see it.
+        if (r->skipped.contains(rel) || (r->truncated && rm.isEmpty() && !l.isEmpty()))
+            continue;
         const Op op = decide(l, rm, b, r->first);
         auto next = [this, r] { step(r); };
         auto failed = [this, r, rel](const QString &e) { r->errors << rel + QStringLiteral(": ") + e; step(r); };
@@ -204,9 +222,15 @@ void FolderSync::step(std::shared_ptr<Run> r)
                       QString keptRel;
                       if (op == Op::Conflict) {
                           // keep this laptop's version beside it, and send that one up too
-                          keptRel = conflictName(rel);
-                          QFile::remove(r->dir + QLatin1Char('/') + keptRel);
-                          QFile::rename(abs, r->dir + QLatin1Char('/') + keptRel);
+                          // a name no side has used yet: an earlier conflict copy is never overwritten
+                          for (int n = 1;; ++n) {
+                              keptRel = conflictName(rel, n);
+                              if (!r->local.contains(keptRel) && !r->remote.contains(keptRel) && !r->base.contains(keptRel)
+                                  && !QFileInfo::exists(r->dir + QLatin1Char('/') + keptRel))
+                                  break;
+                          }
+                          if (!QFile::rename(abs, r->dir + QLatin1Char('/') + keptRel))
+                              return failed(QStringLiteral("can't keep this laptop's copy"));
                       }
                       QDir().mkpath(QFileInfo(abs).absolutePath());
                       QSaveFile f(abs);

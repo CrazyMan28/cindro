@@ -4,6 +4,7 @@
 #include <QPointer>
 #include <QNetworkReply>
 #include <QTimer>
+#include <QUrl>
 class QTcpServer;
 #include <QHash>
 #include <QJsonObject>
@@ -142,7 +143,9 @@ public:
     Q_PROPERTY(bool remoteConfigured READ remoteConfigured NOTIFY serverChanged)
     Q_PROPERTY(bool everConnected READ everConnected NOTIFY connectedChanged)
     bool remoteConfigured() const { return m_remote.configured(); }
-    bool everConnected() const { return m_everConnected; }
+    // Persisted: once this app has reached a LOCAL daemon it is the server's app,
+    // and the laptop connect setup never opens on its own again.
+    bool everConnected() const;
     Q_INVOKABLE void discoverServers();
     Q_INVOKABLE void setThisLend(const QVariantMap &patch);
     Q_INVOKABLE void loadThisLend();   // -> thisLendLoaded(lend) (E22.02 Settings › This computer)
@@ -547,6 +550,10 @@ public:
     Q_INVOKABLE void setBotFolder(const QString &bot, const QString &path);
     Q_INVOKABLE void syncBotFolder(const QString &bot);
     Q_INVOKABLE QString defaultBotFolder(const QString &botName) const;
+    // FolderDialog URL <-> local path (percent-decoding, Windows drive letters)
+    Q_INVOKABLE QString localPath(const QString &urlOrPath) const {
+        return urlOrPath.startsWith(QStringLiteral("file:")) ? QUrl(urlOrPath).toLocalFile() : urlOrPath; }
+    Q_INVOKABLE QString folderUrl(const QString &path) const { return QUrl::fromLocalFile(path).toString(); }
     // One sync of bot <-> dir, outside the saved folders (the --sync-once smoke).
     void syncFolderNow(const QString &bot, const QString &dir, FolderSync::Done done);
     Q_INVOKABLE void bootStatus() { request(QStringLiteral("status.get"), QVariantMap{{QStringLiteral("boot"), true}}, QStringLiteral("__boot__")); }

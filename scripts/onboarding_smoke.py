@@ -43,7 +43,7 @@ async def smoke(d):
     r = await adm.call("onboarding.answer", {"stage": "look", "answer": {"body": "cloud", "colour": "#ff9f1c"}})
     ok(r.get("stage") == "names" and (r.get("executive") or {}).get("face", {}).get("body") == "cloud",
        "look -> the executive's face really changes", r.get("executive"))
-    phone, _, _, _ = await pair_device(d, adm, "onb-phone")
+    phone, _, _, psk = await pair_device(d, adm, "onb-phone")
     r = await adm.call("onboarding.answer", {"stage": "names", "answer": {"bot_name": "Nova", "user_name": "Sam"}})
     ok(r.get("stage") == "personality" and (r.get("executive") or {}).get("name") == "Nova", "names -> bot + user name", r.get("executive"))
     seen = await wait_for(lambda: [e for e in phone.events if e.get("event") == "onboarding.changed"
@@ -107,6 +107,11 @@ async def smoke(d):
     st = await adm.call("settings.get", {})
     ok(st.get("setup_complete") is True, "setup is complete", st.get("setup_complete"))
 
+    phone, _, _, _ = await pair_device(d, adm, "onb-phone", sk=psk)  # its socket died with the restart
+    r = await phone.call("onboarding.answer", {"stage": "brief", "answer": {"time": "03:00"}})
+    ok(err(r) == "forbidden", "a phone can't retime the briefing (or re-answer once done)", r)
+    r = await phone.call("onboarding.reset", {})
+    ok(err(r) == "forbidden", "a phone can't restart the first-run chat", r)
     r1 = await adm.call("onboarding.reset", {})
     r2 = await adm.call("onboarding.reset", {})
     ok(r1.get("stage") == "look" and r2.get("stage") == "look" and r2.get("done") is False,

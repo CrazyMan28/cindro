@@ -66,6 +66,7 @@
 #include "jarvis/TuiLayoutStore.h"
 #include "jarvis/CommandStore.h"
 
+#include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
 #include <QObject>
@@ -1628,6 +1629,9 @@ public:
     static bool isWorkspaceMethod(const QString &m);
     Response dispatchWorkspace(const Request &req);
     QString botWorkspaceRoot(const QString &botId);
+    struct WsSha { qint64 size = 0; qint64 mtime = 0; QString sha; };
+    QHash<QString, WsSha> m_wsShaCache;          // abs path -> last hash (workspace.manifest)
+    QString cachedSha(const QString &abs, const QFileInfo &fi);
     Response dispatchOnboarding(const Request &req);
     QJsonArray onboardingFactCandidates(); // E21.08
     QJsonObject onboardingState();
