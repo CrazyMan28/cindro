@@ -61,7 +61,41 @@ Laptop sessions reach Cindro through the MCP gateway (the computer-use tool serv
 
 A generated `CLAUDE.md` / `AGENTS.md` section comes from `memory.project_instructions {project}`. It returns markdown between `<!-- cindro:memory:begin -->` and `<!-- cindro:memory:end -->`, so a hook or script can replace just that block.
 
-There is no shipped SessionStart hook yet (the `cindro` CLI is frozen in this redesign). The supported path is for the laptop session to call `session_context` over MCP when it starts.
+**Shipped hook:** `packaging/claude-code/cindro_memory_hook.py`. It needs only Python 3, no venv.
+
+| Command | What it does |
+|---|---|
+| `session-start` | The Claude Code SessionStart hook. It prints the repo's project memory as `additionalContext`. The project is the git top-level folder name, or `$CINDRO_PROJECT`. |
+| `instructions --file CLAUDE.md` | Writes or refreshes the generated block in place. Everything outside the markers is kept, and running it twice changes nothing. |
+| `capture "…" [--verified] [--project X]` | Hands Cindro a finding. |
+
+Connection:
+- **URL:** `$CINDRO_CONTROL_WS` for a remote cindro-core, otherwise the local daemon.
+- **Token:** the restricted engine token, from `$JARVIS_CONTROL_TOKEN` or `~/.config/jarvis/control_token`.
+- **Failure:** a down daemon never blocks the session; the hook prints nothing and exits 0.
+
+Install by adding this to `~/.claude/settings.json`:
+
+```json
+{"hooks": {"SessionStart": [{"hooks": [{"type": "command",
+  "command": "python3 /path/to/cindro_memory_hook.py session-start"}]}]}}
+```
+
+`scripts/claude_hook_smoke.py` checks all of this against a live jarvisd.
+
+## Acceptance on a live server
+
+`scripts/memory_smoke.py` runs the whole suite against an already running jarvisd, for example the real cindro-core:
+
+```bash
+env -u PYTHONPATH uv run --with 'websockets,pynacl,cryptography' python scripts/memory_smoke.py \
+  --live ws://cindro-core:8795 --live-device ws://cindro-core:8796 \
+  --admin-token "$(cat ~/.config/jarvis/admin/admin_token)" --engine-token "$(cat ~/.config/jarvis/control_token)" \
+  --restart-cmd "ssh cindro-core systemctl --user restart jarvisd"
+```
+
+- **It writes real test data:** memories, a "Sage" bot, and a few sessions with tiny real model turns.
+- **Restart checks:** without `--restart-cmd` they report SKIP.
 
 ## RPCs (Contract A, also on the phone's device channel)
 

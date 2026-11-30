@@ -32,6 +32,9 @@ Item {
     property var bots: []
     property string error: ""
     property string notice: ""
+    property var chatgpt: ({})       // E14.14 account/read
+    property var chatgptLogin: ({})  // device code in flight
+    property var chatgptLimits: ({})
 
     function refresh() {
         bridge.intelCall("usage.summary", { "by": "provider", "hours": 24 })
@@ -43,7 +46,7 @@ Item {
         bridge.intelCall("models.capabilities", {})
         bridge.teamCall("bots.list", {})
     }
-    Component.onCompleted: if (bridge.connected) refresh()
+    Component.onCompleted: if (bridge.connected) { refresh(); bridge.intelCall("auth.chatgpt.status", {}) }
     Timer { interval: 15000; running: page.visible && bridge.connected; repeat: true; onTriggered: page.refresh() }
 
     function botName(id) {
@@ -65,7 +68,7 @@ Item {
     Connections {
         target: bridge
         function onConnectedChanged() { if (bridge.connected) page.refresh() }
-        function onIntelChanged() { page.refresh() }
+        function onIntelChanged() { page.refresh(); if (page.chatgptLogin.loginId) bridge.intelCall("auth.chatgpt.status", {}) }
         function onTeamResult(method, result, error) { if (method === "bots.list" && !error) page.bots = result.bots || [] }
         function onIntelResult(method, result, error) {
             if (error.length > 0) { page.error = method + ": " + error; return }
@@ -74,6 +77,13 @@ Item {
             else if (method === "capacity.get" || method === "capacity.set") page.capacity = result
             else if (method === "admission.queue") page.admission = result
             else if (method === "auth.health") page.auth = result
+            else if (method === "auth.chatgpt.status") {
+                page.chatgpt = result
+                if (result.signed_in) { page.chatgptLogin = ({}); bridge.intelCall("auth.chatgpt.limits", {}) }
+            }
+            else if (method === "auth.chatgpt.login") page.chatgptLogin = result
+            else if (method === "auth.chatgpt.limits") page.chatgptLimits = result.rateLimits || {}
+            else if (method === "auth.chatgpt.logout") { page.chatgpt = ({}); page.chatgptLimits = ({}) }
             else if (method === "models.capabilities") page.caps = result.models || []
             else if (method === "profile.list") {
                 page.profiles = result.profiles || []
@@ -105,6 +115,65 @@ Item {
             }
             Text { visible: page.error.length > 0; text: page.error; color: Theme.danger; font.pixelSize: 12; Layout.leftMargin: 18; wrapMode: Text.Wrap; Layout.fillWidth: true }
             Text { visible: page.notice.length > 0; text: page.notice; color: Theme.success; font.pixelSize: 12; Layout.leftMargin: 18 }
+
+            // ---- E14.14: Sign in with ChatGPT (your plan, on this server) ----------
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                radius: Theme.radiusSm
+                color: Theme.surfaceDeep
+                border.width: 1
+                border.color: Theme.hairlineSoft
+                implicitHeight: gptCol.implicitHeight + 22
+                ColumnLayout {
+                    id: gptCol
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                    anchors.margins: 12
+                    spacing: 6
+                    Text { text: "CHATGPT PLAN"; color: Theme.accentBright; font.family: Theme.fontDisplay; font.pixelSize: 10; font.letterSpacing: Theme.trackWide }
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: Theme.text; font.pixelSize: 12
+                        text: page.chatgpt.signed_in
+                              ? "Signed in as " + (page.chatgpt.email || "?") + " · " + (page.chatgpt.plan || "plan") + ". ChatGPT-profile bots run on the official Codex app-server."
+                              : "Not signed in. Bots on a ChatGPT profile need your ChatGPT plan (personal use, on your own server)."
+                    }
+                    Text {
+                        visible: !!page.chatgptLogin.userCode
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: Theme.accent; font.family: Theme.fontMono; font.pixelSize: 13
+                        text: "Open " + (page.chatgptLogin.verificationUrl || "") + " and enter  " + (page.chatgptLogin.userCode || "")
+                    }
+                    Text {
+                        visible: !!page.chatgptLimits.primary
+                        color: Theme.textMuted; font.pixelSize: 11
+                        text: page.chatgptLimits.primary ? ("5-hour window " + page.chatgptLimits.primary.usedPercent + "% used"
+                              + (page.chatgptLimits.secondary ? " · weekly " + page.chatgptLimits.secondary.usedPercent + "%" : "")) : ""
+                    }
+                    RowLayout {
+                        Button {
+                            visible: !page.chatgpt.signed_in
+                            text: page.chatgptLogin.userCode ? "WAITING…" : "SIGN IN WITH CHATGPT"
+                            onClicked: bridge.intelCall("auth.chatgpt.login", { "device": true })
+                        }
+                        Button {
+                            visible: !!page.chatgptLogin.loginId && !page.chatgpt.signed_in
+                            text: "CANCEL"
+                            onClicked: { bridge.intelCall("auth.chatgpt.cancel", { "login_id": page.chatgptLogin.loginId }); page.chatgptLogin = ({}) }
+                        }
+                        Button { text: "REFRESH"; onClicked: bridge.intelCall("auth.chatgpt.status", {}) }
+                        Button { visible: !!page.chatgpt.signed_in; text: "SIGN OUT"; onClicked: bridge.intelCall("auth.chatgpt.logout", {}) }
+                    }
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        color: Theme.textFaint; font.pixelSize: 10
+                        text: "Device-code sign-in must be enabled in ChatGPT → Settings → Security. Cindro never sees your password; the token stays on the server."
+                    }
+                }
+            }
 
             // ---- sign-in health -------------------------------------------------
             Section {
