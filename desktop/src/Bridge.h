@@ -521,6 +521,12 @@ public:
     QVariantMap uiManifest() const { return m_uiManifest; }
     Q_INVOKABLE void loadUiManifest() { request(QStringLiteral("ui.manifest.get"), {}, QStringLiteral("__manifest__")); }
     Q_INVOKABLE bool uiVerb(const QString &verb, const QVariantMap &params, const QString &tag);
+    // E21.01/02: the first-run chat's server state (onboarding.get/answer/reset)
+    Q_INVOKABLE void onboarding(const QString &method, const QVariantMap &params = {}) {
+        if (method == QStringLiteral("onboarding.get") || method == QStringLiteral("onboarding.answer")
+            || method == QStringLiteral("onboarding.reset"))
+            request(method, params, QStringLiteral("__onb__"));
+    }
     Q_INVOKABLE void bootStatus() { request(QStringLiteral("status.get"), QVariantMap{{QStringLiteral("boot"), true}}, QStringLiteral("__boot__")); }
     // E18.10: decide one ask from any card. choice: once | task | standing | deny.
     // An allow is forwarded to the phone (E10.06): the card then waits.
@@ -826,6 +832,7 @@ signals:
     void approvalsChanged();
     void bootStatusLoaded(const QVariantMap &boot);
     void uiManifestChanged();
+    void onboardingState(const QVariantMap &state, const QString &error);
     void uiVerbResult(const QString &tag, const QString &verb, const QVariantMap &result, const QString &error);
     void intelChanged();
     void connectedChanged();

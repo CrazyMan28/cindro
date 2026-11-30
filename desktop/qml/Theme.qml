@@ -31,6 +31,7 @@ QtObject {
                                   && bridge.uiPrefs.track === false)
     property int bootReplays: 0
     property int setupReplays: 0
+    property int onboardingReplays: 0
     property bool reducedMotion: (typeof reducedMotionDefault !== "undefined" && reducedMotionDefault === true)
                                  || (typeof bridge !== "undefined" && bridge && bridge.uiPrefs
                                      && bridge.uiPrefs.motion === "reduced")

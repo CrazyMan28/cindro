@@ -4664,6 +4664,10 @@ void Bridge::onTextMessageReceived(const QString &message)
     // simply never answers (the server times out and fails closed -> ask).
     {
         const QString evn = obj.value(QStringLiteral("event")).toString();
+        if (evn == QStringLiteral("onboarding.changed")) {
+            emit onboardingState(obj.value(QStringLiteral("data")).toObject().toVariantMap(), QString());
+            return;
+        }
         if (evn == QStringLiteral("ui.manifest.changed")) {
             loadUiManifest();
             return;
@@ -4842,6 +4846,10 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     }
     if (ctx == QStringLiteral("__heartbeat__"))
         return;
+    if (ctx == QStringLiteral("__onb__")) {
+        emit onboardingState(ok ? result : QVariantMap(), ok ? QString() : error.value(QStringLiteral("message")).toString());
+        return;
+    }
     if (ctx == QStringLiteral("__manifest__")) {
         if (ok) {
             m_uiManifest = result;
