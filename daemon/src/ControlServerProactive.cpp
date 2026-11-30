@@ -72,7 +72,6 @@ void ControlServer::initProactive()
     for (auto it = def.begin(); it != def.end(); ++it)
         if (!m_proactiveCfg.contains(it.key()))
             m_proactiveCfg.insert(it.key(), it.value());
-    syncBriefingSchedules();
     auto *t = new QTimer(this);
     t->setInterval(10000);
     connect(t, &QTimer::timeout, this, [this] { deliverNotifications(); });
@@ -117,6 +116,9 @@ DeliveryPolicy ControlServer::deliveryPolicy()
 // Keep the built-in briefing / recap / prep schedules in step with the settings.
 void ControlServer::syncBriefingSchedules()
 {
+    if (!m_scheduler.isOpen())
+        return;
+
     const QJsonObject rules = m_proactiveCfg.value(QStringLiteral("rules")).toObject();
     const QString tz = str(m_proactiveCfg, "tz");
     for (const char *k : {"briefing", "recap", "prep"}) {

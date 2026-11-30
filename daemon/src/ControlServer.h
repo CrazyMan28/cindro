@@ -150,6 +150,7 @@ public:
     DeviceRegistry &devices() { return m_deviceReg; }
     PairingManager &pairing() { return m_pairing; }
     FcmSender *fcm() { return m_fcm.get(); }
+    Response phoneEventSubscriptionResponse(const Request &req, bool on) const;
     // DeviceServer registers a probe so the unlock flow knows whether a phone is
     // actually CONNECTED + authed over the device WS (a reachable approver even
     // when Firebase/FCM is unavailable).
