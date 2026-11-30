@@ -47,6 +47,7 @@
 #include <QTcpSocket>
 #include <QTextStream>
 #include <QTimer>
+#include <QSysInfo>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QWebSocket>
@@ -662,6 +663,8 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
         resp = eventsSinceResponse(req);
     else if (m == QStringLiteral("devices.lend.get") || m == QStringLiteral("devices.lend.set"))
         resp = lendResponse(req);
+    else if (m == QStringLiteral("devices.overview"))
+        resp = devicesOverviewResponse(req);
     else if (m == QStringLiteral("session.subscribe"))
         resp = handleSessionSubscribe(client, req);
     else if (m == QStringLiteral("widget.viewing"))
@@ -5697,6 +5700,8 @@ Response ControlServer::lendResponse(const Request &req)
                    QStringLiteral("%1 lend -> %2").arg(id, QString::fromUtf8(QJsonDocument(
                        req.params.value(QStringLiteral("patch")).toObject()).toJson(QJsonDocument::Compact))));
     rerouteWaitingTasks();
+    announceDevicesChanged(id, m_deviceLive.value(id).online ? QStringLiteral("online")
+                                                            : QStringLiteral("offline"));
     QJsonObject r;
     r.insert(QStringLiteral("lend"), m_lend.get(id).toJson());
     return Response::success(req.id, r);
@@ -6992,6 +6997,24 @@ Response ControlServer::handleDevicesRevoke(const Request &req)
                                  QStringLiteral("unknown device: ") + id);
     // Drop any push token + pending tasks for the revoked device.
     m_store.removePushToken(id);
+    // E04.03: live sockets close at once (DeviceServer), the device is offline,
+    // it lends nothing any more, and approvals it was asked for are void.
+    emit deviceRevoked(id);
+    noteDeviceOffline(id);
+    m_deviceLive.remove(id);
+    m_lend.remove(id);
+    for (auto it = m_pendingApprovals.begin(); it != m_pendingApprovals.end();) {
+        if (it->payload.value(QStringLiteral("device_id")).toString() == id) {
+            if (m_approvalStore.isOpen())
+                m_approvalStore.resolve(it.key(), QStringLiteral("cancelled"),
+                                        QStringLiteral("revoke:") + id);
+            it = m_pendingApprovals.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    m_audit.record(QStringLiteral("devices.revoke"), true, QStringLiteral("high"),
+                   QStringLiteral("revoked device ") + id + QStringLiteral(" (sockets closed)"));
     QJsonObject ok;
     ok.insert(QStringLiteral("ok"), true);
     return Response::success(req.id, ok);
@@ -9402,15 +9425,17 @@ LendSettings ControlServer::routeLend() const
             out.real = QStringLiteral("ask");
         any = true;
     }
-    if (!any)
-        out.real = QStringLiteral("ask");
+    Q_UNUSED(any); // no laptop lends anything yet => nothing is lent (E04.04)
     return out;
 }
 
 void ControlServer::noteDeviceLive(const QString &deviceId, const DeviceLive &d)
 {
-    const bool cameOnline = !m_deviceLive.value(deviceId).online && d.online;
+    const DeviceLive before = m_deviceLive.value(deviceId);
+    const bool cameOnline = !before.online && d.online;
     m_deviceLive.insert(deviceId, d);
+    if (cameOnline || before.caps != d.caps)
+        announceDevicesChanged(deviceId, d.online ? QStringLiteral("online") : QStringLiteral("offline"));
     if (cameOnline) {
         if (m_eventLog.isOpen())
             m_eventLog.append(QStringLiteral("device.state"), QString(), -1,
@@ -9426,10 +9451,110 @@ void ControlServer::noteDeviceOffline(const QString &deviceId)
     if (it == m_deviceLive.end() || !it->online)
         return;
     it->online = false;
+    announceDevicesChanged(deviceId, QStringLiteral("offline")); // its tools go away
     if (m_eventLog.isOpen())
         m_eventLog.append(QStringLiteral("device.state"), QString(), -1,
                           QJsonObject{{QStringLiteral("device_id"), deviceId},
                                       {QStringLiteral("state"), QStringLiteral("offline")}});
+}
+
+QJsonArray ControlServer::lentTools(const QString &deviceId, const DeviceLive &live) const
+{
+    // E04.05: the tools a device lends RIGHT NOW. Offline (asleep, gone) or
+    // paused => none; they come back the moment it heartbeats again.
+    QJsonArray tools;
+    if (!live.online)
+        return tools;
+    const DeviceLend l = m_lend.get(deviceId);
+    if (l.paused)
+        return tools;
+    auto add = [&](const char *name, const char *mode) {
+        tools.append(QJsonObject{{QStringLiteral("tool"), QLatin1String(name)},
+                                 {QStringLiteral("mode"), QLatin1String(mode)}});
+    };
+    if (live.kind == QStringLiteral("laptop") || live.kind == QStringLiteral("pc")) {
+        if (l.files)
+            add("laptop.files.read", "on");
+        if (l.desktop)
+            add("laptop.desktop.open", "on");
+        if (l.claude)
+            add("claude_session", "on");
+        if (l.exec)
+            add("shell.exec", "on");
+        if (l.real != QStringLiteral("never"))
+            add("desktop.real.takeover", "asks");
+    } else if (live.kind == QStringLiteral("phone")) {
+        for (auto it = l.phone.constBegin(); it != l.phone.constEnd(); ++it) {
+            const QString mode = it.value().toString();
+            if (mode == QStringLiteral("on") || mode == QStringLiteral("ask"))
+                tools.append(QJsonObject{{QStringLiteral("tool"), QStringLiteral("phone.") + it.key()},
+                                         {QStringLiteral("mode"), mode == QStringLiteral("ask")
+                                                                      ? QStringLiteral("asks")
+                                                                      : QStringLiteral("on")}});
+        }
+    }
+    return tools;
+}
+
+QJsonObject ControlServer::devicesOverview()
+{
+    QJsonObject out;
+    QJsonObject server;
+    server.insert(QStringLiteral("id"), QStringLiteral("server"));
+    server.insert(QStringLiteral("name"), QSysInfo::machineHostName());
+    server.insert(QStringLiteral("kind"), QStringLiteral("server"));
+    server.insert(QStringLiteral("online"), true);
+    server.insert(QStringLiteral("emergency_stop"), m_emergency.isEngaged());
+    int running = 0, waitingAll = 0, waitingLaptop = 0;
+    if (m_kanban.isOpen()) {
+        running = int(m_kanban.list(QStringLiteral("running"), 500).size());
+        for (const WorkItem &w : m_kanban.waiting()) {
+            ++waitingAll;
+            if (w.route.value(QStringLiteral("needs")).toString().startsWith(QStringLiteral("laptop"))
+                || w.route.value(QStringLiteral("needs")).toString() == QStringLiteral("claude-code")
+                || w.route.value(QStringLiteral("needs")).toString() == QStringLiteral("real-screen"))
+                ++waitingLaptop;
+        }
+    }
+    server.insert(QStringLiteral("tasks_running"), running);
+    out.insert(QStringLiteral("server"), server);
+
+    QJsonArray devices;
+    for (const DeviceRow &row : m_deviceReg.list()) {
+        QJsonObject o = row.toJson();
+        const DeviceLive live = m_deviceLive.value(row.id);
+        o.insert(QStringLiteral("online"), live.online);
+        o.insert(QStringLiteral("state"), live.online ? QStringLiteral("online") : QStringLiteral("offline"));
+        if (live.lastHeartbeat > 0)
+            o.insert(QStringLiteral("last_heartbeat"), live.lastHeartbeat);
+        if (!live.resources.isEmpty())
+            o.insert(QStringLiteral("resources"), live.resources);
+        const DeviceLend l = m_lend.get(row.id);
+        o.insert(QStringLiteral("lend"), l.toJson());
+        o.insert(QStringLiteral("tools"), lentTools(row.id, live));
+        const bool laptop = row.kind == QStringLiteral("laptop") || row.kind == QStringLiteral("pc");
+        o.insert(QStringLiteral("work_waiting"), laptop ? waitingLaptop : 0);
+        devices.append(o);
+    }
+    out.insert(QStringLiteral("devices"), devices);
+    out.insert(QStringLiteral("machines"), m_outpostMachinesCache);
+    out.insert(QStringLiteral("work_waiting"), waitingAll);
+    return out;
+}
+
+Response ControlServer::devicesOverviewResponse(const Request &req)
+{
+    return Response::success(req.id, devicesOverview());
+}
+
+void ControlServer::announceDevicesChanged(const QString &deviceId, const QString &state)
+{
+    QJsonObject data;
+    data.insert(QStringLiteral("device_id"), deviceId);
+    data.insert(QStringLiteral("state"), state);
+    data.insert(QStringLiteral("tools"), lentTools(deviceId, m_deviceLive.value(deviceId)));
+    broadcastAdminEvent(QStringLiteral("devices.changed"), data);
+    emit devicesChanged(data);
 }
 
 void ControlServer::rerouteWaitingTasks()
@@ -10302,6 +10427,8 @@ Response ControlServer::handleOutpostList(const Request &req)
                                       QStringLiteral("/api/machines"), {}, &ok);
     m_audit.record(QStringLiteral("outpost.list"), ok, QStringLiteral("low"),
                    QStringLiteral("listed outpost machines"));
+    if (ok)
+        m_outpostMachinesCache = r.value(QStringLiteral("machines")).toArray();
     if (!ok)
         return Response::failure(req.id, QStringLiteral("outpost_unreachable"),
                                  QStringLiteral("outpost-mcp (:%1) unreachable").arg(outpostPort()));

@@ -38,6 +38,7 @@ async def _drive(conn: AgentConnection, ws: FakeWs, reply: dict):
 async def test_exec_roundtrip(tmp_path):
     reg = MachineRegistry(tmp_path / "m.json")
     row = reg.add("box", "linux")["row"]
+    reg.set_meta(row["id"], caps=["exec", "screenshot"])  # the agent lends exec
     hub = AgentHub(reg)
     ws = FakeWs()
     conn = AgentConnection(row["id"], ws)
@@ -130,6 +131,7 @@ async def test_unregister_stale_conn_does_not_evict_newer_connection(tmp_path):
 async def test_exec_treats_dead_socket_send_as_machine_offline(tmp_path, exc):
     reg = MachineRegistry(tmp_path / "m.json")
     row = reg.add("box", "linux")["row"]
+    reg.set_meta(row["id"], caps=["exec"])
     hub = AgentHub(reg)
     conn = AgentConnection(row["id"], DeadWs(exc))
     hub.register(conn)
@@ -162,3 +164,28 @@ async def test_request_raises_connection_error_and_clears_pending(tmp_path):
     with pytest.raises(ConnectionError):
         await conn.request({"type": "exec"}, timeout=5)
     assert conn._pending == {}
+
+
+async def test_exec_refused_when_not_lent(tmp_path):
+    """E04.04: pairing alone grants nothing — no "exec" cap, no exec."""
+    reg = MachineRegistry(tmp_path / "m.json")
+    row = reg.add("box", "linux")["row"]
+    hub = AgentHub(reg)
+    ws = FakeWs()
+    hub.register(AgentConnection(row["id"], ws))
+    res = await hub.exec("box", "rm -rf /")
+    assert res["ok"] is False and res["error"].startswith("exec_not_lent")
+    assert ws.sent == []  # nothing ever reached the agent
+
+
+def test_heartbeat_and_offline_sweep(tmp_path):
+    """E04.02: 3 missed heartbeats => offline; caps/version advertised at hello."""
+    reg = MachineRegistry(tmp_path / "m.json")
+    row = reg.add("box", "linux")["row"]
+    reg.set_meta(row["id"], caps=["screenshot"], version="0.2.0", lend={"exec": False})
+    reg.heartbeat(row["id"], now_ms=1_000_000)
+    pub = reg.list()[0]
+    assert pub["status"] == "online" and pub["caps"] == ["screenshot"] and pub["version"] == "0.2.0"
+    assert reg.sweep_offline(now_ms=1_000_000 + 59_000) == []          # 2 missed: still online
+    assert reg.sweep_offline(now_ms=1_000_000 + 61_000) == [row["id"]]  # 3 missed: offline
+    assert reg.list()[0]["status"] == "offline"

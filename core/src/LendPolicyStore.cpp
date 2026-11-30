@@ -41,9 +41,9 @@ DeviceLend DeviceLend::fromJson(const QJsonObject &o)
     d.desktop = o.value(QStringLiteral("desktop")).toBool(false);
     d.claude = o.value(QStringLiteral("claude")).toBool(false);
     d.exec = o.value(QStringLiteral("exec")).toBool(false);
-    d.real = o.value(QStringLiteral("real")).toString(QStringLiteral("ask")) == QStringLiteral("never")
-                 ? QStringLiteral("never")
-                 : QStringLiteral("ask");
+    d.real = o.value(QStringLiteral("real")).toString() == QStringLiteral("ask")
+                 ? QStringLiteral("ask")
+                 : QStringLiteral("never");
     d.paused = o.value(QStringLiteral("paused")).toBool(false);
     d.apps = strList(o.value(QStringLiteral("apps")));
     d.approvedDirs = strList(o.value(QStringLiteral("approved_dirs")));

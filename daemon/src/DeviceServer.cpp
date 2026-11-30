@@ -109,8 +109,29 @@ bool DeviceServer::start()
         m_tailnetRetryTimer->start();
     }
 
+    // E04.02 offline sweep.
+    m_sweepTimer = new QTimer(this);
+    m_sweepTimer->setInterval(int(qMin<qint64>(10 * 1000, heartbeatMs() / 2)));
+    connect(m_sweepTimer, &QTimer::timeout, this, &DeviceServer::sweepOffline);
+    m_sweepTimer->start();
+
     // Fan brain events out to subscribed device sockets + push.
     if (m_control) {
+        // E04.03: a revoked device loses its live sockets at once.
+        connect(m_control, &ControlServer::deviceRevoked, this, [this](const QString &id) {
+            closeDeviceSockets(id, QStringLiteral("device revoked"));
+        });
+        connect(m_control, &ControlServer::devicesChanged, this, [this](const QJsonObject &d) {
+            QJsonObject frame;
+            frame.insert(QStringLiteral("v"), 1);
+            frame.insert(QStringLiteral("event"), QStringLiteral("devices.changed"));
+            frame.insert(QStringLiteral("data"), d);
+            const QString payload =
+                QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
+            for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it)
+                if (it.value().authed)
+                    it.key()->sendTextMessage(payload);
+        });
         connect(m_control, &ControlServer::sessionEvent,
                 this, &DeviceServer::onSessionEvent);
         // E05.03: approval.resolved{by_device} to EVERY authed device, so a
@@ -352,6 +373,14 @@ void DeviceServer::onSocketDisconnected()
             m_control->widgetLeases().clearSource(QStringLiteral("phone:") + deviceId);
             m_control->widgetLeases().clearSource(QStringLiteral("pin:") + deviceId);
         }
+        // E04.02: the device's last socket closed => offline.
+        if (!deviceId.isEmpty() && m_control && it.value().authed) {
+            bool other = false;
+            for (auto o = m_conns.cbegin(); o != m_conns.cend(); ++o)
+                other |= o.key() != client && o.value().authed && o.value().deviceId == deviceId;
+            if (!other)
+                m_control->noteDeviceOffline(deviceId);
+        }
         // Drop this device's pin-throttle entries.
         if (!deviceId.isEmpty()) {
             const QString prefix = deviceId + QStringLiteral("|");
@@ -421,6 +450,11 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
         return;
     }
     c.pubkey = pubkey;
+    QJsonObject info;
+    for (const char *k : {"kind", "platform", "role", "machine_id"})
+        if (obj.value(QLatin1String(k)).isString())
+            info.insert(QLatin1String(k), obj.value(QLatin1String(k)).toString());
+    c.helloInfo = info;
 
     const QString pairCode = obj.value(QStringLiteral("pair_code")).toString();
     if (!pairCode.isEmpty()) {
@@ -452,6 +486,7 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
         ack.insert(QStringLiteral("fp"), m_control->devices().identityFingerprint());
         ack.insert(QStringLiteral("capabilities"), capabilityMap());
         sendJson(client, ack);
+        onDeviceAuthed(client, c);
         return;
     }
 
@@ -509,7 +544,105 @@ void DeviceServer::handleChallengeResponse(QWebSocket *client, Conn &c, const QJ
     // pinned from the QR. Field name matches the pairing ack exactly ("fp").
     ack.insert(QStringLiteral("fp"), m_control->devices().identityFingerprint());
     ack.insert(QStringLiteral("capabilities"), capabilityMap());
+    ack.insert(QStringLiteral("heartbeat_ms"), heartbeatMs()); // E04.02
     sendJson(client, ack);
+    onDeviceAuthed(client, c);
+}
+
+// --- E04.01 / E04.02 / E04.09 device liveness -------------------------------
+
+void DeviceServer::onDeviceAuthed(QWebSocket *client, Conn &c)
+{
+    DeviceRegistry &reg = m_control->devices();
+    const QJsonObject &h = c.helloInfo;
+    reg.describe(c.deviceId, h.value(QStringLiteral("kind")).toString(),
+                 h.value(QStringLiteral("platform")).toString(),
+                 h.value(QStringLiteral("role")).toString(),
+                 h.value(QStringLiteral("machine_id")).toString());
+    const auto row = reg.get(c.deviceId);
+    if (!row)
+        return;
+    // E04.09: a dual-boot laptop is two identities on ONE machine — they are
+    // never online together. The identity that just connected wins.
+    if (!row->machineId.isEmpty()) {
+        for (const DeviceRow &other : reg.list()) {
+            if (other.id != row->id && other.machineId == row->machineId) {
+                m_control->noteDeviceOffline(other.id);
+                closeDeviceSockets(other.id, QStringLiteral("the same machine came online as another OS"));
+            }
+        }
+    }
+    ControlServer::DeviceLive live = m_control->deviceLive().value(c.deviceId);
+    live.kind = row->kind;
+    live.platform = row->platform;
+    live.name = row->name;
+    live.caps = row->caps;
+    live.lastHeartbeat = QDateTime::currentMSecsSinceEpoch(); // connecting is a heartbeat
+    live.online = true;
+    m_control->noteDeviceLive(c.deviceId, live);
+    Q_UNUSED(client);
+}
+
+Response DeviceServer::devHeartbeat(Conn &c, const Request &req)
+{
+    // device.heartbeat{caps?, resources?} / device.capabilities{caps}: the device
+    // is alive and says what it can do right now (battery, network, lent tools).
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    ControlServer::DeviceLive live = m_control->deviceLive().value(c.deviceId);
+    const auto row = m_control->devices().get(c.deviceId);
+    if (req.params.contains(QStringLiteral("caps"))) {
+        live.caps = req.params.value(QStringLiteral("caps")).toObject();
+        m_control->devices().setCaps(c.deviceId, live.caps, now);
+    }
+    if (req.params.contains(QStringLiteral("resources")))
+        live.resources = req.params.value(QStringLiteral("resources")).toObject();
+    if (row) {
+        live.kind = row->kind;
+        live.platform = row->platform;
+        live.name = row->name;
+    }
+    live.lastHeartbeat = now;
+    live.online = true;
+    m_control->noteDeviceLive(c.deviceId, live);
+    QJsonObject r;
+    r.insert(QStringLiteral("ok"), true);
+    r.insert(QStringLiteral("next_heartbeat_ms"), heartbeatMs());
+    return Response::success(req.id, r);
+}
+
+qint64 DeviceServer::heartbeatMs()
+{
+    static const qint64 ms = [] {
+        bool ok = false;
+        const qint64 v = qEnvironmentVariable("JARVIS_DEVICE_HEARTBEAT_MS").toLongLong(&ok);
+        return ok && v >= 200 ? v : qint64(30 * 1000);
+    }();
+    return ms;
+}
+
+void DeviceServer::sweepOffline()
+{
+    // E04.02: three missed heartbeats => offline (and its tools are withdrawn).
+    const qint64 cutoff = QDateTime::currentMSecsSinceEpoch() - heartbeatMs() * kMissedBeforeOffline;
+    const auto live = m_control->deviceLive();
+    for (auto it = live.cbegin(); it != live.cend(); ++it) {
+        if (it.value().online && it.value().lastHeartbeat < cutoff) {
+            m_control->noteDeviceOffline(it.key());
+            closeDeviceSockets(it.key(), QStringLiteral("missed heartbeats"));
+        }
+    }
+}
+
+void DeviceServer::closeDeviceSockets(const QString &deviceId, const QString &why)
+{
+    QList<QWebSocket *> victims;
+    for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it)
+        if (it.value().deviceId == deviceId)
+            victims << it.key();
+    for (QWebSocket *ws : victims) {
+        m_conns[ws].authed = false; // nothing more is served on it, even before close lands
+        ws->close(QWebSocketProtocol::CloseCodePolicyViolated, why.left(120));
+    }
 }
 
 // --- capability tiers -------------------------------------------------------
@@ -520,6 +653,9 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("session.history") ||
         method == QStringLiteral("session.subscribe") ||
         method == QStringLiteral("events.since") ||
+        method == QStringLiteral("device.heartbeat") ||
+        method == QStringLiteral("device.capabilities") ||
+        method == QStringLiteral("devices.overview") ||
         method == QStringLiteral("session.search") ||
         method == QStringLiteral("queue.list") ||
         method == QStringLiteral("queue.get") ||
@@ -682,6 +818,8 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("session.delete"),
         QStringLiteral("session.history"), QStringLiteral("session.search"),
         QStringLiteral("session.subscribe"), QStringLiteral("events.since"),
+        QStringLiteral("device.heartbeat"), QStringLiteral("device.capabilities"),
+        QStringLiteral("devices.overview"),
         QStringLiteral("task.queue"),
         QStringLiteral("task.list"),       QStringLiteral("push.register"),
         QStringLiteral("task.get"),        QStringLiteral("task.events"),
@@ -808,6 +946,10 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devSessionSubscribe(client, c, req);
     } else if (m == QStringLiteral("events.since")) {
         resp = m_control->eventsSinceResponse(req);
+    } else if (m == QStringLiteral("device.heartbeat") || m == QStringLiteral("device.capabilities")) {
+        resp = devHeartbeat(c, req);
+    } else if (m == QStringLiteral("devices.overview")) {
+        resp = m_control->devicesOverviewResponse(req);
     } else if (m == QStringLiteral("devices.lend.get") || m == QStringLiteral("devices.lend.set")) {
         resp = m_control->lendResponse(req);
     } else if (m == QStringLiteral("session.search")) {

@@ -3,14 +3,14 @@
 // LendPolicyStore — what each paired device lends to the bots (E04.04).
 //
 // Pairing alone grants NOTHING: a newly paired client laptop lends no files, no
-// isolated desktop, no Claude Code and no shell exec; the real screen is
-// "ask" (still gated by an approval every time) unless the user sets "never".
+// isolated desktop, no Claude Code, no shell exec and not its real screen
+// ("never"); the user can set the real screen to "ask" (an approval every time).
 // The user flips each switch (Settings → Devices); bots can read but never
 // write these settings (admin/device-owner only — enforced by the daemon).
 //
 // Stored per device id in <config>/lend_policy.json:
 //   {"version":1, "devices": {"<id>": {"files":false, "desktop":false,
-//     "claude":false, "exec":false, "real":"ask", "paused":false,
+//     "claude":false, "exec":false, "real":"never", "paused":false,
 //     "apps":[], "phone":{"<category>":"off|ask|on"}, "approved_dirs":[]}}}
 //
 // A dual-boot laptop (E04.09) is TWO device identities (one per OS), so each
@@ -29,7 +29,7 @@ struct DeviceLend {
     bool desktop = false;
     bool claude = false;
     bool exec = false;          // Outpost shell exec (default OFF for client laptops)
-    QString real = QStringLiteral("ask"); // ask | never
+    QString real = QStringLiteral("never"); // never (default) | ask
     bool paused = false;        // "pause lending" — everything off until resumed
     QStringList apps;           // laptop apps a bot may open in the isolated desktop
     QStringList approvedDirs;   // folders readable via Outpost (empty = none)

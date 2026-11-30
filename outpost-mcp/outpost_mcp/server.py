@@ -40,10 +40,23 @@ mcp_app = mcp.streamable_http_app()
 _OPEN_PREFIXES = ("/pair/", "/agent/download/")
 
 
+async def _offline_sweep() -> None:
+    """E04.02: 3 missed heartbeats (agent pings every 20 s) => offline, and the
+    dead socket is dropped so its tools stop being offered."""
+    while True:
+        await asyncio.sleep(registry.HEARTBEAT_S)
+        for mid in registry.sweep_offline():
+            hub.unregister(mid)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with mcp.session_manager.run():
-        yield
+    sweeper = asyncio.create_task(_offline_sweep())
+    try:
+        async with mcp.session_manager.run():
+            yield
+    finally:
+        sweeper.cancel()
 
 
 app = FastAPI(title="Outpost MCP", version=__version__, lifespan=lifespan)
@@ -58,11 +71,34 @@ app.add_middleware(
 )
 
 
+def _pairing_peer_ok(request: Request) -> bool:
+    """E04.06: the open bootstrap routes (install script, agent binary, redeem)
+    are served only over TLS or to a peer ON the tailnet / this host — never as
+    plain-HTTP curl|bash to the LAN or the internet. `tailscale serve` (TLS)
+    proxies from loopback, so it passes; X-Forwarded-Proto is NOT trusted
+    (any client could send it)."""
+    import ipaddress
+    if request.scope.get("scheme") == "https":
+        return True
+    host = request.client.host if request.client else ""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host in ("testclient", "localhost")
+    return (ip.is_loopback or ip in ipaddress.ip_network("100.64.0.0/10")
+            or ip in ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+
+
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
-    if (path == "/health" or request.method == "OPTIONS"
-            or any(path.startswith(p) for p in _OPEN_PREFIXES)):
+    if any(path.startswith(p) for p in _OPEN_PREFIXES):
+        if not _pairing_peer_ok(request):
+            return JSONResponse(status_code=403, content={
+                "error": "pairing_needs_tailnet",
+                "message": "pair over the tailnet or https (tailscale serve)"})
+        return await call_next(request)
+    if path == "/health" or request.method == "OPTIONS":
         return await call_next(request)
     if not auth.request_ok(request):
         return JSONResponse(status_code=401,
@@ -146,7 +182,7 @@ async def pair_complete(bootstrap_id: str, request: Request):
         body = await request.json()
     except Exception:
         body = {}
-    b = pairing.redeem(bootstrap_id)
+    b = pairing.redeem(bootstrap_id, body.get("pairing_code", ""))
     if b is None:
         return JSONResponse({"error": "invalid_or_used"}, status_code=403)
     name = body.get("name") or b.get("name") or ""
@@ -246,9 +282,13 @@ async def agent_ws(ws: WebSocket):
             if kind in ("exec_result", "screenshot_result"):
                 conn.resolve(msg.get("req_id", ""), msg)
             elif kind == "hello":
-                registry.set_status(m["id"], "online")
+                # E04.02: the agent advertises what it can do and what it lends.
+                registry.set_meta(m["id"], caps=msg.get("caps"), version=msg.get("version"),
+                                  lend=msg.get("lend"), os_name=msg.get("os"))
+                registry.heartbeat(m["id"])
             elif kind == "ping":
-                await ws.send_text(json.dumps({"type": "pong"}))
+                registry.heartbeat(m["id"])
+                await ws.send_text(json.dumps({"type": "pong", "ts": msg.get("ts")}))
     except WebSocketDisconnect:
         pass
     except Exception as exc:

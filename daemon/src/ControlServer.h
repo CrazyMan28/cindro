@@ -301,6 +301,10 @@ public:
     KanbanStore &kanban() { return m_kanban; }
     Response eventsSinceResponse(const Request &req);
     Response lendResponse(const Request &req);
+    // E04.01/E04.07: server + laptop + phone + Outpost machines in one view,
+    // with lent tools, state and work waiting for each.
+    Response devicesOverviewResponse(const Request &req);
+    QJsonObject devicesOverview();
 
     // 2FA + fingerprint cross-device unlock (FEATURE). Called by the DeviceServer
     // when a paired phone (already passed BiometricPrompt) sends auth.approve over
@@ -325,6 +329,11 @@ signals:
     // E05.03: an approval was resolved (first-valid-wins) — the device channel
     // fans {approval_id, decision, session_id, by_device} to every authed device.
     void approvalResolved(const QJsonObject &ev);
+    // E04.03: a device was revoked — the device channel drops its sockets NOW.
+    void deviceRevoked(const QString &deviceId);
+    // E04.05/E04.07: a device came online / went offline / changed what it lends
+    // (lent tools appear and disappear live). data = devices.overview delta.
+    void devicesChanged(const QJsonObject &data);
     // Fired after every brain event is persisted (Contract C device fan-out).
     void sessionEvent(const QString &sessionId, const jarvis::NormalizedBrainEvent &ev);
     // A phone-server event (incoming_call/call_message/...) for device mirror.
@@ -1050,6 +1059,9 @@ public:
     void rerouteWaitingTasks();
 private:
     QHash<QString, DeviceLive> m_deviceLive;
+    QJsonArray m_outpostMachinesCache; // last /api/machines answer (E04.01 overview)
+    QJsonArray lentTools(const QString &deviceId, const DeviceLive &live) const;
+    void announceDevicesChanged(const QString &deviceId, const QString &state);
     static constexpr qint64 kTaskLeaseMs = 3 * 60 * 1000;
     // E06.07: worker sessions are children of a standing session so the roster
     // only shows permanent bots. agent name ("" = the shared work queue) -> sid.

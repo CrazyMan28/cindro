@@ -96,6 +96,13 @@ class AgentHub:
         if not conn:
             _log(False, "machine_offline")
             return {"ok": False, "exit_code": -1, "output": "", "error": "machine_offline"}
+        # E04.04: pairing alone grants nothing. A machine whose agent did not
+        # advertise "exec" (its local allow_exec is off — the default for a
+        # client laptop) is refused here too, before anything is sent.
+        if "exec" not in (m.get("caps") or []):
+            _log(False, "exec_not_lent")
+            return {"ok": False, "exit_code": -1, "output": "",
+                    "error": "exec_not_lent: shell exec is not lent on this machine"}
         try:
             res = await conn.request(
                 {"type": "exec", "cmd": cmd, "timeout": timeout, "shell": shell},

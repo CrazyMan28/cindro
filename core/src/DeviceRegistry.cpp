@@ -22,7 +22,59 @@ QJsonObject DeviceRow::toJson() const
     o.insert(QStringLiteral("name"), name);
     o.insert(QStringLiteral("paired_at"), pairedAt);
     o.insert(QStringLiteral("last_seen"), lastSeen);
+    o.insert(QStringLiteral("kind"), kind);
+    o.insert(QStringLiteral("platform"), platform);
+    o.insert(QStringLiteral("role"), role);
+    if (!machineId.isEmpty())
+        o.insert(QStringLiteral("machine_id"), machineId);
+    o.insert(QStringLiteral("caps"), caps);
+    o.insert(QStringLiteral("last_heartbeat"), lastHeartbeat);
     return o;
+}
+
+namespace {
+const QStringList kKinds = {QStringLiteral("phone"), QStringLiteral("laptop"), QStringLiteral("pc"),
+                            QStringLiteral("vm"), QStringLiteral("server")};
+const QStringList kRoles = {QStringLiteral("phone"), QStringLiteral("client")};
+} // namespace
+
+bool DeviceRegistry::describe(const QString &id, const QString &kind, const QString &platform,
+                              const QString &role, const QString &machineId)
+{
+    for (DeviceRow &r : m_devices) {
+        if (r.id != id)
+            continue;
+        bool changed = false;
+        if (kKinds.contains(kind) && r.kind != kind) { r.kind = kind; changed = true; }
+        // role "admin" is never self-asserted by a device (only the desktop app
+        // on the server host holds the admin token).
+        if (kRoles.contains(role) && r.role != role) { r.role = role; changed = true; }
+        const QString plat = platform.left(24);
+        if (!plat.isEmpty() && r.platform != plat) { r.platform = plat; changed = true; }
+        const QString mid = machineId.left(64);
+        if (!mid.isEmpty() && r.machineId != mid) { r.machineId = mid; changed = true; }
+        if (changed)
+            persist();
+        return true;
+    }
+    return false;
+}
+
+bool DeviceRegistry::setCaps(const QString &id, const QJsonObject &caps, qint64 heartbeatMs)
+{
+    for (DeviceRow &r : m_devices) {
+        if (r.id != id)
+            continue;
+        const bool capsChanged = r.caps != caps;
+        r.caps = caps;
+        r.lastHeartbeat = heartbeatMs;
+        // Heartbeats are frequent: persist only when the capabilities change
+        // (last_heartbeat is live state, served from memory).
+        if (capsChanged)
+            persist();
+        return true;
+    }
+    return false;
 }
 
 QString DeviceRegistry::devicesFilePath()
@@ -81,6 +133,17 @@ void DeviceRegistry::load()
             o.value(QStringLiteral("pubkey")).toString().toLatin1());
         r.pairedAt = qint64(o.value(QStringLiteral("paired_at")).toDouble());
         r.lastSeen = qint64(o.value(QStringLiteral("last_seen")).toDouble());
+        // v2 fields; a v1 file (no "version") has phones only.
+        r.kind = o.value(QStringLiteral("kind")).toString(QStringLiteral("phone"));
+        if (!kKinds.contains(r.kind))
+            r.kind = QStringLiteral("phone");
+        r.platform = o.value(QStringLiteral("platform")).toString(
+            r.kind == QStringLiteral("phone") ? QStringLiteral("android") : QString());
+        r.role = o.value(QStringLiteral("role")).toString(QStringLiteral("phone"));
+        if (!kRoles.contains(r.role))
+            r.role = QStringLiteral("phone");
+        r.machineId = o.value(QStringLiteral("machine_id")).toString();
+        r.caps = o.value(QStringLiteral("caps")).toObject();
         if (!r.id.isEmpty() && r.pubkey.size() == crypto_sign_PUBLICKEYBYTES)
             m_devices.push_back(r);
     }
@@ -217,9 +280,16 @@ bool DeviceRegistry::persist()
         o.insert(QStringLiteral("pubkey"), QString::fromLatin1(r.pubkey.toBase64()));
         o.insert(QStringLiteral("paired_at"), r.pairedAt);
         o.insert(QStringLiteral("last_seen"), r.lastSeen);
+        o.insert(QStringLiteral("kind"), r.kind);
+        o.insert(QStringLiteral("platform"), r.platform);
+        o.insert(QStringLiteral("role"), r.role);
+        if (!r.machineId.isEmpty())
+            o.insert(QStringLiteral("machine_id"), r.machineId);
+        o.insert(QStringLiteral("caps"), r.caps);
         arr.append(o);
     }
     QJsonObject root;
+    root.insert(QStringLiteral("version"), kSchemaVersion);
     root.insert(QStringLiteral("devices"), arr);
 
     const QString path = devicesFilePath();

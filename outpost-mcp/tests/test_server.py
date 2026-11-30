@@ -75,8 +75,12 @@ async def test_pair_download_gate_and_exec_roundtrip(server):
         dl = await hc.get(f"{base}/agent/download/{bid}/windows/riscv64")
         assert dl.status_code == 404
         # complete the pairing (open, one-shot)
+        # E04.06: the wrong pairing code is refused
+        assert (await hc.post(f"{base}/pair/{bid}/complete",
+                              json={"name": "box", "pairing_code": "x"})).status_code == 403
         done = (await hc.post(f"{base}/pair/{bid}/complete",
-                              json={"name": "box", "os": "linux", "arch": "amd64"})).json()
+                              json={"name": "box", "os": "linux", "arch": "amd64",
+                                    "pairing_code": start["pairing_code"]})).json()
         assert done["machine_id"] and done["token"]
         assert done["ws_url"] == f"ws://127.0.0.1:{port}/agent/ws"
         # second completion is rejected (one-shot)
@@ -87,7 +91,8 @@ async def test_pair_download_gate_and_exec_roundtrip(server):
 
         async def fake_agent():
             async with websockets.connect(f"{done['ws_url']}?token={mtoken}") as ws:
-                await ws.send(json.dumps({"type": "hello", "machine_id": machine_id}))
+                await ws.send(json.dumps({"type": "hello", "machine_id": machine_id,
+                                          "caps": ["exec", "screenshot"], "version": "0.2.0"}))
                 req = json.loads(await ws.recv())
                 assert req["type"] == "exec"
                 await ws.send(json.dumps({
@@ -178,11 +183,30 @@ async def test_repair_same_name_replaces_old_row(server):
     async with httpx.AsyncClient() as hc:
         ids = []
         for _ in range(2):
-            bid = (await hc.post(f"{base}/api/pair/start", headers=auth,
-                                 json={"name": "box"})).json()["bootstrap_id"]
+            st = (await hc.post(f"{base}/api/pair/start", headers=auth,
+                                json={"name": "box"})).json()
+            bid = st["bootstrap_id"]
             done = (await hc.post(f"{base}/pair/{bid}/complete",
-                                  json={"name": "box", "os": "linux"})).json()
+                                  json={"name": "box", "os": "linux",
+                                        "pairing_code": st["pairing_code"]})).json()
             ids.append(done["machine_id"])
         machines = (await hc.get(f"{base}/api/machines", headers=auth)).json()["machines"]
         boxes = [m for m in machines if m["name"] == "box"]
         assert len(boxes) == 1 and boxes[0]["id"] == ids[1]
+
+
+def test_pairing_routes_refuse_off_tailnet_plain_http():
+    """E04.06: no plain-HTTP curl|bash off the tailnet."""
+    from starlette.requests import Request
+    from outpost_mcp.server import _pairing_peer_ok
+
+    def req(host, scheme="http", headers=()):
+        return Request({"type": "http", "scheme": scheme, "path": "/pair/x/sh", "client": (host, 1),
+                        "headers": [(k.encode(), v.encode()) for k, v in headers], "query_string": b""})
+    assert _pairing_peer_ok(req("127.0.0.1"))
+    assert _pairing_peer_ok(req("100.101.102.103"))           # tailnet (CGNAT range)
+    assert not _pairing_peer_ok(req("192.168.1.20"))          # LAN, plain http
+    assert not _pairing_peer_ok(req("203.0.113.9"))           # internet, plain http
+    assert _pairing_peer_ok(req("203.0.113.9", "https"))      # TLS is fine
+    # a spoofed X-Forwarded-Proto from a LAN peer is not trusted
+    assert not _pairing_peer_ok(req("10.0.0.2", headers=[("x-forwarded-proto", "https")]))

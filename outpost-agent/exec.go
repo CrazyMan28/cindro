@@ -56,8 +56,9 @@ func (l *limitedBuffer) String() string {
 
 // runShell runs cmd via the platform shell, returning ok, exitCode, combined
 // output (capped at maxOutputBytes), and an error string. shell "auto" =>
-// PowerShell on Windows, sh -c elsewhere. Full trust — no allow-list (design
-// decision).
+// PowerShell on Windows, sh -c elsewhere. Reached only when the user turned
+// allow_exec on for this machine (handleExec, E04.04); the server-side policy
+// engine (E08/E24) decides which commands.
 func runShell(cmd string, timeoutSec float64, shell string) (bool, int, string, string) {
 	if timeoutSec <= 0 {
 		timeoutSec = 30
