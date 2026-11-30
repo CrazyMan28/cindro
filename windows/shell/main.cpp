@@ -17,6 +17,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QCommandLineParser>
+#include <QSettings>
 #include <QObject>
 #include <QTimer>
 #include <QUrl>
@@ -74,6 +75,11 @@ int main(int argc, char **argv)
     QCommandLineOption voiceOpt(QStringLiteral("voice"),
                                 QStringLiteral("Open the app on the Voice Mode page."));
     parser.addOption(voiceOpt);
+    // E22.06: the global hotkey (saved; default Win+Space, e.g. "Ctrl+Alt+Space").
+    QCommandLineOption hotkeyOpt(QStringLiteral("hotkey"),
+                                 QStringLiteral("Set the global hotkey that opens Voice Mode (saved)."),
+                                 QStringLiteral("combo"));
+    parser.addOption(hotkeyOpt);
     // CI/integration test: load the full UI (offscreen), verify it renders, then
     // exit 0. The QML load failing already exits non-zero (rootObjects empty); a
     // crash within the settle window also fails. Used by the `gui_selftest` ctest.
@@ -148,6 +154,11 @@ int main(int argc, char **argv)
 
     // WindowController is QML_SINGLETON; register the concrete instance so C++
     // and QML share one object that survives engine teardown order.
+    if (parser.isSet(hotkeyOpt)) {
+        unsigned mods = 0, vk = 0;
+        if (WindowController::parseHotkey(parser.value(hotkeyOpt), &mods, &vk))
+            QSettings().setValue(QStringLiteral("hotkey"), parser.value(hotkeyOpt));
+    }
     auto *windowController = new WindowController(&app);
     qmlRegisterSingletonInstance("CindroSidebar", 1, 0, "WindowController", windowController);
 

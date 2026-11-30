@@ -70,6 +70,17 @@ public:
     Q_INVOKABLE void undock();
     Q_INVOKABLE void hideDock();
 
+    // E22.06: the global hotkey is configurable (QSettings "hotkey", or
+    // cindro-sidebar.exe --hotkey "Ctrl+Alt+Space"); default Win+Space. Pressing
+    // it opens Cindro straight on Voice Mode (the voice overlay); again hides.
+    // If Windows refuses the combination (taken / reserved) it falls back to
+    // Ctrl+Alt+J and `hotkey` says which one is active.
+    Q_PROPERTY(QString hotkey READ hotkey NOTIFY hotkeyChanged)
+    QString hotkey() const { return m_hotkeyActive; }
+    Q_INVOKABLE bool setHotkey(const QString &spec);
+    // "Win+Space" -> (MOD_WIN, VK_SPACE). False if it doesn't parse. (Unit-testable.)
+    static bool parseHotkey(const QString &spec, unsigned *mods, unsigned *vk);
+
     // QAbstractNativeEventFilter: services the global hotkey (WM_HOTKEY) and the
     // tray-icon callback message on the GUI thread.
     bool nativeEventFilter(const QByteArray &eventType, void *message,
@@ -77,6 +88,7 @@ public:
 
 signals:
     void modeChanged();
+    void hotkeyChanged();
 
 private:
     void applyMode(const QString &mode, bool persist);
@@ -102,4 +114,6 @@ private:
 
     bool m_trayInstalled = false;
     bool m_hotkeyInstalled = false;
+    QString m_hotkeyActive;      // the combination actually registered
+    void openVoice();            // the float window's panel -> Voice Mode
 };
