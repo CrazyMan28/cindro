@@ -125,6 +125,17 @@ class JarvisConnectionService : Service() {
                 )
             }
         }
+        // E10.04/E10.05: every pending approval (live or replayed on reconnect)
+        // becomes ONE actionable notification; a resolution anywhere clears it.
+        scope.launch {
+            val seen = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+            app.repository.approvalCards.collect { c ->
+                if (seen.add(c.approvalId)) JarvisNotifier.notifyApproval(applicationContext, c)
+            }
+        }
+        scope.launch {
+            app.repository.approvalResolved.collect { id -> JarvisNotifier.cancelApproval(applicationContext, id) }
+        }
         // An unlock challenge (desktop or Chrome) over the WS -> high-priority
         // "Unlock Cindro" notification that deep-links into the Approve screen. This
         // is the no-Firebase path for 2FA + the Chrome lock.

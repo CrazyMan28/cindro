@@ -351,7 +351,39 @@ class ChatViewModel(
         }
     }
 
-    /** Caller MUST have cleared the BiometricPrompt before invoking this. */
+    /**
+     * E10: allow = a Keystore signature over the server's challenge (fingerprint,
+     * or the device-PIN key only after the fingerprint failed). Deny needs neither.
+     * [choice]: once | task | standing | allow | always | deny.
+     */
+    fun decideApproval(activity: androidx.fragment.app.FragmentActivity, approval: ChatItem.Approval, choice: String) {
+        if (choice == "deny") {
+            respondApproval(approval.approvalId, "deny")
+            return
+        }
+        val scope = when (choice) {
+            "task", "standing" -> choice
+            "always" -> "standing"
+            else -> "once"
+        }
+        viewModelScope.launch {
+            val out = com.cindro.app.approvals.ApprovalFlow.approve(
+                activity, repo, _uiState.value.sessionId, approval.approvalId,
+                approval.card?.challenge, scope, approval.summary,
+            )
+            when (out) {
+                is com.cindro.app.approvals.ApprovalFlow.Outcome.Approved -> _uiState.update { st ->
+                    st.copy(items = st.items.map {
+                        if (it is ChatItem.Approval && it.approvalId == approval.approvalId) it.copy(resolved = choice) else it
+                    })
+                }
+                is com.cindro.app.approvals.ApprovalFlow.Outcome.Failed -> _uiState.update { it.copy(error = out.message) }
+                else -> Unit
+            }
+        }
+    }
+
+    /** Deny path (no proof needed); an allow here is refused by the daemon without a proof. */
     fun respondApproval(approvalId: String, decision: String) {
         // E08.09 card choices arrive as once|task|standing|deny.
         val scope = decision.takeIf { it == "task" || it == "standing" }

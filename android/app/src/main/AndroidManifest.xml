@@ -68,6 +68,19 @@
 
         <!-- Debug design-preview activity (renders Home with sample data, no pairing).
              Launched only via adb for screenshots; not in the launcher. -->
+        <!-- E10.05: approvals on the lock screen (fingerprint-signed). -->
+        <activity
+            android:name=".approvals.ApprovalActivity"
+            android:exported="false"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.Jarvis" />
+        <receiver
+            android:name=".approvals.ApprovalActionReceiver"
+            android:exported="false" />
+
         <activity
             android:name=".ui.PreviewActivity"
             android:exported="false"

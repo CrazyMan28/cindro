@@ -14,7 +14,7 @@ Against a REAL jarvisd (isolated HOME):
      a choice the card did not offer is refused
   6. a denied action cannot even be asked for
 
-    env -u PYTHONPATH uv run --with 'websockets,pynacl' python scripts/approval_binding_smoke.py
+    env -u PYTHONPATH uv run --with 'websockets,pynacl,cryptography' python scripts/approval_binding_smoke.py
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from smoke_lib import control, ok, run_main  # noqa: E402
+from smoke_lib import admin_allow, control, ok, run_main  # noqa: E402
 
 
 def mail(to: str, body: str = "hi") -> dict:
@@ -56,7 +56,7 @@ async def smoke(d):
        and card.get("action_hash") == r.get("action_hash"),
        "admin sees the structured approval card", card)
 
-    st = await adm.call("approval.respond", {"approval_id": aid, "decision": "allow"})
+    st = await admin_allow(adm, {"approval_id": aid})
     ok("__error__" not in st, "admin allows once", st)
     sub = await eng.call("policy.consume", {"approval_id": aid, "action": mail("mallory")})
     ok(err(sub) == "mismatch", "substituted action (mallory) is refused", sub)
@@ -79,7 +79,7 @@ async def smoke(d):
     # 4) allowed, then policy change, then execute -> refused
     r3 = await ask(eng, mail("carol"))
     a3 = r3["approval_id"]
-    await adm.call("approval.respond", {"approval_id": a3, "decision": "allow"})
+    await admin_allow(adm, {"approval_id": a3})
     await adm.call("policy.rules.add", {"rule": {"id": "no-carol", "layer": "deny",
                                                   "match": {"tool": "mail.*", "target": "mail:carol"}}})
     c3 = await eng.call("policy.consume", {"approval_id": a3, "action": mail("carol")})
@@ -88,9 +88,9 @@ async def smoke(d):
     # 5) standing grant from the card
     r4 = await ask(eng, mail("dave"))
     a4 = r4["approval_id"]
-    bad = await adm.call("approval.respond", {"approval_id": a4, "decision": "allow", "scope": "task"})
+    bad = await admin_allow(adm, {"approval_id": a4, "scope": "task"})
     ok(err(bad) == "bad_request", "a choice the card did not offer (task, no task id) is refused", bad)
-    st4 = await adm.call("approval.respond", {"approval_id": a4, "decision": "allow", "scope": "standing"})
+    st4 = await admin_allow(adm, {"approval_id": a4, "scope": "standing"})
     ok("__error__" not in st4, "admin allows with a standing grant", st4)
     dec4 = await eng.call("policy.decide", {"action": mail("dave", "next")})
     ok(dec4.get("decision") == "allow" and dec4.get("rule_ids") == ["G-" + a4],

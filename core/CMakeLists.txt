@@ -21,6 +21,8 @@ find_package(Qt6 REQUIRED COMPONENTS Core Sql WebSockets Network)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
 pkg_check_modules(QRENCODE REQUIRED IMPORTED_TARGET libqrencode)
+# E10.03: ECDSA P-256 verification for phone approval proofs (libsodium has no P-256).
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 # libsecret (freedesktop Secret Service client) — OPTIONAL: SecretCipher uses it
 # to OS-protect secrets.json (see core/include/jarvis/SecretCipher.h), but a
@@ -33,6 +35,10 @@ pkg_check_modules(LIBSECRET QUIET IMPORTED_TARGET libsecret-1)
 
 add_library(jarvis-core STATIC
     src/Protocol.cpp
+    # E10.03/E10.08 approval proofs (OpenSSL P-256) + recovery PIN (Argon2id).
+    src/ApprovalProof.cpp
+    src/ApprovalKeyStore.cpp
+    src/RecoveryPin.cpp
     src/Config.cpp
     # E44.01 admin vs engine control tokens (admin/admin_token vs control_token).
     src/ControlTokens.cpp
@@ -175,6 +181,7 @@ target_link_libraries(jarvis-core
     PRIVATE
         PkgConfig::SODIUM
         PkgConfig::QRENCODE
+        OpenSSL::Crypto
 )
 
 if(LIBSECRET_FOUND)
@@ -370,6 +377,10 @@ add_test(NAME policy_engine_test COMMAND policy_engine_test)
 add_executable(policy_negative_test tests/policy_negative_test.cpp)
 target_link_libraries(policy_negative_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME policy_negative_test COMMAND policy_negative_test)
+# E10.03/E10.08 approval proofs + recovery PIN.
+add_executable(approval_proof_test tests/approval_proof_test.cpp)
+target_link_libraries(approval_proof_test PRIVATE jarvis-core Qt6::Core OpenSSL::Crypto)
+add_test(NAME approval_proof_test COMMAND approval_proof_test)
 
 # E07.01: audit hash chain (tamper detection), redaction, JSONL export/verify.
 add_executable(audit_chain_test tests/audit_chain_test.cpp)

@@ -95,6 +95,10 @@ class DeviceClient(
     private val _approvalCards = MutableSharedFlow<com.cindro.app.protocol.ApprovalCardEvent>(extraBufferCapacity = 16)
     val approvalCards: SharedFlow<com.cindro.app.protocol.ApprovalCardEvent> = _approvalCards.asSharedFlow()
 
+    /** E10.04: approval.resolved — other prompts for that id are stale. */
+    private val _approvalResolved = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val approvalResolved: SharedFlow<String> = _approvalResolved.asSharedFlow()
+
     /** E04.05/E04.07: a device came online / went offline / changed what it lends. */
     private val _devicesChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val devicesChanged: SharedFlow<Unit> = _devicesChanged.asSharedFlow()
@@ -121,6 +125,9 @@ class DeviceClient(
 
     @Volatile private var socket: WebSocket? = null
     @Volatile private var authed = false
+    /** E10: this phone's device id (from the auth ack) — part of every approval proof. */
+    @Volatile var deviceId: String? = null
+        private set
     @Volatile private var deviceName: String = "Android phone"
 
     @Volatile private var shouldRun = false
@@ -250,6 +257,7 @@ class DeviceClient(
                     }
                     if (okAuth) {
                         checkIdentityFingerprint(obj)
+                        obj.get("device_id")?.takeIf { it.isJsonPrimitive }?.asString?.let { deviceId = it }
                         authed = true
                         reconnectAttempts = 0
                         _state.value = State.CONNECTED
@@ -291,6 +299,16 @@ class DeviceClient(
             com.cindro.app.protocol.ApprovalCardEvent.from(obj)?.let {
                 _approvalCards.tryEmit(it)
                 return
+            }
+            // E10.04: on reconnect the daemon pushes every still-pending approval once.
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "approval.pending") {
+                com.cindro.app.protocol.ApprovalCardEvent.fromPending(obj).forEach { _approvalCards.tryEmit(it) }
+                return
+            }
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "approval.resolved") {
+                obj.getAsJsonObject("data")?.get("approval_id")?.takeIf { it.isJsonPrimitive }?.asString
+                    ?.let { _approvalResolved.tryEmit(it) }
+                // fall through: the session stream may also use it
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "devices.changed") {
                 _devicesChanged.tryEmit(Unit)

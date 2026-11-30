@@ -72,7 +72,9 @@ object JarvisNotifier {
         ensureChannels(context)
         // An "auth" unlock is attention-critical (the user is waiting at their
         // computer), so it rides the high-importance attention channel.
-        val channel = if (kind == "approval_needed" || kind == "auth")
+        // E10.05: the daemon also sends kind "approval" — it belongs on the
+        // attention channel too (it used to land on "updates", silently).
+        val channel = if (kind == "approval_needed" || kind == "approval" || kind == "auth")
             CHANNEL_ATTENTION else CHANNEL_UPDATES
 
         // For the unlock push, override the title/body so the notification reads
@@ -123,6 +125,60 @@ object JarvisNotifier {
         } catch (_: SecurityException) {
             // POST_NOTIFICATIONS not granted — silently drop.
         }
+    }
+
+    /**
+     * E10.05: an actionable heads-up for a pending approval. Approve opens the
+     * lock-screen ApprovalActivity (fingerprint-signed); Deny is a broadcast (no
+     * fingerprint). The lock-screen copy is redacted; one notification per approval.
+     */
+    fun notifyApproval(context: Context, c: com.cindro.app.protocol.ApprovalCardEvent) {
+        ensureChannels(context)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val rc = c.approvalId.hashCode()
+        val open = PendingIntent.getActivity(context, rc,
+            com.cindro.app.approvals.ApprovalActivity.intent(context, c), flags)
+        val deny = PendingIntent.getBroadcast(context, rc,
+            Intent(context, com.cindro.app.approvals.ApprovalActionReceiver::class.java).apply {
+                action = com.cindro.app.approvals.ApprovalActionReceiver.ACTION_DENY
+                putExtra(com.cindro.app.approvals.ApprovalActivity.EXTRA_APPROVAL_ID, c.approvalId)
+                putExtra(com.cindro.app.approvals.ApprovalActivity.EXTRA_SESSION_ID, c.sessionId.orEmpty())
+            }, flags)
+        val body = listOf(c.why, c.what + if (c.target.isNotBlank()) " → ${c.target}" else "")
+            .filter { it.isNotBlank() }.joinToString(" · ").ifBlank { c.question }
+        val public = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Cindro needs your approval")
+            .setContentText("Unlock to see what it wants to do")
+            .build()
+        val notif = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setColor(ACCENT)
+            .setContentTitle(c.title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPublicVersion(public)
+            .setGroup("approval-" + c.approvalId)
+            .setContentIntent(open)
+            .setFullScreenIntent(open, true)
+            .setAutoCancel(true)
+            .addAction(0, "Deny", deny)
+            .addAction(0, "Approve", open)
+            .build()
+        val nm = NotificationManagerCompat.from(context)
+        if (!nm.areNotificationsEnabled()) return
+        try {
+            nm.notify(rc, notif)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    /** E10.04: approval.resolved (here or on another device) makes the prompt stale. */
+    fun cancelApproval(context: Context, approvalId: String) {
+        NotificationManagerCompat.from(context).cancel(approvalId.hashCode())
     }
 
     const val EXTRA_SESSION_ID = "jarvis.session_id"

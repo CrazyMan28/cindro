@@ -1,5 +1,9 @@
 package com.cindro.app
 
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
+
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
@@ -69,6 +73,25 @@ class MainActivity : FragmentActivity() {
 
         // Seed deep-link state from the launching intent (cold start / from background).
         applyIntentExtras(intent)
+
+        // E10.01: once connected, a paired phone without approval keys sets them up
+        // (one fingerprint prompt + one PIN prompt). Without them it cannot approve.
+        if ((application as JarvisApp).pairingStore.isPaired && !com.cindro.app.security.ApprovalKeys.exists("bio")) {
+            val repo = (application as JarvisApp).repository
+            lifecycleScope.launch {
+                repo.connectionState.first { it == com.cindro.app.net.DeviceClient.State.CONNECTED }
+                if (!com.cindro.app.security.ApprovalKeys.exists("bio")) {
+                    val out = com.cindro.app.approvals.ApprovalFlow.enrol(this@MainActivity, repo)
+                    if (out is com.cindro.app.approvals.ApprovalFlow.Outcome.Failed) {
+                        com.cindro.app.security.ApprovalKeys.delete() // try again next launch
+                        android.widget.Toast.makeText(this@MainActivity,
+                            "Fingerprint approvals not set up: ${out.message}", android.widget.Toast.LENGTH_LONG).show()
+                    } else if (out is com.cindro.app.approvals.ApprovalFlow.Outcome.Cancelled) {
+                        com.cindro.app.security.ApprovalKeys.delete()
+                    }
+                }
+            }
+        }
 
         val app = application as JarvisApp
         // One app-wide Haptics + a live "haptics on?" reader (re-read each tap so

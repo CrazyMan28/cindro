@@ -211,6 +211,8 @@ data class ApprovalCardEvent(
     val choices: List<String>,
     val actionHash: String,
     val policyRev: Int,
+    /** E10: what the phone signs (approval_id, nonce, action_hash, policy_rev, expires_at, scopes, daemon_fp). */
+    val challenge: JsonObject? = null,
 ) {
     companion object {
         /** The button label for a choice — identical to the desktop's labels. */
@@ -221,9 +223,18 @@ data class ApprovalCardEvent(
             else -> "Deny"
         }
 
+        /** approval.pending {approvals:[...]} -> one card per pending approval. */
+        fun fromPending(obj: JsonObject): List<ApprovalCardEvent> =
+            obj.getAsJsonObject("data")?.getAsJsonArray("approvals")
+                ?.mapNotNull { e -> e.takeIf { it.isJsonObject }?.asJsonObject?.let { fromData(it) } } ?: emptyList()
+
         fun from(obj: JsonObject): ApprovalCardEvent? {
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString != "approval.requested") return null
             val d = obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+            return fromData(d)
+        }
+
+        fun fromData(d: JsonObject): ApprovalCardEvent? {
             fun JsonObject.s(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asString
             fun JsonObject.list(k: String) = get(k)?.takeIf { it.isJsonArray }?.asJsonArray
                 ?.mapNotNull { e -> e.takeIf { it.isJsonPrimitive }?.asString } ?: emptyList()
@@ -248,6 +259,7 @@ data class ApprovalCardEvent(
                 choices = (choices.ifEmpty { listOf("once", "deny") }).let { if ("deny" in it) it else it + "deny" },
                 actionHash = c.s("action_hash").orEmpty(),
                 policyRev = c.get("policy_rev")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
+                challenge = d.get("challenge")?.takeIf { it.isJsonObject }?.asJsonObject,
             )
         }
     }

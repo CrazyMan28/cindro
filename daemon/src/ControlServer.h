@@ -26,6 +26,9 @@
 #include "jarvis/Protocol.h"
 #include "jarvis/KanbanStore.h"
 #include "jarvis/ApprovalStore.h"
+#include "jarvis/ApprovalKeyStore.h"
+#include "jarvis/ApprovalProof.h"
+#include "jarvis/RecoveryPin.h"
 #include <optional>
 #include <functional>
 #include <QPointer>
@@ -295,7 +298,16 @@ public:
     bool deleteSession(const QString &sessionId, QString *err);
     bool respondApprovalFor(const QString &sessionId, const QString &approvalId,
                             const QString &decision, QString *err,
-                            QString *errCode = nullptr);
+                            QString *errCode = nullptr, const QJsonObject &auth = {});
+    // E10: what an approver needs to sign (and to show) for a pending approval.
+    ApprovalChallenge challengeFor(const QString &approvalId);
+    QJsonObject approvalAnnounceJson(const QString &approvalId);
+    QJsonArray pendingApprovalsForDevices();
+    // E10.01 device-channel enrolment (DeviceServer routes these here).
+    Response approvalKeyChallenge(const Request &req, const QString &deviceId);
+    Response approvalKeyRegister(const Request &req, const QString &deviceId);
+    ApprovalKeyStore &approvalKeys() { return m_approvalKeys; }
+    QString daemonFingerprint() const;
 
     // E05.02 request idempotency, shared by the control and device channels: a
     // request carrying params.request_id runs at most once per (actor, method,
@@ -1095,6 +1107,17 @@ private:
     // E05.03: persisted approvals (first-valid-wins); E05.02: global event log +
     // request_id idempotency.
     ApprovalStore m_approvalStore;
+    // E10: approval keys, the recovery PIN, per-approval challenges + used nonces.
+    ApprovalKeyStore m_approvalKeys;
+    std::unique_ptr<RecoveryPin> m_recoveryPin;
+    QHash<QString, ApprovalChallenge> m_challenges;
+    QSet<QString> m_usedApprovalNonces;
+    QHash<QString, QString> m_keyEnrolNonce; // device id -> enrolment nonce
+    QString m_lastApprovalScope;             // scope the last authorized allow carried
+    bool authorizeApproval(const QString &approvalId, const QJsonObject &auth,
+                           QString *code, QString *err);
+    Response handleRecoveryPin(const Request &req);
+    Response handleApprovalPending(const Request &req);
     // E04.04 per-device lend settings; E04.02 live device state (filled by the
     // device channel's hello/heartbeat; read by the TaskRouter).
     LendPolicyStore m_lend;

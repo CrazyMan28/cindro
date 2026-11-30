@@ -206,10 +206,14 @@ def engine_gate_check(adm: "Client", cfg: Path, qdir: Path) -> None:
         if reqs:
             aid = reqs[-1]["approval_id"]
             break
-    adm.call("approval.respond", {"session_id": "", "approval_id": aid, "decision": "allow"})
+    adm.call("approval.respond", {"session_id": "", "approval_id": aid, "decision": "allow",
+                                  "recovery_pin": RECOVERY_PIN})
     t.join(timeout=30)
     check(out.get("result") == "allowed",
           "E44.03 engine gate: structured admin allow passes (real policy.gate)", out)
+
+
+RECOVERY_PIN = "482913"
 
 
 def main() -> int:
@@ -252,6 +256,8 @@ def main() -> int:
         eng = Client(base + engine_tok)
         adm = Client(base + admin_tok)
         check(eng.call("ping").get("ok") is True, "engine token connects (ping ok)")
+        # E10: no phone is enrolled here, so an admin allow needs the recovery PIN.
+        adm.call("recovery_pin.set", {"pin": RECOVERY_PIN})
 
         # --- E44.01: forbidden set ---------------------------------------
         probes = [
@@ -329,9 +335,13 @@ def main() -> int:
         r = adm.call("approval.respond", {"session_id": "", "approval_id": aid, "decision": "yes"})
         check(r.get("ok") is False, "E44.03 free-text 'yes' is not a decision", r.get("error"))
         r = adm.call("approval.respond", {"session_id": "", "approval_id": aid, "decision": "allow"})
+        check(r.get("ok") is False and (r.get("error") or {}).get("code") == "no_approver",
+              "E10.07 a bare admin allow approves nothing", r.get("error"))
+        r = adm.call("approval.respond", {"session_id": "", "approval_id": aid, "decision": "allow",
+                                          "recovery_pin": RECOVERY_PIN})
         st = eng.call("approval.status", {"approval_id": aid}).get("result", {})
         check(r.get("ok") is True and st.get("state") == "allow",
-              "E44.03 structured admin allow resolves the ask", st)
+              "E44.03 structured admin allow (+ recovery PIN, no phone) resolves the ask", st)
         for q in forged:
             (qdir / f"{q}.answer").unlink(missing_ok=True)
         # present_plan path: the daemon grants the plan approval.
@@ -341,7 +351,7 @@ def main() -> int:
         pid = r.get("result", {}).get("approval_id", "")
         before = eng.call("plan.status", {"session_id": "sess_e44probe"}).get("result", {})
         adm.call("approval.respond", {"session_id": "sess_e44probe", "approval_id": pid,
-                                      "decision": "allow"})
+                                      "decision": "allow", "recovery_pin": RECOVERY_PIN})
         after = eng.call("plan.status", {"session_id": "sess_e44probe"}).get("result", {})
         check(pid.startswith("plan-") and before.get("restricted") is True
               and after.get("restricted") is False and after.get("source") == "approved",
@@ -401,7 +411,7 @@ def main() -> int:
                   "E44.06 an UNANSWERED approval id is not an approval", r2.get("ok"))
             iid2 = r2.get("approval_id", "")
             adm.call("approval.respond", {"session_id": "", "approval_id": iid2,
-                                          "decision": "allow"})
+                                          "decision": "allow", "recovery_pin": RECOVERY_PIN})
             cat2 = adm.call("plugins.catalog").get("result", {}).get("plugins", [])
             inst = next((p for p in cat2 if p.get("id") == target["id"]), {})
             check(bool(inst.get("installed")), "E44.06 registry approval installs the plugin",

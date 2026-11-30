@@ -2648,6 +2648,62 @@ Item {
                 Layout.leftMargin: 2
             }
 
+            // ---- E10: approvals = your phone's fingerprint; recovery PIN ------------
+            Widgets.SectionCard {
+                id: approvalsCard
+                Layout.fillWidth: true
+                property var st: ({})
+                property string msg: ""
+                Component.onCompleted: if (bridge.connected) bridge.loadRecoveryPinStatus()
+                Connections {
+                    target: bridge
+                    function onRecoveryPinStatus(status) { approvalsCard.st = status }
+                    function onRecoveryPinResult(ok, message) { approvalsCard.msg = message }
+                    function onConnectedChanged() { if (bridge.connected) bridge.loadRecoveryPinStatus() }
+                }
+                Text {
+                    text: "Approvals"
+                    color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.Medium
+                }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: (approvalsCard.st.approval_phones || []).length > 0
+                          ? "Every approval is signed on your phone with your fingerprint. This computer only forwards them. "
+                            + (approvalsCard.st.approval_phones || []).length + " phone(s) can approve."
+                          : "No phone can approve yet — open the Cindro app on your phone to set up fingerprint approvals. "
+                            + "Until then the recovery PIN below is the only way to approve."
+                    color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 12
+                }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: "Recovery PIN: " + (approvalsCard.st.set ? "set" : "not set")
+                          + (approvalsCard.st.usable === false ? " (only usable after a lost phone is revoked)" : "")
+                          + (approvalsCard.st.locked_until > Date.now() ? " — locked after wrong tries" : "")
+                    color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12
+                }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 8
+                    TextField { id: curPin; visible: approvalsCard.st.set === true; implicitWidth: 120
+                                placeholderText: "current PIN"; echoMode: TextInput.Password
+                                color: Theme.text; placeholderTextColor: Theme.textFaint
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                    TextField { id: newPin; implicitWidth: 120; placeholderText: "new PIN (6–12)"; echoMode: TextInput.Password
+                                color: Theme.text; placeholderTextColor: Theme.textFaint
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                    Widgets.PillButton {
+                        label: approvalsCard.st.set ? "Change PIN" : "Set recovery PIN"
+                        enabledBtn: bridge.connected && newPin.text.length >= 6
+                        onClicked: { bridge.setRecoveryPin(newPin.text, curPin.text); newPin.text = ""; curPin.text = "" }
+                    }
+                    Text { text: approvalsCard.msg; color: Theme.textFaint; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight }
+                }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: "Lost your phone? Revoke it below — its approval keys stop working at once. Pair the new phone and it sets up its keys (or confirm with the recovery PIN)."
+                    color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
+                }
+            }
+
             // ---- Pair a phone -----------------------------------------------
             Widgets.SectionCard {
                 Layout.fillWidth: true

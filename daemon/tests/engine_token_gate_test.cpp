@@ -307,10 +307,22 @@ int main(int argc, char **argv)
                                                  {QStringLiteral("question"), QStringLiteral("# plan")}})
                                 .value(QStringLiteral("result")).toObject()
                                 .value(QStringLiteral("approval_id")).toString();
-        adm.call(QStringLiteral("approval.respond"),
+        // E10.07: a bare admin "allow" approves nothing (it is forwarded to a
+        // phone); with no phone enrolled, only the recovery PIN can approve.
+        const QJsonObject bare = adm.call(QStringLiteral("approval.respond"),
                  QJsonObject{{QStringLiteral("session_id"), QStringLiteral("sess_t")},
                              {QStringLiteral("approval_id"), pid},
                              {QStringLiteral("decision"), QStringLiteral("allow")}});
+        check(!bare.value(QStringLiteral("ok")).toBool()
+                  && bare.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString()
+                         == QStringLiteral("no_approver"),
+              "a bare admin allow is refused (no proof, no PIN)", bare);
+        adm.call(QStringLiteral("recovery_pin.set"), QJsonObject{{QStringLiteral("pin"), QStringLiteral("482913")}});
+        adm.call(QStringLiteral("approval.respond"),
+                 QJsonObject{{QStringLiteral("session_id"), QStringLiteral("sess_t")},
+                             {QStringLiteral("approval_id"), pid},
+                             {QStringLiteral("decision"), QStringLiteral("allow")},
+                             {QStringLiteral("recovery_pin"), QStringLiteral("482913")}});
         const QJsonObject ps = eng.call(QStringLiteral("plan.status"),
                                         QJsonObject{{QStringLiteral("session_id"), QStringLiteral("sess_t")}})
                                    .value(QStringLiteral("result")).toObject();

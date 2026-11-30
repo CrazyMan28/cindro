@@ -1,5 +1,6 @@
 #include "ControlServer.h"
 
+#include "jarvis/ActionCanon.h"
 #include "jarvis/ApiBrain.h"
 #include "jarvis/BotFaceState.h"
 #include "jarvis/Brain.h"
@@ -231,6 +232,9 @@ bool ControlServer::start()
     pruneTimer->setInterval(3600 * 1000);
     connect(pruneTimer, &QTimer::timeout, this, pruneLog);
     pruneTimer->start();
+    // E10: approval keys + recovery PIN live in the config dir (0600).
+    m_approvalKeys.setPath(Config::configDir() + QStringLiteral("/approval_keys.json"));
+    m_recoveryPin = std::make_unique<RecoveryPin>(Config::configDir() + QStringLiteral("/recovery_pin.json"));
     if (!m_approvalStore.open())
         qWarning("jarvisd: approval store unavailable: %s",
                  qPrintable(m_approvalStore.lastError()));
@@ -748,6 +752,10 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handlePhoneEventSubscribe(client, req);
     else if (m == QStringLiteral("approval.respond"))
         resp = handleApprovalRespond(req);
+    else if (m == QStringLiteral("approval.pending"))
+        resp = handleApprovalPending(req);
+    else if (m.startsWith(QStringLiteral("recovery_pin.")) || m == QStringLiteral("auth.pin"))
+        resp = handleRecoveryPin(req);
     else if (m == QStringLiteral("approval.request"))
         resp = handleApprovalRequest(req);
     else if (m == QStringLiteral("approval.status"))
@@ -1555,7 +1563,7 @@ Response ControlServer::handleSettingsGet(const Request &req)
     s.insert(QStringLiteral("api_context_max_tokens"), m_settings.apiContextMaxTokens());
 
     // Whether a desktop unlock PIN is set (boolean only — never the PIN/hash).
-    s.insert(QStringLiteral("has_desktop_pin"), m_settings.hasDesktopPin());
+    s.insert(QStringLiteral("has_desktop_pin"), m_recoveryPin->isSet() || m_settings.hasDesktopPin());
 
     // Theme prefs (persisted in config.toml as theme_json). Fall back to a
     // sane default HUD theme when none has been set yet.
@@ -1652,8 +1660,15 @@ Response ControlServer::handleSettingsSet(const Request &req)
         prefsTouched = true;
     }
     if (patch.contains(QStringLiteral("desktop_pin"))) {
-        // Write-only: set or clear the desktop unlock PIN (hashed in SettingsStore).
-        m_settings.setDesktopPin(patch.value(QStringLiteral("desktop_pin")).toString());
+        // E10.08/E10.14: the desktop PIN IS the recovery PIN (Argon2id, persisted
+        // lockout). Changing it needs the current one; it can never be cleared.
+        QString err;
+        if (!m_recoveryPin->set(patch.value(QStringLiteral("desktop_pin")).toString(),
+                                patch.value(QStringLiteral("desktop_pin_current")).toString(), &err))
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        m_settings.setDesktopPin(QString()); // drop the legacy SHA-256 hash
+        m_audit.record(QStringLiteral("recovery_pin.set"), true, QStringLiteral("high"),
+                       QStringLiteral("recovery PIN set from settings by ") + currentActor());
         prefsTouched = true;
     }
     if (patch.contains(QStringLiteral("tts_voice"))) {
@@ -4987,7 +5002,7 @@ static QString genApprovalId(const QString &kind)
 
 bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &approvalId,
                                        const QString &decision, QString *err,
-                                       QString *errCode)
+                                       QString *errCode, const QJsonObject &auth)
 {
     auto fail = [&](const QString &code, const QString &msg) {
         if (err)
@@ -4996,6 +5011,20 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             *errCode = code;
         return false;
     };
+    // E10.07: an ALLOW is a signature from the phone's approval key (or, only
+    // with no phone enrolled, the recovery PIN) — on every channel. A deny
+    // never needs one. Voice can never approve (it cannot produce a proof).
+    m_lastApprovalScope.clear();
+    if (decision == QStringLiteral("allow") || decision == QStringLiteral("always")) {
+        if (auto pend = m_pendingApprovals.constFind(approvalId);
+            pend != m_pendingApprovals.constEnd() && !sessionId.isEmpty() && pend->sessionId != sessionId
+            && !approvalId.startsWith(QStringLiteral("ask-")) && !approvalId.startsWith(QStringLiteral("plan-"))
+            && !approvalId.startsWith(QStringLiteral("install-")))
+            return fail(QStringLiteral("no_session"), QStringLiteral("no pending approval matches this id/session"));
+        QString c, e;
+        if (!authorizeApproval(approvalId, auth, &c, &e))
+            return fail(c, e);
+    }
     // Daemon-side gated approvals (real-screen take-over + injection gate) are
     // authorized ONLY through the pending-approval registry: the approval id must
     // be actually pending for THIS exact session (defeats a forged / enumerated
@@ -5171,6 +5200,8 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             *err = QStringLiteral("unknown or inactive session: ") + sessionId;
         return false;
     }
+    m_pendingApprovals.remove(approvalId); // E10: the brain approval's challenge is spent
+    m_challenges.remove(approvalId);
     brain->respondApproval(approvalId, decision);
     return true;
 }
@@ -5684,9 +5715,12 @@ Response ControlServer::handleApprovalRespond(const Request &req)
                                      QStringLiteral("this approval does not offer a %1 grant").arg(scope));
     }
     QString err, code;
-    if (!respondApprovalFor(sessionId, approvalId, decision, &err, &code))
+    if (!respondApprovalFor(sessionId, approvalId, decision, &err, &code, req.params))
         return Response::failure(req.id, code.isEmpty() ? QStringLiteral("no_session") : code,
                                  err);
+    if (decision == QStringLiteral("allow") && !m_lastApprovalScope.isEmpty()
+        && m_lastApprovalScope != scope)
+        return Response::success(req.id); // signed scope differs: never widen past what was signed
     if (decision == QStringLiteral("allow") && scope != QStringLiteral("once")) {
         const CanonicalAction a = CanonicalAction::fromJson(
             pendPayload.value(QStringLiteral("binding")).toObject().value(QStringLiteral("action")).toObject());
@@ -5802,6 +5836,9 @@ QJsonObject ControlServer::pendingAskJson(const QString &id, const PendingApprov
     // E08.09: the same structured card on every surface.
     if (pa.payload.contains(QStringLiteral("card")))
         o.insert(QStringLiteral("card"), pa.payload.value(QStringLiteral("card")));
+    // E10.04: what the phone signs.
+    o.insert(QStringLiteral("challenge"),
+             const_cast<ControlServer *>(this)->challengeFor(id).toJson());
     return o;
 }
 
@@ -7234,6 +7271,10 @@ Response ControlServer::handleDevicesRevoke(const Request &req)
             ++it;
         }
     }
+    // E10.14: a revoked (lost) phone's approval keys stop working at once.
+    if (m_approvalKeys.remove(id))
+        m_audit.record(QStringLiteral("approval_keys.revoked"), true, QStringLiteral("high"),
+                       QStringLiteral("approval keys of device %1 revoked").arg(id));
     m_audit.record(QStringLiteral("devices.revoke"), true, QStringLiteral("high"),
                    QStringLiteral("revoked device ") + id + QStringLiteral(" (sockets closed)"));
     QJsonObject ok;
@@ -7382,8 +7423,8 @@ Response ControlServer::handleTakeOverCancel(const Request &req)
 
 Response ControlServer::handleAuthRequest(const Request &req)
 {
-    // FAIL-OPEN (no-brick): the user must NEVER be permanently locked out. There
-    // is NO reachable approver when EITHER:
+    // E10.12: this USED to fail open; it now fails closed to the recovery PIN
+    // (see below). There is NO reachable approver when EITHER:
     //   (a) no phone is paired (the device registry is empty), OR
     //   (b) a phone is paired but we have no way to actually reach it — the only
     //       way the phone learns of a challenge is an FCM push, so if FCM is the
@@ -7413,10 +7454,18 @@ Response ControlServer::handleAuthRequest(const Request &req)
     const bool canPush =
         m_fcm && m_fcm->isReal() && !m_store.listPushTokens().isEmpty();
     if (noDevice || (!canPush && !deviceConnected)) {
+        // E10.12: FAIL CLOSED — no reachable phone is never a silent unlock. The
+        // recovery PIN (Argon2id, persisted lockout) is the way in; with no PIN
+        // yet the desktop first asks the user to set one (not a brick: the admin
+        // client can always set the first PIN, then must enter it).
         QJsonObject r;
         r.insert(QStringLiteral("challenge_id"), QString());
-        r.insert(QStringLiteral("state"), QStringLiteral("approved"));
-        r.insert(QStringLiteral("paired"), false);
+        r.insert(QStringLiteral("state"), m_recoveryPin->isSet() ? QStringLiteral("pin_required")
+                                                                 : QStringLiteral("pin_setup_required"));
+        r.insert(QStringLiteral("paired"), !noDevice);
+        r.insert(QStringLiteral("locked_until"), double(m_recoveryPin->lockedUntil()));
+        m_audit.record(QStringLiteral("auth.request"), false, QStringLiteral("medium"),
+                       QStringLiteral("no reachable phone: recovery PIN required"));
         return Response::success(req.id, r);
     }
 
@@ -7479,46 +7528,31 @@ Response ControlServer::handleAuthDeny(const Request &req)
 
 Response ControlServer::handleAuthVerifyPin(const Request &req)
 {
-    // Local PIN unlock: the reliable fallback when the phone can't approve. The
-    // PIN is verified against the salted hash in SettingsStore; on success we
-    // approve the pending challenge (if any) and broadcast the unlock so the
-    // LockGate clears exactly like a phone approval.
+    // E10.08/E10.12: the desktop unlock PIN is the recovery PIN — Argon2id with
+    // a persisted 3-tries / 30-min lockout; every attempt is an incident. A
+    // legacy SHA-256 desktop PIN is migrated on its first correct use.
     const QString pin = req.params.value(QStringLiteral("pin")).toString();
-    if (!m_settings.hasDesktopPin())
-        return Response::failure(req.id, QStringLiteral("no_pin"),
-                                 QStringLiteral("no desktop PIN is set"));
-    // Brute-force throttle: once past the threshold, refuse (WITHOUT even hashing
-    // the PIN) until the escalating backoff window elapses. A correct PIN clears
-    // this below, so a legitimate unlock is never slowed.
-    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-    if (m_pinLockedUntilMs > nowMs) {
-        m_audit.record(QStringLiteral("auth.verify_pin"), false, QStringLiteral("high"),
-                       QStringLiteral("desktop PIN locked out (too many attempts)"),
-                       QString(), false);
+    if (!m_recoveryPin->isSet() && m_settings.hasDesktopPin() && m_settings.verifyDesktopPin(pin)) {
+        QString err;
+        if (m_recoveryPin->set(pin, QString(), &err))
+            m_settings.setDesktopPin(QString());
+    }
+    if (!m_recoveryPin->isSet())
+        return Response::failure(req.id, QStringLiteral("no_pin"), QStringLiteral("no recovery PIN is set"));
+    const auto res = m_recoveryPin->check(pin, 0);
+    m_audit.record(QStringLiteral("incident.recovery_pin"), res == RecoveryPin::Check::Ok, QStringLiteral("high"),
+                   res == RecoveryPin::Check::Ok ? QStringLiteral("desktop unlocked with the recovery PIN")
+                   : res == RecoveryPin::Check::LockedOut ? QStringLiteral("recovery PIN locked out")
+                                                          : QStringLiteral("wrong recovery PIN"),
+                   QString(), false);
+    if (res == RecoveryPin::Check::LockedOut)
         return Response::failure(req.id, QStringLiteral("locked_out"),
-                                 QStringLiteral("too many attempts; try again shortly"));
-    }
-    if (!m_settings.verifyDesktopPin(pin)) {
-        if (++m_pinFailCount >= kPinMaxAttempts) {
-            // Escalating backoff past the threshold: 5s, 10s, 20s, ... capped.
-            const int over = m_pinFailCount - kPinMaxAttempts;
-            const qint64 backoff =
-                qMin<qint64>(kPinMaxBackoffMs, 5000LL << qMin(over, 6));
-            m_pinLockedUntilMs = nowMs + backoff;
-        }
-        m_audit.record(QStringLiteral("auth.verify_pin"), false, QStringLiteral("high"),
-                       QStringLiteral("wrong desktop PIN"), QString(), false);
-        return Response::failure(req.id, QStringLiteral("bad_pin"),
-                                 QStringLiteral("incorrect PIN"));
-    }
-    // Correct PIN: clear the throttle so the next lock cycle starts fresh.
-    m_pinFailCount = 0;
-    m_pinLockedUntilMs = 0;
+                                 QStringLiteral("too many wrong PINs: locked for 30 minutes"));
+    if (res != RecoveryPin::Check::Ok)
+        return Response::failure(req.id, QStringLiteral("bad_pin"), QStringLiteral("incorrect PIN"));
     const QString challengeId = req.params.value(QStringLiteral("challenge_id")).toString();
     if (!challengeId.isEmpty())
         m_authChallenges.approve(challengeId, QStringLiteral("pin"));
-    m_audit.record(QStringLiteral("auth.verify_pin"), true, QStringLiteral("high"),
-                   QStringLiteral("desktop unlocked with PIN"), QString(), false);
     emit authEvent(challengeId, QStringLiteral("approved"));
     broadcastAuthEvent(challengeId, QStringLiteral("approved"));
     QJsonObject r;
@@ -11617,6 +11651,14 @@ void ControlServer::operatorGateAsync(const QString &sessionId, const QString &t
     oa.ttl->start(int(kApprovalTtlMs));
     const QString summary = oa.summary, risk = oa.risk;
     m_operatorApprovals.insert(approvalId, oa);
+    {
+        auto pit = m_pendingApprovals.find(approvalId);
+        if (pit != m_pendingApprovals.end()) {
+            pit->question = summary;
+            pit->risk = risk;
+            pit->askKind = QStringLiteral("proxmox-op");
+        }
+    }
     onBrainEvent(sessionId, NormalizedBrainEvent::approval(approvalId, summary, risk));
     broadcastProxmoxOpApproval(sessionId, approvalId, summary, risk);
 }
@@ -13362,6 +13404,18 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
     // task done). The device channel separately FCM-pushes the same events; this
     // is the LOCAL notify-send path via NotifyService.
     if (ev.kind == NormalizedBrainEvent::Kind::Approval) {
+        // E10: brain-issued approvals go through the same registry + proof.
+        const QString aid = ev.fields.value(QStringLiteral("approval_id")).toString();
+        if (!aid.isEmpty() && !m_pendingApprovals.contains(aid)) {
+            PendingApproval pa{sessionId, QStringLiteral("brain"),
+                               QDateTime::currentMSecsSinceEpoch() + kApprovalTtlMs};
+            pa.question = ev.fields.value(QStringLiteral("summary")).toString();
+            pa.risk = ev.fields.value(QStringLiteral("risk")).toString(QStringLiteral("high"));
+            pa.createdAt = QDateTime::currentMSecsSinceEpoch();
+            m_pendingApprovals.insert(aid, pa);
+        }
+        if (!aid.isEmpty())
+            broadcastAdminEvent(QStringLiteral("approval.requested"), approvalAnnounceJson(aid));
         m_notify.approvalNeeded(
             ev.fields.value(QStringLiteral("summary")).toString(
                 QStringLiteral("Cindro needs your approval")),
@@ -13564,6 +13618,7 @@ void ControlServer::replaySessionTo(QWebSocket *client, const QString &sessionId
 bool ControlServer::isEmergencyMethod(const QString &method)
 {
     return method == QStringLiteral("emergency.stop") ||
+           method == QStringLiteral("estop.trigger") || // E10.08 alias: stop needs no fingerprint
            method == QStringLiteral("emergency.resume") ||
            method == QStringLiteral("emergency.status");
 }
@@ -13680,7 +13735,7 @@ Response ControlServer::dispatchEmergencyMethod(const Request &req, const QStrin
     if (m == QStringLiteral("emergency.status"))
         return Response::success(req.id, liveStatus());
 
-    if (m == QStringLiteral("emergency.stop")) {
+    if (m == QStringLiteral("emergency.stop") || m == QStringLiteral("estop.trigger")) {
         const QString reason = req.params.value(QStringLiteral("reason"))
                                    .toString(QStringLiteral("emergency stop"))
                                    .left(200);
@@ -14135,6 +14190,282 @@ void ControlServer::onPolicyChanged(const QString &reason)
         announceApprovalResolved(ev);
         m_audit.record(QStringLiteral("approval.withdrawn"), true, QStringLiteral("medium"), ra.note, ra.sessionId);
     }
+}
+
+// ---------------------------------------------------------------------------
+// E10: approvals are proofs.
+QString ControlServer::daemonFingerprint() const
+{
+    return DeviceRegistry::fingerprintFor(QByteArray::fromBase64(m_deviceReg.identityPublicKeyB64().toLatin1()));
+}
+
+ApprovalChallenge ControlServer::challengeFor(const QString &approvalId)
+{
+    if (auto it = m_challenges.constFind(approvalId); it != m_challenges.constEnd())
+        return *it;
+    const auto pit = m_pendingApprovals.constFind(approvalId);
+    if (pit == m_pendingApprovals.constEnd())
+        return {};
+    ApprovalChallenge c;
+    c.approvalId = approvalId;
+    QByteArray n(24, Qt::Uninitialized);
+    for (char &ch : n)
+        ch = char(QRandomGenerator::system()->bounded(256));
+    c.nonce = QString::fromLatin1(n.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+    const QJsonObject b = pit->payload.value(QStringLiteral("binding")).toObject();
+    c.actionHash = !b.isEmpty() ? b.value(QStringLiteral("action_hash")).toString()
+                                : ActionCanon::hash(QJsonObject{{QStringLiteral("approval_id"), approvalId},
+                                                                {QStringLiteral("kind"), pit->kind},
+                                                                {QStringLiteral("ask_kind"), pit->askKind},
+                                                                {QStringLiteral("session_id"), pit->sessionId},
+                                                                {QStringLiteral("question"), pit->question}});
+    c.policyRev = b.isEmpty() ? m_policy.rev() : b.value(QStringLiteral("policy_rev")).toInt(m_policy.rev());
+    c.expiresAt = pit->expiresAt > 0 ? pit->expiresAt : QDateTime::currentMSecsSinceEpoch() + kApprovalTtlMs;
+    const QJsonArray choices = pit->payload.value(QStringLiteral("card")).toObject().value(QStringLiteral("choices")).toArray();
+    for (const QJsonValue &v : choices)
+        if (v.toString() != QStringLiteral("deny"))
+            c.scopes << v.toString();
+    if (c.scopes.isEmpty())
+        c.scopes << QStringLiteral("once");
+    if (pit->kind == QStringLiteral("proxmox-op") && !c.scopes.contains(QStringLiteral("standing")))
+        c.scopes << QStringLiteral("standing"); // the operator's "always"
+    c.daemonFp = daemonFingerprint();
+    m_challenges.insert(approvalId, c);
+    return c;
+}
+
+QJsonObject ControlServer::approvalAnnounceJson(const QString &approvalId)
+{
+    const auto pit = m_pendingApprovals.constFind(approvalId);
+    if (pit == m_pendingApprovals.constEnd())
+        return {};
+    QJsonObject o = pendingAskJson(approvalId, *pit);
+    o.insert(QStringLiteral("approval_kind"), pit->kind);
+    return o;
+}
+
+QJsonArray ControlServer::pendingApprovalsForDevices()
+{
+    reapResolvedApprovals();
+    QJsonArray arr;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (auto it = m_pendingApprovals.constBegin(); it != m_pendingApprovals.constEnd(); ++it) {
+        if (it->expiresAt != 0 && now > it->expiresAt)
+            continue;
+        arr.append(approvalAnnounceJson(it.key()));
+    }
+    return arr;
+}
+
+Response ControlServer::handleApprovalPending(const Request &req)
+{
+    QJsonObject r;
+    r.insert(QStringLiteral("approvals"), pendingApprovalsForDevices());
+    r.insert(QStringLiteral("daemon_fp"), daemonFingerprint());
+    return Response::success(req.id, r);
+}
+
+bool ControlServer::authorizeApproval(const QString &approvalId, const QJsonObject &auth,
+                                      QString *code, QString *err)
+{
+    auto no = [&](const QString &c, const QString &e) {
+        *code = c;
+        *err = e;
+        return false;
+    };
+    const ApprovalChallenge ch = challengeFor(approvalId);
+    if (ch.approvalId.isEmpty())
+        return no(QStringLiteral("no_session"), QStringLiteral("no pending approval matches this id"));
+    const QString actor = currentActor();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (actor.startsWith(QStringLiteral("device:"))) {
+        const QString dev = actor.mid(7);
+        const auto row = m_deviceReg.get(dev);
+        const bool phone = row && row->role != QStringLiteral("client");
+        if (phone) {
+            if (!auth.value(QStringLiteral("proof")).isObject())
+                return no(QStringLiteral("proof_required"),
+                          m_approvalKeys.hasKeys(dev)
+                              ? QStringLiteral("approve with your fingerprint in the Cindro app (a signed proof is required)")
+                              : QStringLiteral("this phone has no approval keys yet: update the Cindro app and enrol them"));
+            const ApprovalProofInput in = ApprovalProofInput::fromJson(auth.value(QStringLiteral("proof")).toObject());
+            const auto r = ApprovalProof::verify(ch, in, dev, m_approvalKeys.keys(dev), now, &m_usedApprovalNonces);
+            if (r != ApprovalProof::Result::Ok) {
+                m_audit.record(QStringLiteral("approval.proof_rejected"), false, QStringLiteral("high"),
+                               QStringLiteral("%1 from device %2: %3").arg(approvalId, dev, ApprovalProof::resultName(r)));
+                return no(QStringLiteral("bad_proof"), ApprovalProof::resultName(r));
+            }
+            m_lastApprovalScope = in.scope;
+            m_audit.record(QStringLiteral("approval.proof"), true, QStringLiteral("high"),
+                           QStringLiteral("%1 approved on device %2 by %3 (scope %4)")
+                               .arg(approvalId, dev, ApprovalProof::methodForSlot(in.keySlot), in.scope));
+            return true;
+        }
+    }
+    // Desktop app / remote client / admin: never approves by itself.
+    if (auth.contains(QStringLiteral("recovery_pin"))) {
+        if (m_approvalKeys.anyEnrolled())
+            return no(QStringLiteral("recovery_pin_unavailable"),
+                      QStringLiteral("a phone has approval keys: approve there (the recovery PIN is only for a lost phone)"));
+        const auto res = m_recoveryPin->check(auth.value(QStringLiteral("recovery_pin")).toString(), now);
+        m_audit.record(QStringLiteral("incident.recovery_pin"), res == RecoveryPin::Check::Ok, QStringLiteral("high"),
+                       QStringLiteral("recovery PIN used for approval %1 by %2: %3")
+                           .arg(approvalId, actor,
+                                res == RecoveryPin::Check::Ok ? QStringLiteral("accepted")
+                                : res == RecoveryPin::Check::LockedOut ? QStringLiteral("locked out")
+                                : res == RecoveryPin::Check::NotSet ? QStringLiteral("no PIN set")
+                                                                    : QStringLiteral("wrong PIN")));
+        if (res == RecoveryPin::Check::Ok) {
+            const QString scope = auth.value(QStringLiteral("scope")).toString(QStringLiteral("once"));
+            if (!ch.scopes.contains(scope))
+                return no(QStringLiteral("bad_request"), QStringLiteral("that scope was not offered"));
+            m_lastApprovalScope = scope;
+            return true;
+        }
+        if (res == RecoveryPin::Check::LockedOut)
+            return no(QStringLiteral("locked_out"), QStringLiteral("too many wrong PINs: locked for 30 minutes"));
+        if (res == RecoveryPin::Check::NotSet)
+            return no(QStringLiteral("no_recovery_pin"), QStringLiteral("no recovery PIN is set"));
+        return no(QStringLiteral("bad_pin"), QStringLiteral("wrong recovery PIN"));
+    }
+    // E10.06: forward to the phone (a fresh push of the same card) and wait.
+    broadcastAdminEvent(QStringLiteral("approval.requested"), approvalAnnounceJson(approvalId));
+    if (!m_approvalKeys.anyEnrolled())
+        return no(QStringLiteral("no_approver"),
+                  m_recoveryPin->isSet()
+                      ? QStringLiteral("no phone has approval keys: approve with the recovery PIN, or enrol your phone")
+                      : QStringLiteral("no phone has approval keys and no recovery PIN is set: set a recovery PIN in Settings or enrol your phone"));
+    return no(QStringLiteral("forwarded_to_phone"),
+              QStringLiteral("sent to your phone: approve it there with your fingerprint"));
+}
+
+Response ControlServer::handleRecoveryPin(const Request &req)
+{
+    const QString m = req.method;
+    const QJsonObject p = req.params;
+    if (m == QStringLiteral("recovery_pin.status")) {
+        QJsonObject r;
+        r.insert(QStringLiteral("set"), m_recoveryPin->isSet());
+        r.insert(QStringLiteral("locked_until"), double(m_recoveryPin->lockedUntil()));
+        r.insert(QStringLiteral("usable"), !m_approvalKeys.anyEnrolled());
+        QJsonArray phones;
+        for (const QString &d : m_approvalKeys.devices()) {
+            QJsonObject i = m_approvalKeys.info(d);
+            i.insert(QStringLiteral("device_id"), d);
+            phones.append(i);
+        }
+        r.insert(QStringLiteral("approval_phones"), phones);
+        return Response::success(req.id, r);
+    }
+    if (m == QStringLiteral("recovery_pin.set")) {
+        QString err;
+        if (!m_recoveryPin->set(p.value(QStringLiteral("pin")).toString(),
+                                p.value(QStringLiteral("current_pin")).toString(), &err)) {
+            m_audit.record(QStringLiteral("incident.recovery_pin"), false, QStringLiteral("high"),
+                           QStringLiteral("recovery PIN change refused: ") + err);
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        }
+        m_audit.record(QStringLiteral("recovery_pin.set"), true, QStringLiteral("high"),
+                       QStringLiteral("recovery PIN set by ") + currentActor());
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("auth.pin")) {
+        // E10.12: LockGate unlock when no phone can be reached (fail closed).
+        const auto res = m_recoveryPin->check(p.value(QStringLiteral("pin")).toString(), 0);
+        m_audit.record(QStringLiteral("incident.recovery_pin"), res == RecoveryPin::Check::Ok, QStringLiteral("high"),
+                       QStringLiteral("desktop unlock with the recovery PIN: %1")
+                           .arg(res == RecoveryPin::Check::Ok ? QStringLiteral("accepted") : QStringLiteral("refused")));
+        if (res != RecoveryPin::Check::Ok)
+            return Response::failure(req.id, res == RecoveryPin::Check::LockedOut ? QStringLiteral("locked_out")
+                                                                                  : QStringLiteral("bad_pin"),
+                                     res == RecoveryPin::Check::LockedOut ? QStringLiteral("locked for 30 minutes")
+                                                                          : QStringLiteral("wrong PIN"));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("state"), QStringLiteral("approved")}});
+    }
+    return Response::failure(req.id, QStringLiteral("unknown_method"), m);
+}
+
+Response ControlServer::approvalKeyChallenge(const Request &req, const QString &deviceId)
+{
+    QByteArray n(32, Qt::Uninitialized);
+    for (char &ch : n)
+        ch = char(QRandomGenerator::system()->bounded(256));
+    const QString nonce = QString::fromLatin1(n.toBase64());
+    m_keyEnrolNonce.insert(deviceId, nonce);
+    QJsonObject r;
+    r.insert(QStringLiteral("nonce"), nonce); // also the Keystore attestation challenge
+    r.insert(QStringLiteral("daemon_fp"), daemonFingerprint());
+    return Response::success(req.id, r);
+}
+
+Response ControlServer::approvalKeyRegister(const Request &req, const QString &deviceId)
+{
+    // {bio:{spki, sig}, cred:{spki, sig}, attestation?:{bio:[certs], cred:[certs]}, prev_sig?, recovery_pin?}
+    // Each sig = SHA256withECDSA by that key over
+    //   "cindro-approval-key-v1\n" + nonce + "\n" + device_id + "\n" + slot
+    // (proof of possession; the nonce is single use). Enrolment is allowed:
+    //   * at pairing (no keys yet, paired < 15 min ago), or
+    //   * replacing keys: prev_sig by the CURRENT bio key over the same message for "bio", or
+    //   * the recovery PIN (lost phone / re-install) — an incident either way.
+    const QJsonObject p = req.params;
+    const QString nonce = m_keyEnrolNonce.take(deviceId);
+    if (nonce.isEmpty())
+        return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("ask device.approval_key.challenge first"));
+    auto msg = [&](const QString &slot) {
+        return QStringLiteral("cindro-approval-key-v1\n%1\n%2\n%3").arg(nonce, deviceId, slot).toUtf8();
+    };
+    QHash<QString, QString> spki;
+    for (const char *slot : {"bio", "cred"}) {
+        const QJsonObject k = p.value(QLatin1String(slot)).toObject();
+        if (k.isEmpty() && QLatin1String(slot) == QLatin1String("cred"))
+            continue;
+        const QString pub = k.value(QStringLiteral("spki")).toString();
+        if (!ApprovalProof::isP256PublicKey(pub))
+            return Response::failure(req.id, QStringLiteral("bad_request"),
+                                     QStringLiteral("%1 must be an EC P-256 public key").arg(QLatin1String(slot)));
+        if (!ApprovalProof::verifySignature(pub, msg(QString::fromLatin1(slot)),
+                                            QByteArray::fromBase64(k.value(QStringLiteral("sig")).toString().toLatin1())))
+            return Response::failure(req.id, QStringLiteral("bad_proof"),
+                                     QStringLiteral("%1 key: proof of possession failed").arg(QLatin1String(slot)));
+        spki.insert(QString::fromLatin1(slot), pub);
+    }
+    if (spki.value(QStringLiteral("bio")) == spki.value(QStringLiteral("cred")))
+        return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("bio and cred must be different keys"));
+    const auto row = m_deviceReg.get(deviceId);
+    if (!row || row->role == QStringLiteral("client"))
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("only a paired phone enrols approval keys"));
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QString how;
+    if (m_approvalKeys.hasKeys(deviceId)) {
+        const QString cur = m_approvalKeys.keys(deviceId).value(QStringLiteral("bio"));
+        if (ApprovalProof::verifySignature(cur, msg(QStringLiteral("bio")),
+                                           QByteArray::fromBase64(p.value(QStringLiteral("prev_sig")).toString().toLatin1())))
+            how = QStringLiteral("rotated with the old key");
+    } else if (now - row->pairedAt < 15LL * 60 * 1000) {
+        how = QStringLiteral("enrolled at pairing");
+    } else if (!m_approvalKeys.anyEnrolled()) {
+        // Upgrade path: a phone paired before E10, and no phone has keys yet —
+        // the first enrolment is trusted like pairing itself (admin-minted code).
+        how = QStringLiteral("enrolled as the first approval phone");
+    }
+    if (how.isEmpty() && p.contains(QStringLiteral("recovery_pin"))) {
+        if (m_recoveryPin->check(p.value(QStringLiteral("recovery_pin")).toString(), now) == RecoveryPin::Check::Ok)
+            how = QStringLiteral("enrolled with the recovery PIN");
+    }
+    if (how.isEmpty()) {
+        m_audit.record(QStringLiteral("incident.approval_keys"), false, QStringLiteral("high"),
+                       QStringLiteral("refused approval-key enrolment for device %1").arg(deviceId));
+        return Response::failure(req.id, QStringLiteral("forbidden"),
+                                 QStringLiteral("enrol at pairing, with the old phone's key, or with the recovery PIN"));
+    }
+    m_approvalKeys.enrol(deviceId, spki.value(QStringLiteral("bio")), spki.value(QStringLiteral("cred")),
+                         p.value(QStringLiteral("attestation")).toObject(), now);
+    m_audit.record(QStringLiteral("incident.approval_keys"), true, QStringLiteral("high"),
+                   QStringLiteral("approval keys for device %1 %2 (biometric%3)")
+                       .arg(deviceId, how, spki.contains(QStringLiteral("cred")) ? QStringLiteral(" + device PIN") : QString()));
+    QJsonObject r = m_approvalKeys.info(deviceId);
+    r.insert(QStringLiteral("ok"), true);
+    return Response::success(req.id, r);
 }
 
 } // namespace jarvis

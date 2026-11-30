@@ -26,7 +26,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from smoke_lib import Daemon, control, find_jarvisd, finish, free_port, ok, wait_for  # noqa: E402
+from smoke_lib import Daemon, admin_allow, control, find_jarvisd, finish, free_port, ok, wait_for  # noqa: E402
 
 TOOL_RUNS: list[dict] = []
 MODEL_CALLS: list[dict] = []
@@ -137,8 +137,8 @@ async def smoke(d):
     ok(any(p.get("approval_id") == card["approval_id"] for p in pend.get("pending", [])),
        "pending list shows the parked approval", pend)
 
-    await adm.call("approval.respond", {"session_id": sid, "approval_id": card["approval_id"],
-                                        "decision": "allow"})
+    r = await admin_allow(adm, {"session_id": sid, "approval_id": card["approval_id"]})
+    ok("__error__" not in r, "allowed (recovery PIN: no phone enrolled in this smoke)", r)
     await wait_for(lambda: len(TOOL_RUNS) == 1 and op_events(adm, sid, "final"), 30)
     ok(len(TOOL_RUNS) == 1, "allowed: the tool ran exactly once", TOOL_RUNS)
     ok(bool(op_events(adm, sid, "final")), "the turn finished after the approval")

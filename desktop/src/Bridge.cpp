@@ -930,7 +930,8 @@ void Bridge::respondApproval(const QString &approvalId, const QString &decision)
     params.insert(QStringLiteral("session_id"), m_sessionId);
     params.insert(QStringLiteral("approval_id"), approvalId);
     params.insert(QStringLiteral("decision"), decision);
-    request(QStringLiteral("approval.respond"), params);
+    // E10.06: an allow is forwarded to the phone (approvalForwarded), never executed here.
+    request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + approvalId);
 }
 
 void Bridge::listModels(const QString &brain)
@@ -1356,6 +1357,37 @@ void Bridge::verifyPin(const QString &challengeId, const QString &pin)
     params.insert(QStringLiteral("challenge_id"), challengeId);
     params.insert(QStringLiteral("pin"), pin);
     request(QStringLiteral("auth.verify_pin"), params, QStringLiteral("__pin__"));
+}
+
+void Bridge::approveWithRecoveryPin(const QString &approvalId, const QString &pin)
+{
+    const auto it = m_daemonAsks.constFind(approvalId);
+    QVariantMap params;
+    params.insert(QStringLiteral("session_id"), it != m_daemonAsks.constEnd() ? it->sessionId : m_sessionId);
+    params.insert(QStringLiteral("approval_id"), approvalId);
+    params.insert(QStringLiteral("decision"), QStringLiteral("allow"));
+    params.insert(QStringLiteral("recovery_pin"), pin);
+    request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + approvalId);
+}
+
+void Bridge::loadRecoveryPinStatus()
+{
+    request(QStringLiteral("recovery_pin.status"), {});
+}
+
+void Bridge::setRecoveryPin(const QString &pin, const QString &currentPin)
+{
+    request(QStringLiteral("recovery_pin.set"),
+            QVariantMap{{QStringLiteral("pin"), pin}, {QStringLiteral("current_pin"), currentPin}});
+}
+
+void Bridge::setupRecoveryPin(const QString &challengeId, const QString &pin)
+{
+    m_pinSetupChallenge = challengeId;
+    m_pinSetupPin = pin;
+    QVariantMap patch{{QStringLiteral("desktop_pin"), pin}};
+    request(QStringLiteral("settings.set"), QVariantMap{{QStringLiteral("patch"), patch}},
+            QStringLiteral("__pinsetup__"));
 }
 
 // ---- Memory (Contract A v3) ------------------------------------------------
@@ -3655,8 +3687,11 @@ void Bridge::answerQuestion(const QString &id, const QString &answer)
                       allow ? QStringLiteral("allow") : QStringLiteral("deny"));
         if (!allow && answer != it->denyLabel)
             params.insert(QStringLiteral("note"), answer);
-        m_daemonAsks.remove(id);
-        request(QStringLiteral("approval.respond"), params);
+        // E10.06: an allow is FORWARDED to the phone by the daemon; keep the ask
+        // so the card can wait / resend / take the recovery PIN.
+        if (!allow)
+            m_daemonAsks.remove(id);
+        request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + id);
         return;
     }
     QDir d(questionsDir());
@@ -4456,7 +4491,21 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         }
         // Wrong PIN → tell the LockGate to shake/clear the field (no error toast).
         if (method == QStringLiteral("auth.verify_pin")) {
-            emit pinRejected();
+            emit pinRejected(code == QStringLiteral("locked_out") ? msg : QString());
+            return;
+        }
+        if (method == QStringLiteral("recovery_pin.set") || method == QStringLiteral("recovery_pin.status")) {
+            emit recoveryPinResult(false, msg);
+            return;
+        }
+        // E10.06: Approve from the desktop goes to the phone — not an error toast.
+        if (method == QStringLiteral("approval.respond") && ctx.startsWith(QStringLiteral("__approve__:"))) {
+            emit approvalForwarded(ctx.mid(12), code, msg);
+            return;
+        }
+        if (method == QStringLiteral("settings.set") && ctx == QStringLiteral("__pinsetup__")) {
+            m_pinSetupPin.clear();
+            emit pinRejected(msg);
             return;
         }
         // mcp.test failures surface through mcpTested, not a generic error toast.
@@ -4822,6 +4871,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             }
         }
         emit settingsLoaded(result);
+    } else if (method == QStringLiteral("settings.set") && ctx == QStringLiteral("__pinsetup__")) {
+        const QString pin = m_pinSetupPin;
+        m_pinSetupPin.clear();
+        if (!pin.isEmpty())
+            verifyPin(m_pinSetupChallenge, pin); // unlock with the PIN just set
     } else if (method == QStringLiteral("settings.set")) {
         emit settingsSaved();
     } else if (method == QStringLiteral("update.check")) {
@@ -5105,6 +5159,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit proxmoxPingedRemoveResult(ctx, true, QString());
     } else if (method == QStringLiteral("audit.list")) {
         emit auditListed(result.value(QStringLiteral("entries")).toList());
+    } else if (method == QStringLiteral("recovery_pin.status")) {
+        emit recoveryPinStatus(result);
+    } else if (method == QStringLiteral("recovery_pin.set")) {
+        emit recoveryPinResult(true, QStringLiteral("Recovery PIN saved"));
+        loadRecoveryPinStatus();
     } else if (method == QStringLiteral("task.list")) {
         emit tasksListed(result.value(QStringLiteral("tasks")).toList());
     } else if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))) {

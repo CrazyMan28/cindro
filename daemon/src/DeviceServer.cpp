@@ -624,7 +624,16 @@ void DeviceServer::onDeviceAuthed(QWebSocket *client, Conn &c)
     live.online = true;
     live.heartbeats = false; // until this connection sends one
     m_control->noteDeviceLive(c.deviceId, live);
-    Q_UNUSED(client);
+    // E10.04: a phone that was offline gets every still-pending approval once,
+    // on reconnect (the app de-duplicates by approval_id).
+    if (row->role != QStringLiteral("client") && client) {
+        const QJsonArray pend = m_control->pendingApprovalsForDevices();
+        if (!pend.isEmpty()) {
+            QJsonObject frame{{QStringLiteral("v"), 1}, {QStringLiteral("event"), QStringLiteral("approval.pending")},
+                              {QStringLiteral("data"), QJsonObject{{QStringLiteral("approvals"), pend}}}};
+            client->sendTextMessage(QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact)));
+        }
+    }
 }
 
 Response DeviceServer::devHeartbeat(Conn &c, const Request &req)
@@ -739,8 +748,13 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("plugins.catalog") ||
         method == QStringLiteral("devices.list") ||
         method == QStringLiteral("agent_desktop.info") ||
-        method == QStringLiteral("file.get"))
+        method == QStringLiteral("file.get") ||
+        method == QStringLiteral("approval.pending") ||
+        method == QStringLiteral("device.approval_key.challenge"))
         return QStringLiteral("read");
+    // E10.01: proven by the keys' own signatures (+ pairing window / old key / PIN).
+    if (method == QStringLiteral("device.approval_key.register"))
+        return QStringLiteral("biometric");
     if (method == QStringLiteral("session.create") ||
         method == QStringLiteral("session.send") ||
         method == QStringLiteral("session.cancel") ||
@@ -773,6 +787,7 @@ QString DeviceServer::tierFor(const QString &method)
         // E07.05: stopping everything must be one tap -- never behind a
         // biometric prompt. RESUMING is biometric (below).
         method == QStringLiteral("emergency.stop") ||
+        method == QStringLiteral("estop.trigger") ||
         // Wave 8 ops actions that aren't security-sensitive (toggling/removing a
         // schedule). schedule.create is biometric (below).
         method == QStringLiteral("schedule.set_enabled") ||
@@ -873,7 +888,8 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("task.retry"),      QStringLiteral("task.reassign"),
         QStringLiteral("task.cancel"),
         QStringLiteral("devices.lend.get"), QStringLiteral("devices.lend.set"),
-        QStringLiteral("approval.respond"),
+        QStringLiteral("approval.respond"), QStringLiteral("approval.pending"),
+        QStringLiteral("device.approval_key.challenge"), QStringLiteral("device.approval_key.register"),
         QStringLiteral("mirror.start"),    QStringLiteral("mirror.stop"),
         // Contract A v3 mirrored to the phone: memory + self-authored skills.
         QStringLiteral("memory.list"),     QStringLiteral("memory.search"),
@@ -896,6 +912,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("audit.verify"),    QStringLiteral("audit.export"),
         // E07.05 emergency stop (stop = action tier, resume = biometric).
         QStringLiteral("emergency.stop"),  QStringLiteral("emergency.resume"),
+        QStringLiteral("estop.trigger"),
         QStringLiteral("emergency.status"),
         // FULL Contract-C config surface: the phone can configure everything.
         QStringLiteral("settings.get"),    QStringLiteral("settings.set"),
@@ -982,7 +999,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         QStringLiteral("device.capabilities"), QStringLiteral("mirror.start"),
         QStringLiteral("mirror.stop"), QStringLiteral("auth.approve"), QStringLiteral("auth.deny"),
         QStringLiteral("approval.respond"), QStringLiteral("push.register"),
-        QStringLiteral("devices.overview"),
+        QStringLiteral("devices.overview"), QStringLiteral("approval.pending"),
+        QStringLiteral("device.approval_key.challenge"), QStringLiteral("device.approval_key.register"),
     };
     const auto selfRow = m_control->devices().get(c.deviceId);
     if (selfRow && selfRow->role == QStringLiteral("client")
@@ -1079,6 +1097,12 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devPushRegister(c, req);
     } else if (m == QStringLiteral("approval.respond")) {
         resp = devApprovalRespond(req);
+    } else if (m == QStringLiteral("approval.pending")) {
+        resp = m_control->dispatchRequest(nullptr, req);
+    } else if (m == QStringLiteral("device.approval_key.challenge")) {
+        resp = m_control->approvalKeyChallenge(req, c.deviceId);
+    } else if (m == QStringLiteral("device.approval_key.register")) {
+        resp = m_control->approvalKeyRegister(req, c.deviceId);
     } else if (m == QStringLiteral("auth.approve")) {
         // 2FA unlock: the phone passed BiometricPrompt (biometric tier) and is
         // authed over the device WS (possession). Approve the unlock challenge.
@@ -1486,7 +1510,9 @@ Response DeviceServer::devApprovalRespond(const Request &req)
     const QString approvalId = req.params.value(QStringLiteral("approval_id")).toString();
     const QString decision = req.params.value(QStringLiteral("decision")).toString();
     QString err, code;
-    if (!m_control->respondApprovalFor(sessionId, approvalId, decision, &err, &code))
+    // E10.07: the proof travels in params; the actor (device:<id>) is the
+    // authenticated socket, so a proof only verifies for the device that holds it.
+    if (!m_control->respondApprovalFor(sessionId, approvalId, decision, &err, &code, req.params))
         return Response::failure(req.id, code.isEmpty() ? QStringLiteral("no_session") : code,
                                  err);
     return Response::success(req.id);

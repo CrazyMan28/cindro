@@ -37,14 +37,14 @@ case "$PM" in
     PKGS=(gcc-c++ cmake ninja-build pkgconf-pkg-config
           qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtquickcontrols2-devel
           qt6-qtwebsockets-devel qt6-qtmultimedia-devel layer-shell-qt-devel
-          libsodium-devel qrencode-devel libsecret-devel
+          libsodium-devel qrencode-devel libsecret-devel openssl-devel
           python3 python3-pip nodejs npm
           grim ydotool wl-clipboard pipewire-utils) ;;
   apt-get)
     PKGS=(build-essential cmake ninja-build pkg-config
           qt6-base-dev qt6-declarative-dev qt6-quickcontrols2-dev
           qt6-websockets-dev qt6-multimedia-dev liblayershellqtinterface-dev
-          libsodium-dev libqrencode-dev libsecret-1-dev
+          libsodium-dev libqrencode-dev libsecret-1-dev libssl-dev
           python3 python3-venv python3-pip nodejs npm
           grim ydotool wl-clipboard pipewire-bin) ;;
   pacman)
@@ -54,7 +54,7 @@ case "$PM" in
   zypper)
     PKGS=(gcc-c++ cmake ninja pkgconf qt6-base-devel qt6-declarative-devel
           qt6-quickcontrols2-devel qt6-websockets-devel qt6-multimedia-devel
-          layer-shell-qt-devel libsodium-devel qrencode-devel libsecret-devel
+          layer-shell-qt-devel libsodium-devel qrencode-devel libsecret-devel openssl-devel
           python3 python3-pip
           nodejs npm grim ydotool wl-clipboard pipewire) ;;
 esac

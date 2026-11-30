@@ -318,6 +318,14 @@ public:
     // auth.verify_pin { challenge_id, pin } -> authStateChanged(...,"approved") on
     // success, pinRejected() on a wrong PIN. The reliable local unlock fallback.
     Q_INVOKABLE void verifyPin(const QString &challengeId, const QString &pin);
+    // E10.12: first run with no reachable phone — set the recovery PIN, then unlock with it.
+    Q_INVOKABLE void setupRecoveryPin(const QString &challengeId, const QString &pin);
+    // E10.06: approve a pending ask with the recovery PIN (only works while no
+    // phone has approval keys — the daemon enforces it).
+    Q_INVOKABLE void approveWithRecoveryPin(const QString &approvalId, const QString &pin);
+    // E10.14 Settings: recovery PIN + approval phones -> recoveryPinStatus(map) / recoveryPinResult(ok, msg).
+    Q_INVOKABLE void loadRecoveryPinStatus();
+    Q_INVOKABLE void setRecoveryPin(const QString &pin, const QString &currentPin);
 
     // ---- Memory (Contract A v3) --------------------------------------------
     // memory.list { limit? } -> memoriesListed(QVariantList).
@@ -854,7 +862,12 @@ signals:
     // auth.event push. "approved" unlocks the gate; "denied"/"expired" -> retry.
     void authStateChanged(const QString &challengeId, const QString &state);
     // A PIN unlock attempt was rejected (wrong PIN) — the LockGate shakes/clears.
-    void pinRejected();
+    void pinRejected(const QString &message = QString());
+    // E10.06: an Approve from this app went to the phone (code forwarded_to_phone)
+    // or needs the recovery PIN (no_approver) / was refused (bad_pin, locked_out).
+    void approvalForwarded(const QString &approvalId, const QString &code, const QString &message);
+    void recoveryPinStatus(const QVariantMap &status);
+    void recoveryPinResult(bool ok, const QString &message);
 
     // ---- Memory results (Contract A v3) ------------------------------------
     // memory.list / memory.search both resolve here. `isSearch` lets the UI tell
@@ -1080,6 +1093,8 @@ private slots:
     void onSocketError();
 
 private:
+    QString m_pinSetupChallenge, m_pinSetupPin; // E10.12: unlock right after the first PIN is set
+
     int nextId();
     // Append one record (widget or {op:...}) to the widgets bus file.
     void appendWidgetBusRecord(const QJsonObject &record);

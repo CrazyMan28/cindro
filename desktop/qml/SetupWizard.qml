@@ -31,6 +31,7 @@ Item {
     property var voiceList: []                    // [{id,label}] from voice.list_voices
     property string permissionLevel: "medium"     // high | medium | low
     property bool autoUpdate: true
+    property string recoveryPin: ""               // E10.14 (set on Finish when 6–12 digits)
     property bool hasCli: true                     // codex OR claude on PATH
     property bool mistralKeySet: false             // a Mistral key already exists
     property string mistralKey: ""                 // key typed in step (iii)
@@ -109,6 +110,8 @@ Item {
             patch["api_keys"] = { "mistral": wiz.mistralKey.trim() }
         if (bridge && bridge.connected)
             bridge.saveSettings(patch)
+        if (bridge && bridge.connected && /^[0-9]{6,12}$/.test(wiz.recoveryPin))
+            bridge.setRecoveryPin(wiz.recoveryPin, "")
         // Optional Phone & Twilio (step v) — phone.config is a SEPARATE control
         // method from settings.set, so send it on its own. Only include a secret
         // when the user actually typed one; all-blank => nothing sent (skipped).
@@ -482,6 +485,30 @@ Item {
                         Widgets.StyledSwitch {
                             checked: wiz.autoUpdate
                             onToggled: function(v) { wiz.autoUpdate = v }
+                        }
+                    }
+                    // E10.14: the recovery PIN — the only way in if your phone is lost.
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text {
+                            text: "Recovery PIN"
+                            color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 13
+                        }
+                        Text {
+                            Layout.fillWidth: true; wrapMode: Text.WordWrap
+                            text: "Approvals happen on your phone with your fingerprint. This PIN (6–12 digits) "
+                                  + "unlocks Cindro only if your phone is lost or can't be reached. 3 wrong tries lock it for 30 minutes."
+                            color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11
+                        }
+                        TextField {
+                            implicitWidth: 200
+                            placeholderText: "Recovery PIN"
+                            echoMode: TextInput.Password
+                            inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData
+                            color: Theme.text; placeholderTextColor: Theme.textFaint
+                            onTextChanged: wiz.recoveryPin = text
+                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft }
                         }
                     }
                     Item { Layout.fillHeight: true }

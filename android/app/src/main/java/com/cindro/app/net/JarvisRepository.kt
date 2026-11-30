@@ -139,6 +139,31 @@ class JarvisRepository(
     /** session.opened pushes: a new session was created (any surface) — open its chat. */
     val sessionOpened: SharedFlow<SessionOpened> get() = client.sessionOpened
 
+    /** E10: this phone's device id (set once authed). */
+    val deviceId: String? get() = client.deviceId
+    val approvalResolved: SharedFlow<String> get() = client.approvalResolved
+
+    /** E10.04: every pending approval with its challenge. */
+    suspend fun approvalPending(): JsonObject = client.request("approval.pending").orThrow()
+
+    /** E10.01: enrolment nonce (also the Keystore attestation challenge). */
+    suspend fun approvalKeyChallenge(): JsonObject = client.request("device.approval_key.challenge").orThrow()
+
+    suspend fun approvalKeyRegister(params: JsonObject): JsonObject =
+        client.request("device.approval_key.register", params).orThrow()
+
+    /** E10.07: allow WITH a signed proof {key, scope, sig}; a deny passes proof = null. */
+    suspend fun respondApprovalProof(sessionId: String, approvalId: String, decision: String,
+                                     proof: JsonObject?) {
+        val p = Params.of("session_id" to sessionId, "approval_id" to approvalId, "decision" to decision)
+        if (proof != null) p.add("proof", proof)
+        client.request("approval.respond", p).orThrow()
+    }
+
+    /** E10.08: stop everything — never behind a fingerprint. */
+    suspend fun estop(reason: String = "stopped from the phone"): JsonObject =
+        client.request("estop.trigger", Params.of("reason" to reason)).orThrow()
+
     /** E08.09: bound policy asks with the structured card. */
     val approvalCards: SharedFlow<com.cindro.app.protocol.ApprovalCardEvent> get() = client.approvalCards
 
