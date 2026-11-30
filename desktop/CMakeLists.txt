@@ -106,6 +106,7 @@ qt_add_qml_module(cindro-sidebar
         qml/PlansPage.qml
         qml/FilesPage.qml
         qml/ManifestPage.qml
+        qml/NotYet.qml
         qml/Card.qml
         qml/ContextMeter.qml
         qml/CommandCenter.qml

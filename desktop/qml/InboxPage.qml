@@ -27,10 +27,24 @@ Item {
         if (!bridge.connected) return
         bridge.teamCall("inbox.list", { "agent": "user", "limit": 50 })
         bridge.teamCall("bots.list", {})
+        bridge.intelCall("review.list", {})
     }
     Component.onCompleted: load()
     Connections {
         target: bridge
+        // E18.16: review proposals are real decisions (review.list / approve / reject)
+        function onIntelResult(method, result, error) {
+            if (error) return
+            if (method === "review.list")
+                inbox.decisions = (result.proposals || []).map(function (p) {
+                    var pl = p.payload || {}
+                    return { id: p.id, bot: p.by, title: pl.summary || pl.title || pl.text || pl.name || (p.kind + " proposal"),
+                             note: p.kind === "calendar" ? "Suggestion only. Nothing on your calendar changes until you pick."
+                                                         : "Saved for your review; nothing is written yet.",
+                             options: p.kind === "calendar" ? ["Do it", "Not now"] : ["Approve", "Reject"] }
+                })
+            else if (method === "review.approve" || method === "review.reject") bridge.intelCall("review.list", {})
+        }
         function onConnectedChanged() { inbox.load() }
         function onTeamResult(method, result, error) {
             if (error) return
@@ -82,7 +96,9 @@ Item {
                     spacing: 10
                     Text { text: "NEEDS YOU"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium; font.letterSpacing: 0.84 }
                     Repeater { model: inbox.approvals; delegate: ApprovalCard { required property var modelData; Layout.fillWidth: true; ask: modelData; bot: modelData.demoBot || inbox.botOf(modelData.bot || modelData.actor || "") } }
-                    Repeater { model: inbox.decisions; delegate: DecisionCard { required property var modelData; Layout.fillWidth: true; title: modelData.title; note: modelData.note || ""; options: modelData.options || [] } }
+                    Repeater { model: inbox.decisions; delegate: DecisionCard { required property var modelData; Layout.fillWidth: true; title: modelData.title; note: modelData.note || ""; options: modelData.options || []
+                                                                       bot: modelData.bot ? inbox.botOf(modelData.bot) : ({})
+                                                                       onPicked: function (i, o) { if (!inbox.demo && modelData.id) bridge.intelCall(i === 0 ? "review.approve" : "review.reject", { "id": modelData.id }) } } }
                 }
             }
 

@@ -136,23 +136,12 @@ Item {
                     }
                 }
 
-                // ---- Objectives / Capacity: honest ----
-                Rectangle {
+                // ---- Objectives / Capacity: honest (E18.16) ----
+                NotYet {
                     visible: plans.tab !== "tasks"
-                    Layout.fillWidth: true
-                    implicitHeight: nyCol.implicitHeight + 36
-                    radius: 18; color: Tokens.s1; border.width: 1; border.color: Tokens.line
-                    ColumnLayout {
-                        id: nyCol
-                        x: 18; y: 18; width: parent.width - 36; spacing: 6
-                        Text { text: "Not available yet"; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15; font.weight: Font.Medium }
-                        Text {
-                            Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 13
-                            text: plans.tab === "objectives"
-                                  ? "Objectives with milestones and a dependency graph need the server’s objective model, which isn’t built yet. Tasks already group by the objective they belong to."
-                                  : "Weekly capacity (whether the week fits) needs the objective model and time estimates, which aren’t built yet."
-                        }
-                    }
+                    text: plans.tab === "objectives"
+                          ? "Objectives with milestones and a dependency graph need the server’s objective model, which isn’t built yet. Tasks already group by the objective they belong to."
+                          : "Weekly capacity (whether the week fits) needs the objective model and time estimates, which aren’t built yet."
                 }
             }
         }

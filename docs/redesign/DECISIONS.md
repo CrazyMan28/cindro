@@ -121,3 +121,11 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
   - **App:** says that bot apps aren't available yet.
 - **Claude Code tab.** It appears once claude-sessions (E27) exists. No `claude_sessions.*` RPC exists yet, so the tab isn't faked.
 - **Closing.** Esc closes it, as does the Close button.
+
+### M4 desktop: honest states (E18.16)
+
+- **What a missing feature shows.** A surface whose feature hasn't landed shows the shared `NotYet` card. It says what's missing and what works instead.
+- **Where those cards are today:** Settings › Files & sync, Usage, Modes, Security center and Backups; Plans › Objectives and Capacity; BigView › App; the Files page's laptop card.
+- **Not connected.** With no server, pages say "cindro-core isn't reachable". They never show sample data, which is only shown with `--demo`.
+- **No dead controls.** Every visible control does something real. Inbox decisions call `review.approve` and `review.reject`.
+- **CI.** `demo_pages_smoke` loads every page and fails on any QML error.
