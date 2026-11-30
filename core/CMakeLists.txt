@@ -85,6 +85,7 @@ add_library(jarvis-core STATIC
     src/AuthChallengeStore.cpp
     src/FcmSender.cpp
     src/AgentDesktop.cpp
+    src/WorkspaceRegistry.cpp
     src/VoiceService.cpp
     src/VoiceProvider.cpp
     # Cross-platform self-update: runs packaging/update.sh (Linux) /
@@ -631,3 +632,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(agent_desktop_test PRIVATE jarvis-core)
     add_test(NAME agent_desktop_test COMMAND agent_desktop_test)
 endif()
+add_executable(workspace_registry_test tests/workspace_registry_test.cpp)
+target_link_libraries(workspace_registry_test PRIVATE jarvis-core)
+add_test(NAME workspace_registry_test COMMAND workspace_registry_test)

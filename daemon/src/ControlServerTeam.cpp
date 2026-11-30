@@ -599,12 +599,13 @@ Response ControlServer::dispatchTeam(const Request &req)
             b->colour = str(id, "colour");
         if (id.contains(QStringLiteral("personality")))
             b->personality = str(id, "personality").left(240);
-        for (const char *k : {"workspace_root", "profile_ref", "trust_domain"})
+        if (p.contains(QStringLiteral("workspace_root")) && str(p, "workspace_root") != b->workspaceRoot)
+            return fail(QStringLiteral("approval_required"),
+                        QStringLiteral("use workspace.request_root to add an approved folder"));
+        for (const char *k : {"profile_ref", "trust_domain"})
             if (p.contains(QString::fromLatin1(k))) {
                 const QString v = str(p, k);
-                if (QByteArray(k) == "workspace_root")
-                    b->workspaceRoot = v;
-                else if (QByteArray(k) == "profile_ref")
+                if (QByteArray(k) == "profile_ref")
                     b->profileRef = v;
                 else
                     b->trustDomain = v;
@@ -625,6 +626,9 @@ Response ControlServer::dispatchTeam(const Request &req)
         BotRow b = BotRow::fromJson(p.value(QStringLiteral("bot")).toObject());
         if (b.name.trimmed().isEmpty())
             return fail(QStringLiteral("bad_request"), QStringLiteral("a bot needs a name"));
+        if (human && !b.workspaceRoot.isEmpty())
+            return fail(QStringLiteral("approval_required"),
+                        QStringLiteral("hire the bot first, then use workspace.request_root to approve a folder"));
         b.id.clear();
         b.stage = str(p.value(QStringLiteral("bot")).toObject(), "stage") == QStringLiteral("observe") ? QStringLiteral("observe")
                                                                                                     : QStringLiteral("supervised");

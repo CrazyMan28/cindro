@@ -161,7 +161,8 @@ QString cloneRefAudioB64(const QString &voiceSlug)
 } // namespace
 
 ControlServer::ControlServer(Config config, QString controlToken, QObject *parent)
-    : QObject(parent), m_config(std::move(config)), m_controlToken(std::move(controlToken))
+    : QObject(parent), m_config(std::move(config)), m_controlToken(std::move(controlToken)),
+      m_workspaces(dataDir() + QStringLiteral("/workspace_registry.json"))
 {
     // E44.02: every audit row is stamped with whoever is acting right now.
     m_audit.setActorProvider([this]() { return currentActor(); });
@@ -1111,6 +1112,8 @@ bool ControlServer::isAuthorityMutation(const QString &m)
         QStringLiteral("take_over.request"), QStringLiteral("take_over.cancel"),
         QStringLiteral("update.apply"),
         QStringLiteral("proxmoxop.policy_set"),
+        QStringLiteral("workspace.request_root"), QStringLiteral("workspace.grant.request"),
+        QStringLiteral("workspace.folder.set"),
     };
     return set.contains(m);
 }
@@ -5500,6 +5503,8 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         }
         if (allow && pa.payload.contains(QStringLiteral("team_action")))
             applyTeamApproval(pa.payload.value(QStringLiteral("team_action")).toObject(), approvalId);
+        if (allow && pa.payload.contains(QStringLiteral("workspace_action")))
+            applyWorkspaceApproval(pa.payload.value(QStringLiteral("workspace_action")).toObject(), approvalId);
         if (pa.kind == QStringLiteral("install") && allow) {
             // Replay the held mcp.add / plugins.install with this approval.
             Request replay;

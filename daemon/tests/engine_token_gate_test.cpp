@@ -374,6 +374,45 @@ int main(int argc, char **argv)
         }
     }
 
+    std::fprintf(stderr, "[E26.01 workspace grants]\n");
+    {
+        const QJsonObject request{{QStringLiteral("bot"), QStringLiteral("exec")},
+                                  {QStringLiteral("name"), QStringLiteral("Project notes")},
+                                  {QStringLiteral("access"), QStringLiteral("read")}};
+        const QString method = QStringLiteral("workspace.request_root");
+        check(isForbidden(eng.call(method, request)), "engine cannot request or grant a workspace root");
+        const auto proposal = adm.call(method, request).value(QStringLiteral("result")).toObject();
+        const QString approvalId = proposal.value(QStringLiteral("approval_id")).toString();
+        check(proposal.value(QStringLiteral("needs_approval")).toBool() && !approvalId.isEmpty(),
+              "the user gets a native workspace approval", proposal);
+        auto approvedRoots = [&] {
+            return adm.call(QStringLiteral("workspace.list"), {{QStringLiteral("bot"), QStringLiteral("exec")}})
+                .value(QStringLiteral("result")).toObject().value(QStringLiteral("roots")).toArray();
+        };
+        const auto before = approvedRoots();
+        QJsonObject answer{{QStringLiteral("approval_id"), approvalId},
+                           {QStringLiteral("decision"), QStringLiteral("allow")}};
+        check(before.size() == 1 && !adm.call(QStringLiteral("approval.respond"), answer)
+                                          .value(QStringLiteral("ok")).toBool(),
+              "an unsigned answer does not create a workspace");
+        answer.insert(QStringLiteral("recovery_pin"), QStringLiteral("482913"));
+        check(isForbidden(eng.call(QStringLiteral("approval.respond"), answer)),
+              "even a valid recovery PIN cannot let an engine approve its own request");
+        check(adm.call(QStringLiteral("approval.respond"), answer).value(QStringLiteral("ok")).toBool(),
+              "native recovery approval applies the bound workspace request");
+        const auto after = approvedRoots();
+        QJsonObject notes;
+        for (const QJsonValue &value : after)
+            if (value.toObject().value(QStringLiteral("name")).toString() == QStringLiteral("Project notes"))
+                notes = value.toObject();
+        check(after.size() == 2 && notes.value(QStringLiteral("owner_access")).toString() == QStringLiteral("read"),
+              "exactly the approved root appears with the requested access", notes);
+        const QJsonObject write = adm.call(QStringLiteral("workspace.write"),
+            {{QStringLiteral("bot"), QStringLiteral("exec")}, {QStringLiteral("root_id"), notes.value(QStringLiteral("id"))},
+             {QStringLiteral("path"), QStringLiteral("note.txt")}, {QStringLiteral("data_b64"), QStringLiteral("YQ==")}});
+        check(isForbidden(write), "a read-only workspace rejects a write", write);
+    }
+
     d.terminate();
     if (!d.waitForFinished(8000))
         d.kill();
