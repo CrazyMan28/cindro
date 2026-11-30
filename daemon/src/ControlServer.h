@@ -777,6 +777,7 @@ private:
     // it is desktop/TUI/Web-triggered only, never called by the scheduled agent.
     Response handleOutpostInstallWorkload(const Request &req);
     Response handleProxmoxStatus(const Request &req);
+    Response handleProxmoxInventory(const Request &req);
     Response handleProxmoxReport(const Request &req);
     Response handleProxmoxRestartVm(const Request &req);
     Response handleProxmoxSetBlocklist(const Request &req);

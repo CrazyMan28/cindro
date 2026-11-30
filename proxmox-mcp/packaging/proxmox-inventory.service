@@ -17,7 +17,7 @@ EnvironmentFile=-/etc/jarvis-proxmox-agent/inventory.env
 LoadCredential=pve_inventory_token:/etc/jarvis-proxmox-agent/inventory-token.json
 LoadCredential=pve_inventory_ca:/etc/jarvis-proxmox-agent/inventory-ca.pem
 LoadCredential=inventory_mcp_token:/etc/jarvis-proxmox-agent/inventory-mcp-token
-ExecStart=/opt/jarvis-proxmox-agent/proxmox-mcp/.venv/bin/proxmox-mcp
+ExecStart=/opt/cindro-inventory/.venv/bin/proxmox-mcp
 Restart=on-failure
 
 [Install]

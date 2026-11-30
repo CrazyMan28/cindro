@@ -2,14 +2,15 @@ import json
 
 import httpx
 import pytest
+from starlette.requests import Request
 from mcp.server.fastmcp import FastMCP
 
-from proxmox_mcp import proxmox_ops, tools_proxmox
+from proxmox_mcp import auth, proxmox_ops, tools_proxmox
 
 
 def test_inventory_lists_only_resources_visible_to_read_token(monkeypatch, tmp_path):
     token_file = tmp_path / "inventory-token.json"
-    token_file.write_text(json.dumps({"token_id": "cindro@pve!inventory", "secret": "test-secret"}))
+    token_file.write_text(json.dumps({"token_id": "cindro@pve!inventory.read", "secret": "test-secret"}))
     token_file.chmod(0o600)
     requests = []
 
@@ -36,7 +37,7 @@ def test_inventory_lists_only_resources_visible_to_read_token(monkeypatch, tmp_p
     assert len(requests) == 1
     assert requests[0].method == "GET"
     assert str(requests[0].url) == "https://hypervisor.example:8006/api2/json/cluster/resources?type=vm"
-    assert requests[0].headers["Authorization"] == "PVEAPIToken=cindro@pve!inventory=test-secret"
+    assert requests[0].headers["Authorization"] == "PVEAPIToken=cindro@pve!inventory.read=test-secret"
 
 
 def test_inventory_rejects_invalid_endpoint_and_does_not_follow_redirects():
@@ -66,3 +67,12 @@ async def test_inventory_tool_fails_closed_without_token(monkeypatch, tmp_path):
     assert result["ok"] is False
     assert "token" in result["error"].lower()
     assert [t.name for t in await mcp.list_tools()] == ["proxmox_inventory"]
+
+
+def test_inventory_auth_rejects_query_bearer(monkeypatch):
+    monkeypatch.setenv("PROXMOX_MCP_TOKEN", "test-bearer")
+    query_only = Request({"type": "http", "query_string": b"token=test-bearer", "headers": []})
+    assert not auth.request_ok(query_only, allow_query=False)
+    assert auth.request_ok(query_only)  # legacy workload clients
+    with_header = Request({"type": "http", "headers": [(b"authorization", b"Bearer test-bearer")]})
+    assert auth.request_ok(with_header, allow_query=False)

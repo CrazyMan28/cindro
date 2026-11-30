@@ -10461,6 +10461,7 @@ Response ControlServer::dispatchOpsMethod(const Request &req, bool remote)
     if (m == QStringLiteral("proxmoxop.tasks_update")) return handleProxmoxOpTaskUpdate(req);
     if (m == QStringLiteral("proxmoxop.tool"))        return handleProxmoxOpTool(req);
     if (m == QStringLiteral("proxmox.status"))       return handleProxmoxStatus(req);
+    if (m == QStringLiteral("proxmox.inventory"))    return handleProxmoxInventory(req);
     if (m == QStringLiteral("proxmox.report"))       return handleProxmoxReport(req);
     if (m == QStringLiteral("proxmox.restart_vm"))   return handleProxmoxRestartVm(req);
     if (m == QStringLiteral("proxmox.set_blocklist")) return handleProxmoxSetBlocklist(req);
@@ -12690,6 +12691,41 @@ Response ControlServer::handleOutpostInstallDashboard(const Request &req)
                                "https://%1:8443/ (operator MCP :8800, dashboard :8443). %2"
                                "Sign in with the dashboard token above.").arg(machine, spaNote));
     return Response::success(req.id, result);
+}
+
+Response ControlServer::handleProxmoxInventory(const Request &req)
+{
+    // The inventory's PVE API credential stays in the unprivileged service.
+    // jarvisd only has that service's distinct loopback MCP bearer.
+    const QString tokenPath = Config::configDir() + QStringLiteral("/admin/proxmox_inventory_token");
+    const QFileInfo tokenInfo(tokenPath);
+#ifdef Q_OS_UNIX
+    const auto publicPermissions = QFileDevice::ReadGroup | QFileDevice::WriteGroup |
+                                   QFileDevice::ReadOther | QFileDevice::WriteOther;
+    if (tokenInfo.permissions() & publicPermissions)
+        return Response::failure(req.id, QStringLiteral("not_configured"),
+                                 QStringLiteral("Proxmox inventory bearer must be private"));
+#endif
+    QFile token(tokenPath);
+    if (tokenInfo.isSymLink() || !tokenInfo.isFile() || tokenInfo.size() > 4096 ||
+        !token.open(QIODevice::ReadOnly))
+        return Response::failure(req.id, QStringLiteral("not_configured"),
+                                 QStringLiteral("configure the Proxmox inventory service and bearer"));
+    McpServerRow service;
+    service.transport = QStringLiteral("http");
+    service.endpoint = QStringLiteral("http://127.0.0.1:8802/mcp");
+    service.token = QString::fromUtf8(token.readAll()).trimmed();
+    if (service.token.isEmpty())
+        return Response::failure(req.id, QStringLiteral("not_configured"),
+                                 QStringLiteral("Proxmox inventory bearer is empty"));
+    const auto result = McpRegistry::callTool(service, QStringLiteral("proxmox_inventory"), {}, 15000);
+    const QJsonObject inventory = QJsonDocument::fromJson(result.content.toUtf8()).object();
+    if (!result.ok || !inventory.value(QStringLiteral("ok")).toBool() ||
+        !inventory.value(QStringLiteral("vms")).isArray())
+        return Response::failure(req.id, QStringLiteral("inventory_unavailable"),
+                                 inventory.value(QStringLiteral("error")).toString(
+                                     QStringLiteral("Proxmox inventory service is unavailable")));
+    return Response::success(req.id, QJsonObject{{QStringLiteral("vms"), inventory.value(QStringLiteral("vms"))}});
 }
 
 Response ControlServer::handleProxmoxStatus(const Request &req)
