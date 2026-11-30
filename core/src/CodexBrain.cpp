@@ -17,15 +17,14 @@
 
 namespace jarvis {
 
-QString CodexBrain::ensureIsolatedHome() const
+QString CodexBrain::prepareIsolatedHome(const QString &home, bool copyConfig)
 {
-    if (m_opts.codexHome.isEmpty())
+    if (home.isEmpty())
         return QString();
 
-    const QString home = m_opts.codexHome;
     QDir().mkpath(home);
 
-    const QString realCodex = QDir::homePath() + QStringLiteral("/.codex");
+    const QString realCodex = qEnvironmentVariable("CODEX_HOME", QDir::homePath() + QStringLiteral("/.codex"));
 
     // Mirror auth so the logged-in account still works. POSIX: a symlink, so
     // token refresh writes through to the real file. Windows: QFile::link()
@@ -67,7 +66,7 @@ QString CodexBrain::ensureIsolatedHome() const
     // Preserve all non-MCP settings (model provider, base instructions, etc.).
     QString out;
     QFile in(realCodex + QStringLiteral("/config.toml"));
-    if (in.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    if (copyConfig && in.open(QIODevice::ReadOnly | QIODevice::Text)) {
         bool inMcpTable = false;
         const QByteArray raw = in.readAll();
         in.close();
@@ -260,7 +259,7 @@ void CodexBrain::send(const QString &text, const QStringList &images)
     // reach the user's global MCP servers / real desktop). Without the bearers,
     // codex starts the HTTP MCP server with no Authorization header and the engine
     // rejects every tool call.
-    const QString isoHome = ensureIsolatedHome();
+    const QString isoHome = prepareIsolatedHome(m_opts.codexHome);
     {
         // E44.01: a brain never inherits an admin control credential.
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();

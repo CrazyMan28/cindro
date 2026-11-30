@@ -265,14 +265,14 @@ Item {
                 }
                 // E21.07: both idempotent — re-running never duplicates bots, schedules or pairings
                 Opt {
-                    title: "Run the first-run chat again"
-                    desc: "Your bot asks the setup questions again. What you set stays until you answer differently."
-                    Btn { small: true; text: "Start"; onClicked: Theme.onboardingReplays++ }
+                    title: "Executive setup"
+                    desc: "Continue configuring Cindro in your executive conversation."
+                    Btn { small: true; text: "Open"; onClicked: Theme.onboardingReplays++ }
                 }
                 Opt {
                     title: "Run server setup again"
                     desc: "The connection and server checks from the first launch."
-                    Btn { small: true; text: "Start"; onClicked: Theme.setupReplays++ }
+                    Btn { small: true; text: "Start"; onClicked: Theme.connectReplays++ }
                 }
                 Opt {
                     title: "Connect this computer to a server"

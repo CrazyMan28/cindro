@@ -125,7 +125,6 @@ fun PhoneSetupFlow(
     onDone: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var step by remember { mutableIntStateOf(store.setupStep.coerceIn(0, SetupStep.entries.size - 1)) }
     fun go(to: Int) { step = to.coerceIn(0, SetupStep.entries.size - 1); store.setupStep = step }
     fun next() = go(step + 1)
@@ -180,23 +179,9 @@ fun PhoneSetupFlow(
                     SetupStep.PIN -> PinStep(repo, activity, ::next)
                     SetupStep.LENDS -> LendsStep(repo, activity, ::next)
                     SetupStep.CHAT -> ChatStep(exName, exBody, exColour) {
-                        scope.launch {
-                            // The phone was the "pair" stage of the first-run chat: tell the server
-                            // so the desktop's chat moves on too (idempotent; ignored if past it).
-                            runCatching {
-                                withContext(Dispatchers.IO) {
-                                    val st = repo.rpc("onboarding.get")
-                                    if (st.get("done")?.asBoolean != true && st.get("stage")?.asString == "pair")
-                                        repo.rpc("onboarding.answer", JsonObject().apply {
-                                            addProperty("stage", "pair")
-                                            add("answer", JsonObject().apply { addProperty("device", repo.deviceId ?: "phone") })
-                                        })
-                                }
-                            }
-                            store.setupDone = true
-                            store.setupStep = 0
-                            onDone()
-                        }
+                        store.setupDone = true
+                        store.setupStep = 0
+                        onDone()
                     }
                 }
             }

@@ -736,6 +736,8 @@ void Bridge::syncSubscriptions(bool resume)
         ids << m_coworkerSessionId;
     if (!m_voiceSessionId.isEmpty() && !ids.contains(m_voiceSessionId))
         ids << m_voiceSessionId;
+    if (!m_onboardingSession.isEmpty() && !ids.contains(m_onboardingSession))
+        ids << m_onboardingSession;
     QVariantMap params;
     params.insert(QStringLiteral("session_ids"), ids);
     // The list is our whole view (the device channel defaults to "add").
@@ -1345,6 +1347,45 @@ void Bridge::removePlugin(const QString &id)
 void Bridge::listSessions()
 {
     request(QStringLiteral("session.list"), {});
+}
+
+void Bridge::onboarding(const QString &method, const QVariantMap &params)
+{
+    if (method.startsWith(QStringLiteral("onboarding.")))
+        request(method, params, QStringLiteral("__onb__"));
+}
+
+void Bridge::watchOnboarding(const QString &sessionId)
+{
+    if (m_onboardingSession == sessionId)
+        return;
+    m_onboardingSession = sessionId;
+    syncSubscriptions();
+}
+
+void Bridge::onboardingHistory(int sinceSeq)
+{
+    if (!m_onboardingSession.isEmpty())
+        request(QStringLiteral("session.history"), {{QStringLiteral("session_id"), m_onboardingSession},
+            {QStringLiteral("since_seq"), sinceSeq}, {QStringLiteral("limit"), 500}},
+            QStringLiteral("__onb_history__:") + m_onboardingSession);
+}
+
+void Bridge::sendOnboarding(const QString &text)
+{
+    if (m_onboardingSession.isEmpty() || text.trimmed().isEmpty())
+        return;
+    m_outbox.enqueue(QStringLiteral("session.send"), QJsonObject{
+        {QStringLiteral("session_id"), m_onboardingSession}, {QStringLiteral("text"), text}});
+    emit outboxChanged();
+    flushOutbox();
+}
+
+void Bridge::stopOnboarding()
+{
+    if (!m_onboardingSession.isEmpty())
+        request(QStringLiteral("session.cancel"), {{QStringLiteral("session_id"), m_onboardingSession}},
+                QStringLiteral("__onb__"));
 }
 
 void Bridge::loadSessionHistory(const QString &sessionId)
@@ -2048,6 +2089,20 @@ static bool isIntelMethodName(const QString &m)
 // a one-shot loopback listener here catches Google's redirect; the code goes to
 // the server, which exchanges it and keeps the refresh token. Nothing secret
 // stays on the laptop.
+void Bridge::connectGithubApp(const QUrl &keyFile, const QString &appId,
+                              const QStringList &installationIds, const QStringList &repositories)
+{
+    const QString method = QStringLiteral("connector.github.app.set");
+    QFile pem(keyFile.toLocalFile());
+    if (!keyFile.isLocalFile() || !pem.open(QIODevice::ReadOnly) || pem.size() > 64 * 1024) {
+        emit intelResult(method, {}, QStringLiteral("Choose the PEM private key downloaded from your GitHub App."));
+        return;
+    }
+    intelCall(method, {{QStringLiteral("app_id"), appId},
+        {QStringLiteral("private_key"), QString::fromUtf8(pem.readAll())},
+        {QStringLiteral("installation_ids"), installationIds}, {QStringLiteral("watch_repos"), repositories}});
+}
+
 void Bridge::connectGoogle(const QStringList &services, const QString &clientId, const QString &clientSecret)
 {
     auto *srv = new QTcpServer(this);
@@ -4839,6 +4894,13 @@ void Bridge::onTextMessageReceived(const QString &message)
             m_outbox.noteSeq(sid, data.value(QStringLiteral("seq")).toInt(-1));
 
         QVariantMap evMap = ev.toVariantMap();
+        if (sid == m_onboardingSession && !sid.isEmpty()) {
+            evMap.insert(QStringLiteral("session_id"), sid);
+            evMap.insert(QStringLiteral("seq"), data.value(QStringLiteral("seq")).toInt(-1));
+            emit onboardingEvent(evMap);
+            if (sid != m_sessionId)
+                return;
+        }
         // COMPUTER-page events (agent_pointer / driving.state / mirror.state) are
         // consumed by the overlay + video poller and are NOT chat transcript rows.
         if (handleComputerEvent(sid, evMap))
@@ -4897,6 +4959,8 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     // E05.05: a definite answer (accepted, replayed, or refused) clears the
     // held request; only a lost connection keeps it for the next flush.
     if (const QString rid = m_inflightRequestIds.take(id); !rid.isEmpty()) {
+        if (!ok && method == QStringLiteral("session.send") && !m_onboardingSession.isEmpty())
+            emit onboardingState({}, error.value(QStringLiteral("message")).toString());
         m_outbox.ack(rid);
         emit outboxChanged();
     }
@@ -4923,6 +4987,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     }
     if (ctx == QStringLiteral("__heartbeat__"))
         return;
+    if (ctx.startsWith(QStringLiteral("__onb_history__:"))) {
+        if (ok && ctx == QStringLiteral("__onb_history__:") + m_onboardingSession)
+            emit onboardingEvents(result.value(QStringLiteral("events")).toList());
+        return;
+    }
     if (ctx == QStringLiteral("__onb__")) {
         emit onboardingState(ok ? result : QVariantMap(), ok ? QString() : error.value(QStringLiteral("message")).toString());
         return;

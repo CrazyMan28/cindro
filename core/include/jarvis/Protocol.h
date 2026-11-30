@@ -62,6 +62,7 @@ struct NormalizedBrainEvent {
         TurnStarted,   // {}
         Thinking,      // {text}
         Message,       // {role,text}
+        MessageDelta,  // {text}, transient; followed by a complete Message
         ToolCall,      // {call_id,name,args}
         ToolResult,    // {call_id,ok,output}
         Approval,      // {approval_id,summary,risk}

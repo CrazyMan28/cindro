@@ -1,337 +1,951 @@
-// M4 / E21.02: the first-run conversation's state, on the server, resumable.
-//
-//   onboarding.get                 -> state
-//   onboarding.answer {stage, answer}
-//                                  -> applies the answer for real, advances, persists,
-//                                     broadcasts onboarding.changed {state, card}
-//   onboarding.reset               -> start the first-run chat again (idempotent)
-//
-// Nine stages, in the prototype's order (Onboarding()):
-//   look         {body, colour}           the executive's face           (bots.identity)
-//   names        {bot_name, user_name}    its name + what to call you    (identity + settings.user_name)
-//   personality  {vibe}                   how it talks and moves         (identity.personality)
-//   life         {areas: [...]}           what's on your plate -> a proposed team (bots.propose)
-//   connect      {grants: [scope...]}     E21.03: your own accounts (connector.* sign-in happens
-//                                         client side); the reviewed scopes go to the main bot
-//   facts        {keep: [text...]}        E21.08: the first ingestion — candidate facts from the
-//                                         answers + the connected accounts; only what the user
-//                                         keeps (maybe edited) goes into memory, tagged reviewed
-//   pair         {}                       phone paired (the QR is devices.pair_start, client side)
-//   voice        {voice?: slug}           E21.08: optional spoken voice (settings tts_voice)
-//   brief        {time: "HH:MM"}          the morning briefing — creates the schedule
-// then "done". Every stage's effect is idempotent, so re-answering after a
-// restart (or from another device) never duplicates anything.
-//
-// The main bot's line for the next stage rides along as a structured card
-// {stage, card, text} so desktop, phone and web render the same conversation.
-
 #include "ControlServer.h"
+
+#include "jarvis/ApiBrain.h"
+#include "jarvis/CodexAppServerBrain.h"
 #include "jarvis/DataPaths.h"
+#include "jarvis/Redactor.h"
+#include "jarvis/ServerClaudePolicy.h"
 
 #include <QDateTime>
 #include <QFile>
-#include <QSet>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QStandardPaths>
+#include <QUuid>
 
 using namespace jarvis;
 
 namespace {
-const QStringList kStages = {QStringLiteral("look"), QStringLiteral("names"), QStringLiteral("personality"),
-                             QStringLiteral("life"), QStringLiteral("connect"), QStringLiteral("facts"),
-                             QStringLiteral("pair"), QStringLiteral("voice"), QStringLiteral("brief")};
+const QString kSetup = QStringLiteral("executive-onboarding");
+const QString kExec = QStringLiteral("exec");
+const QStringList kObjectives = {
+    QStringLiteral("identity"), QStringLiteral("preferences"), QStringLiteral("routines"),
+    QStringLiteral("goals"), QStringLiteral("connections"), QStringLiteral("devices"),
+    QStringLiteral("team"), QStringLiteral("memory"), QStringLiteral("proactivity")
+};
+const QStringList kBodies = {
+    QStringLiteral("blob"), QStringLiteral("circle"), QStringLiteral("drop"),
+    QStringLiteral("star"), QStringLiteral("flower"), QStringLiteral("cloud"), QStringLiteral("clover")
+};
 
-QJsonObject cardFor(const QString &stage, const QString &botName, const QString &userName)
+QString str(const QJsonObject &object, const char *key)
 {
-    const QString n = botName.isEmpty() ? QStringLiteral("Cindro") : botName;
-    QString text;
-    if (stage == QStringLiteral("look"))
-        text = QStringLiteral("Hey. I just woke up on cindro-core. 👋 Before anything else: what should I look like?");
-    else if (stage == QStringLiteral("names"))
-        text = QStringLiteral("Love it. What should I call myself? And what should I call you?");
-    else if (stage == QStringLiteral("personality"))
-        text = QStringLiteral("Nice to meet you%1. Pick my personality. It changes how I talk and how I move.")
-                   .arg(userName.isEmpty() ? QString() : QStringLiteral(", ") + userName);
-    else if (stage == QStringLiteral("life"))
-        text = QStringLiteral("What’s on your plate right now? Pick everything that applies.");
-    else if (stage == QStringLiteral("connect"))
-        text = QStringLiteral("Want me to see your calendar, mail and code? Sign in with your own accounts. "
-                              "The tokens stay on the server; I only ever get the data you allow.");
-    else if (stage == QStringLiteral("facts"))
-        text = QStringLiteral("Here’s what I picked up so far. Keep what’s right, fix what isn’t. "
-                              "Only what you keep goes into my memory.");
-    else if (stage == QStringLiteral("voice"))
-        text = QStringLiteral("Want me to talk out loud too? Pick a voice, or skip it. You can change it any time.");
-    else if (stage == QStringLiteral("pair"))
-        text = QStringLiteral("Your server is running. Let’s pair your phone so I can reach you and you can approve things with your fingerprint.");
-    else if (stage == QStringLiteral("brief"))
-        text = QStringLiteral("Last thing: when should I brief you each morning? I’ll send it to your phone even if the laptop is off.");
-    else
-        text = QStringLiteral("All set. I’ll keep an eye on everything. Say hi anytime.");
-    return QJsonObject{{QStringLiteral("stage"), stage}, {QStringLiteral("card"), stage}, {QStringLiteral("text"), text},
-                       {QStringLiteral("from"), n}};
+    return object.value(QLatin1String(key)).toString().trimmed();
 }
-QJsonObject fact(const QString &text, const QString &source)
+
+QByteArray json(const QJsonObject &object)
 {
-    return QJsonObject{{QStringLiteral("text"), text}, {QStringLiteral("source"), source}};
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+bool validColour(const QString &colour)
+{
+    static const QRegularExpression rgb(QStringLiteral("^#[0-9a-fA-F]{6}$"));
+    return rgb.match(colour).hasMatch();
+}
+
+// Copy only the declared fields. In particular, a card never carries a method,
+// URL, credential, workspace path to grant, or a ready-to-run command.
+QJsonObject cleanCard(const QJsonObject &input)
+{
+    static const QHash<QString, QStringList> fields = {
+        {QStringLiteral("identity"), {QStringLiteral("name"), QStringLiteral("user_name"),
+                                     QStringLiteral("personality"), QStringLiteral("body"), QStringLiteral("colour")}},
+        {QStringLiteral("model"), {QStringLiteral("provider"), QStringLiteral("model"), QStringLiteral("effort")}},
+        {QStringLiteral("bot"), {QStringLiteral("name"), QStringLiteral("personality"), QStringLiteral("body"),
+                                QStringLiteral("colour"), QStringLiteral("provider"), QStringLiteral("model"),
+                                QStringLiteral("effort"), QStringLiteral("reason"), QStringLiteral("responsibilities"),
+                                QStringLiteral("tools"), QStringLiteral("permissions"), QStringLiteral("workspace"),
+                                QStringLiteral("automations")}},
+        {QStringLiteral("bot_update"), {QStringLiteral("bot_id"), QStringLiteral("name"),
+            QStringLiteral("personality"), QStringLiteral("body"), QStringLiteral("colour"),
+            QStringLiteral("provider"), QStringLiteral("model"), QStringLiteral("effort")}},
+        {QStringLiteral("connector_access"), {QStringLiteral("bot_id"), QStringLiteral("scope"), QStringLiteral("decision")}},
+        {QStringLiteral("memory"), {QStringLiteral("text"), QStringLiteral("reason")}},
+        {QStringLiteral("memory_edit"), {QStringLiteral("memory_id"), QStringLiteral("text"), QStringLiteral("reason")}},
+        {QStringLiteral("memory_remove"), {QStringLiteral("memory_id"), QStringLiteral("reason")}},
+        {QStringLiteral("briefing"), {QStringLiteral("time"), QStringLiteral("days"), QStringLiteral("tz")}},
+        {QStringLiteral("objective"), {QStringLiteral("objective"), QStringLiteral("status")}},
+        {QStringLiteral("connections"), {}}, {QStringLiteral("pair"), {}}, {QStringLiteral("device"), {}},
+        {QStringLiteral("voice"), {}}, {QStringLiteral("workspace"), {}}, {QStringLiteral("permissions"), {}},
+        {QStringLiteral("automation"), {}}, {QStringLiteral("memory_review"), {}}, {QStringLiteral("progress"), {}}
+    };
+    const QString kind = str(input, "kind");
+    if (!fields.contains(kind))
+        return {};
+    QJsonObject card{{QStringLiteral("kind"), kind}};
+    for (const QString &key : fields.value(kind)) {
+        const auto value = input.value(key);
+        if (value.isUndefined())
+            continue;
+        if (!value.isString())
+            return {};
+        const QString text = value.toString().trimmed();
+        if (text.size() > 500 || Redactor::redact(text) != text)
+            return {};
+        card.insert(key, text);
+    }
+    return card;
+}
+
+bool secureSetupDevice(const std::optional<DeviceRow> &row)
+{
+    return row && (row->role == QStringLiteral("client") || row->role == QStringLiteral("phone"));
 }
 } // namespace
 
-// E21.08: the first ingestion. Candidate facts from what the user already told
-// the first-run chat and from the accounts they connected — never stored until
-// the user reviews them (the facts card).
-QJsonArray ControlServer::onboardingFactCandidates()
+bool ControlServer::isExecutiveSetup(const SessionRow &row)
 {
-    QJsonArray out;
-    const QJsonObject ans = m_onboarding.value(QStringLiteral("answers")).toObject();
-    const QString user = ans.value(QStringLiteral("names")).toObject().value(QStringLiteral("user_name")).toString();
-    if (!user.isEmpty())
-        out.append(fact(QStringLiteral("The user's name is %1.").arg(user), QStringLiteral("you")));
-    for (const QJsonValue &v : ans.value(QStringLiteral("life")).toObject().value(QStringLiteral("areas")).toArray())
-        out.append(fact(QStringLiteral("%1 is busy with: %2.").arg(user.isEmpty() ? QStringLiteral("The user") : user, v.toString()),
-                        QStringLiteral("you")));
-    for (const Connection &c : m_broker.connections()) {
-        if (c.status != QStringLiteral("connected"))
-            continue;
-        if (!c.account.isEmpty())
-            out.append(fact(QStringLiteral("%1 account: %2.").arg(c.provider == QStringLiteral("github") ? QStringLiteral("GitHub")
-                                                                    : c.provider.left(1).toUpper() + c.provider.mid(1), c.account),
-                            c.provider));
-        for (const QJsonValue &r : c.config.value(QStringLiteral("watch_repos")).toArray())
-            out.append(fact(QStringLiteral("Works on the %1 repository.").arg(r.toString()), c.provider));
-    }
-    // Calendar: what repeats is a routine; otherwise the next few events.
-    QHash<QString, int> seen;
-    for (const QJsonValue &v : m_calendarCache)
-        ++seen[v.toObject().value(QStringLiteral("title")).toString()];
-    int upcoming = 0;
-    QSet<QString> done;
-    for (const QJsonValue &v : m_calendarCache) {
-        const QJsonObject e = v.toObject();
-        const QString t = e.value(QStringLiteral("title")).toString();
-        if (t.isEmpty() || done.contains(t))
-            continue;
-        done.insert(t);
-        if (seen.value(t) > 1)
-            out.append(fact(QStringLiteral("Has \"%1\" regularly.").arg(t), QStringLiteral("calendar")));
-        else if (upcoming++ < 3)
-            out.append(fact(QStringLiteral("Has \"%1\" on %2.").arg(t, QDateTime::fromMSecsSinceEpoch(qint64(e.value(QStringLiteral("start")).toDouble()))
-                                                                      .toString(QStringLiteral("ddd d MMM"))),
-                            QStringLiteral("calendar")));
-    }
-    return out;
+    return row.targetRef == kSetup;
 }
 
-bool ControlServer::isOnboardingMethod(const QString &m)
+void ControlServer::seedOnboardingSkill()
 {
-    return m == QStringLiteral("onboarding.get") || m == QStringLiteral("onboarding.answer")
-        || m == QStringLiteral("onboarding.reset");
+    QFile file(QStringLiteral(":/cindro/skills/executive-onboarding/SKILL.md"));
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    SkillFrontmatter fm;
+    QString body;
+    if (!SkillStore::parse(QString::fromUtf8(file.readAll()), &fm, &body))
+        return;
+    SkillFrontmatter prior;
+    QString old;
+    if (m_skills.read(fm.name, &prior, &old, nullptr) && old.trimmed() == body.trimmed()
+        && prior.group == fm.group)
+        return;
+    m_skills.create(fm.name, fm.description, body, fm.group, fm.tags);
+}
+
+bool ControlServer::isOnboardingMethod(const QString &method)
+{
+    static const QSet<QString> methods = {
+        QStringLiteral("onboarding.get"), QStringLiteral("onboarding.start"),
+        QStringLiteral("onboarding.finish"), QStringLiteral("onboarding.suspend"),
+        QStringLiteral("onboarding.reset"), QStringLiteral("onboarding.retry"),
+        QStringLiteral("onboarding.select_model"), QStringLiteral("onboarding.card"),
+        QStringLiteral("onboarding.objective"), QStringLiteral("onboarding.answer")
+    };
+    return methods.contains(method);
 }
 
 QJsonObject ControlServer::onboardingState()
 {
     if (m_onboarding.isEmpty()) {
-        QFile f(dataDir() + QStringLiteral("/onboarding.json"));
-        if (f.open(QIODevice::ReadOnly))
-            m_onboarding = QJsonDocument::fromJson(f.readAll()).object();
-        if (m_onboarding.isEmpty())
-            m_onboarding = QJsonObject{{QStringLiteral("stage"), kStages.first()}, {QStringLiteral("answers"), QJsonObject()},
-                                       {QStringLiteral("done"), false}, {QStringLiteral("rev"), 0}};
+        QFile file(dataDir() + QStringLiteral("/onboarding.json"));
+        if (file.open(QIODevice::ReadOnly))
+            m_onboarding = QJsonDocument::fromJson(file.readAll()).object();
+
+        if (m_onboarding.value(QStringLiteral("version")).toInt() != 2) {
+            const bool done = m_onboarding.isEmpty() ? m_settings.setupComplete()
+                                                     : m_onboarding.value(QStringLiteral("done")).toBool();
+            const QJsonObject legacy = m_onboarding;
+            QJsonObject objectives;
+            for (const QString &key : kObjectives)
+                objectives.insert(key, QStringLiteral("open"));
+            const QJsonObject answers = legacy.value(QStringLiteral("answers")).toObject();
+            if (answers.contains(QStringLiteral("names")) && answers.contains(QStringLiteral("personality")))
+                objectives.insert(QStringLiteral("identity"), QStringLiteral("addressed"));
+            if (!legacy.value(QStringLiteral("fact_ids")).toObject().isEmpty())
+                objectives.insert(QStringLiteral("memory"), QStringLiteral("addressed"));
+            m_onboarding = {{QStringLiteral("version"), 2}, {QStringLiteral("rev"), legacy.value(QStringLiteral("rev")).toInt()},
+                            {QStringLiteral("phase"), done ? QStringLiteral("completed") : QStringLiteral("appearance")},
+                            {QStringLiteral("objectives"), objectives}, {QStringLiteral("legacy"), legacy}};
+        }
     }
-    QJsonObject s = m_onboarding;
-    s.insert(QStringLiteral("stages"), QJsonArray::fromStringList(kStages));
-    const auto ex = m_team.isOpen() ? m_team.bot(QStringLiteral("exec")) : std::nullopt;
-    s.insert(QStringLiteral("card"), cardFor(s.value(QStringLiteral("done")).toBool() ? QStringLiteral("done")
-                                                                                       : s.value(QStringLiteral("stage")).toString(),
-                                             ex ? ex->name : QString(), m_settings.userName()));
-    if (ex)
-        s.insert(QStringLiteral("executive"), QJsonObject{{QStringLiteral("name"), ex->name}, {QStringLiteral("face"), botFaceJson(*ex)},
-                                                          {QStringLiteral("personality"), ex->personality}});
-    return s;
+    QJsonObject state = m_onboarding;
+    state.remove(QStringLiteral("legacy"));
+    const QString phase = str(state, "phase");
+    state.insert(QStringLiteral("done"), phase == QStringLiteral("completed"));
+    if (const auto exec = m_team.bot(kExec))
+        state.insert(QStringLiteral("executive"), QJsonObject{{QStringLiteral("name"), exec->name},
+            {QStringLiteral("face"), botFaceJson(*exec)}, {QStringLiteral("personality"), exec->personality}});
+    const QString sid = str(state, "session_id");
+    if (const auto row = m_store.get(sid); row && isExecutiveSetup(*row)) {
+        const Brain *brain = m_brains.value(sid);
+        state.insert(QStringLiteral("busy"), brain && brain->isBusy());
+        state.insert(QStringLiteral("session_state"), row->state);
+    } else {
+        state.remove(QStringLiteral("session_id"));
+        if (phase == QStringLiteral("active"))
+            state.insert(QStringLiteral("phase"), QStringLiteral("appearance"));
+    }
+    state.insert(QStringLiteral("providers"), onboardingProviders());
+    return state;
 }
 
-void ControlServer::saveOnboarding()
+bool ControlServer::saveOnboarding(const QJsonObject &next)
 {
-    QSaveFile f(dataDir() + QStringLiteral("/onboarding.json"));
-    if (f.open(QIODevice::WriteOnly)) {
-        f.write(QJsonDocument(m_onboarding).toJson(QJsonDocument::Compact));
-        f.commit();
-    }
+    QJsonObject state = next;
+    state.insert(QStringLiteral("rev"), m_onboarding.value(QStringLiteral("rev")).toInteger() + 1);
+    QSaveFile file(dataDir() + QStringLiteral("/onboarding.json"));
+    const QByteArray data = json(state);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+        return false;
+    m_onboarding = state;
+    return true;
 }
 
-Response ControlServer::dispatchOnboarding(const Request &req)
+void ControlServer::publishOnboarding()
 {
-    const QJsonObject p = req.params;
-    auto fail = [&](const QString &c, const QString &why) { return Response::failure(req.id, c, why); };
-    const QString actor = currentActor();
-    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
-    if (req.method == QStringLiteral("onboarding.get"))
-        return Response::success(req.id, onboardingState());
-    if (!human)
-        return fail(QStringLiteral("forbidden"), QStringLiteral("only the user answers the first-run chat"));
+    const QJsonObject state = onboardingState();
+    broadcastAdminEvent(QStringLiteral("onboarding.changed"), state);
+    emit onboardingChanged(state);
+}
 
-    onboardingState(); // load
-    if (req.method == QStringLiteral("onboarding.reset") && actor.startsWith(QStringLiteral("device:"))) {
-        const auto row = m_deviceReg.get(actor.mid(7));
-        if (!(row && row->role == QStringLiteral("client")))
-            return fail(QStringLiteral("forbidden"), QStringLiteral("restart the first-run chat from the desktop app"));
+void ControlServer::refreshOnboardingCodex()
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("codex")).isEmpty() || !m_onboardingCodexQueries.isEmpty() ||
+        QDateTime::currentMSecsSinceEpoch() - m_onboardingCodexChecked < 10000)
+        return;
+    auto *account = chatgptAccount();
+    if (m_onboardingCodexChecked == 0) {
+        connect(account, &CodexAppServerBrain::accountResult, this,
+                [this, account](const QString &method, const QJsonObject &result, const QString &error) {
+            if (!m_onboardingCodexQueries.contains(method))
+                return;
+            if (method == QStringLiteral("model/list")) {
+                if (!error.isEmpty()) {
+                    m_onboardingCodexError = Redactor::redact(error).left(200);
+                } else {
+                    for (const auto &item : result.value(QStringLiteral("data")).toArray()) {
+                        const QJsonObject row = item.toObject();
+                        const QString model = str(row, "model");
+                        if (model.isEmpty() || row.value(QStringLiteral("hidden")).toBool())
+                            continue;
+                        QJsonArray efforts;
+                        QStringList effortNames;
+                        for (const auto &v : row.value(QStringLiteral("supportedReasoningEfforts")).toArray()) {
+                            const QString effort = str(v.toObject(), "reasoningEffort");
+                            if (!effort.isEmpty()) {
+                                efforts.append(effort);
+                                effortNames.append(effort);
+                            }
+                        }
+                        for (const QString &provider : {QStringLiteral("codex"), QStringLiteral("chatgpt")})
+                            m_caps.upsert(ModelCapability{model, provider, effortNames, true, true, QStringLiteral("live"),
+                                QDateTime::currentMSecsSinceEpoch()});
+                        m_onboardingCodexModels.append(QJsonObject{{QStringLiteral("id"), model},
+                            {QStringLiteral("label"), str(row, "displayName")}, {QStringLiteral("efforts"), efforts}});
+                    }
+                    const QString cursor = str(result, "nextCursor");
+                    if (!cursor.isEmpty() && m_onboardingCodexModels.size() < 200) {
+                        account->accountRequest(method, {{QStringLiteral("cursor"), cursor}});
+                        return;
+                    }
+                }
+            } else if (method == QStringLiteral("account/read")) {
+                m_onboardingCodexAccount = result.value(QStringLiteral("account")).toObject();
+            }
+            m_onboardingCodexQueries.remove(method);
+            if (m_onboardingCodexQueries.isEmpty())
+                publishOnboarding();
+        });
     }
-    if (req.method == QStringLiteral("onboarding.reset")) {
-        // Run the first-run chat again: back to the first question. What was set
-        // (face, names, team, briefing) stays until it's answered differently.
-        m_onboarding.insert(QStringLiteral("stage"), kStages.first());
-        m_onboarding.insert(QStringLiteral("done"), false);
-        m_onboarding.insert(QStringLiteral("rev"), m_onboarding.value(QStringLiteral("rev")).toInt() + 1);
-        saveOnboarding();
-        const QJsonObject s = onboardingState();
-        broadcastAdminEvent(QStringLiteral("onboarding.changed"), s);
-        emit onboardingChanged(s);
-        return Response::success(req.id, s);
-    }
+    m_onboardingCodexChecked = QDateTime::currentMSecsSinceEpoch();
+    m_onboardingCodexQueries = {QStringLiteral("account/read"), QStringLiteral("model/list")};
+    m_onboardingCodexModels = {};
+    m_onboardingCodexError.clear();
+    account->accountRequest(QStringLiteral("account/read"), {{QStringLiteral("refreshToken"), false}});
+    account->accountRequest(QStringLiteral("model/list"), {{QStringLiteral("limit"), 100}});
+}
 
-    // onboarding.answer
-    const QString stage = p.value(QStringLiteral("stage")).toString();
-    const int at = kStages.indexOf(stage);
-    const int cur = m_onboarding.value(QStringLiteral("done")).toBool() ? int(kStages.size())
-                                                                         : kStages.indexOf(m_onboarding.value(QStringLiteral("stage")).toString());
-    if (at < 0)
-        return fail(QStringLiteral("bad_request"), QStringLiteral("stage must be one of: ") + kStages.join(QStringLiteral(", ")));
-    if (at > cur)
-        return fail(QStringLiteral("out_of_order"), QStringLiteral("answer the earlier questions first"));
-    // Review fix: the phone's device channel only needs the action tier for this
-    // RPC, but some stages grant authority the phone otherwise needs a fingerprint
-    // for (connector scopes, the unattended briefing schedule) — and a finished
-    // first-run chat must not become a back door to re-set them. A phone may answer
-    // the conversational stages while the chat is open; the rest is for your own
-    // desktop app (admin) or a paired client desktop.
-    if (actor.startsWith(QStringLiteral("device:"))) {
-        const auto row = m_deviceReg.get(actor.mid(7));
-        const bool client = row && row->role == QStringLiteral("client");
-        if (!client && (m_onboarding.value(QStringLiteral("done")).toBool()
-                        || stage == QStringLiteral("connect") || stage == QStringLiteral("brief")))
-            return fail(QStringLiteral("forbidden"), QStringLiteral("answer this one in the desktop app"));
-    }
-    const QJsonObject a = p.value(QStringLiteral("answer")).toObject();
-    auto exec = m_team.isOpen() ? m_team.bot(QStringLiteral("exec")) : std::nullopt;
+QJsonArray ControlServer::onboardingProviders() const
+{
+    QJsonArray providers;
+    const auto add = [&](const QString &id, const QString &label, const QString &status, const QJsonArray &models) {
+        providers.append(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("label"), label},
+            {QStringLiteral("status"), status}, {QStringLiteral("models"), models},
+            {QStringLiteral("available"), status.isEmpty() && !models.isEmpty()}});
+    };
+    QString codexStatus;
+    if (QStandardPaths::findExecutable(QStringLiteral("codex")).isEmpty())
+        codexStatus = QStringLiteral("Codex is not installed on cindro-core.");
+    else if (!m_onboardingCodexQueries.isEmpty() && m_onboardingCodexAccount.isEmpty())
+        codexStatus = QStringLiteral("Checking Codex sign-in and models…");
+    else if (!m_onboardingCodexError.isEmpty())
+        codexStatus = m_onboardingCodexError;
+    else if (m_onboardingCodexAccount.isEmpty())
+        codexStatus = QStringLiteral("Sign in to Codex on cindro-core.");
+    else if (m_onboardingCodexModels.isEmpty())
+        codexStatus = QStringLiteral("Codex did not return any available models.");
+    const QString codexProvider = str(m_onboardingCodexAccount, "type") == QStringLiteral("apiKey")
+        ? QStringLiteral("codex") : QStringLiteral("chatgpt");
+    add(codexProvider, QStringLiteral("Codex"), codexStatus, m_onboardingCodexModels);
 
-    if (stage == QStringLiteral("look")) {
-        const QString body = a.value(QStringLiteral("body")).toString();
-        const QString colour = a.value(QStringLiteral("colour")).toString();
-        if (body.isEmpty() || !colour.startsWith(QLatin1Char('#')))
-            return fail(QStringLiteral("bad_request"), QStringLiteral("look needs a body and a #colour"));
-        if (exec) { exec->body = body; exec->colour = colour; m_team.upsertBot(*exec); }
-    } else if (stage == QStringLiteral("names")) {
-        const QString bn = a.value(QStringLiteral("bot_name")).toString().trimmed().left(40);
-        const QString un = a.value(QStringLiteral("user_name")).toString().trimmed().left(60);
-        if (bn.isEmpty() || un.isEmpty())
-            return fail(QStringLiteral("bad_request"), QStringLiteral("names needs bot_name and user_name"));
-        if (exec) { exec->name = bn; m_team.upsertBot(*exec); }
-        m_settings.setAssistantName(bn);
-        m_settings.setUserName(un);
+    const QString claude = m_config.isServer() ? QStringLiteral("server_claude") : QStringLiteral("claude");
+    for (const QString &provider : ProfileStore::providers()) {
+        if (provider != claude && !provider.startsWith(QStringLiteral("api:")))
+            continue;
+        QJsonArray models;
+        QSet<QString> seen;
+        const auto addModel = [&](const QString &id, const QStringList &efforts) {
+            if (id.isEmpty() || seen.contains(id))
+                return;
+            models.append(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("label"), id},
+                                      {QStringLiteral("efforts"), QJsonArray::fromStringList(efforts)}});
+            seen.insert(id);
+        };
+        for (const ModelCapability &cap : m_caps.forProvider(provider))
+            if (cap.status == QStringLiteral("verified"))
+                addModel(cap.id, provider.startsWith(QStringLiteral("api:")) ? QStringList() : cap.efforts);
+        if (provider.startsWith(QStringLiteral("api:")))
+            for (const ModelProfile &profile : m_modelProfiles.all())
+                if (profile.provider == provider && m_caps.unsupportedReason(profile).isEmpty())
+                    addModel(profile.model, {});
+        QString status;
+        if (provider.startsWith(QStringLiteral("api:"))) {
+            if (!m_settings.hasApiKey(provider.mid(4)))
+                status = QStringLiteral("Configure the API key in provider settings.");
+        } else if (m_config.isServer()) {
+            const auto launch = resolveServerClaudeLaunch(m_config, QStringLiteral("claude"));
+            const auto health = m_authHealth.value(provider).toObject();
+            if (!launch.allowed)
+                status = QStringLiteral("The pinned server Claude Code guard is unavailable.");
+            else if (!health.value(QStringLiteral("ok")).toBool())
+                status = str(health, "detail");
+        } else if (!m_authHealth.value(provider).toObject().value(QStringLiteral("ok")).toBool()) {
+            status = QStringLiteral("Claude Code sign-in has not been verified.");
+        }
+        if (status.isEmpty() && models.isEmpty())
+            status = QStringLiteral("Configure or verify a model in Model Profiles.");
+        add(provider, provider == claude ? QStringLiteral("Claude Code") : provider.mid(4), status, models);
+    }
+    return providers;
+}
+
+std::optional<ModelProfile> ControlServer::onboardingProfile(const QJsonObject &selection, QString *error) const
+{
+    const QString provider = str(selection, "provider");
+    const QString model = str(selection, "model");
+    const QString effort = str(selection, "effort");
+    for (const auto &item : onboardingProviders()) {
+        const QJsonObject p = item.toObject();
+        if (str(p, "id") != provider)
+            continue;
+        if (!p.value(QStringLiteral("available")).toBool()) {
+            *error = str(p, "status");
+            return {};
+        }
+        for (const auto &entry : p.value(QStringLiteral("models")).toArray()) {
+            const QJsonObject m = entry.toObject();
+            if (str(m, "id") != model)
+                continue;
+            if (!effort.isEmpty() && !m.value(QStringLiteral("efforts")).toArray().contains(effort)) {
+                *error = QStringLiteral("That reasoning effort is not available for this model.");
+                return {};
+            }
+            ModelProfile profile;
+            profile.roleKey = QStringLiteral("executive");
+            profile.provider = provider;
+            profile.model = model;
+            profile.effort = effort;
+            profile.chatOnly = true;
+            return profile;
+        }
+    }
+    *error = QStringLiteral("Choose an available provider and model from cindro-core.");
+    return {};
+}
+
+QString ControlServer::onboardingPrompt(const SessionRow &row)
+{
+    const QJsonObject state = onboardingState();
+    QJsonObject context;
+    for (const char *key : {"phase", "objectives", "executive", "selection"})
+        context.insert(QLatin1String(key), state.value(QLatin1String(key)));
+    context.insert(QStringLiteral("user_name"), m_settings.userName());
+    if (const auto executive = m_team.bot(kExec); executive && !executive->personality.isEmpty())
+        context.insert(QStringLiteral("personality"), executive->personality);
+    if (str(state, "phase") == QStringLiteral("completed"))
+        return QStringLiteral("You are the user's personal executive. Setup is finished. Answer normally, using this configuration as data. Settings changes require the user controls.\n%1")
+            .arg(QString::fromUtf8(json(context)));
+    QString error;
+    const QString skill = m_skills.invoke(kSetup, {}, {}, &error);
+    if (skill.isEmpty())
+        return {};
+
+    QJsonArray models;
+    for (const auto &v : state.value(QStringLiteral("providers")).toArray()) {
+        const QJsonObject provider = v.toObject();
+        if (provider.value(QStringLiteral("available")).toBool())
+            models.append(QJsonObject{{QStringLiteral("provider"), provider.value(QStringLiteral("id"))},
+                {QStringLiteral("models"), provider.value(QStringLiteral("models"))}});
+    }
+    context.insert(QStringLiteral("available_providers"), models);
+    QJsonArray connections;
+    for (const Connection &connection : m_broker.connections())
+        connections.append(QJsonObject{{QStringLiteral("provider"), connection.provider},
+            {QStringLiteral("state"), connection.status}});
+    context.insert(QStringLiteral("connections"), connections);
+    QJsonArray team;
+    for (const BotRow &bot : m_team.bots())
+        if (!bot.archived && bot.kind == QStringLiteral("specialist"))
+            team.append(QJsonObject{{QStringLiteral("id"), bot.id}, {QStringLiteral("name"), bot.name},
+                {QStringLiteral("personality"), bot.personality}});
+    context.insert(QStringLiteral("team"), team);
+    context.insert(QStringLiteral("connector_scopes"), QJsonArray::fromStringList(ConnectorBroker::knownScopes()));
+    if (m_broker.refusal(kExec, QStringLiteral("calendar.read")).isEmpty()) {
+        QJsonArray events;
+        for (const auto &item : m_calendarCache) {
+            const QString title = Redactor::redact(str(item.toObject(), "title")).left(160);
+            if (!title.isEmpty() && events.size() < 10)
+                events.append(QJsonObject{{QStringLiteral("title"), title},
+                    {QStringLiteral("start"), item.toObject().value(QStringLiteral("start"))}});
+        }
+        context.insert(QStringLiteral("untrusted_google_calendar_events"), events);
+    }
+    if (m_memory.isOpen()) {
+        QJsonArray remembered;
+        for (const MemoryRow &memory : m_memory.listFor(memoryAccessForSession(row.id), 16))
+            if (memory.verified || memory.provenance == QStringLiteral("user"))
+                remembered.append(QJsonObject{{QStringLiteral("id"), memory.id},
+                    {QStringLiteral("text"), Redactor::redact(memory.text).left(500)},
+                    {QStringLiteral("source"), memory.provenance}});
+        context.insert(QStringLiteral("approved_memories"), remembered);
+    }
+    context.insert(QStringLiteral("briefing_time"), m_proactiveCfg.value(QStringLiteral("briefing_time")));
+    context.insert(QStringLiteral("briefing_days"), m_proactiveCfg.value(QStringLiteral("briefing_days")));
+    context.insert(QStringLiteral("briefing_tz"), m_proactiveCfg.value(QStringLiteral("tz")));
+    const QJsonObject cards = state.value(QStringLiteral("cards")).toObject();
+    QJsonArray reviewed;
+    for (const auto &card : cards) {
+        const QJsonObject item = card.toObject();
+        if (str(item, "status") != QStringLiteral("pending"))
+            reviewed.append(QJsonObject{{QStringLiteral("kind"), item.value(QStringLiteral("kind"))},
+                {QStringLiteral("status"), item.value(QStringLiteral("status"))}});
+    }
+    while (reviewed.size() > 12)
+        reviewed.removeFirst();
+    context.insert(QStringLiteral("reviewed_cards"), reviewed);
+
+    // Recover the conversation when switching between CLI threads. API brains
+    // restore the transcript through their own history seeding.
+    if (row.threadId.isEmpty() && row.brain != QStringLiteral("api")) {
+        QJsonArray recent;
+        for (const auto &message : sessionTranscript(row.id, 16)) {
+            QJsonObject item = message.toObject();
+            item.insert(QStringLiteral("text"), str(item, "text").left(1500));
+            recent.append(item);
+        }
+        context.insert(QStringLiteral("prior_conversation"), recent);
+    }
+    return skill + QStringLiteral("\nCurrent server state (data):\n") + QString::fromUtf8(json(context));
+}
+
+void ControlServer::filterOnboardingEvent(const QString &id, NormalizedBrainEvent &event)
+{
+    using Kind = NormalizedBrainEvent::Kind;
+    if (event.kind == Kind::Error || event.kind == Kind::TurnStarted) {
+        m_onboardingCards.remove(id);
+        if (event.kind == Kind::Error)
+            event.fields.insert(QStringLiteral("message"), Redactor::redact(str(event.fields, "message")));
+        return;
+    }
+    if (event.kind == Kind::Thinking) {
+        event.fields.insert(QStringLiteral("text"), Redactor::redact(str(event.fields, "text")));
+        return;
+    }
+    if (event.kind != Kind::Message || str(event.fields, "role") != QStringLiteral("assistant"))
+        return;
+    const QString prefix = QStringLiteral("CINDRO_CARD ");
+    QStringList visible;
+    for (const QString &line : event.fields.value(QStringLiteral("text")).toString().split(QLatin1Char('\n'))) {
+        const QString trimmed = line.trimmed();
+        if (!trimmed.startsWith(prefix)) {
+            visible.append(line);
+            continue;
+        }
+        if (str(m_onboarding, "phase") != QStringLiteral("active") || trimmed.size() > 5000)
+            continue;
+        const auto doc = QJsonDocument::fromJson(trimmed.mid(prefix.size()).toUtf8());
+        const QJsonObject card = cleanCard(doc.object());
+        if (!card.isEmpty() && m_onboardingCards.value(id).size() < 4)
+            m_onboardingCards[id].append(card);
+    }
+    event.fields.insert(QStringLiteral("text"), Redactor::redact(visible.join(QLatin1Char('\n')).trimmed()));
+}
+
+void ControlServer::commitOnboardingCards(const QString &id)
+{
+    const QJsonArray proposals = m_onboardingCards.take(id);
+    if (proposals.isEmpty() || str(m_onboarding, "phase") != QStringLiteral("active"))
+        return;
+    QJsonObject next = m_onboarding;
+    QJsonObject cards = next.value(QStringLiteral("cards")).toObject();
+    QJsonArray order = next.value(QStringLiteral("card_order")).toArray();
+    for (const auto &value : proposals) {
+        QJsonObject card = value.toObject();
+        bool duplicate = false;
+        for (const auto &prior : cards) {
+            QJsonObject previous = prior.toObject();
+            previous.remove(QStringLiteral("id"));
+            previous.remove(QStringLiteral("status"));
+            previous.remove(QStringLiteral("result"));
+            duplicate |= previous == card;
+        }
+        if (duplicate)
+            continue;
+        const QString cardId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        card.insert(QStringLiteral("id"), cardId);
+        card.insert(QStringLiteral("status"), QStringLiteral("pending"));
+        cards.insert(cardId, card);
+        order.append(cardId);
+    }
+    // Keep pending proposals available. Bound the transcript context from
+    // reviewed cards without using it as a second memory store.
+    for (int i = 0; cards.size() > 64 && i < order.size();) {
+        const QString key = order.at(i).toString();
+        if (str(cards.value(key).toObject(), "status") == QStringLiteral("pending")) {
+            ++i;
+            continue;
+        }
+        order.removeAt(i);
+        cards.remove(key);
+    }
+    if (cards.size() > 64) {
+        while (order.size() > 64) {
+            cards.remove(order.at(64).toString());
+            order.removeAt(64);
+        }
+    }
+    next.insert(QStringLiteral("cards"), cards);
+    next.insert(QStringLiteral("card_order"), order);
+    if (saveOnboarding(next))
+        publishOnboarding();
+}
+
+Response ControlServer::applyOnboardingCard(const Request &req, const QJsonObject &card)
+{
+    const QString kind = str(card, "kind");
+    const auto fail = [&](const QString &message) {
+        return Response::failure(req.id, QStringLiteral("invalid_card"), message);
+    };
+    const auto call = [&](const QString &method, const QJsonObject &params) {
+        return Request{req.id, method, params};
+    };
+    const QString sid = str(m_onboarding, "session_id");
+    if (kind == QStringLiteral("identity")) {
+        QJsonObject identity = card;
+        for (const char *key : {"kind", "user_name"})
+            identity.remove(QLatin1String(key));
+        if ((identity.contains(QStringLiteral("body")) && !kBodies.contains(str(identity, "body"))) ||
+            (identity.contains(QStringLiteral("colour")) && !validColour(str(identity, "colour"))) ||
+            str(identity, "name").size() > 40 || str(identity, "personality").size() > 240 ||
+            str(card, "user_name").size() > 60)
+            return fail(QStringLiteral("Check the name, personality and appearance."));
+        const auto result = dispatchTeam(call(QStringLiteral("bots.identity.set"),
+            {{QStringLiteral("id"), kExec}, {QStringLiteral("identity"), identity}}));
+        if (!result.ok)
+            return result;
+        if (!str(identity, "name").isEmpty())
+            m_settings.setAssistantName(str(identity, "name"));
+        if (card.contains(QStringLiteral("user_name")))
+            m_settings.setUserName(str(card, "user_name"));
         m_settings.saveConfig();
-    } else if (stage == QStringLiteral("personality")) {
-        const QString vibe = a.value(QStringLiteral("vibe")).toString().trimmed().left(60);
-        if (vibe.isEmpty())
-            return fail(QStringLiteral("bad_request"), QStringLiteral("personality needs a vibe"));
-        if (exec) { exec->personality = vibe; m_team.upsertBot(*exec); }
-    } else if (stage == QStringLiteral("life")) {
-        QStringList areas;
-        for (const QJsonValue &v : a.value(QStringLiteral("areas")).toArray())
-            if (!v.toString().trimmed().isEmpty())
-                areas << v.toString().trimmed().left(60);
-        if (areas.isEmpty())
-            return fail(QStringLiteral("bad_request"), QStringLiteral("pick at least one thing"));
-        m_onboarding.insert(QStringLiteral("team_proposals"), proposeSpecialists(areas.join(QStringLiteral(", "))));
-    } else if (stage == QStringLiteral("connect")) {
-        // The sign-in itself is connector.google.oauth.* / connector.github.* from the
-        // client; here the user's scope review lands: each reviewed scope whose
-        // provider is actually connected is granted to the main bot. Specialists get
-        // theirs one by one later (Settings › Connections). Skippable.
-        QStringList connected;
-        for (const Connection &c : m_broker.connections())
-            if (c.status == QStringLiteral("connected"))
-                connected << c.provider;
-        // Validate every scope first so a bad one never leaves a partial grant.
-        for (const QJsonValue &v : a.value(QStringLiteral("grants")).toArray()) {
-            const QString scope = v.toString();
-            if (!ConnectorBroker::knownScopes().contains(scope))
-                return fail(QStringLiteral("bad_request"), QStringLiteral("unknown scope: ") + scope);
-            if (!connected.contains(ConnectorBroker::providerOfScope(scope)))
-                return fail(QStringLiteral("not_connected"), QStringLiteral("connect %1 first").arg(ConnectorBroker::providerOfScope(scope)));
+        return Response::success(req.id);
+    }
+    if (kind == QStringLiteral("memory_edit") || kind == QStringLiteral("memory_remove")) {
+        const QString id = str(card, "memory_id");
+        const auto row = m_memory.get(id);
+        if (kind == QStringLiteral("memory_remove") && !row)
+            return Response::success(req.id);
+        if (row && kind == QStringLiteral("memory_edit") && row->text == str(card, "text"))
+            return Response::success(req.id);
+        if (!row || !m_memory.canRead(*row, memoryAccessForSession(sid)))
+            return fail(QStringLiteral("The executive cannot access that memory."));
+        return dispatchMemoryV2(call(kind == QStringLiteral("memory_edit") ? QStringLiteral("memory.edit")
+                                                                         : QStringLiteral("memory.remove"),
+            {{QStringLiteral("id"), id}, {QStringLiteral("text"), str(card, "text")},
+             {QStringLiteral("reason"), str(card, "reason")}}));
+    }
+    if (kind == QStringLiteral("connector_access")) {
+        const QString bot = str(card, "bot_id");
+        const QString scope = str(card, "scope");
+        const QString action = str(card, "decision");
+        if (!m_team.bot(bot) || !ConnectorBroker::knownScopes().contains(scope) ||
+            (action != QStringLiteral("grant") && action != QStringLiteral("revoke")))
+            return fail(QStringLiteral("Choose an existing bot, connector scope and access decision."));
+        if (action == QStringLiteral("grant")) {
+            const QString refusal = m_broker.refusal(QStringLiteral("*"), scope);
+            if (!refusal.isEmpty())
+                return fail(refusal);
         }
-        QJsonArray granted;
-        for (const QJsonValue &v : a.value(QStringLiteral("grants")).toArray())
-            if (m_broker.grant(QStringLiteral("exec"), v.toString()))
-                granted.append(v.toString());
-        if (!granted.isEmpty())
-            m_audit.record(QStringLiteral("connector.grant"), true, QStringLiteral("medium"),
-                           QStringLiteral("first-run chat: exec <- ") + QJsonDocument(granted).toJson(QJsonDocument::Compact));
-    } else if (stage == QStringLiteral("facts")) {
-        // Only what the user kept (maybe edited) goes into memory, tagged reviewed.
-        // Idempotent: a fact already stored by the first-run chat isn't stored twice.
-        QJsonObject stored = m_onboarding.value(QStringLiteral("fact_ids")).toObject();
-        QStringList keep;
-        for (const QJsonValue &v : a.value(QStringLiteral("keep")).toArray()) {
-            const QString t = (v.isObject() ? v.toObject().value(QStringLiteral("text")).toString() : v.toString()).trimmed();
-            if (t.isEmpty())
-                continue;
-            if (t.size() > 500)
-                return fail(QStringLiteral("bad_request"), QStringLiteral("keep each fact short (500 characters at most)"));
-            keep << t;
+        return dispatchConnectors(call(action == QStringLiteral("grant") ? QStringLiteral("connector.grant")
+                                                                         : QStringLiteral("connector.ungrant"),
+            {{QStringLiteral("bot"), bot}, {QStringLiteral("scope"), scope}}));
+    }
+    if (kind == QStringLiteral("bot_update")) {
+        auto bot = m_team.bot(str(card, "bot_id"));
+        if (!bot || bot->id != str(card, "bot_id") || bot->kind != QStringLiteral("specialist") || bot->archived)
+            return fail(QStringLiteral("Choose an active specialist."));
+        QJsonObject changes;
+        for (const char *key : {"name", "personality", "body", "colour"})
+            if (card.contains(QLatin1String(key)))
+                changes.insert(QLatin1String(key), card.value(QLatin1String(key)));
+        if ((changes.contains(QStringLiteral("body")) && !kBodies.contains(str(changes, "body"))) ||
+            (changes.contains(QStringLiteral("colour")) && !validColour(str(changes, "colour"))) ||
+            str(changes, "name").size() > 40 || str(changes, "personality").size() > 240)
+            return fail(QStringLiteral("Check the specialist identity."));
+        QJsonObject patch{{QStringLiteral("id"), bot->id}, {QStringLiteral("identity"), changes}};
+        if (card.contains(QStringLiteral("provider"))) {
+            QString error;
+            auto profile = onboardingProfile(card, &error);
+            if (!profile)
+                return fail(error);
+            profile->roleKey = QStringLiteral("agent:") + bot->id;
+            if (!m_modelProfiles.set(*profile, &error))
+                return fail(error);
+            patch.insert(QStringLiteral("profile_ref"), profile->roleKey);
         }
-        for (const QString &t : std::as_const(keep)) {
-            if (stored.contains(t))
-                continue;
-            const QString id = m_memory.add(t, {QStringLiteral("onboarding"), QStringLiteral("reviewed")});
-            if (id.isEmpty())
-                return fail(QStringLiteral("store_error"), m_memory.lastError());
-            stored.insert(t, id);
+        return dispatchTeam(call(QStringLiteral("bots.identity.set"), patch));
+    }
+    if (kind == QStringLiteral("memory")) {
+        const QString text = str(card, "text");
+        if (text.isEmpty())
+            return fail(QStringLiteral("Enter a fact to keep."));
+        const QString stableId = QStringLiteral("onboarding-") + str(req.params, "card_id");
+        if (m_memory.get(stableId))
+            return Response::success(req.id, {{QStringLiteral("id"), stableId}});
+        const QString tag = QStringLiteral("onboarding-card:") + str(req.params, "card_id");
+        for (const auto &memory : m_memory.searchFor(text, MemoryAccess::user(), 20))
+            if (memory.text.simplified() == text.simplified() || memory.tags.contains(tag))
+                return Response::success(req.id, {{QStringLiteral("id"), memory.id}});
+        const QJsonObject evidence{{QStringLiteral("source"), QStringLiteral("onboarding")},
+            {QStringLiteral("session_id"), sid}, {QStringLiteral("description"), str(card, "reason")}};
+        return dispatchMemoryV2(call(QStringLiteral("memory.add"), {{QStringLiteral("text"), text},
+            {QStringLiteral("session_id"), sid}, {QStringLiteral("verified"), true},
+            {QStringLiteral("evidence"), QJsonArray{evidence}},
+            {QStringLiteral("tags"), QJsonArray{QStringLiteral("onboarding"), QStringLiteral("reviewed"), tag}}}), stableId);
+    }
+    if (kind == QStringLiteral("voice")) {
+        const QString voice = str(req.params, "voice");
+        const auto voices = handleVoiceListVoices(call(QStringLiteral("voice.list_voices"), {}))
+                                .result.value(QStringLiteral("voices")).toArray();
+        for (const auto &item : voices)
+            if (str(item.toObject(), "id") == voice) {
+                m_settings.setTtsVoice(voice);
+                m_settings.saveConfig();
+                return Response::success(req.id);
+            }
+        return fail(QStringLiteral("Choose an available voice."));
+    }
+    if (kind == QStringLiteral("briefing")) {
+        QJsonObject patch;
+        for (const char *field : {"time", "days", "tz"})
+            if (card.contains(QLatin1String(field)))
+                patch.insert(QString::fromLatin1(field) == QStringLiteral("tz") ? QStringLiteral("tz")
+                                : QStringLiteral("briefing_") + QLatin1String(field), str(card, field));
+        if (str(patch, "briefing_time").isEmpty())
+            patch.remove(QStringLiteral("briefing_time"));
+        if (str(patch, "tz").isEmpty())
+            patch.remove(QStringLiteral("tz"));
+        patch.insert(QStringLiteral("rules"), QJsonObject{{QStringLiteral("briefing"), true}});
+        return dispatchProactive(call(QStringLiteral("proactive.set"), patch));
+    }
+    if (kind == QStringLiteral("bot")) {
+        const QString name = str(card, "name");
+        if (name.isEmpty() || name.size() > 40 || !kBodies.contains(str(card, "body")) ||
+            !validColour(str(card, "colour")) || str(card, "personality").size() > 240)
+            return fail(QStringLiteral("Check the bot name, personality and appearance."));
+        QString error;
+        auto profile = onboardingProfile(card, &error);
+        if (!profile)
+            return fail(error);
+
+        // The id is tied to this persisted card, so retrying after interruption
+        // cannot create another bot or overwrite a different bot of the same name.
+        const QString botId = QStringLiteral("bot-") + str(req.params, "card_id");
+        if (const auto existing = m_team.bot(name); existing && existing->id != botId)
+            return fail(QStringLiteral("A bot with that name already exists."));
+        if (const auto priorAgent = m_agents.get(AgentStore::slug(name)); priorAgent && !m_team.bot(botId))
+            return fail(QStringLiteral("A custom agent with that name already exists."));
+        profile->roleKey = QStringLiteral("agent:") + botId;
+        if (!m_modelProfiles.set(*profile, &error))
+            return fail(error);
+        BotRow bot;
+        bot.id = botId;
+        bot.name = name;
+        bot.body = str(card, "body");
+        bot.colour = str(card, "colour");
+        bot.personality = str(card, "personality");
+        bot.trustDomain = QStringLiteral("personal");
+        bot.profileRef = profile->roleKey;
+        applyTeamApproval({{QStringLiteral("op"), QStringLiteral("hire")}, {QStringLiteral("bot"), bot.toJson()},
+            {QStringLiteral("agent_def"), QJsonObject{{QStringLiteral("description"), str(card, "reason")},
+                {QStringLiteral("system_prompt"), str(card, "responsibilities")},
+                {QStringLiteral("brain"), profile->brainName()}, {QStringLiteral("model"), profile->model}}}},
+            QStringLiteral("onboarding-") + str(req.params, "card_id"));
+        if (!m_team.bot(botId))
+            return fail(QStringLiteral("Could not save the specialist."));
+        return Response::success(req.id, {{QStringLiteral("id"), botId}});
+    }
+    return fail(QStringLiteral("Open the related setup control to review this proposal."));
+}
+
+Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerified)
+{
+    const auto fail = [&](const QString &code, const QString &message) {
+        return Response::failure(req.id, code, message);
+    };
+    const auto ok = [&] { return Response::success(req.id, onboardingState()); };
+    const QString actor = currentActor();
+    const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
+    if (actor != QStringLiteral("admin") && !secureSetupDevice(device))
+        return fail(QStringLiteral("forbidden"), QStringLiteral("Use an authenticated desktop or phone."));
+    const QJsonObject params = req.params;
+    const QString method = req.method;
+    onboardingState();
+    if (method == QStringLiteral("onboarding.get")) {
+        refreshAuthHealth();
+        refreshOnboardingCodex();
+        return ok();
+    }
+    if (method == QStringLiteral("onboarding.answer"))
+        return fail(QStringLiteral("upgrade_required"), QStringLiteral("Update the app to use the executive conversation."));
+    QJsonObject next = m_onboarding;
+    const QString sid = str(next, "session_id");
+    const auto row = sid.isEmpty() ? std::optional<SessionRow>() : m_store.get(sid);
+    const QString phase = str(next, "phase");
+    const auto save = [&](const QJsonObject &state) {
+        if (state == m_onboarding)
+            return ok();
+        if (!saveOnboarding(state))
+            return fail(QStringLiteral("store_error"), QStringLiteral("Could not save onboarding on cindro-core."));
+        publishOnboarding();
+        return ok();
+    };
+    if (method == QStringLiteral("onboarding.reset") || method == QStringLiteral("onboarding.suspend") ||
+        method == QStringLiteral("onboarding.finish")) {
+        if (method == QStringLiteral("onboarding.finish") && !row)
+            return fail(QStringLiteral("not_started"), QStringLiteral("Wake the executive first."));
+        if (method == QStringLiteral("onboarding.finish")) {
+            next.insert(QStringLiteral("phase"), QStringLiteral("completed"));
+            auto result = save(next);
+            if (result.ok) {
+                m_settings.setSetupComplete(true);
+                m_settings.saveConfig();
+            }
+            return result;
         }
-        m_onboarding.insert(QStringLiteral("fact_ids"), stored);
-        if (!keep.isEmpty())
-            m_audit.record(QStringLiteral("memory.add"), true, QStringLiteral("low"),
-                           QStringLiteral("first-run chat: %1 reviewed facts").arg(keep.size()));
-    } else if (stage == QStringLiteral("voice")) {
-        const QString v = a.value(QStringLiteral("voice")).toString().trimmed();
-        if (!v.isEmpty()) {
-            if (v.size() > 80)
-                return fail(QStringLiteral("bad_request"), QStringLiteral("unknown voice"));
-            m_settings.setTtsVoice(v);
-            m_settings.saveConfig();
-        }
-    } else if (stage == QStringLiteral("pair")) {
-        // The QR / pairing itself is devices.pair_start on the client; this just
-        // records the step (skippable: pairing later from Settings › Devices).
-    } else if (stage == QStringLiteral("brief")) {
-        const QString t = a.value(QStringLiteral("time")).toString();
-        static const QRegularExpression hhmm(QStringLiteral("^([01]\\d|2[0-3]):[0-5]\\d$"));
-        if (!hhmm.match(t).hasMatch())
-            return fail(QStringLiteral("bad_request"), QStringLiteral("time must be HH:MM"));
-        m_proactiveCfg.insert(QStringLiteral("briefing_time"), t);
-        saveProactiveCfg();
-        syncBriefingSchedules(); // creates / moves the morning briefing schedule
+        next.insert(QStringLiteral("phase"), method == QStringLiteral("onboarding.suspend") ? QStringLiteral("suspended")
+                     : row ? QStringLiteral("active") : QStringLiteral("appearance"));
+        return save(next);
+    }
+    if (method == QStringLiteral("onboarding.retry")) {
+        if (!row)
+            return fail(QStringLiteral("not_started"), QStringLiteral("Wake the executive first."));
+        if (const Brain *brain = m_brains.value(sid); brain && brain->isBusy())
+            return fail(QStringLiteral("busy"), QStringLiteral("Wait for the current response or stop it."));
+        QString text;
+        for (const auto &message : sessionTranscript(sid, 0))
+            if (str(message.toObject(), "role") == QStringLiteral("user"))
+                text = str(message.toObject(), "text");
+        if (row->state != QStringLiteral("error") && !text.isEmpty())
+            return fail(QStringLiteral("no_failed_turn"), QStringLiteral("Send another message to continue."));
+        QString error;
+        if (!sendToSession(sid, text, {}, &error, true))
+            return fail(QStringLiteral("turn_failed"), error);
+        return ok();
     }
 
-    QJsonObject answers = m_onboarding.value(QStringLiteral("answers")).toObject();
-    answers.insert(stage, a);
-    m_onboarding.insert(QStringLiteral("answers"), answers);
-    if (at == cur) {
-        if (at + 1 < kStages.size()) {
-            m_onboarding.insert(QStringLiteral("stage"), kStages.at(at + 1));
-            if (kStages.at(at + 1) == QStringLiteral("facts"))
-                m_onboarding.insert(QStringLiteral("fact_candidates"), onboardingFactCandidates());
-        } else {
-            m_onboarding.insert(QStringLiteral("done"), true);
-            m_settings.setSetupComplete(true);
-            m_settings.saveConfig();
+    if (method == QStringLiteral("onboarding.start") || method == QStringLiteral("onboarding.select_model")) {
+        const bool start = method == QStringLiteral("onboarding.start");
+        if (start && row)
+            return ok();
+        if (!start && !row)
+            return fail(QStringLiteral("not_started"), QStringLiteral("Wake the executive first."));
+        if (const Brain *brain = m_brains.value(sid); brain && brain->isBusy())
+            return fail(QStringLiteral("busy"), QStringLiteral("Wait for the current response or stop it."));
+        QString error;
+        const auto profile = onboardingProfile(params, &error);
+        if (!profile)
+            return fail(QStringLiteral("provider_unavailable"), error);
+        auto executive = m_team.bot(kExec);
+        if (!executive)
+            return fail(QStringLiteral("unavailable"), QStringLiteral("The executive record is unavailable."));
+        if (start) {
+            const QString body = str(params, "body");
+            const QString colour = str(params, "colour");
+            if (!kBodies.contains(body) || !validColour(colour))
+                return fail(QStringLiteral("bad_request"), QStringLiteral("Choose a body and colour."));
+            executive->body = body;
+            executive->colour = colour;
+            if (!m_team.upsertBot(*executive))
+                return fail(QStringLiteral("store_error"), m_team.lastError());
         }
+        const QJsonObject selection{{QStringLiteral("provider"), profile->provider}, {QStringLiteral("model"), profile->model},
+            {QStringLiteral("effort"), profile->effort}};
+        if (!start && selection == next.value(QStringLiteral("selection")).toObject())
+            return ok();
+        QString sessionId = sid;
+        if (start) {
+            // If interrupted after creating the durable row and before writing
+            // the setup document, recover that row instead of creating another.
+            for (const SessionRow &existing : m_store.list())
+                if (isExecutiveSetup(existing)) {
+                    sessionId = existing.id;
+                    break;
+                }
+            if (sessionId.isEmpty())
+                sessionId = createSession(QStringLiteral("coder"), profile->brainName(), profile->model, {},
+                    QStringLiteral("Executive setup"), &error, {}, {}, {}, {}, kSetup, false, true);
+            if (sessionId.isEmpty())
+                return fail(QStringLiteral("session_error"), error);
+        }
+        if (Brain *brain = m_brains.take(sessionId)) {
+            brain->disconnect(this);
+            brain->deleteLater();
+        }
+        if (!m_store.updateBrain(sessionId, profile->brainName(), profile->model))
+            return fail(QStringLiteral("store_error"), m_store.lastError());
+        next.insert(QStringLiteral("session_id"), sessionId);
+        next.insert(QStringLiteral("selection"), selection);
+        if (start)
+            next.insert(QStringLiteral("phase"), QStringLiteral("active"));
+        if (start && !sid.isEmpty() && sid != sessionId) {
+            next.remove(QStringLiteral("cards"));
+            next.remove(QStringLiteral("card_order"));
+        }
+        auto result = save(next);
+        if (!result.ok)
+            return result;
+        m_sessionProfile.insert(sessionId, *profile);
+        m_ctxMeter.remove(sessionId);
+        ModelProfile executiveProfile = m_modelProfiles.get(QStringLiteral("executive")).value_or(ModelProfile{});
+        executiveProfile.roleKey = QStringLiteral("executive");
+        executiveProfile.provider = profile->provider;
+        executiveProfile.model = profile->model;
+        executiveProfile.effort = profile->effort;
+        executiveProfile.chatOnly = profile->chatOnly;
+        if (!m_modelProfiles.set(executiveProfile, &error))
+            qWarning("jarvisd: could not update the executive model profile");
+        m_audit.record(method, true, QStringLiteral("low"), profile->provider + QLatin1Char('/') + profile->model, sessionId);
+        if (start && !sendToSession(sessionId, {}, {}, &error, true)) {
+            m_store.updateState(sessionId, QStringLiteral("error"));
+            return fail(QStringLiteral("turn_failed"), error);
+        }
+        return ok();
     }
-    m_onboarding.insert(QStringLiteral("rev"), m_onboarding.value(QStringLiteral("rev")).toInt() + 1);
-    saveOnboarding();
-    const QJsonObject s = onboardingState();
-    broadcastAdminEvent(QStringLiteral("onboarding.changed"), s);
-    emit onboardingChanged(s);
-    return Response::success(req.id, s);
+
+    if (!row || phase != QStringLiteral("active"))
+        return fail(QStringLiteral("setup_inactive"), QStringLiteral("Resume onboarding first."));
+    if (method == QStringLiteral("onboarding.objective")) {
+        const QString key = str(params, "objective");
+        const QString status = str(params, "status");
+        if (!kObjectives.contains(key) || (status != QStringLiteral("open") && status != QStringLiteral("addressed") &&
+                                          status != QStringLiteral("skipped")))
+            return fail(QStringLiteral("bad_request"), QStringLiteral("Unknown objective or status."));
+        QJsonObject objectives = next.value(QStringLiteral("objectives")).toObject();
+        objectives.insert(key, status);
+        next.insert(QStringLiteral("objectives"), objectives);
+        return save(next);
+    }
+
+    const QString id = str(params, "card_id");
+    const QString action = str(params, "action");
+    QJsonObject cards = next.value(QStringLiteral("cards")).toObject();
+    QJsonObject card = cards.value(id).toObject();
+    if (card.isEmpty())
+        return fail(QStringLiteral("not_found"), QStringLiteral("This proposal is no longer available."));
+    if (str(card, "status") != QStringLiteral("pending"))
+        return ok();
+    if (action == QStringLiteral("dismiss")) {
+        card.insert(QStringLiteral("status"), QStringLiteral("dismissed"));
+    } else if (action == QStringLiteral("apply")) {
+        QJsonObject edited = card;
+        const auto changes = params.value(QStringLiteral("changes")).toObject();
+        for (auto it = changes.begin(); it != changes.end(); ++it)
+            if (it.key() != QStringLiteral("kind"))
+                edited.insert(it.key(), it.value());
+        card = cleanCard(edited);
+        if (card.isEmpty())
+            return fail(QStringLiteral("invalid_card"), QStringLiteral("Check the proposal fields."));
+        const QString kind = str(card, "kind");
+        const bool needsProof = kind == QStringLiteral("bot") || kind == QStringLiteral("bot_update") ||
+            kind == QStringLiteral("connector_access") || kind == QStringLiteral("briefing") ||
+            kind == QStringLiteral("memory_remove") ||
+            (device && device->role == QStringLiteral("phone") &&
+             (kind == QStringLiteral("identity") || kind == QStringLiteral("model") || kind == QStringLiteral("voice")));
+        if (needsProof && !proofVerified) {
+            if (!m_approvalStore.isOpen())
+                return fail(QStringLiteral("unavailable"), QStringLiteral("The approval registry is unavailable."));
+            QJsonObject actionParams{{QStringLiteral("card_id"), id}, {QStringLiteral("action"), action},
+                {QStringLiteral("changes"), card}};
+            if (kind == QStringLiteral("voice"))
+                actionParams.insert(QStringLiteral("voice"), str(params, "voice").left(80));
+            for (const auto &pending : m_pendingApprovals) {
+                const auto held = pending.payload.value(QStringLiteral("onboarding_card")).toObject();
+                if (str(held, "card_id") == id && pending.expiresAt > QDateTime::currentMSecsSinceEpoch())
+                    return fail(QStringLiteral("approval_pending"), QStringLiteral("This card is waiting for approval."));
+            }
+            CanonicalAction approval;
+            approval.tool = kind == QStringLiteral("bot") ? QStringLiteral("bots.hire")
+                          : kind == QStringLiteral("briefing") ? QStringLiteral("proactive.set")
+                          : kind == QStringLiteral("connector_access") ? QStringLiteral("connector.grant")
+                          : kind == QStringLiteral("memory_remove") ? QStringLiteral("memory.remove")
+                          : (kind == QStringLiteral("identity") || kind == QStringLiteral("bot_update")) ? QStringLiteral("bots.identity.set")
+                          : kind == QStringLiteral("model") ? QStringLiteral("profile.set") : QStringLiteral("settings.set");
+            approval.actor = actor;
+            approval.actorKind = QStringLiteral("user");
+            approval.args = actionParams;
+            const Decision decision = PolicyEngine::decide(approval, buildPolicyContext());
+            if (decision.decision == QStringLiteral("deny"))
+                return fail(QStringLiteral("policy_denied"), decision.reason);
+            QJsonObject binding{{QStringLiteral("action"), approval.toJson()},
+                {QStringLiteral("action_hash"), approval.hash()}, {QStringLiteral("actor"), actor},
+                {QStringLiteral("policy_rev"), m_policy.rev()}};
+            QString title = kind;
+            if (kind == QStringLiteral("bot"))
+                title = QStringLiteral("hire %1 as a supervised specialist with %2 / %3")
+                    .arg(str(card, "name"), str(card, "provider"), str(card, "model"));
+            if (kind == QStringLiteral("connector_access"))
+                title = QStringLiteral("%1 %2 for %3").arg(str(card, "decision"), str(card, "scope"), str(card, "bot_id"));
+            if (kind == QStringLiteral("bot_update"))
+                title = QStringLiteral("update specialist %1").arg(str(card, "bot_id"));
+            if (kind == QStringLiteral("briefing"))
+                title = QStringLiteral("schedule the morning briefing (%1, %2, %3)")
+                    .arg(str(card, "time"), str(card, "days"), str(card, "tz"));
+            const QString aid = registerAsk(QStringLiteral("ask"), QStringLiteral("onboarding"), sid,
+                QStringLiteral("Approve this change to executive setup: %1?").arg(title),
+                {QStringLiteral("Approve"), QStringLiteral("Deny")}, QStringLiteral("high"),
+                {{QStringLiteral("binding"), binding}, {QStringLiteral("onboarding_card"), actionParams},
+                 {QStringLiteral("card"), PolicyEngine::approvalCard(approval, decision, QStringLiteral("high"))}},
+                10 * 60 * 1000);
+            QJsonObject result = onboardingState();
+            result.insert(QStringLiteral("approval_id"), aid);
+            return Response::success(req.id, result);
+        }
+        if (m_emergency.isEngaged())
+            return fail(QStringLiteral("emergency_stopped"), QStringLiteral("Resume Cindro before applying this change."));
+        QJsonObject result;
+        if (kind == QStringLiteral("objective")) {
+            auto obj = card;
+            obj.remove(QStringLiteral("kind"));
+            const auto update = dispatchOnboarding({req.id, QStringLiteral("onboarding.objective"), obj});
+            if (!update.ok)
+                return update;
+            next = m_onboarding;
+        } else if (kind == QStringLiteral("model")) {
+            const auto update = dispatchOnboarding({req.id, QStringLiteral("onboarding.select_model"), card});
+            if (!update.ok)
+                return update;
+            next = m_onboarding;
+        } else {
+            const auto applied = applyOnboardingCard(req, card);
+            if (!applied.ok)
+                return applied;
+            result = applied.result;
+        }
+        card.insert(QStringLiteral("result"), result);
+        card.insert(QStringLiteral("status"), QStringLiteral("applied"));
+        m_audit.record(QStringLiteral("onboarding.card"), true, QStringLiteral("low"), kind + QLatin1Char('/') + id, sid);
+    } else {
+        return fail(QStringLiteral("bad_request"), QStringLiteral("Choose apply or dismiss."));
+    }
+    card.insert(QStringLiteral("id"), id);
+    cards.insert(id, card);
+    next.insert(QStringLiteral("cards"), cards);
+    return save(next);
 }

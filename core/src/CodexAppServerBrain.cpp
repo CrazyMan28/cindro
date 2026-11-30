@@ -1,9 +1,11 @@
 #include "jarvis/CodexAppServerBrain.h"
 #include "jarvis/ControlTokens.h"
+#include "jarvis/CliResolve.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcessEnvironment>
+#include <utility>
 
 namespace jarvis {
 
@@ -20,6 +22,10 @@ QList<NormalizedBrainEvent> parseAppServerMessage(const QJsonObject &msg)
         out << NormalizedBrainEvent::threadStarted(p.value(QStringLiteral("thread")).toObject().value(QStringLiteral("id")).toString());
     } else if (method == QStringLiteral("turn/started")) {
         out << NormalizedBrainEvent::turnStarted();
+    } else if (method == QStringLiteral("item/agentMessage/delta")) {
+        const QString text = s(p, "delta");
+        if (!text.isEmpty())
+            out << NormalizedBrainEvent(NormalizedBrainEvent::Kind::MessageDelta, {{QStringLiteral("text"), text}});
     } else if (method == QStringLiteral("item/started") || method == QStringLiteral("item/completed")) {
         const bool done = method == QStringLiteral("item/completed");
         const QJsonObject it = p.value(QStringLiteral("item")).toObject();
@@ -98,6 +104,13 @@ QList<NormalizedBrainEvent> parseAppServerMessage(const QJsonObject &msg)
 CodexAppServerBrain::CodexAppServerBrain(Options opts, QObject *parent) : Brain(parent), m_opts(std::move(opts))
 {
     m_threadId = m_opts.resumeThreadId;
+    m_turnTimeout.setSingleShot(true);
+    connect(&m_turnTimeout, &QTimer::timeout, this, [this] {
+        emit event(sessionId(), NormalizedBrainEvent::error(QStringLiteral("Codex did not finish the turn before the timeout. Retry or switch providers.")));
+        if (m_proc)
+            m_proc->kill();
+        finishTurn();
+    });
 }
 
 CodexAppServerBrain::~CodexAppServerBrain()
@@ -135,7 +148,17 @@ void CodexAppServerBrain::ensureStarted()
     connect(m_proc, &QProcess::readyReadStandardOutput, this, &CodexAppServerBrain::onStdout);
     connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
         if (m_proc && m_proc->state() == QProcess::NotRunning) {
-            emit event(sessionId(), NormalizedBrainEvent::error(QStringLiteral("codex app-server failed to start: ") + m_proc->errorString()));
+            const QString error = QStringLiteral("codex app-server failed to start: ") + m_proc->errorString();
+            emit event(sessionId(), NormalizedBrainEvent::error(error));
+            if (m_accountOnly) {
+                const auto queue = std::exchange(m_accountQueue, {});
+                for (const auto &q : queue)
+                    emit accountResult(q.first, {}, error);
+                m_pending.clear();
+                m_proc->deleteLater();
+                m_proc = nullptr;
+                m_initialized = false;
+            }
             finishTurn();
         }
     });
@@ -148,9 +171,20 @@ void CodexAppServerBrain::ensureStarted()
         m_proc->deleteLater();
         m_proc = nullptr;
         m_initialized = false;
-        m_pending.clear();
+        const auto pending = std::exchange(m_pending, {});
+        const auto queue = std::exchange(m_accountQueue, {});
+        if (m_accountOnly) {
+            for (const auto &method : pending)
+                if (method != QStringLiteral("initialize"))
+                    emit accountResult(method, {}, QStringLiteral("codex app-server exited"));
+            for (const auto &q : queue)
+                emit accountResult(q.first, {}, QStringLiteral("codex app-server exited"));
+        }
     });
-    m_proc->start(m_opts.program, buildArgs());
+    QString program = m_opts.program;
+    QStringList args = buildArgs();
+    resolveCliLaunch(program, args);
+    m_proc->start(program, args);
     request(QStringLiteral("initialize"),
             QJsonObject{{QStringLiteral("clientInfo"), QJsonObject{{QStringLiteral("name"), QStringLiteral("cindro")},
                                                                    {QStringLiteral("title"), QStringLiteral("Cindro")},
@@ -205,6 +239,8 @@ void CodexAppServerBrain::send(const QString &text, const QStringList &images)
     m_queuedText = text;
     m_queuedImages = images;
     m_busy = true;
+    if (m_opts.turnTimeoutMs > 0)
+        m_turnTimeout.start(m_opts.turnTimeoutMs);
     ensureStarted();
     if (m_initialized && !m_threadId.isEmpty() && m_proc)
         startTurn();
@@ -235,8 +271,17 @@ void CodexAppServerBrain::startTurn()
 
 void CodexAppServerBrain::cancel()
 {
-    if (m_busy && !m_threadId.isEmpty() && !m_turnId.isEmpty())
-        request(QStringLiteral("turn/interrupt"), QJsonObject{{QStringLiteral("threadId"), m_threadId}, {QStringLiteral("turnId"), m_turnId}});
+    if (!m_busy)
+        return;
+    if (!m_turnId.isEmpty()) {
+        request(QStringLiteral("turn/interrupt"), {{QStringLiteral("threadId"), m_threadId}, {QStringLiteral("turnId"), m_turnId}});
+    } else {
+        m_queuedText.clear();
+        m_queuedImages.clear();
+        if (m_proc)
+            m_proc->kill();
+        finishTurn();
+    }
 }
 
 void CodexAppServerBrain::setSystemPromptAppend(const QString &text)
@@ -267,7 +312,7 @@ void CodexAppServerBrain::handle(const QJsonObject &msg)
     if (msg.contains(QStringLiteral("id")) && !msg.contains(QStringLiteral("method"))) {
         const qint64 id = msg.value(QStringLiteral("id")).toInteger();
         const QString method = m_pending.take(id);
-        if (method.startsWith(QStringLiteral("account/"))) {
+        if (method.startsWith(QStringLiteral("account/")) || method == QStringLiteral("model/list")) {
             emit accountResult(method, msg.value(QStringLiteral("result")).toObject(),
                                msg.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString());
             return;
@@ -276,6 +321,12 @@ void CodexAppServerBrain::handle(const QJsonObject &msg)
             emit event(sessionId(), NormalizedBrainEvent::error(
                                         QStringLiteral("codex app-server %1: %2")
                                             .arg(method, msg.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString())));
+            if (method == QStringLiteral("thread/resume") && m_opts.requireResume) {
+                m_threadRequested = false;
+                m_proc->kill();
+                finishTurn();
+                return;
+            }
             if (method == QStringLiteral("thread/resume")) {
                 m_threadId.clear(); // the old thread is gone: start a fresh one, same settings
                 m_threadRequested = true;
@@ -349,6 +400,7 @@ void CodexAppServerBrain::finishTurn()
     if (!m_busy)
         return;
     m_busy = false;
+    m_turnTimeout.stop();
     m_turnId.clear();
     emit turnFinished(sessionId());
 }

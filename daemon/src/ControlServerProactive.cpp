@@ -121,7 +121,12 @@ void ControlServer::syncBriefingSchedules()
     const QString tz = str(m_proactiveCfg, "tz");
     for (const char *k : {"briefing", "recap", "prep"}) {
         const QString kind = QString::fromLatin1(k);
-        const QString when = str(m_proactiveCfg, (kind + QStringLiteral("_time")).toLatin1().constData());
+        QString when = str(m_proactiveCfg, (kind + QStringLiteral("_time")).toLatin1().constData());
+        if (kind == QStringLiteral("briefing") && str(m_proactiveCfg, "briefing_days") == QStringLiteral("weekdays")
+            && hhmmToMin(when) >= 0) {
+            const int minutes = hhmmToMin(when);
+            when = QStringLiteral("%1 %2 * * 1-5").arg(minutes % 60).arg(minutes / 60);
+        }
         std::optional<ScheduleRow> cur;
         for (const ScheduleRow &r : m_scheduler.list())
             if (r.kind == kind)
@@ -561,6 +566,12 @@ Response ControlServer::dispatchProactive(const Request &req)
                     return fail(QStringLiteral("bad_request"), QStringLiteral("%1 must be HH:MM").arg(QString::fromLatin1(k)));
                 c.insert(QString::fromLatin1(k), v);
             }
+        if (p.contains(QStringLiteral("briefing_days"))) {
+            const QString days = str(p, "briefing_days");
+            if (days != QStringLiteral("weekdays") && days != QStringLiteral("daily"))
+                return fail(QStringLiteral("bad_request"), QStringLiteral("briefing_days must be daily or weekdays"));
+            c.insert(QStringLiteral("briefing_days"), days);
+        }
         if (p.contains(QStringLiteral("tz"))) {
             if (!Scheduler::validTz(str(p, "tz")))
                 return fail(QStringLiteral("bad_request"), QStringLiteral("unknown time zone"));

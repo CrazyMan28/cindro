@@ -8,6 +8,7 @@ if(NOT DEFINED PROJECT_NAME)
 endif()
 
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -33,6 +34,7 @@ add_executable(jarvisd
     src/ControlServerModes.cpp
     src/ControlServerUi.cpp
     src/ControlServerOnboarding.cpp
+    skills.qrc
     src/ControlServerWorkspace.cpp
     src/ControlServerMemory.cpp
     src/DeviceServer.cpp

@@ -23,6 +23,7 @@
 #include <QList>
 #include <QMap>
 #include <QProcess>
+#include <QTimer>
 #include <QStringList>
 
 namespace jarvis {
@@ -43,6 +44,8 @@ public:
         QStringList configOverrides;           // -c key=value (MCP servers etc.)
         QMap<QString, QString> extraEnv;
         QString codexHome;
+        bool requireResume = false;
+        int turnTimeoutMs = 0;
     };
     explicit CodexAppServerBrain(Options opts, QObject *parent = nullptr);
     ~CodexAppServerBrain() override;
@@ -82,6 +85,7 @@ private:
     QHash<qint64, QString> m_pending; // request id -> method
     bool m_initialized = false;
     bool m_busy = false;
+    QTimer m_turnTimeout;
     QString m_threadId;
     QString m_turnId;
     QString m_devInstructions;

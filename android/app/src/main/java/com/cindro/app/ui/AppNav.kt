@@ -102,6 +102,8 @@ import kotlinx.coroutines.launch
 private object Routes {
     const val PAIR = "pair"
     const val SETUP = "setup" // E21.05 PhoneSetupFlow
+    const val EXECUTIVE_SETUP = "executive_setup?reopen={reopen}"
+    fun executiveSetup(reopen: Boolean = false) = "executive_setup?reopen=$reopen"
     const val CHAT_HOME = "chat_home"
     const val SESSIONS = "sessions"
     const val CANVAS = "canvas"
@@ -360,9 +362,21 @@ fun AppNav(
                     activity = activity,
                     onDone = {
                         nav.navigate(PhoneTab.HOME.graph) { popUpTo(Routes.SETUP) { inclusive = true } }
-                        openStanding("exec")
+                        nav.navigate(Routes.executiveSetup())
                     },
                 )
+            }
+
+            composable(Routes.EXECUTIVE_SETUP) { entry ->
+                Gated(appUnlocked, activity, { appUnlocked = true }) {
+                    com.cindro.app.ui.setup.ExecutiveOnboardingScreen(
+                        repo = app.repository,
+                        activity = activity,
+                        reopen = entry.arguments?.getString("reopen") == "true",
+                        onDone = { nav.popBackStack() },
+                        onOpen = { route -> nav.navigate(route) },
+                    )
+                }
             }
 
             // ---- M4 / E19.01: one nested graph per bottom tab -------------------
@@ -568,7 +582,9 @@ fun AppNav(
                 // E19.06: Grok-style list -> focused panels
                 composable(Routes.TAB_SETTINGS) {
                     Gated(appUnlocked, activity, { appUnlocked = true }) {
-                        com.cindro.app.ui.shell.SettingsList(onOpen = { route -> nav.navigate(route) })
+                        com.cindro.app.ui.shell.SettingsList(onOpen = { route ->
+                            nav.navigate(if (route == "executive_setup") Routes.executiveSetup(reopen = true) else route)
+                        })
                     }
                 }
                 composable(Routes.SET_APPEARANCE) {

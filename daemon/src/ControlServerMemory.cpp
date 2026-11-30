@@ -396,7 +396,7 @@ bool ControlServer::isMemoryV2Method(const QString &m)
     return s.contains(m);
 }
 
-Response ControlServer::dispatchMemoryV2(const Request &req)
+Response ControlServer::dispatchMemoryV2(const Request &req, const QString &newMemoryId)
 {
     const QString &m = req.method;
     const QJsonObject p = req.params;
@@ -525,7 +525,7 @@ Response ControlServer::dispatchMemoryV2(const Request &req)
                 return ok(QJsonObject{{QStringLiteral("id"), nid}, {QStringLiteral("superseded"), old->id}});
             }
         }
-        const QString id = m_memory.addTyped(text, tagsOf(p), w);
+        const QString id = m_memory.addTyped(text, tagsOf(p), w, newMemoryId);
         if (id.isEmpty())
             return refuse(m_memory.lastError());
         maybeEmbed(id, text);
@@ -817,6 +817,8 @@ Response ControlServer::dispatchMemoryV2(const Request &req)
         const auto row = m_store.get(sid);
         if (!row)
             return fail(QStringLiteral("not_found"), QStringLiteral("no such session"));
+        if (isExecutiveSetup(*row))
+            return fail(QStringLiteral("bad_request"), QStringLiteral("Switch models from the executive setup picker."));
         if (Brain *b = m_brains.value(sid, nullptr); b && b->isBusy())
             return fail(QStringLiteral("busy"), QStringLiteral("wait for the current turn to finish (or stop it)"));
         const QJsonArray transcript = sessionTranscript(sid, 0);

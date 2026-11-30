@@ -72,11 +72,6 @@ int main(int argc, char **argv)
                                   QStringLiteral("Open the command palette with a query (design preview)."),
                                   QStringLiteral("query"));
     parser.addOption(paletteOpt);
-    // Design QA: start the --demo first-run chat at a stage (read via Qt.application.arguments).
-    QCommandLineOption onbStageOpt(QStringLiteral("onb-stage"),
-                                   QStringLiteral("Start the demo first-run chat at a stage (design preview)."),
-                                   QStringLiteral("stage"));
-    parser.addOption(onbStageOpt);
     // Live smoke (E21.09): sync one bot's server workspace with a folder, print, exit.
     QCommandLineOption syncOnceOpt(QStringLiteral("sync-once"),
                                    QStringLiteral("Sync <bot>=<folder> once with the server, then exit."),

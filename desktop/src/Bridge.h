@@ -527,6 +527,8 @@ public:
     // E14: profiles / usage / capacity / admission / capabilities / auth health
     // -> intelResult(method, result, error).
     Q_INVOKABLE void intelCall(const QString &method, const QVariantMap &params = {});
+    Q_INVOKABLE void connectGithubApp(const QUrl &keyFile, const QString &appId,
+                                       const QStringList &installationIds, const QStringList &repositories);
     // E18.01: patch the interface prefs (detail, screens, motion, boot, pins).
     Q_INVOKABLE void setUiPrefs(const QVariantMap &patch);
     // E18.12: the boot sequence's real status (status.get {boot:true}).
@@ -537,12 +539,11 @@ public:
     QVariantMap uiManifest() const { return m_uiManifest; }
     Q_INVOKABLE void loadUiManifest() { request(QStringLiteral("ui.manifest.get"), {}, QStringLiteral("__manifest__")); }
     Q_INVOKABLE bool uiVerb(const QString &verb, const QVariantMap &params, const QString &tag);
-    // E21.01/02: the first-run chat's server state (onboarding.get/answer/reset)
-    Q_INVOKABLE void onboarding(const QString &method, const QVariantMap &params = {}) {
-        if (method == QStringLiteral("onboarding.get") || method == QStringLiteral("onboarding.answer")
-            || method == QStringLiteral("onboarding.reset"))
-            request(method, params, QStringLiteral("__onb__"));
-    }
+    Q_INVOKABLE void onboarding(const QString &method, const QVariantMap &params = {});
+    Q_INVOKABLE void watchOnboarding(const QString &sessionId);
+    Q_INVOKABLE void onboardingHistory(int sinceSeq);
+    Q_INVOKABLE void sendOnboarding(const QString &text);
+    Q_INVOKABLE void stopOnboarding();
     // E21.09: each bot's folder on THIS laptop (per OS: the settings live in this
     // OS's install), synced both ways with the bot's server workspace.
     Q_PROPERTY(QVariantMap botFolders READ botFolders NOTIFY botFoldersChanged)
@@ -869,6 +870,8 @@ signals:
     void thisLendLoaded(const QVariantMap &lend);
     void syncStatusChanged();
     void onboardingState(const QVariantMap &state, const QString &error);
+    void onboardingEvent(const QVariantMap &event);
+    void onboardingEvents(const QVariantList &events);
     void uiVerbResult(const QString &tag, const QString &verb, const QVariantMap &result, const QString &error);
     void intelChanged();
     void connectedChanged();
@@ -1335,6 +1338,7 @@ private:
     bool handleRemoteHandshake(const QJsonObject &obj);
     int m_idCounter = 0;
     QString m_sessionId;
+    QString m_onboardingSession;
     QString m_status = QStringLiteral("disconnected");
     // A chat message typed before any session existed; the auto-created session's
     // session.create response flushes it (no-buttons first-turn send).

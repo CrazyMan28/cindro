@@ -102,6 +102,7 @@ QString NormalizedBrainEvent::kindToString(Kind k)
     case Kind::TurnStarted:   return QStringLiteral("turn_started");
     case Kind::Thinking:      return QStringLiteral("thinking");
     case Kind::Message:       return QStringLiteral("message");
+    case Kind::MessageDelta:  return QStringLiteral("message_delta");
     case Kind::ToolCall:      return QStringLiteral("tool_call");
     case Kind::ToolResult:    return QStringLiteral("tool_result");
     case Kind::Approval:      return QStringLiteral("approval");
@@ -121,6 +122,7 @@ NormalizedBrainEvent::Kind NormalizedBrainEvent::kindFromString(const QString &s
     if (s == QStringLiteral("turn_started"))   return Kind::TurnStarted;
     if (s == QStringLiteral("thinking"))        return Kind::Thinking;
     if (s == QStringLiteral("message"))         return Kind::Message;
+    if (s == QStringLiteral("message_delta"))   return Kind::MessageDelta;
     if (s == QStringLiteral("tool_call"))       return Kind::ToolCall;
     if (s == QStringLiteral("tool_result"))     return Kind::ToolResult;
     if (s == QStringLiteral("approval"))        return Kind::Approval;

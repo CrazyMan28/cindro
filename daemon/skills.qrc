@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/cindro/skills">
+        <file alias="executive-onboarding/SKILL.md">skills/executive-onboarding/SKILL.md</file>
+    </qresource>
+</RCC>

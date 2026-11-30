@@ -1,648 +1,519 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import QtQuick.Controls.Basic
-import QtQuick.Dialogs
+import QtQuick.Layouts
 
-// M4 / E21.01: the first-run conversation, the prototype Onboarding() — no form
-// screens, just the main bot talking: look first (body + colour, live preview),
-// then its name and yours, its personality, what's on your plate (→ a proposed
-// team, E21.03), pairing the phone with a QR (E21.04), and the briefing time
-// last (creates the schedule, E21.08). Every answer goes to the server
-// (onboarding.answer), so the chat resumes after a restart or on the phone.
 Rectangle {
-    id: onb
-    color: "#000000"
+    id: setup
+    color: Tokens.bg
     signal finished()
-    property var st: ({})
-    property string err: ""
-    readonly property string stage: st.done ? "done" : (st.stage || "look")
-    readonly property var ex: st.executive || ({ name: "Cindro", face: { body: "blob", colour: "#f4f4f5" } })
-    readonly property var answers: st.answers || ({})
-    property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
-
-    // look: a live preview before it's saved
-    property string pickBody: (ex.face || {}).body || "blob"
-    property string pickColour: (ex.face || {}).colour || "#f4f4f5"
-    // names: two answers in the composer, then one onboarding.answer
-    property string botName: ""
-    // life: multi-select
-    property var life: []
-    // brief: team first (proposals from life), then the times
-    property bool teamDecided: false
+    signal openSettings(string section)
+    property var setupData: ({})
+    property var messages: []
+    property var known: ({})
+    property int lastSeq: -1
+    property string errorText: ""
+    property string approvalNotice: ""
+    property bool busy: false
+    property bool waiting: false
+    property string partial: ""
+    property var login: ({})
     property string qrSvg: ""
-    // E21.04: the pair card notices the phone itself (devices.changed -> overview)
-    property var phonesBefore: null   // phone ids when the QR appeared
-    property bool phonePaired: false
-    function phoneIds(ov) { return (ov.devices || []).filter(function (d) { return d.kind === "phone" }).map(function (d) { return d.id }) }
-    // E21.03 connector cards: what's connected (connector.list), which provider's
-    // consent is open, and the scopes the user reviewed for the main bot.
-    property var conns: []
-    property string consent: ""
-    property var reviewed: ["calendar.read", "github.read", "canvas.read"]
-    property string connMsg: ""
-    property bool needGoogleClient: false
-    // E21.08 fact review (candidates from the server; you keep / edit / add) + voice
-    property var factEdits: []      // [{text, keep}]
     property var voices: []
-    // E21.09: each bot's folder on this laptop, picked at the end of the chat
-    property var hired: []          // [{id, name}] hired from this chat
-    property var folderPick: ({})   // bot id -> path chosen here
-    property string folderFor: ""
-    function folderOf(id, name) { return folderPick[id] || bridge.botFolders[id] || bridge.defaultBotFolder(name) }
-    property string pickVoice: ""
-    function seedFacts() {
-        factEdits = (st.fact_candidates || []).map(function (f) { return { text: f.text, source: f.source, keep: true } })
-    }
-    readonly property var providers: [
-        { id: "google", name: "Google", logo: "G", colour: "#4285f4",
-          scopes: [["calendar.read", "Calendar (read)"], ["calendar.write", "Calendar events (asks before changes)"],
-                   ["gmail.read", "Gmail (read)"], ["drive.read", "Drive files you pick"]] },
-        { id: "github", name: "GitHub", logo: "GH", colour: "#ededef",
-          scopes: [["github.read", "Repos, Actions logs and pull requests"], ["github.write", "Comment and merge (asks first)"]] },
-        { id: "canvas", name: "Canvas", logo: "C", colour: "#e4572e",
-          scopes: [["canvas.read", "Courses, assignments & due dates"]] }]
-    function connOf(id) { for (var i = 0; i < conns.length; ++i) if (conns[i].id === id && conns[i].status === "connected") return conns[i]; return null }
-    function toggleScope(sc) { var r = reviewed.slice(), i = r.indexOf(sc); if (i >= 0) r.splice(i, 1); else r.push(sc); reviewed = r }
-    function connectedGrants() {
-        return reviewed.filter(function (sc) { var pv = sc.split(".")[0]; if (pv === "calendar" || pv === "gmail" || pv === "drive") pv = "google"; return connOf(pv) !== null })
-    }
-    function loadConns() { if (!demo) bridge.intelCall("connector.list", {}) }
+    property bool modelOpen: false
+    property bool progressOpen: false
+    property var modelProposal: ({})
+    readonly property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
+    readonly property string sid: setupData.session_id || ""
+    readonly property var executive: setupData.executive || {}
+    readonly property var face: executive.face || {}
+    readonly property var selection: setupData.selection || {}
+    readonly property var cards: (setupData.card_order || []).map(id => setupData.cards[id])
+        .filter(c => c.status === "pending").concat(progressOpen ? [{id: "", kind: "progress"}] : [])
+    readonly property var bodies: ["blob", "circle", "drop", "star", "flower", "cloud", "clover"]
+    readonly property var colours: ["#f4f4f5", "#8ab4f8", "#c7a3ff", "#fb7185", "#fbbf24", "#74d7ad"]
 
-    readonly property var shapes: ["blob", "cloud", "star", "clover", "flower", "drop", "circle"]
-    readonly property var colours: ["#f4f4f5", "#ff9f1c", "#3b82f6", "#a855f7", "#22c55e", "#2dd4bf", "#c0763a", "#ef4444", "#facc15", "#f472b6"]
-    readonly property var vibes: ["Calm & direct", "Warm & encouraging", "Dry & funny", "Strict coach", "Shy & careful", "Big & dramatic", "Curious"]
-    readonly property var lifeOpts: ["College classes", "Math", "Mock trial", "Cyber competition", "Family business", "Coding projects", "Minecraft server", "Fitness"]
-    readonly property var lines: ({
-        look: "Hey. I just woke up on cindro-core. 👋 Before anything else: what should I look like?",
-        names: "Love it. What should I call myself?",
-        personality: "Nice to meet you. Pick my personality. It changes how I talk and how I move.",
-        life: "What’s on your plate right now? Pick everything that applies.",
-        facts: "Here’s what I picked up so far. Keep what’s right, fix what isn’t. Only what you keep goes into my memory.",
-        voice: "Want me to talk out loud too? Pick a voice, or skip it. You can change it any time.",
-        connect: "Got it. Connect the accounts I should look at. You sign in with your own account and choose exactly what I can see.",
-        pair: "Your server is running. Let’s pair your phone so I can reach you and you can approve things with your fingerprint.",
-        brief: "Last thing: when should I brief you each morning? I’ll send it to your phone even if the laptop is off.",
-        done: "All set. I’ll keep an eye on everything. Say hi anytime."
-    })
-    function said(stage) {
-        var a = answers[stage] || {}
-        if (stage === "look") return "That’s me."
-        if (stage === "names") return (a.bot_name || "") + " · " + (a.user_name || "")
-        if (stage === "personality") return a.vibe || ""
-        if (stage === "life") return (a.areas || []).join(", ")
-        if (stage === "facts") return (a.keep || []).length ? "Keep " + a.keep.length + (a.keep.length === 1 ? " fact." : " facts.") : "Nothing yet."
-        if (stage === "voice") return a.voice ? "That voice." : "No voice for now."
-        if (stage === "connect") return (a.grants || []).length ? "Done connecting · " + a.grants.length + " scopes" : "Later."
-        if (stage === "pair") return "Paired."
-        if (stage === "brief") return a.time || ""
-        return ""
+    function call(method, params) {
+        errorText = ""
+        bridge.onboarding("onboarding." + method, params || {})
     }
-    function answer(stage, a) { err = ""; if (demo) { demoAdvance(stage, a); return } bridge.onboarding("onboarding.answer", { "stage": stage, "answer": a }) }
-    function demoAdvance(stage, a) {
-        var order = ["look", "names", "personality", "life", "connect", "facts", "pair", "voice", "brief"], i = order.indexOf(stage)
-        var ans = Object.assign({}, answers); ans[stage] = a
-        var ex2 = Object.assign({}, ex)
-        if (stage === "look") ex2.face = { body: a.body, colour: a.colour }
-        if (stage === "names") ex2.name = a.bot_name
-        st = Object.assign({}, st, { answers: ans, executive: ex2, stage: order[Math.min(i + 1, 8)], done: i === 8,
-                                     team_proposals: stage === "life" ? [{ identity: { name: "Scholar", body: "flower", colour: "#8AB4F8", personality: "Patient tutor" } },
-                                                                          { identity: { name: "Forge", body: "cloud", colour: "#ff9f1c", personality: "Builds and ships code" } }] : st.team_proposals })
-    }
-    Component.onCompleted: {
-        if (demo) {
-            var args = Qt.application.arguments, k = args.indexOf("--onb-stage")
-            var at = k >= 0 && k + 1 < args.length ? args[k + 1] : "look"
-            var order = ["look", "names", "personality", "life", "connect", "facts", "pair", "voice", "brief"], ans = {}
-            var seed = { look: {}, names: { bot_name: "Cindro", user_name: "Sam" }, personality: { vibe: "Calm & direct" },
-                         life: { areas: ["College classes", "Coding projects"] }, connect: { grants: [] },
-                         facts: { keep: [] }, pair: {}, voice: {} }
-            seed.brief = { time: "06:58" }
-            var upto = at === "done" ? order.length : order.indexOf(at)
-            for (var i = 0; i < upto; ++i) ans[order[i]] = seed[order[i]]
-            st = { stage: at === "done" ? "brief" : at, done: at === "done", answers: ans, executive: { name: "Cindro", face: { body: "blob", colour: "#f4f4f5" } },
-                   fact_candidates: [{ text: "The user's name is Sam.", source: "you" }, { text: "Sam is busy with: College classes.", source: "you" },
-                                     { text: "Sam is busy with: Coding projects.", source: "you" }, { text: "GitHub account: sam.", source: "github" },
-                                     { text: "Has \"Calc II lecture\" regularly.", source: "calendar" }] }
-            voices = [{ id: "en_paul_neutral", label: "Paul · neutral" }, { id: "en_amy_warm", label: "Amy · warm" }, { id: "jarvice", label: "Jarvice" }]
-            if (at === "facts") seedFacts()
-            return
+    function mergeEvent(event, seq, live) {
+        if (seq >= 0 && known[seq]) return
+        if (seq >= 0) {
+            known[seq] = true
+            lastSeq = Math.max(lastSeq, seq)
         }
-        bridge.onboarding("onboarding.get")
+        if (event.kind === "message" && event.text) {
+            messages = messages.concat([{ seq: seq, role: event.role, text: event.text }]).sort((a, b) => a.seq - b.seq)
+            if (live && event.role === "user" && waiting) {
+                waiting = false
+                if (composer.text.trim() === event.text.trim()) composer.clear()
+            }
+            if (event.role === "assistant" && live) partial = ""
+        }
+        if (live) {
+            if (event.kind === "turn_started") { busy = true; partial = ""; errorText = "" }
+            if (event.kind === "message_delta") partial = event.text || ""
+            if (event.kind === "error") errorText = event.message || qsTr("The provider could not complete this turn.")
+            if (event.kind === "final" || event.kind === "error") { busy = false; waiting = false; partial = "" }
+        }
     }
+    function send() {
+        var text = composer.text.trim()
+        if (!text || waiting || busy || !bridge.connected) return
+        waiting = true
+        errorText = ""
+        bridge.sendOnboarding(text)
+    }
+    function review(card, action, changes) {
+        call("card", {card_id: card.id, action: action, changes: changes || {}})
+    }
+
+    onMessagesChanged: {
+        if (scroll.contentItem && scroll.contentHeight > scroll.availableHeight)
+            Qt.callLater(() => scroll.contentItem.contentY = Math.max(0, scroll.contentHeight - scroll.availableHeight))
+    }
+    onSidChanged: {
+        known = ({})
+        messages = []
+        lastSeq = -1
+        bridge.watchOnboarding(sid)
+        if (sid) bridge.onboardingHistory(-1)
+    }
+    Component.onCompleted: if (!demo) call("get")
+    Component.onDestruction: bridge.watchOnboarding("")
     Connections {
         target: bridge
-        function onOnboardingState(s, e) { if (e) onb.err = e; else if (s && s.stage !== undefined) onb.st = s }
-        function onPairingStarted(svg, code, payload, exp) { onb.qrSvg = svg }
-        function onVoicesListed(rows) { onb.voices = rows.slice(0, 8) }
-        function onDevicesChanged() { if (onb.stage === "pair") bridge.devicesOverview() }
-        function onDevicesOverviewLoaded(ov) {
-            if (onb.stage !== "pair") return
-            var ids = onb.phoneIds(ov)
-            if (onb.phonesBefore === null) { onb.phonesBefore = ids; return }
-            if (ids.some(function (id) { return onb.phonesBefore.indexOf(id) < 0 })) onb.phonePaired = true
+        function onConnectedChanged() {
+            if (bridge.connected) {
+                setup.call("get")
+                bridge.onboardingHistory(setup.lastSeq)
+            } else setup.waiting = false
         }
-        function onTeamResult(method, result, error) {
-            if (method === "bots.hire" && !error && result.bot && result.bot.id)
-                onb.hired = onb.hired.concat([{ id: result.bot.id, name: result.bot.name || (result.bot.identity || {}).name || "Bot" }])
+        function onOnboardingState(incoming, error) {
+            if (error) { setup.errorText = error; setup.waiting = false; return }
+            if (!incoming.phase || (setup.setupData.rev || 0) > incoming.rev) return
+            if (incoming.approval_id) setup.approvalNotice = qsTr("Review this change in Approvals to apply it.")
+            setup.setupData = incoming
+            setup.busy = incoming.busy || false
         }
+        function onOnboardingEvent(event) { setup.mergeEvent(event, event.seq, true) }
+        function onOnboardingEvents(events) {
+            for (const row of events)
+                setup.mergeEvent(row.ev, row.seq, false)
+            if (events.length === 500 && setup.lastSeq >= 0)
+                bridge.onboardingHistory(events[events.length - 1].seq)
+        }
+        function onPairingStarted(svg, code, payload, exp) { setup.qrSvg = svg }
+        function onVoicesListed(rows) { setup.voices = rows }
         function onIntelResult(method, result, error) {
-            if (method.indexOf("connector.") !== 0 || onb.stage !== "connect") return
-            if (method === "connector.list") { if (!error) onb.conns = result.connections || []; return }
-            if (error) {
-                onb.connMsg = error
-                if (method === "connector.google.oauth.begin" && error.indexOf("client") >= 0) onb.needGoogleClient = true
-                return
+            if (method === "auth.chatgpt.login") {
+                if (error) setup.errorText = error
+                else setup.login = result
             }
-            if (method === "connector.google.oauth.begin" && result.auth_url) { Qt.openUrlExternally(result.auth_url); onb.connMsg = "Finish signing in in your browser…"; return }
-            onb.connMsg = method === "connector.google.oauth.finish" ? "Google connected: " + (result.account || "") : ""
-            onb.consent = ""
-            onb.loadConns()
         }
     }
-    onStageChanged: { botName = ""; if (stage === "pair" && !demo) { phonesBefore = null; phonePaired = false; bridge.devicesOverview(); bridge.devicesPairStart() } if (stage === "connect") loadConns(); if (stage === "facts") seedFacts(); if (stage === "voice" && !demo) bridge.listVoices() }
+    Timer {
+        interval: 10500
+        repeat: true
+        running: bridge.connected && (!setup.sid || setup.modelOpen)
+        onTriggered: bridge.onboarding("onboarding.get")
+    }
+
+    component Copy: Text {
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        textFormat: Text.PlainText
+        font.family: Theme.fontSans
+        font.pixelSize: 14
+        color: Tokens.fg
+    }
+    component ProviderPicker: ColumnLayout {
+        id: picker
+        property var initial: ({})
+        readonly property var providers: setup.setupData.providers || []
+        property string providerId: initial.provider || ""
+        property string modelId: initial.model || ""
+        property string effort: initial.effort || ""
+        readonly property var provider: providers.find(row => row.id === providerId) || {}
+        readonly property var models: provider.models || []
+        readonly property var currentModel: models.find(row => row.id === modelId) || {}
+        readonly property var efforts: [""].concat(currentModel.efforts || [])
+        readonly property bool valid: !!provider.available && !!currentModel.id && efforts.indexOf(effort) >= 0
+        function value() { return {provider: providerId, model: modelId, effort: effort} }
+
+        ComboBox {
+            Layout.fillWidth: true
+            Accessible.name: qsTr("AI provider")
+            model: picker.providers
+            textRole: "label"
+            currentIndex: picker.providers.findIndex(row => row.id === picker.providerId)
+            displayText: currentIndex >= 0 ? currentText : qsTr("Choose an AI provider")
+            onActivated: function(i) {
+                picker.providerId = picker.providers[i].id
+                picker.modelId = ""
+                picker.effort = ""
+            }
+        }
+        Copy { visible: !!picker.provider.status; text: picker.provider.status || "" }
+        ComboBox {
+            Layout.fillWidth: true
+            Accessible.name: qsTr("AI model")
+            enabled: picker.models.length > 0
+            model: picker.models
+            textRole: "label"
+            currentIndex: picker.models.findIndex(row => row.id === picker.modelId)
+            displayText: currentIndex >= 0 ? currentText : qsTr("Choose a model")
+            onActivated: function(i) { picker.modelId = picker.models[i].id; picker.effort = "" }
+        }
+        ComboBox {
+            Layout.fillWidth: true
+            visible: picker.efforts.length > 1
+            Accessible.name: qsTr("Reasoning effort")
+            model: picker.efforts.map(effort => effort || qsTr("Default reasoning effort"))
+            currentIndex: picker.efforts.indexOf(picker.effort)
+            onActivated: function(i) { picker.effort = picker.efforts[i] }
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: 0
-
-        // header
-        Rectangle {
+        anchors.margins: 16
+        spacing: 12
+        RowLayout {
             Layout.fillWidth: true
-            implicitHeight: 72
-            color: "#000000"
-            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Tokens.line }
-            RowLayout {
-                anchors.fill: parent; anchors.leftMargin: 24; anchors.rightMargin: 24; spacing: 12
-                BotFace { size: 40; Layout.preferredWidth: 40; Layout.maximumWidth: 40; bodyName: onb.stage === "look" ? onb.pickBody : ((onb.ex.face || {}).body || "blob")
-                          color: onb.stage === "look" ? onb.pickColour : ((onb.ex.face || {}).colour || "#f4f4f5") }
-                ColumnLayout {
-                    Layout.fillWidth: true; spacing: 0
-                    Text { Layout.fillWidth: true; text: onb.ex.name || "Cindro"; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold }
-                    Text { Layout.fillWidth: true; text: "first-time setup · on cindro-core"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+            BotFace {
+                size: 42
+                bodyName: setup.face.body || "blob"
+                color: setup.face.colour || "#f4f4f5"
+                state: !bridge.connected && !setup.demo ? "offline" : setup.busy ? "thinking" : "idle"
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Copy { text: setup.executive.name || qsTr("Executive setup"); font.weight: Font.DemiBold }
+                Copy { text: [setup.selection.model, "cindro-core"].filter(Boolean).join(" · "); color: Tokens.mut; font.pixelSize: 12 }
+            }
+            Btn {
+                text: qsTr("Finish later")
+                small: true
+                onClicked: {
+                    if (bridge.connected) setup.call("suspend")
+                    else setup.finished()
                 }
-                Btn { small: true; variant: "ghost"; text: "Finish later"; onClicked: onb.finished() }
             }
         }
 
-        // thread
-        Flickable {
-            id: thread
+        ScrollView {
+            id: scroll
             Layout.fillWidth: true
             Layout.fillHeight: true
-            contentHeight: tcol.implicitHeight + 40
+            contentWidth: availableWidth
             clip: true
-            // The faces animate with rotations, which scissor clipping doesn't always
-            // contain (they drew over the header and composer); a layer is bounded by
-            // the viewport whatever the renderer.
-            layer.enabled: true
-            boundsBehavior: Flickable.StopAtBounds
-            onContentHeightChanged: if (contentHeight > height) contentY = contentHeight - height
-            Behavior on contentY { NumberAnimation { duration: Theme.reducedMotion ? 0 : 320; easing.type: Easing.OutCubic } }
             ColumnLayout {
-                id: tcol
-                x: Math.max(24, (parent.width - 860) / 2)
-                width: Math.min(860, parent.width - 48)
-                y: 18
-                spacing: 16
-
-                // .onb-hero
-                BotFace {
-                    Layout.alignment: Qt.AlignHCenter
-                    size: 120
-                    track: true
-                    bodyName: onb.stage === "look" ? onb.pickBody : ((onb.ex.face || {}).body || "blob")
-                    color: onb.stage === "look" ? onb.pickColour : ((onb.ex.face || {}).colour || "#f4f4f5")
-                    state: onb.stage === "done" ? "happy" : "idle"
-                }
-
-                // answered stages: the bot's line, then you
-                Repeater {
-                    model: ["look", "names", "personality", "life", "connect", "facts", "pair", "voice", "brief"].filter(function (s) { return onb.answers[s] !== undefined && s !== onb.stage })
-                    delegate: ColumnLayout {
-                        required property string modelData
-                        Layout.fillWidth: true
-                        spacing: 10
-                        BotLine { text: onb.lines[modelData] }
-                        YouLine { text: onb.said(modelData) }
-                    }
-                }
-
-                // the current question
-                BotLine { text: onb.stage === "personality" && (onb.answers.names || {}).user_name
-                                ? "Nice to meet you, " + onb.answers.names.user_name + ". Pick my personality. It changes how I talk and how I move."
-                                : (onb.stage === "names" && onb.botName.length ? onb.botName + " it is. And what should I call you?" : onb.lines[onb.stage]) }
-
-                // ---- the card for this stage (.onb-card: rises in) ----
-                Item {
-                    id: cardHost
+                width: Math.min(scroll.availableWidth, 840)
+                x: Math.max(0, (scroll.availableWidth - width) / 2)
+                spacing: 12
+                ColumnLayout {
+                    visible: !setup.sid
                     Layout.fillWidth: true
-                    Layout.leftMargin: 42
-                    implicitHeight: cardLoader.implicitHeight
-                    property real t: 0
-                    opacity: t
-                    transform: Translate { y: (1 - cardHost.t) * 12 }
-                    NumberAnimation on t { id: rise; from: 0; to: 1; duration: Theme.reducedMotion ? 0 : 450; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0.8, 0.2, 1, 1, 1] }
-                    Connections { target: onb; function onStageChanged() { cardHost.t = 0; rise.restart() } }
-                    Loader {
-                        id: cardLoader
-                        width: parent.width
-                        sourceComponent: ({ look: lookCard, personality: vibeCard, life: lifeCard, connect: connectCard, facts: factsCard, pair: pairCard, voice: voiceCard, brief: briefCard, done: doneCard })[onb.stage] || null
+                    spacing: 10
+                    BotFace {
+                        Layout.alignment: Qt.AlignHCenter
+                        size: 116
+                        track: true
+                        bodyName: bodyPicker.currentText || "blob"
+                        color: /^#[0-9a-fA-F]{6}$/.test(colourField.text) ? colourField.text : "#f4f4f5"
+                        state: "sleeping"
                     }
-                }
-                Text { visible: onb.err.length > 0; text: onb.err; color: Tokens.red; font.family: Theme.fontSans; font.pixelSize: 12; Layout.leftMargin: 42 }
-            }
-        }
-
-        // composer (names)
-        Item {
-            Layout.fillWidth: true
-            implicitHeight: 80
-            Rectangle {
-                x: Math.max(24, (parent.width - 860) / 2); y: 12
-                width: Math.min(860, parent.width - 48); height: 52
-                radius: 20; color: Tokens.s1; border.width: 1; border.color: field.activeFocus ? Tokens.faint : Tokens.line2
-                RowLayout {
-                    anchors.fill: parent; anchors.leftMargin: 16; anchors.rightMargin: 8; spacing: 8
-                    TextField {
-                        id: field
+                    Copy { text: qsTr("Choose your executive’s appearance and model"); font.pixelSize: 18 }
+                    ComboBox {
+                        id: bodyPicker
                         Layout.fillWidth: true
-                        enabled: onb.stage === "names"
-                        placeholderText: onb.stage === "names" ? (onb.botName.length ? "Type your name…" : "Type a name for me…") : "Use the buttons above"
-                        color: Tokens.fg; placeholderTextColor: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 15
-                        background: null
-                        onAccepted: send.clicked()
-                        Component.onCompleted: forceActiveFocus()
+                        Accessible.name: qsTr("Body")
+                        model: setup.bodies
+                        currentIndex: Math.max(0, setup.bodies.indexOf(setup.face.body || "blob"))
                     }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {
+                            model: setup.colours
+                            delegate: RoundButton {
+                                required property string modelData
+                                Accessible.name: qsTr("Colour %1").arg(modelData)
+                                text: colourField.text === modelData ? "✓" : ""
+                                width: 32; height: 32
+                                background: Rectangle { radius: 16; color: parent.modelData }
+                                onClicked: colourField.text = modelData
+                            }
+                        }
+                    }
+                    TextField {
+                        id: colourField
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Hex colour")
+                        text: setup.face.colour || "#f4f4f5"
+                        placeholderText: "#rrggbb"
+                    }
+                    ProviderPicker { id: firstModel; Layout.fillWidth: true }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Btn {
+                            text: qsTr("Wake executive")
+                            enabled: bridge.connected && firstModel.valid && /^#[0-9a-fA-F]{6}$/.test(colourField.text)
+                            onClicked: setup.call("start", Object.assign(firstModel.value(), {body: bodyPicker.currentText, colour: colourField.text}))
+                        }
+                        Btn {
+                            small: true
+                            text: qsTr("Configure providers")
+                            onClicked: setup.modelOpen = !setup.modelOpen
+                        }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: setup.modelOpen
+                    ProviderPicker { id: replacement; visible: !!setup.sid; Layout.fillWidth: true; initial: setup.modelProposal.id ? setup.modelProposal : setup.selection }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Btn {
+                            text: qsTr("Switch model")
+                            visible: !!setup.sid
+                            enabled: replacement.valid && !setup.busy
+                            onClicked: {
+                                if (setup.modelProposal.id)
+                                    setup.review(setup.modelProposal, "apply", replacement.value())
+                                else setup.call("select_model", replacement.value())
+                            }
+                        }
+                        Btn { text: qsTr("Sign in to Codex"); onClicked: bridge.intelCall("auth.chatgpt.login", {device: true}) }
+                        Btn { text: qsTr("Provider settings"); onClicked: setup.openSettings("server") }
+                        Btn { text: qsTr("Refresh"); onClicked: setup.call("get") }
+                    }
+                    Copy { visible: !!setup.login.userCode; text: qsTr("Enter this device code in your browser: %1").arg(setup.login.userCode || "") }
                     Btn {
-                        id: send
-                        small: true; variant: "pri"; text: "Send"
-                        onClicked: {
-                            var v = field.text.trim(); if (!v.length || onb.stage !== "names") return
-                            field.text = ""
-                            if (!onb.botName.length) onb.botName = v
-                            else onb.answer("names", { "bot_name": onb.botName, "user_name": v })
-                        }
+                        visible: !!setup.login.verificationUrl
+                        text: qsTr("Open sign-in")
+                        onClicked: Qt.openUrlExternally(setup.login.verificationUrl)
                     }
                 }
-            }
-        }
-    }
-
-    // ---- pieces ----
-    component BotLine: RowLayout {
-        property alias text: lineText.text
-        Layout.fillWidth: true
-        spacing: 12
-        BotFace { Layout.alignment: Qt.AlignTop; size: 30; Layout.preferredWidth: 30; Layout.maximumWidth: 30; bodyName: (onb.ex.face || {}).body || "blob"; color: (onb.ex.face || {}).colour || "#f4f4f5" }
-        Text { id: lineText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15; lineHeight: 1.45 }
-    }
-    component YouLine: Item {
-        property alias text: youText.text
-        Layout.fillWidth: true
-        implicitHeight: youBubble.height
-        Rectangle {
-            id: youBubble
-            anchors.right: parent.right
-            width: Math.min(parent.width * 0.72, youText.implicitWidth + 28)
-            height: youText.implicitHeight + 18
-            color: Tokens.s3; border.width: 1; border.color: Tokens.line2
-            topLeftRadius: 18; topRightRadius: 18; bottomLeftRadius: 18; bottomRightRadius: 4
-            Text { id: youText; x: 14; y: 9; width: parent.width - 28; wrapMode: Text.Wrap; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14 }
-        }
-    }
-
-    Component {
-        id: lookCard
-        ColumnLayout {
-            spacing: 10
-            Flow {
-                Layout.fillWidth: true; spacing: 6
                 Repeater {
-                    model: onb.shapes
+                    model: setup.messages.concat(setup.partial ? [{role: "assistant", text: setup.partial}] : [])
                     delegate: Rectangle {
-                        required property string modelData
-                        width: 62; height: 66; radius: 12
-                        color: onb.pickBody === modelData ? Tokens.s3 : (pm.containsMouse ? Tokens.s2 : "transparent")
-                        border.width: onb.pickBody === modelData ? 1 : 0; border.color: Tokens.line2
-                        Column {
-                            anchors.centerIn: parent; spacing: 2
-                            BotFace { anchors.horizontalCenter: parent.horizontalCenter; size: 40; bodyName: modelData; color: onb.pickColour }
-                            Text { anchors.horizontalCenter: parent.horizontalCenter; text: modelData; color: Tokens.faint; font.pixelSize: 10; font.family: Theme.fontSans }
-                        }
-                        MouseArea { id: pm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: onb.pickBody = modelData }
-                    }
-                }
-            }
-            Flow {
-                Layout.fillWidth: true; spacing: 8
-                Repeater {
-                    model: onb.colours
-                    delegate: Rectangle {
-                        required property string modelData
-                        width: 28; height: 28; radius: 14; color: modelData
-                        border.width: onb.pickColour === modelData ? 2 : 0; border.color: Tokens.fg
-                        scale: cm.containsMouse ? 1.12 : 1
-                        Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutBack } }
-                        MouseArea { id: cm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: onb.pickColour = modelData }
-                    }
-                }
-            }
-            Btn { variant: "pri"; small: true; text: "This is me"; onClicked: onb.answer("look", { "body": onb.pickBody, "colour": onb.pickColour }) }
-        }
-    }
-    Component {
-        id: vibeCard
-        Flow {
-            spacing: 6
-            Repeater { model: onb.vibes; delegate: Btn { required property string modelData; small: true; text: modelData; onClicked: onb.answer("personality", { "vibe": modelData }) } }
-        }
-    }
-    Component {
-        id: lifeCard
-        ColumnLayout {
-            spacing: 8
-            Flow {
-                Layout.fillWidth: true; spacing: 6
-                Repeater {
-                    model: onb.lifeOpts
-                    delegate: Btn {
-                        required property string modelData
-                        small: true; text: modelData
-                        variant: onb.life.indexOf(modelData) >= 0 ? "pri" : ""
-                        onClicked: { var l = onb.life.slice(), i = l.indexOf(modelData); if (i >= 0) l.splice(i, 1); else l.push(modelData); onb.life = l }
-                    }
-                }
-            }
-            Btn { small: true; text: "That’s everything"; enabled: onb.life.length > 0; onClicked: onb.answer("life", { "areas": onb.life }) }
-        }
-    }
-    Component {
-        id: connectCard
-        ColumnLayout {
-            spacing: 8
-            Repeater {
-                model: onb.providers
-                delegate: Rectangle {
-                    id: pv
-                    required property var modelData
-                    readonly property var conn: onb.connOf(modelData.id)
-                    readonly property bool open: onb.consent === modelData.id
-                    Layout.fillWidth: true; Layout.maximumWidth: 560
-                    implicitHeight: pvCol.implicitHeight + 20
-                    radius: 14; color: Tokens.s1; border.width: 1; border.color: open ? Tokens.line2 : Tokens.line
-                    Behavior on implicitHeight { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-                    clip: true
-                    ColumnLayout {
-                        id: pvCol
-                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
-                        spacing: 8
-                        RowLayout {
-                            spacing: 10
-                            Rectangle { width: 34; height: 34; radius: 9; color: Qt.alpha(pv.modelData.colour, 0.14)
-                                Text { anchors.centerIn: parent; text: pv.modelData.logo; color: pv.modelData.colour; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Bold } }
-                            ColumnLayout { Layout.fillWidth: true; spacing: 1
-                                Text { text: pv.modelData.name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold }
-                                Text { Layout.fillWidth: true; elide: Text.ElideRight; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12
-                                       text: pv.conn ? "Connected · " + (pv.conn.account || "your account")
-                                                     : pv.modelData.scopes.slice(0, 2).map(function (x) { return x[1] }).join(" · ") } }
-                            Chip { visible: pv.conn !== null; text: "connected"; kind: "ok" }
-                            Btn { visible: pv.conn === null && !pv.open; small: true; text: "Connect"; onClicked: { onb.connMsg = ""; onb.consent = pv.modelData.id } }
-                        }
-                        // the consent: your own sign-in + exactly what the main bot may use
+                        id: bubble
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: bubbleText.implicitHeight + 24
+                        radius: 12
+                        color: modelData.role === "user" ? Tokens.s3 : Tokens.s1
                         ColumnLayout {
-                            visible: pv.open || pv.conn !== null
-                            Layout.fillWidth: true; spacing: 4
-                            Text { visible: pv.open; text: pv.modelData.name + " · sign in with your own account"; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
-                            Text { visible: pv.open; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12
-                                   text: pv.modelData.id === "google" ? "Google’s own consent screen opens in your browser. Cindro never sees your password; the server keeps the token."
-                                                                      : "Paste a token you created. It stays on the server; bots only get the data." }
+                            id: bubbleText
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 12
+                            Copy { text: bubble.modelData.role === "user" ? qsTr("You") : setup.executive.name || qsTr("Executive"); color: Tokens.mut; font.pixelSize: 12 }
+                            Copy { text: bubble.modelData.text }
+                        }
+                    }
+                }
+                Copy {
+                    visible: setup.busy && !setup.partial
+                    text: qsTr("Thinking…")
+                    color: Tokens.mut
+                }
+                Repeater {
+                    model: (bridge.pendingApprovals || []).filter(a => a.session_id === setup.sid)
+                    delegate: ApprovalCard {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        ask: modelData
+                        bot: setup.executive
+                    }
+                }
+                Repeater {
+                    model: setup.cards
+                    delegate: Rectangle {
+                        id: proposal
+                        required property var modelData
+                        readonly property string kind: modelData.kind
+                        property var changes: ({})
+                        readonly property var labels: ({
+                            identity: qsTr("Executive identity"), model: qsTr("Executive model"),
+                            memory: qsTr("Review a memory"), bot: qsTr("Proposed specialist"),
+                            briefing: qsTr("Morning briefing"), connections: qsTr("Connect accounts"),
+                            pair: qsTr("Pair a phone"), voice: qsTr("Choose a voice"),
+                            device: qsTr("Manage devices"), workspace: qsTr("Workspace folders"),
+                            permissions: qsTr("Review permissions"), automation: qsTr("Automations"),
+                            memory_review: qsTr("Review memories"), objective: qsTr("Setup objective"),
+                            memory_edit: qsTr("Correct a memory"), memory_remove: qsTr("Remove a memory"),
+                            bot_update: qsTr("Update specialist"), connector_access: qsTr("Connector access"),
+                            progress: qsTr("Setup progress")
+                        })
+                        readonly property var editable: ({
+                            identity: ["name", "user_name", "personality", "body", "colour"],
+                            memory: ["text"], memory_edit: ["text"], memory_remove: ["reason"],
+                            briefing: ["time", "days", "tz"],
+                            bot_update: ["name", "body", "colour", "personality"],
+                            connector_access: ["bot_id", "scope", "decision"],
+                            bot: ["name", "personality", "body", "colour", "reason", "responsibilities", "tools", "permissions", "workspace", "automations"],
+                            objective: ["objective", "status"]
+                        })[kind] || []
+                        Layout.fillWidth: true
+                        color: Tokens.s2
+                        radius: 12
+                        implicitHeight: fields.implicitHeight + 24
+                        ColumnLayout {
+                            id: fields
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 12
+                            Copy { text: proposal.labels[proposal.kind]; font.weight: Font.DemiBold }
+                            Copy { visible: proposal.kind === "memory"; text: proposal.modelData.reason || qsTr("From this conversation"); color: Tokens.mut }
                             Repeater {
-                                model: pv.modelData.scopes
-                                delegate: RowLayout {
-                                    required property var modelData
-                                    readonly property bool on: onb.reviewed.indexOf(modelData[0]) >= 0
-                                    spacing: 8
-                                    Rectangle { width: 16; height: 16; radius: 4; color: parent.on ? Tokens.fg : "transparent"; border.width: 1; border.color: parent.on ? Tokens.fg : Tokens.line2
-                                        Text { anchors.centerIn: parent; visible: parent.parent.on; text: "✓"; color: "#000"; font.pixelSize: 11; font.weight: Font.Bold }
-                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: onb.toggleScope(parent.parent.modelData[0]) } }
-                                    Text { text: modelData[1]; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
-                                           MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: onb.toggleScope(parent.parent.modelData[0]) } }
+                                model: proposal.editable.filter(k => !["identity", "bot_update"].includes(proposal.kind) || proposal.modelData[k] !== undefined)
+                                delegate: ColumnLayout {
+                                    id: fieldRow
+                                    required property string modelData
+                                    Layout.fillWidth: true
+                                    Copy { text: fieldRow.modelData.replaceAll("_", " "); color: Tokens.mut; font.pixelSize: 12 }
+                                    TextField {
+                                        Layout.fillWidth: true
+                                        Accessible.name: fieldRow.modelData.replaceAll("_", " ")
+                                        text: proposal.modelData[fieldRow.modelData] || ""
+                                        onTextEdited: proposal.changes[fieldRow.modelData] = text
+                                    }
                                 }
                             }
-                            RowLayout {
-                                visible: pv.open && (pv.modelData.id !== "google" || onb.needGoogleClient)
-                                spacing: 6
-                                TextField { id: f1; Layout.fillWidth: true; color: Tokens.fg; font.pixelSize: 12
-                                    placeholderText: pv.modelData.id === "google" ? "Google OAuth client id (first time)" : pv.modelData.id === "canvas" ? "https://your-school.instructure.com" : "GitHub token"
-                                    echoMode: pv.modelData.id === "github" ? TextInput.Password : TextInput.Normal
-                                    background: Rectangle { radius: 8; color: Tokens.s2; border.width: 1; border.color: Tokens.line } }
-                                TextField { id: f2; visible: pv.modelData.id !== "github"; Layout.preferredWidth: 170; color: Tokens.fg; font.pixelSize: 12; echoMode: TextInput.Password
-                                    placeholderText: pv.modelData.id === "google" ? "client secret" : "Canvas token"
-                                    background: Rectangle { radius: 8; color: Tokens.s2; border.width: 1; border.color: Tokens.line } }
+                            ProviderPicker {
+                                id: botModel
+                                visible: proposal.kind === "bot" || (proposal.kind === "bot_update" && !!proposal.modelData.provider)
+                                Layout.fillWidth: true
+                                initial: proposal.modelData
                             }
-                            RowLayout {
-                                visible: pv.open
+                            Loader {
+                                active: proposal.kind === "connections" || proposal.kind === "device"
+                                visible: active
+                                Layout.fillWidth: true
+                                sourceComponent: proposal.kind === "connections" ? connections : devices
+                            }
+                            Component { id: connections; ConnectionsCard {} }
+                            Component { id: devices; DevicesCard {} }
+                            Image {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.preferredWidth: 170
+                                Layout.preferredHeight: 170
+                                visible: proposal.kind === "pair" && !!setup.qrSvg
+                                source: visible ? "data:image/svg+xml;utf8," + encodeURIComponent(setup.qrSvg) : ""
+                            }
+                            ComboBox {
+                                id: voicePicker
+                                Layout.fillWidth: true
+                                visible: proposal.kind === "voice"
+                                model: setup.voices
+                                textRole: "label"
+                                onVisibleChanged: if (visible) bridge.listVoices()
+                            }
+                            Repeater {
+                                model: proposal.kind === "progress" ? Object.keys(setup.setupData.objectives || {}) : []
+                                delegate: RowLayout {
+                                    required property string modelData
+                                    Layout.fillWidth: true
+                                    Copy { text: modelData + " · " + setup.setupData.objectives[modelData] }
+                                    Btn {
+                                        small: true
+                                        text: setup.setupData.objectives[parent.modelData] === "skipped" ? qsTr("Revisit") : qsTr("Skip")
+                                        onClicked: setup.call("objective", {objective: parent.modelData,
+                                            status: setup.setupData.objectives[parent.modelData] === "skipped" ? "open" : "skipped"})
+                                    }
+                                }
+                            }
+                            Flow {
+                                Layout.fillWidth: true
                                 spacing: 6
-                                Btn { variant: "pri"; small: true
-                                      text: pv.modelData.id === "google" ? "Sign in with Google" : "Allow"
-                                      onClicked: {
-                                          onb.connMsg = ""
-                                          if (onb.demo) { onb.conns = onb.conns.concat([{ id: pv.modelData.id, status: "connected", account: "you" }]); onb.consent = ""; return }
-                                          if (pv.modelData.id === "google") {
-                                              var sv = []
-                                              if (onb.reviewed.indexOf("calendar.read") >= 0 || onb.reviewed.indexOf("calendar.write") >= 0) sv.push("calendar")
-                                              if (onb.reviewed.indexOf("gmail.read") >= 0) sv.push("gmail")
-                                              if (onb.reviewed.indexOf("drive.read") >= 0) sv.push("drive")
-                                              bridge.connectGoogle(sv, onb.needGoogleClient ? f1.text : "", onb.needGoogleClient ? f2.text : "")
-                                          } else if (pv.modelData.id === "github") {
-                                              if (f1.text.length) bridge.intelCall("connector.github.token.set", { "token": f1.text })
-                                          } else if (f1.text.length && f2.text.length) {
-                                              bridge.intelCall("connector.canvas.set", { "base_url": f1.text, "token": f2.text })
-                                          }
-                                          f1.text = ""; f2.text = ""
-                                      } }
-                                Btn { small: true; variant: "ghost"; text: "Cancel"; onClicked: onb.consent = "" }
+                                Btn {
+                                    visible: proposal.editable.length > 0
+                                    text: proposal.kind === "bot" ? qsTr("Hire specialist") : qsTr("Apply")
+                                    enabled: !botModel.visible || botModel.valid
+                                    onClicked: setup.review(proposal.modelData, "apply", botModel.visible
+                                        ? Object.assign({}, proposal.changes, botModel.value()) : proposal.changes)
+                                }
+                                Btn {
+                                    visible: proposal.kind === "model"
+                                    text: qsTr("Review model")
+                                    onClicked: { setup.modelProposal = proposal.modelData; setup.modelOpen = true }
+                                }
+                                Btn { visible: proposal.kind === "pair"; text: qsTr("Generate QR"); onClicked: bridge.devicesPairStart() }
+                                Btn {
+                                    visible: proposal.kind === "voice" && voicePicker.currentIndex >= 0
+                                    text: qsTr("Preview")
+                                    onClicked: bridge.previewVoice(setup.voices[voicePicker.currentIndex].id)
+                                }
+                                Btn {
+                                    visible: proposal.kind === "voice" && voicePicker.currentIndex >= 0
+                                    text: qsTr("Use voice")
+                                    onClicked: setup.call("card", {card_id: proposal.modelData.id, action: "apply",
+                                        voice: setup.voices[voicePicker.currentIndex].id})
+                                }
+                                Btn {
+                                    readonly property var sections: ({workspace: "files", permissions: "permissions",
+                                        automation: "automations", memory_review: "memory"})
+                                    visible: !!sections[proposal.kind]
+                                    text: qsTr("Open settings")
+                                    onClicked: setup.openSettings(sections[proposal.kind])
+                                }
+                                Btn {
+                                    small: true
+                                    text: qsTr("Dismiss")
+                                    onClicked: {
+                                        if (proposal.modelData.id) setup.review(proposal.modelData, "dismiss")
+                                        else setup.progressOpen = false
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-            Text { visible: onb.connMsg.length > 0; text: onb.connMsg; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap }
-            RowLayout {
-                spacing: 6
-                Btn { small: true; variant: onb.connectedGrants().length ? "pri" : ""; text: "Done connecting"
-                      enabled: onb.conns.some(function (c) { return c.status === "connected" })
-                      onClicked: onb.answer("connect", { "grants": onb.connectedGrants() }) }
-                Btn { small: true; variant: "ghost"; text: "Skip for now"; onClicked: onb.answer("connect", { "grants": [] }) }
-            }
         }
-    }
-    Component {
-        id: factsCard
-        ColumnLayout {
-            spacing: 6
-            Repeater {
-                model: onb.factEdits
-                delegate: Rectangle {
-                    id: fr
-                    required property var modelData
-                    required property int index
-                    Layout.fillWidth: true; Layout.maximumWidth: 560
-                    implicitHeight: 40; radius: 12
-                    color: modelData.keep ? Tokens.s1 : "transparent"; border.width: 1; border.color: modelData.keep ? Tokens.line2 : Tokens.line
-                    opacity: modelData.keep ? 1 : 0.55
-                    Behavior on opacity { NumberAnimation { duration: 160 } }
-                    RowLayout {
-                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 10
-                        Rectangle { width: 18; height: 18; radius: 5; color: fr.modelData.keep ? Tokens.fg : "transparent"; border.width: 1; border.color: fr.modelData.keep ? Tokens.fg : Tokens.line2
-                            Text { anchors.centerIn: parent; visible: fr.modelData.keep; text: "✓"; color: "#000"; font.pixelSize: 12; font.weight: Font.Bold }
-                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                onClicked: { var f = onb.factEdits.slice(); f[fr.index] = Object.assign({}, f[fr.index], { keep: !f[fr.index].keep }); onb.factEdits = f } } }
-                        TextInput { Layout.fillWidth: true; text: fr.modelData.text; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13
-                            clip: true; selectByMouse: true; font.strikeout: !fr.modelData.keep
-                            onEditingFinished: { if (text === fr.modelData.text) return; var f = onb.factEdits.slice(); f[fr.index] = Object.assign({}, f[fr.index], { text: text }); onb.factEdits = f } }
-                        Text { text: fr.modelData.source || ""; color: Tokens.faint; font.family: Theme.fontMono; font.pixelSize: 10 }
-                    }
-                }
-            }
-            RowLayout {
-                Layout.maximumWidth: 560; spacing: 6
-                TextField { id: addFact; Layout.fillWidth: true; color: Tokens.fg; font.pixelSize: 13; placeholderText: "Add something I should know…"
-                    background: Rectangle { radius: 10; color: Tokens.s2; border.width: 1; border.color: Tokens.line }
-                    onAccepted: { if (!text.trim().length) return; onb.factEdits = onb.factEdits.concat([{ text: text.trim(), source: "you", keep: true }]); text = "" } }
-            }
-            RowLayout {
-                spacing: 6
-                Btn { variant: "pri"; small: true
-                      readonly property int n: onb.factEdits.filter(function (f) { return f.keep }).length
-                      text: n ? "Remember " + n + (n === 1 ? " fact" : " facts") : "Remember nothing"
-                      onClicked: onb.answer("facts", { "keep": onb.factEdits.filter(function (f) { return f.keep }).map(function (f) { return f.text }) }) }
-            }
-        }
-    }
-    Component {
-        id: voiceCard
-        ColumnLayout {
-            spacing: 8
-            Flow {
-                Layout.fillWidth: true; Layout.maximumWidth: 600; spacing: 6
-                Repeater {
-                    model: onb.voices
-                    delegate: Btn {
-                        required property var modelData
-                        small: true; text: modelData.label || modelData.id
-                        variant: onb.pickVoice === modelData.id ? "pri" : ""
-                        onClicked: { onb.pickVoice = modelData.id; if (!onb.demo) bridge.previewVoice(modelData.id) }
-                    }
-                }
-            }
-            Text { visible: !onb.voices.length; text: "Loading voices…"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
-            RowLayout {
-                spacing: 6
-                Btn { variant: "pri"; small: true; enabled: onb.pickVoice.length > 0; text: "Use this voice"; onClicked: onb.answer("voice", { "voice": onb.pickVoice }) }
-                Btn { small: true; variant: "ghost"; text: "Skip"; onClicked: onb.answer("voice", {}) }
-            }
-        }
-    }
-    Component {
-        id: pairCard
+        Copy { color: Tokens.mut; visible: !!setup.errorText; text: setup.errorText }
+        Copy { color: Tokens.mut; visible: !!setup.approvalNotice; text: setup.approvalNotice }
         RowLayout {
-            spacing: 14
-            Rectangle {
-                width: 130; height: 130; radius: 10; color: "#ffffff"
-                Image { anchors.fill: parent; anchors.margins: 8; visible: onb.qrSvg.length > 0
-                        source: onb.qrSvg.length ? "data:image/svg+xml;utf8," + encodeURIComponent(onb.qrSvg) : ""; sourceSize.width: 228; sourceSize.height: 228; smooth: false }
-                Text { anchors.centerIn: parent; visible: !onb.qrSvg.length; text: onb.demo ? "QR" : "…"; color: "#000"; font.pixelSize: 14 }
+            Layout.fillWidth: true
+            visible: !!setup.sid
+            TextField {
+                id: composer
+                Layout.fillWidth: true
+                placeholderText: qsTr("Message your executive")
+                Accessible.name: placeholderText
+                onAccepted: setup.send()
             }
-            ColumnLayout {
-                Layout.fillWidth: true; spacing: 6
-                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13
-                       text: "Open the Cindro app on your phone and scan this. Your laptop is already connected." }
-                RowLayout { spacing: 6; Chip { text: "laptop paired"; kind: "ok" } Chip { text: onb.phonePaired ? "phone paired" : "waiting for phone…"; kind: onb.phonePaired ? "ok" : "" } }
-                // the phone paired: move on by itself (its own setup continues there)
-                Timer { running: onb.phonePaired; interval: 1400; onTriggered: onb.answer("pair", { "device": "phone" }) }
-                RowLayout {
-                    spacing: 6
-                    Btn { small: true; text: onb.phonePaired ? "Continue" : "My phone scanned it"; variant: onb.phonePaired ? "pri" : ""; onClicked: onb.answer("pair", {}) }
-                    Btn { small: true; variant: "ghost"; text: "Pair later"; onClicked: onb.answer("pair", { "later": true }) }
-                }
+            Btn {
+                text: setup.busy ? qsTr("Stop") : qsTr("Send")
+                enabled: bridge.connected && (setup.busy || (!setup.waiting && composer.text.trim().length > 0))
+                onClicked: setup.busy ? bridge.stopOnboarding() : setup.send()
             }
         }
-    }
-    Component {
-        id: briefCard
-        ColumnLayout {
-            spacing: 10
-            // E21.03: the team proposed from the life interview — hire before the last question
-            ColumnLayout {
-                visible: !onb.teamDecided && (onb.st.team_proposals || []).length > 0
-                spacing: 8
-                Text { text: "Based on what you told me, here’s the team I’d hire. Each gets its own inbox, memory, workspace and desktop on the server."
-                       Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13 }
-                Flow {
-                    Layout.fillWidth: true; spacing: 10
-                    Repeater {
-                        model: onb.st.team_proposals || []
-                        delegate: Rectangle {
-                            required property var modelData
-                            readonly property var idn: modelData.identity || modelData
-                            width: tRow.implicitWidth + 24; height: 60; radius: 14; color: Tokens.s1; border.width: 1; border.color: Tokens.line
-                            RowLayout { id: tRow; anchors.centerIn: parent; spacing: 10
-                                BotFace { size: 40; bodyName: idn.body || "blob"; color: idn.colour || "#f4f4f5"; state: "happy" }
-                                ColumnLayout { spacing: 0
-                                    Text { text: idn.name || ""; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
-                                    Text { text: idn.personality || ""; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; elide: Text.ElideRight; Layout.maximumWidth: 180 } }
-                            }
-                        }
-                    }
-                }
-                RowLayout {
-                    spacing: 6
-                    Btn { variant: "pri"; small: true; text: "Hire them"
-                          onClicked: { if (!onb.demo) (onb.st.team_proposals || []).forEach(function (p) { bridge.teamCall("bots.hire", { "bot": p.identity ? Object.assign({}, p, p.identity) : p }) }); onb.teamDecided = true } }
-                    Btn { small: true; variant: "ghost"; text: "Not now"; onClicked: onb.teamDecided = true }
-                }
+        Flow {
+            Layout.fillWidth: true
+            visible: !!setup.sid
+            spacing: 6
+            Btn { small: true; text: qsTr("Model"); onClicked: { setup.modelProposal = ({}); setup.modelOpen = !setup.modelOpen } }
+            Btn { small: true; text: qsTr("Progress"); onClicked: setup.progressOpen = !setup.progressOpen }
+            Btn {
+                small: true
+                text: qsTr("Retry")
+                visible: !setup.busy && (!!setup.errorText || setup.setupData.session_state === "error")
+                onClicked: setup.call("retry")
             }
-            Flow {
-                visible: onb.teamDecided || (onb.st.team_proposals || []).length === 0
-                spacing: 6
-                Repeater { model: ["06:30", "06:58", "07:30"]; delegate: Btn { required property string modelData; small: true; text: modelData; onClicked: onb.answer("brief", { "time": modelData }) } }
+            Btn {
+                small: true
+                text: qsTr("Finish setup")
+                enabled: bridge.connected
+                onClicked: setup.call("finish")
             }
-        }
-    }
-    Component {
-        id: doneCard
-        ColumnLayout {
-            spacing: 8
-            FolderDialog {
-                id: doneFolder
-                title: "Pick a folder on this laptop"
-                onAccepted: { var f = Object.assign({}, onb.folderPick); f[onb.folderFor] = bridge.localPath(selectedFolder.toString()); onb.folderPick = f }
-            }
-            Text { text: "Each of us gets a folder on this laptop. It syncs both ways with our workspace on the server."
-                   color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13; Layout.fillWidth: true; wrapMode: Text.Wrap }
-            Repeater {
-                model: [{ id: "exec", name: onb.ex.name || "Cindro" }].concat(onb.hired)
-                delegate: Rectangle {
-                    required property var modelData
-                    Layout.fillWidth: true; Layout.maximumWidth: 560; implicitHeight: 44; radius: 12
-                    color: Tokens.s1; border.width: 1; border.color: Tokens.line
-                    RowLayout {
-                        anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 8; spacing: 10
-                        Text { text: modelData.name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold; Layout.preferredWidth: 80; elide: Text.ElideRight }
-                        Text { Layout.fillWidth: true; elide: Text.ElideMiddle; color: Tokens.mut; font.family: Theme.fontMono; font.pixelSize: 12
-                               text: onb.folderOf(modelData.id, modelData.name) }
-                        Btn { small: true; variant: "ghost"; text: "Change"; onClicked: { onb.folderFor = modelData.id; doneFolder.open() } }
-                    }
-                }
-            }
-            Btn { variant: "pri"; small: true; text: "Start working"
-                  onClicked: {
-                      if (!onb.demo) [{ id: "exec", name: onb.ex.name || "Cindro" }].concat(onb.hired).forEach(function (b) {
-                          if (!bridge.botFolders[b.id] || onb.folderPick[b.id]) bridge.setBotFolder(b.id, onb.folderOf(b.id, b.name))
-                      })
-                      onb.finished()
-                  } }
         }
     }
 }

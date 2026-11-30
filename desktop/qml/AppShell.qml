@@ -45,6 +45,12 @@ Item {
         var i = indexOfKey(key)
         if (i >= 0) currentIndex = i
     }
+    property string setupSettingsSection: ""
+    function openSettingsSection(section) {
+        setupSettingsSection = ""
+        setupSettingsSection = section
+        go("settings")
+    }
     function openPalette() { cmdPalette.show() }
     // open a bot's standing chat (the Bots page listens)
     signal botRequested(string id)
@@ -385,7 +391,20 @@ Item {
     Component { id: phoneComp;    PhonePage {} }
     Component { id: faceGalleryComp; FaceGallery {} }
     // E18.11: Grok-style Settings (17 panels; the old SettingsPage is "Server setup")
-    Component { id: settingsComp; SettingsShell {} }
+    Component {
+        id: settingsComp
+        SettingsShell {
+            id: settingsPage
+            Connections {
+                target: shell
+                function onSetupSettingsSectionChanged() {
+                    if (shell.setupSettingsSection)
+                        settingsPage.open(shell.setupSettingsSection)
+                }
+            }
+            Component.onCompleted: if (shell.setupSettingsSection) open(shell.setupSettingsSection)
+        }
+    }
     // E18.13: Inbox, Plans, Files
     Component {
         id: inboxComp

@@ -860,6 +860,9 @@ void ApiBrain::handleSseData(const QByteArray &data)
                     // bubble, so per-delta emits fragment every reply downstream
                     // (UI bubbles, history rows, TTS). Flushed in finishTurn().
                     m_pendingText += t;
+                    if (m_opts.streamTextDeltas)
+                        emitEvent(NormalizedBrainEvent(NormalizedBrainEvent::Kind::MessageDelta,
+                            {{QStringLiteral("text"), t}}));
                 }
             } else if (dtype == QStringLiteral("thinking_delta")) {
                 const QString t = delta.value(QStringLiteral("thinking")).toString();
@@ -905,6 +908,9 @@ void ApiBrain::handleSseData(const QByteArray &data)
             m_anySent = true;
             // Buffer, don't emit (see the anthropic text_delta note above).
             m_pendingText += content;
+            if (m_opts.streamTextDeltas)
+                emitEvent(NormalizedBrainEvent(NormalizedBrainEvent::Kind::MessageDelta,
+                    {{QStringLiteral("text"), content}}));
         }
         // reasoning_content (some OpenAI-compatible reasoning models / Ollama).
         const QString reasoning = delta.value(QStringLiteral("reasoning_content")).toString();

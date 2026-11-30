@@ -107,6 +107,9 @@ class DeviceClient(
     val pendingApprovalCount: StateFlow<Int> = _pendingApprovalCount.asStateFlow()
     private fun pendingChanged() { _pendingApprovalCount.value = pendingIds.size }
 
+    private val _onboarding = MutableStateFlow<JsonObject?>(null)
+    val onboarding: StateFlow<JsonObject?> = _onboarding.asStateFlow()
+
     private val _uiPrefs = MutableStateFlow<JsonObject?>(null)
     val uiPrefs: StateFlow<JsonObject?> = _uiPrefs.asStateFlow()
     fun setUiPrefs(p: JsonObject) { _uiPrefs.value = p }
@@ -335,6 +338,10 @@ class DeviceClient(
                 obj.getAsJsonObject("data")?.get("approval_id")?.takeIf { it.isJsonPrimitive }?.asString
                     ?.let { pendingIds.remove(it); pendingChanged(); _approvalResolved.tryEmit(it) }
                 // fall through: the session stream may also use it
+            }
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "onboarding.changed") {
+                _onboarding.value = obj.getAsJsonObject("data")
+                return
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "ui.prefs.changed") {
                 obj.getAsJsonObject("data")?.let { _uiPrefs.value = it }
