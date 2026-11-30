@@ -346,6 +346,7 @@ def _host_box(box):
     st, fb = box["st"], box["fb"]
     stubs = {
         "pveversion": 'echo "pve-manager/9.1.1/x (running kernel: 6.17)"',
+        "nproc": 'echo 8',
         "pveum": f'''ST={st}
 case "$*" in
   "user token list cindro@pve --output-format json") [ -e $ST/pve-token ] && echo '[{{"tokenid":"provision"}}]' || echo '[]' ;;
@@ -430,7 +431,7 @@ def test_host_never_modifies_an_existing_vm_with_wrong_cpu(box):
     fake = FakePve(vms=[{"vmid": 130, "name": "cindro-core", "cpu": "kvm64", "status": "running"}])
     api = _PveHttp(fake)
     rc, out = install(box, "--template-vmid", "9000", answer="y", role=None, env_extra={"CINDRO_PVE_API": api.url})
-    assert rc == 1 and "failed=host-provision" in out
+    assert rc == 1 and "CPU type" in out and "failed=host-confirm" in out
     assert fake.writes == []            # it reported the problem; it did not "fix" someone's VM
 
 
@@ -658,3 +659,66 @@ def test_cindro_pair_refuses_to_use_the_engine_token(tmp_path):
     out = subprocess.run([sys.executable, str(CORE / "cindro-pair.py"), "--config-dir", str(cfg)],
                          capture_output=True, text=True, timeout=30)
     assert out.returncode == 1 and "admin/admin_token" in out.stderr
+
+
+def test_host_reports_api_verification_failure_without_redownloading(box):
+    _host_box(box)
+    (box['st'] / 'pve-token').touch()
+    tok = box['root'] / 'root/.config/cindro'
+    tok.mkdir(parents=True)
+    (tok / 'pve-token.json').write_text(json.dumps({'token_id': 'cindro@pve!provision', 'secret': 'secret'}))
+    (tok / 'pve-token.json').chmod(0o600)
+    (box['fb'] / 'nproc').write_text('#!/bin/sh\necho 8\n')
+    (box['fb'] / 'nproc').chmod(0o755)
+    fake = FakePve()
+    fake.route = lambda method, path, params: (403, 'permission denied')
+    api = _PveHttp(fake)
+    sha = hashlib.sha256(b'fedora-kde-image').hexdigest()
+    rc, out = install(box, '--image-url', 'https://example.test/fedora-kde.qcow2', '--image-sha256', sha,
+                      answer='y', role=None, env_extra={'CINDRO_PVE_API': api.url})
+    assert rc != 0 and 'HTTP 403: permission denied' in out
+    assert not any('CHANGE curl' in c for c in changes(box))
+    assert fake.writes == []
+
+
+def test_failed_install_reuses_downloaded_image_on_retry(box):
+    _host_box(box)
+    fake = FakePve(image=False, agent_ifaces=[
+        {'name': 'eth0', 'ip-addresses': [{'ip-address-type': 'ipv4', 'ip-address': '192.168.1.60'}]}])
+    imp = box['root'] / 'var/lib/vz/import'
+    route = fake.route
+    fail = [True]
+    def retry_route(method, path, params):
+        if path == '/nodes/pve/storage/local/content':
+            return 200, [{'volid': f'local:import/{f.name}'} for f in imp.glob('*.qcow2')]
+        if method == 'POST' and path == '/nodes/pve/qemu' and fail[0]:
+            return 500, 'injected creation failure'
+        return route(method, path, params)
+    fake.route = retry_route
+    api = _PveHttp(fake)
+    args = ['--image-url', 'https://example.test/fedora-kde.qcow2', '--image-sha256',
+            hashlib.sha256(b'fedora-kde-image').hexdigest()]
+    env = {'CINDRO_PVE_API': api.url}
+    rc, out = install(box, *args, answer='y', role=None, env_extra=env)
+    assert rc == 1 and 'injected creation failure' in out
+    assert len([c for c in changes(box) if 'CHANGE curl' in c]) == 1
+    fail[0] = False
+    rc, out = install(box, *args, answer='y', role=None, env_extra=env)
+    assert rc == 0, out
+    assert len([c for c in changes(box) if 'CHANGE curl' in c]) == 1
+    assert any(v['name'] == 'cindro-core' and v['status'] == 'running' for v in fake.vms.values())
+
+
+def test_host_template_clone_requires_confirmation_and_skips_image(box):
+    _host_box(box)
+    fake = FakePve(vms=[{'vmid': 9000, 'name': 'fedora-template'}], agent_ifaces=[
+        {'name': 'eth0', 'ip-addresses': [{'ip-address-type': 'ipv4', 'ip-address': '192.168.1.60'}]}])
+    api = _PveHttp(fake)
+    env = {'CINDRO_PVE_API': api.url}
+    rc, out = install(box, '--template-vmid', '9000', answer='n', role=None, env_extra=env)
+    assert rc != 0 and fake.writes == [] and changes(box) == []
+    rc, out = install(box, '--template-vmid', '9000', answer='y', role=None, env_extra=env)
+    assert rc == 0, out
+    assert any(path == '/nodes/pve/qemu/9000/clone' for _, path, _ in fake.writes)
+    assert fake.configs[9001]['cpu'] == 'host' and fake.configs[9001]['cores'] == '4'
+    assert not any('CHANGE curl' in c for c in changes(box))

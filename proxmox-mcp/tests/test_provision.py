@@ -239,7 +239,7 @@ def test_failed_task_stops_the_run(token_file):
 def test_status_flags_a_vm_without_cpu_host(token_file, capsys):
     fake = FakePve(vms=[{"vmid": 120, "name": "cindro-core", "cpu": "kvm64", "status": "running"}])
     rc, out = run(["status"], fake, token_file)
-    assert rc == 1 and json.loads(out)["cpu"] == "kvm64"
+    assert rc == 2 and json.loads(out)["cpu"] == "kvm64"
     assert "never modifies an existing VM" in capsys.readouterr().err
     assert fake.writes == []
 
@@ -340,3 +340,64 @@ def test_real_urllib_transport_against_a_local_fake_api(token_file):
     assert rc == 0, out.getvalue()
     assert fake.vms[100]["status"] == "running" and fake.configs[100]["cpu"] == "host"
     assert all(h.get("Authorization") == f"PVEAPIToken={TOKEN_ID}={SECRET}" for *_, h in fake.requests)
+
+
+def test_loopback_tls_accepts_proxmox_ca_without_key_usage_but_checks_identity(tmp_path, monkeypatch):
+    """Exercise the actual TLS handshake with a Proxmox-style CA and leaf."""
+    import ssl
+    import subprocess
+
+    def openssl(*args):
+        subprocess.run(['openssl', *args], cwd=tmp_path, check=True, capture_output=True)
+
+    openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+            '-subj', '/CN=Test CA', '-keyout', 'ca.key', '-out', 'ca.pem',
+            '-addext', 'basicConstraints=critical,CA:TRUE')
+    openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost',
+            '-keyout', 'server.key', '-out', 'server.csr')
+    (tmp_path / 'ext').write_text('subjectAltName=DNS:localhost\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n')
+    openssl('x509', '-req', '-in', 'server.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key',
+            '-CAcreateserial', '-days', '1', '-out', 'server.pem', '-extfile', 'ext')
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data": "ok"}')
+        def log_message(self, *args):
+            pass
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(tmp_path / 'server.pem', tmp_path / 'server.key')
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    original = ssl.create_default_context
+    def strict_context(*args, **kwargs):
+        ctx = original(*args, **kwargs)
+        ctx.verify_flags |= ssl.VERIFY_X509_STRICT
+        return ctx
+    monkeypatch.setattr(ssl, 'create_default_context', strict_context)
+    try:
+        base = f'https://localhost:{server.server_port}/api2/json'
+        assert pv.PveApi(base, TOKEN_ID, SECRET, ca_file=str(tmp_path / 'ca.pem')).get('/nodes') == 'ok'
+        with pytest.raises(pv.ProvisionError, match='certificate verify failed'):
+            pv.PveApi(base.replace('localhost', '127.0.0.1'), TOKEN_ID, SECRET,
+                      ca_file=str(tmp_path / 'ca.pem')).get('/nodes')
+        with pytest.raises(pv.ProvisionError, match='certificate verify failed'):
+            pv.PveApi(base, TOKEN_ID, SECRET, ca_file=None).get('/nodes')
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_remote_api_keeps_strict_verification(tmp_path, monkeypatch):
+    import ssl
+    original = ssl.create_default_context
+    contexts = []
+    def strict_context(*args, **kwargs):
+        ctx = original(*args, **kwargs)
+        ctx.verify_flags |= ssl.VERIFY_X509_STRICT
+        contexts.append(ctx)
+        return ctx
+    monkeypatch.setattr(ssl, 'create_default_context', strict_context)
+    pv.PveApi('https://remote.example/api2/json', TOKEN_ID, SECRET)
+    assert contexts[0].verify_flags & ssl.VERIFY_X509_STRICT
