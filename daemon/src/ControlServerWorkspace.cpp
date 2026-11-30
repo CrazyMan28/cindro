@@ -334,7 +334,11 @@ Response ControlServer::dispatchWorkspace(const Request &req)
     }
     if (QFileInfo(root).canonicalFilePath() != root)
         return fail(QStringLiteral("unavailable"), QStringLiteral("workspace directory changed or is offline"));
-    if (workspaceSyncRootExcluded(root))
+    const QString canonicalData = QFileInfo(dataDir()).canonicalFilePath();
+    const bool managedWorkspace = !canonicalData.isEmpty() &&
+        (root == canonicalData + QStringLiteral("/bots/") + record->owner + QStringLiteral("/workspace") ||
+         root == canonicalData + QStringLiteral("/workspaces/") + record->id);
+    if (!managedWorkspace && workspaceSyncRootExcluded(root))
         return fail(QStringLiteral("bad_path"), QStringLiteral("credential and browser locations cannot sync"));
     if (method == QStringLiteral("workspace.folder.set")) {
         const QString host = p.value(QStringLiteral("host")).toString().trimmed().left(80);
