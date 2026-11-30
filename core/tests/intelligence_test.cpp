@@ -36,7 +36,9 @@ int main(int argc, char **argv)
     ps.setPath(td.filePath("profiles.json"));
     QString err;
     check(ps.set(prof("executive", "codex", "", "high"), &err), "executive profile: " + err);
-    check(!ps.set(prof("executive", "codex", "", "xhigh"), &err), "codex has no xhigh effort");
+    check(!ps.set(prof("executive", "codex", "", "extreme"), &err), "unsupported effort is rejected");
+    check(ps.set(prof("agent:codex", "chatgpt", "gpt-5.5", "xhigh"), &err),
+          "a profile can store an effort supported by the live Codex catalog");
     check(!ps.set(prof("nope", "codex"), &err), "unknown role refused");
     check(!ps.set(prof("coding", "bogus"), &err), "unknown provider refused");
     ModelProfile fb = prof("coding", "claude", "", "xhigh");

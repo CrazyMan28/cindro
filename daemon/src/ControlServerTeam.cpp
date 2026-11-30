@@ -651,7 +651,8 @@ Response ControlServer::dispatchTeam(const Request &req)
                 else
                     b->trustDomain = v;
             }
-        m_team.upsertBot(*b);
+        if (!m_team.upsertBot(*b))
+            return fail(QStringLiteral("store_error"), m_team.lastError());
         if (p.contains(QStringLiteral("trust_domain")))
             revalidateAgentDesktopBindings();
         broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), b->id}});

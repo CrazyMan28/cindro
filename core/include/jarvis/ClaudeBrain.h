@@ -49,6 +49,7 @@ public:
         // `--permission-mode plan`, which was tried and rejected: it blanket-denies
         // EVERY MCP tool call with no allowlist override, which would also break
         // present_plan/agent_start/todo_write.
+        bool conversationOnly = false;
         QStringList disallowedTools; // empty => nothing removed
         // E08.04: a Claude Code settings file (`--settings <path>`) carrying the
         // blocking PreToolUse hook that sends native Bash/Write/Edit/Task/WebFetch

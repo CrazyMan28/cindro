@@ -47,6 +47,12 @@ Legend: L = Linux desktop · W = Windows desktop · A = Android.
 
 ## Setup chat (first run)
 
+The [executive setup smoke](../../scripts/onboarding_smoke.py) exercises session history,
+restart, cross-device continuation, edited proposals and signed approvals against
+a real daemon with a Codex protocol fixture. The [pairing smoke](../../scripts/onboarding_pair_smoke.py)
+checks QR output and the Linux Qt overlay. The first-run parity boxes below still
+need a signed-in model and native device evidence.
+
 | # | Item | Prototype reference | L | W | A |
 |---|---|---|---|---|---|
 | S1 | Setup is a chat with the bot, not settings screens | `ui-sim.js` `Onboarding` | [ ] | [ ] | [ ] |

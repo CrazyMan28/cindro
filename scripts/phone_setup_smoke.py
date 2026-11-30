@@ -7,7 +7,7 @@ channel, against a REAL jarvisd:
   2. auth.pin is NOT reachable from the phone (the phone is the second factor)
   3. devices.lend.set phone categories (off|ask|on) -> devices.lend.get, and
      the phone can't change what another device lends
-  4. the phone answers the first-run chat's "pair" stage
+  4. pairing hands off to executive setup without advancing a scripted stage
 
     env -u PYTHONPATH uv run --with 'websockets,pynacl,cryptography' python scripts/phone_setup_smoke.py
 """
@@ -56,17 +56,17 @@ async def smoke(d):
     r = await phone.call("devices.lend.set", {"device_id": oid, "patch": {"phone": {"camera": "on"}}})
     ok(err(r) == "forbidden", "a phone can't change another device's lends", r)
 
-    for stage, ans in (("look", {"body": "cloud", "colour": "#ff9f1c"}),
-                       ("names", {"bot_name": "Nova", "user_name": "Sam"}),
-                       ("personality", {"vibe": "Calm"}),
-                       ("life", {"areas": ["school"]}),
-                       ("connect", {"grants": []}),
-                       ("facts", {"keep": []})):
-        await adm.call("onboarding.answer", {"stage": stage, "answer": ans})
-    st = await phone.call("onboarding.get", {})
-    ok(st.get("stage") == "pair", "the server chat waits at pair", st.get("stage"))
-    r = await phone.call("onboarding.answer", {"stage": "pair", "answer": {"device": pid}})
-    ok(r.get("stage") == "voice", "the phone's setup answers pair; the chat moves on", r.get("stage") or r)
+    state = await phone.call("onboarding.get")
+    ok(state.get("phase") == "appearance" and not state.get("session_id"),
+       "the paired phone can open executive setup", state.get("phase"))
+    result = await phone.call("onboarding.finish")
+    ok(err(result) == "not_started", "pairing alone does not finish executive setup", result)
+    result = await phone.call("onboarding.suspend")
+    ok(result.get("phase") == "suspended", "the phone can postpone the conversation", result.get("phase"))
+    result = await phone.call("onboarding.reset")
+    ok(result.get("phase") == "appearance", "the phone can resume choosing an executive", result.get("phase"))
+    lends = await phone.call("devices.lend.get", {"device_id": pid})
+    ok((lends.get("lend") or {}).get("phone") == patch["phone"], "pausing setup leaves the phone's grants in place")
 
 
 if __name__ == "__main__":

@@ -91,6 +91,8 @@ import com.cindro.app.voice.WakeService
 private object Routes {
     const val PAIR = "pair"
     const val SETUP = "setup" // E21.05 PhoneSetupFlow
+    const val EXECUTIVE_SETUP = "executive_setup?reopen={reopen}"
+    fun executiveSetup(reopen: Boolean = false) = "executive_setup?reopen=$reopen"
     const val SESSIONS = "sessions"
     const val CANVAS = "canvas"
     const val COMPUTER = "computer?sessionId={sessionId}"
@@ -272,9 +274,22 @@ fun AppNav(
                     activity = activity,
                     onDone = {
                         nav.navigate(PhoneTab.HOME.graph) { popUpTo(Routes.SETUP) { inclusive = true } }
-                        openStanding("exec")
+                        nav.navigate(Routes.executiveSetup())
                     },
                 )
+            }
+
+            composable(Routes.EXECUTIVE_SETUP) { entry ->
+                Gated(appUnlocked, activity, { appUnlocked = true }) {
+                    com.cindro.app.ui.setup.ExecutiveOnboardingScreen(
+                        repo = app.repository,
+                        activity = activity,
+                        reopen = entry.arguments?.getString("reopen") == "true",
+                        onDone = ::goBack,
+                        onCompleted = { goBack(); openStanding("exec") },
+                        onOpen = { route -> nav.navigate(route) },
+                    )
+                }
             }
 
             // ---- M4 / E19.01: one nested graph per bottom tab -------------------
@@ -452,7 +467,11 @@ fun AppNav(
                 composable(Routes.TAB_SETTINGS) {
                     Gated(appUnlocked, activity, { appUnlocked = true }) {
                         com.cindro.app.ui.shell.SettingsList(onOpen = { route ->
-                            nav.navigate(if (route == "computer") Routes.computer() else route)
+                            nav.navigate(when (route) {
+                                "computer" -> Routes.computer()
+                                "executive_setup" -> Routes.executiveSetup(reopen = true)
+                                else -> route
+                            })
                         })
                     }
                 }

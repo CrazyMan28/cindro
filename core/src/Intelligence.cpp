@@ -35,7 +35,10 @@ QStringList ProfileStore::efforts(const QString &provider)
 {
     if (provider == QStringLiteral("claude") || provider == QStringLiteral("server_claude"))
         return {QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high"), QStringLiteral("xhigh")};
-    if (provider == QStringLiteral("codex") || provider == QStringLiteral("chatgpt") || provider == QStringLiteral("api:openai"))
+    if (provider == QStringLiteral("codex") || provider == QStringLiteral("chatgpt"))
+        return {QStringLiteral("none"), QStringLiteral("minimal"), QStringLiteral("low"), QStringLiteral("medium"),
+                QStringLiteral("high"), QStringLiteral("xhigh"), QStringLiteral("max"), QStringLiteral("ultra")};
+    if (provider == QStringLiteral("api:openai"))
         return {QStringLiteral("minimal"), QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high")};
     return {}; // the provider has no effort knob
 }

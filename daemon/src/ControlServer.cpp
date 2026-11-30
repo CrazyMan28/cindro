@@ -202,6 +202,7 @@ bool ControlServer::start()
     seedInternalDocsSkill();
     seedPhoneSkill();
     seedPlanningSkill();
+    seedOnboardingSkill();
     // MIRROR HEAL: skills only mirror into ~/.claude/skills / ~/.codex/skills at
     // creation time, and the mirror silently skips a CLI that isn't installed
     // yet. Re-mirror everything each start so "installed claude/codex AFTER
@@ -1369,7 +1370,8 @@ QString ControlServer::coerceModelForBrain(const QString &brain, const QString &
 {
     if (model.isEmpty())
         return model;
-    if (mergedModelsForBrain(brain).contains(QJsonValue(model)))
+    if (mergedModelsForBrain(brain).contains(QJsonValue(model)) ||
+        (brain == QStringLiteral("codex") && (m_caps.find(brain, model) || m_caps.find(QStringLiteral("chatgpt"), model))))
         return model;
     // codex: a model set directly in ~/.codex/config.toml is legitimate even
     // when it's not in the static/live catalog — accept the user's own pick
@@ -3001,6 +3003,17 @@ Response ControlServer::handleModelList(const Request &req)
 Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverride,
                                 const CodexMcpOverrides &agentMcpOverrides)
 {
+    const bool onboarding = isExecutiveSetup(row);
+    if (onboarding && !m_sessionProfile.contains(row.id)) {
+        const auto selection = onboardingState().value(QStringLiteral("selection")).toObject();
+        ModelProfile profile;
+        profile.roleKey = QStringLiteral("executive");
+        profile.provider = selection.value(QStringLiteral("provider")).toString();
+        profile.model = row.model;
+        profile.effort = selection.value(QStringLiteral("effort")).toString();
+        if (!profile.provider.isEmpty())
+            m_sessionProfile.insert(row.id, profile);
+    }
     // E14: a session's model profile survives a daemon restart.
     if (!m_sessionProfile.contains(row.id)) {
         const QJsonValue stored = m_memSettings.value(QStringLiteral("session_profiles")).toObject().value(row.id);
@@ -3067,7 +3080,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
     const bool hasNestedDesk =
         !agentMcpOverrides.args.isEmpty() || m_agentDesktops.has(row.id);
     const bool wantsGlobalEngine =
-        !hasNestedDesk && !m_explicitServerDesktops.contains(row.id) &&
+        !onboarding && !hasNestedDesk && !m_explicitServerDesktops.contains(row.id) &&
         (row.profile == QStringLiteral("coworker") || v1TakeoverFallback ||
          m_autoGlobalEngineSessions.contains(row.id));
     const bool globalEngineOk = wantsGlobalEngine && realScreenApproved(row.id);
@@ -3080,6 +3093,24 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
     else
         m_realScreenInjected.remove(row.id);
 
+    if (row.brain == QStringLiteral("codex") && onboarding) {
+        CodexAppServerBrain::Options options;
+        options.cwd = dataDir();
+        options.model = row.model;
+        options.effort = m_sessionProfile.value(row.id).effort;
+        options.sandbox = QStringLiteral("read-only");
+        options.resumeThreadId = row.threadId;
+        options.requireResume = true;
+        options.turnTimeoutMs = 120000;
+        options.codexHome = dataDir() + QStringLiteral("/agent/") + row.id + QStringLiteral("/codex-home");
+        options.forceChatGptLogin = m_sessionProfile.value(row.id).provider == QStringLiteral("chatgpt");
+        options.configOverrides = {QStringLiteral("features.shell_tool=false"),
+            QStringLiteral("features.unified_exec=false"), QStringLiteral("web_search=\"disabled\""),
+            QStringLiteral("include_apply_patch_tool=false")};
+        auto *brain = new CodexAppServerBrain(options, this);
+        brain->setSessionId(row.id);
+        return brain;
+    }
     const auto profile = m_sessionProfile.constFind(row.id);
     const bool hasModelProfile = profile != m_sessionProfile.constEnd();
     if (row.brain == QStringLiteral("codex")) {
@@ -3194,7 +3225,10 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         opts.cwd = cwdOverride.isEmpty() ? m_config.effectiveCwd() : cwdOverride;
         opts.model = hasModelProfile ? row.model : coerceModelForBrain(row.brain, row.model);
         opts.profile = row.profile;
-        if (auto pit = m_sessionProfile.constFind(row.id); pit != m_sessionProfile.constEnd() && !pit->effort.isEmpty())
+        opts.conversationOnly = onboarding;
+        if (onboarding)
+            opts.effort = m_sessionProfile.value(row.id).effort;
+        else if (auto pit = m_sessionProfile.constFind(row.id); pit != m_sessionProfile.constEnd() && !pit->effort.isEmpty())
             opts.effort = pit->effort; // E14.01 (default stays "xhigh")
         // RESUME prior context when re-spawning a brain for an EXISTING session
         // (daemon restart / crash / idle-teardown): seed the claude session id
@@ -3251,7 +3285,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         }
         // E24.06: the gateway (one server, session token) instead of the user's
         // raw servers; MCP calls are then policy-gated in the daemon.
-        if (m_mcp && m_gatewayPort > 0) {
+        if (!onboarding && m_mcp && m_gatewayPort > 0) {
             bool anyUser = false;
             for (const McpServerRow &r : m_mcp->list())
                 anyUser |= r.enabled && !r.builtin;
@@ -3309,8 +3343,9 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.provider = profile->provider.mid(4);
             opts.effort = profile->effort;
         }
-        const bool toolsAllowed = !hasModelProfile || !profile->chatOnly;
+        const bool toolsAllowed = !onboarding && (!hasModelProfile || !profile->chatOnly);
         opts.systemPrompt = memorySystemBlock();
+        opts.streamTextDeltas = onboarding;
         // Resolve a key (or pool of keys — jarvis#76 item 5) for the model's
         // provider from secrets.json. Ollama needs none; every other provider
         // family (incl. gemini/xai/deepseek — jarvis#76 item 11) reads its own
@@ -3962,8 +3997,13 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
                                      const QString &target, const QString &parentSessionId,
                                      const QString &agent, const QString &agentPromptOverride,
                                      const QString &scheduleTargetRef, bool inheritSelfPlanMode,
-                                     const QString &standingBotId)
+                                     const QString &standingBotId, bool executiveSetup)
 {
+    if (scheduleTargetRef == QStringLiteral("executive-onboarding") && !executiveSetup) {
+        if (err)
+            *err = QStringLiteral("Use onboarding.start to open the executive setup conversation.");
+        return {};
+    }
     // Custom-agent (subagent) resolution: when this session runs AS an agent,
     // a DEFINED agent supplies its brain/model/profile + system prompt; but an
     // AD-HOC subagent (an unknown name + an inline system prompt) is fine too —
@@ -3990,16 +4030,20 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
 
     // E14.01: the bot's model profile (session -> agent -> role default). An
     // explicit brain/model from the caller still wins.
-    const std::optional<ModelProfile> mprof = profileForNewSession(agentName, parentSessionId, standingBotId);
+    const std::optional<ModelProfile> mprof = executiveSetup
+        ? std::nullopt : profileForNewSession(agentName, parentSessionId, standingBotId);
     if (mprof) {
         if (const QString why = m_caps.unsupportedReason(*mprof); !why.isEmpty()) {
             if (err)
                 *err = QStringLiteral("model profile %1 is unsupported: %2").arg(mprof->roleKey, why);
             return QString(); // never silently run without tools or on a failed model
         }
-        if (effBrain.isEmpty())
+        // A permanent bot's configured profile supersedes model defaults in
+        // its legacy AGENT.md. Explicit choices on session.create still win.
+        const bool botProfile = mprof->roleKey.startsWith(QStringLiteral("agent:"));
+        if (effBrain.isEmpty() || (botProfile && brainName.isEmpty()))
             effBrain = mprof->brainName();
-        if (effModel.isEmpty() && effBrain == mprof->brainName())
+        if ((effModel.isEmpty() || (botProfile && model.isEmpty())) && effBrain == mprof->brainName())
             effModel = modelForProfile(*mprof);
     }
     SessionRow row;
@@ -4260,7 +4304,7 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
     // inside its parent chat's sub-agent tree. Fanning children out here raised
     // windows and pushed a "New session" notification to every phone PER dispatched
     // subagent (part of the jarvis#72 "chats keep popping out as subagents" mess).
-    if (row.parentSessionId.isEmpty() && standingBotId.isEmpty()) {
+    if (row.parentSessionId.isEmpty() && standingBotId.isEmpty() && !isExecutiveSetup(row)) {
         broadcastSessionOpened(row.id, row.title);  // control-WS fan-out (desktop)
         emit sessionOpened(row.id, row.title);      // device-WS + FCM fan-out (phone)
     }
@@ -4363,6 +4407,13 @@ void ControlServer::onTurnFinished(const QString &sessionId)
         m_toolLoopWarned.remove(sessionId);
         m_toolLoopStopping.remove(sessionId);
         m_pendingTurns.remove(sessionId);
+        return;
+    }
+
+    if (const auto row = m_store.get(sessionId); row && isExecutiveSetup(*row)) {
+        if (row->state == QStringLiteral("running"))
+            m_store.updateState(sessionId, QStringLiteral("idle"));
+        publishOnboarding();
         return;
     }
 
@@ -4612,7 +4663,7 @@ void ControlServer::generateSessionTitle(const QString &sessionId, const QString
 
 bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                                   const QStringList &images, QString *err,
-                                  const QString &turnSource, const QString &scheduleId)
+                                  const QString &turnSource, const QString &scheduleId, bool setupRetry)
 {
     // E07.05: no new turn of any kind (user, phone, scheduler, queue, subagent
     // wake, auto-continue) while the emergency stop is engaged.
@@ -4621,6 +4672,79 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             *err = QStringLiteral("emergency stop is engaged; call emergency.resume first");
         return false;
     }
+    const auto setupRow = m_store.get(sessionId);
+    if (setupRow && isExecutiveSetup(*setupRow)) {
+        const QString actor = currentActor();
+        const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
+        if (actor != QStringLiteral("admin") && !(device && (device->role == QStringLiteral("client") ||
+                                                            device->role == QStringLiteral("phone")))) {
+            if (err)
+                *err = QStringLiteral("Only the user can send a turn to executive setup.");
+            return false;
+        }
+        onboardingState();
+        const bool setupActive = m_onboarding.value(QStringLiteral("phase")).toString() != QStringLiteral("completed");
+        QString effectiveText = text.trimmed();
+        if (!images.isEmpty() || (effectiveText.isEmpty() && !setupRetry)) {
+            if (err)
+                *err = QStringLiteral("Send a text message in executive setup.");
+            return false;
+        }
+        if (effectiveText.size() > 32000 || Redactor::redact(effectiveText) != effectiveText ||
+            MemoryStore::looksLikeCredential(effectiveText)) {
+            if (err)
+                *err = QStringLiteral("Use the secure settings to enter credentials and keep each message under 32,000 characters.");
+            return false;
+        }
+        Brain *brain = m_brains.value(sessionId);
+        if (!brain) {
+            brain = makeBrain(*setupRow, dataDir(), {});
+            if (brain) {
+                connect(brain, &Brain::event, this, &ControlServer::onBrainEvent);
+                connect(brain, &Brain::turnFinished, this, &ControlServer::onTurnFinished);
+                m_brains.insert(sessionId, brain);
+            }
+        }
+        if (!brain || brain->isBusy()) {
+            if (err)
+                *err = brain ? QStringLiteral("Wait for the response or stop it first.")
+                             : QStringLiteral("The selected provider is unavailable. Choose another model.");
+            return false;
+        }
+        const QString prompt = onboardingPrompt(*setupRow);
+        if (prompt.isEmpty()) {
+            if (err)
+                *err = QStringLiteral("The executive onboarding skill could not be loaded.");
+            return false;
+        }
+        if (effectiveText.isEmpty())
+            effectiveText = QStringLiteral("Begin our first conversation. Greet the user naturally and offer a way to get started.");
+        const QString context = compileTurnContext(sessionId, effectiveText);
+        if (!context.isEmpty())
+            effectiveText = context + QStringLiteral("\n---\n") + effectiveText;
+        // The daily executive remains free to learn after setup. During setup,
+        // only explicitly reviewed facts are written to durable memory.
+        if (!text.trimmed().isEmpty() && !setupRetry) {
+            publishLifecycleEvent(sessionId, NormalizedBrainEvent::message(QStringLiteral("user"), text));
+            if (!setupActive)
+                syncTurnMemory(sessionId, text);
+        }
+        brain->setSystemPromptAppend(prompt);
+        if (qobject_cast<CodexAppServerBrain *>(brain)) {
+            // Recompute configuration between turns; thread instructions are
+            // loaded only on thread start by the Codex protocol.
+            effectiveText = prompt + QStringLiteral("\n---\n") + effectiveText;
+        }
+        m_userStopped.remove(sessionId);
+        m_onboardingCards.remove(sessionId);
+        m_onboardingPartial.clear();
+        m_store.updateState(sessionId, QStringLiteral("running"));
+        m_turnAnnounced.insert(sessionId);
+        publishLifecycleEvent(sessionId, NormalizedBrainEvent::turnStarted());
+        brain->send(effectiveText, images);
+        return true;
+    }
+
     const bool canonical = !m_store.standingBot(sessionId).isEmpty();
     if (canonical && !turnSource.isEmpty() && m_injectionHeld.contains(sessionId)) {
         if (err)
@@ -5561,6 +5685,15 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         const PendingApproval pa = it.value();
         m_pendingApprovals.erase(it); // single-use
         QString workspaceError;
+        Response onboardingApplied;
+        if (allow && pa.payload.contains(QStringLiteral("onboarding_card")) && pa.askKind == QStringLiteral("onboarding")) {
+            const QJsonObject binding = pa.payload.value(QStringLiteral("binding")).toObject();
+            if (binding.value(QStringLiteral("policy_rev")).toInteger() != m_policy.rev())
+                onboardingApplied = Response::failure(0, QStringLiteral("policy_changed"), QStringLiteral("Review the card again after the policy change."));
+            else
+                onboardingApplied = dispatchOnboarding({0, QStringLiteral("onboarding.card"),
+                    pa.payload.value(QStringLiteral("onboarding_card")).toObject()}, true);
+        }
         const bool workspaceApplied = !allow || !pa.payload.contains(QStringLiteral("workspace_action")) ||
             applyWorkspaceApproval(pa.payload.value(QStringLiteral("workspace_action")).toObject(), approvalId,
                                    &workspaceError);
@@ -5572,7 +5705,7 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         ra.at = now;
         ra.by = currentActor();
         m_resolvedApprovals.insert(approvalId, ra);
-        m_audit.record(QStringLiteral("approval.") + pa.kind, allow && workspaceApplied, QStringLiteral("high"),
+        m_audit.record(QStringLiteral("approval.") + pa.kind, allow && workspaceApplied && onboardingApplied.ok, QStringLiteral("high"),
                        QStringLiteral("%1 %2 (%3) by %4")
                            .arg(allow ? QStringLiteral("allowed") : QStringLiteral("denied"),
                                 pa.askKind, pa.question.left(80), currentActor()),
@@ -5584,7 +5717,11 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         ev.insert(QStringLiteral("by_device"), ra.by);
         if (!workspaceApplied)
             ev.insert(QStringLiteral("apply_error"), workspaceError);
+        if (!onboardingApplied.ok)
+            ev.insert(QStringLiteral("apply_error"), onboardingApplied.errorMessage);
         announceApprovalResolved(ev);
+        if (!onboardingApplied.ok)
+            return fail(onboardingApplied.errorCode, onboardingApplied.errorMessage);
         if (!workspaceApplied)
             return fail(QStringLiteral("workspace_apply_failed"), workspaceError);
         if (pa.kind == QStringLiteral("plan") && allow && !pa.sessionId.isEmpty()) {
@@ -5863,6 +6000,14 @@ Response ControlServer::handleSessionSend(const Request &req)
 {
     const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
     const QString text = req.params.value(QStringLiteral("text")).toString();
+    if (const auto row = m_store.get(sessionId); row && isExecutiveSetup(*row)) {
+        if (text.trimmed().isEmpty() || req.params.value(QStringLiteral("images")).toArray().size() > 0)
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Send a text message in executive setup."));
+        QString error;
+        if (!sendToSession(sessionId, text, {}, &error))
+            return Response::failure(req.id, QStringLiteral("turn_failed"), error);
+        return Response::success(req.id, {{QStringLiteral("accepted"), true}});
+    }
 
     const QStringList images = decodeSendImages(
         req.params.value(QStringLiteral("images")).toArray(), sessionId);
@@ -6045,6 +6190,11 @@ Response ControlServer::handleSessionList(const Request &req)
 
 Response ControlServer::handleSessionHistory(const Request &req)
 {
+    if (currentActor() == QStringLiteral("engine")) {
+        const auto row = m_store.get(req.params.value(QStringLiteral("session_id")).toString());
+        if (row && isExecutiveSetup(*row))
+            return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Executive setup is a private user conversation."));
+    }
     return sessionHistoryResponse(m_store, req);
 }
 
@@ -6159,8 +6309,12 @@ Response ControlServer::handleSessionSearch(const Request &req)
     const QString sessionFilter =
         req.params.value(QStringLiteral("session_id")).toString();
     QJsonObject result;
-    result.insert(QStringLiteral("hits"),
-                  searchHitsToJson(m_store.searchEvents(q, limit, ctxWin, sessionFilter)));
+    auto hits = m_store.searchEvents(q, limit, ctxWin, sessionFilter);
+    if (currentActor() == QStringLiteral("engine")) {
+        const QString setupId = onboardingState().value(QStringLiteral("session_id")).toString();
+        hits.removeIf([&](const SessionSearchHit &hit) { return hit.sessionId == setupId; });
+    }
+    result.insert(QStringLiteral("hits"), searchHitsToJson(hits));
     return Response::success(req.id, result);
 }
 
@@ -6180,10 +6334,12 @@ Response ControlServer::handleSessionSubscribe(QWebSocket *client, const Request
     //         event with seq > last_seq_seen is replayed to THIS client as ordinary
     //         session.event frames (seq-stamped), then a session.replayed marker.
     QSet<QString> ids;
+    const QString setupId = currentActor() == QStringLiteral("engine")
+        ? onboardingState().value(QStringLiteral("session_id")).toString() : QString();
     const QJsonArray arr = req.params.value(QStringLiteral("session_ids")).toArray();
     for (const QJsonValue &v : arr) {
         const QString s = v.toString();
-        if (!s.isEmpty())
+        if (!s.isEmpty() && s != setupId)
             ids.insert(s);
     }
     const QString mode = req.params.value(QStringLiteral("mode")).toString(QStringLiteral("replace"));
@@ -7894,6 +8050,11 @@ void ControlServer::reapPendingApprovals(const QString &sessionId, const QString
 bool ControlServer::requestTakeOver(const QString &sessionId, QString *err,
                                     QString *approvalIdOut)
 {
+    if (const auto row = m_store.get(sessionId); row && isExecutiveSetup(*row)) {
+        if (err)
+            *err = QStringLiteral("The executive setup conversation does not drive your screen.");
+        return false;
+    }
     Brain *brain = m_brains.value(sessionId, nullptr);
     if (!brain) {
         if (err)
@@ -14273,10 +14434,54 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
         || ev.kind == NormalizedBrainEvent::Kind::Error)
         m_turnAnnounced.remove(sessionId);
 
+    const auto setupRow = m_store.get(sessionId);
+    const bool onboarding = setupRow && isExecutiveSetup(*setupRow);
+    if (ev.kind == NormalizedBrainEvent::Kind::MessageDelta) {
+        if (!onboarding)
+            return;
+        m_onboardingPartial += ev.fields.value(QStringLiteral("text")).toString();
+        if (m_onboardingPartial.size() > 32000)
+            return;
+        // The last word might be a credential or the start of a card marker.
+        // Expose only a complete prefix of the redacted, prose-only draft.
+        QStringList lines;
+        const QString marker = QStringLiteral("CINDRO_CARD");
+        const auto all = m_onboardingPartial.split(QLatin1Char('\n'));
+        for (int i = 0; i < all.size(); ++i) {
+            QString line = all.at(i);
+            if (line.trimmed().startsWith(marker) || marker.startsWith(line.trimmed()))
+                continue;
+            if (i == all.size() - 1) {
+                const int cut = line.lastIndexOf(QLatin1Char(' '), -2);
+                line = cut < 0 ? QString() : line.left(cut);
+            }
+            lines.append(line);
+        }
+        const QString text = Redactor::redact(lines.join(QLatin1Char('\n')));
+        if (!text.isEmpty()) {
+            ev.fields.insert(QStringLiteral("text"), text);
+            broadcastSessionEvent(sessionId, ev);
+            emit sessionEvent(sessionId, ev);
+        }
+        return;
+    }
+    if (onboarding) {
+        if (ev.kind == NormalizedBrainEvent::Kind::Message)
+            m_onboardingPartial.clear();
+        filterOnboardingEvent(sessionId, ev);
+        if (ev.kind == NormalizedBrainEvent::Kind::Message &&
+            ev.fields.value(QStringLiteral("text")).toString().isEmpty())
+            return;
+        if (ev.kind == NormalizedBrainEvent::Kind::Final &&
+            !ev.fields.value(QStringLiteral("cancelled")).toBool())
+            commitOnboardingCards(sessionId);
+    }
+
     noteFaceEvent(sessionId, ev);
     annotateToolEvent(sessionId, ev); // E13.07 activity label + E13.10 detail record
     noteUsage(sessionId, ev);         // E14.03 usage ledger
-    noteMemoryEvent(sessionId, ev);   // E16.03 episodes + E16.05 token meter
+    if (!onboarding || m_onboarding.value(QStringLiteral("phase")).toString() == QStringLiteral("completed"))
+        noteMemoryEvent(sessionId, ev); // E16.03 episodes + E16.05 token meter
 
     // Persist first so history is durable even if no client is connected. The
     // assigned seq is stamped onto the live frame (E05.01).
@@ -14296,8 +14501,10 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
         if (!threadId.isEmpty())
             m_store.updateThreadId(sessionId, threadId);
     } else if (ev.kind == NormalizedBrainEvent::Kind::Final) {
-        m_store.updateState(sessionId, QStringLiteral("idle"));
-        noteTurnDone(sessionId, ev); // E15.01: only user chats notify, through the router
+        if (!onboarding || setupRow->state != QStringLiteral("error"))
+            m_store.updateState(sessionId, QStringLiteral("idle"));
+        if (!onboarding)
+            noteTurnDone(sessionId, ev); // E15.01: only user chats notify, through the router
         // PRIMARY subagent-done trigger: a subagent's turn just completed (its
         // summary is already persisted above), so wake its parent now. This is far
         // more reliable than turnFinished (which can lag/never fire for a child).
@@ -14337,7 +14544,7 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
         // finishing already wakes its parent with a [SUBAGENT DONE] summary
         // (wakeParentForSubagent); toasting each child too spammed the desktop
         // with raw session ids for internal agents the user never launched.
-        if (auto r = m_store.get(sessionId); !r || r->parentSessionId.isEmpty())
+        if (auto r = m_store.get(sessionId); !onboarding && (!r || r->parentSessionId.isEmpty()))
             m_notify.taskDone(QStringLiteral("Session ") + sessionId
                               + QStringLiteral(" finished a turn."));
         // Notification hook (observational).
@@ -14473,7 +14680,10 @@ void ControlServer::broadcastSessionEvent(const QString &sessionId, const Normal
     const QJsonObject frame = makeSessionEventFrame(sessionId, ev);
     const QString payload =
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
+    const bool setup = sessionId == m_onboarding.value(QStringLiteral("session_id")).toString();
     for (QWebSocket *client : std::as_const(m_clients)) {
+        if (setup && !m_adminClients.contains(client))
+            continue;
         // Scoped clients (those that sent session.subscribe) only receive events for
         // the session ids they are viewing; everything else is filtered out HERE, at
         // the source, so a foreign session can never reach them. Clients that never

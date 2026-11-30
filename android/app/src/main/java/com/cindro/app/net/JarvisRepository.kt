@@ -212,6 +212,15 @@ class JarvisRepository(
     fun disconnect() = client.shutdown()
 
     /** Events scoped to one session, mapped to their BrainEvent payload. */
+    val onboarding: StateFlow<JsonObject?> get() = client.onboarding
+
+    suspend fun watchOnboarding(sessionId: String) {
+        viewed += sessionId
+        val params = Params.of("mode" to "add")
+        params.add("session_ids", JsonArray().apply { add(sessionId) })
+        client.request("session.subscribe", params).orThrow()
+    }
+
     fun eventsFor(sessionId: String): Flow<SessionEvent> {
         viewed += sessionId
         return events.filter { it.sessionId == sessionId }

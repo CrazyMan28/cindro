@@ -1,76 +1,77 @@
 #!/usr/bin/env python3
-"""E21.04 live smoke: the phone-pairing step of the first-run chat, against a
-REAL jarvisd and the REAL desktop app:
-
-  1. the first-run chat is at "pair"; the desktop shows the pairing QR
-     (devices.pair_start — the QR carries the Tailscale address when there is one)
-  2. a phone pairs with that server while the chat is open
-  3. the desktop notices the phone (devices.changed -> devices.overview) and the
-     chat moves on by itself (onboarding stage "voice")
-
-    env -u PYTHONPATH uv run --with 'websockets,pynacl,cryptography' python \\
-        scripts/onboarding_pair_smoke.py --jarvisd build/daemon/jarvisd [--sidebar build/desktop/cindro-sidebar]
-"""
-
+"""Render a model-requested pairing card and verify a phone can join the same setup."""
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
-import os
-import subprocess
+from pathlib import Path
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from smoke_lib import control, ok, pair_device, run_main  # noqa: E402
-
-ap = argparse.ArgumentParser(add_help=False)
-ap.add_argument("--sidebar", default=None)
-extra, rest = ap.parse_known_args()
-sys.argv = [sys.argv[0]] + rest
+from onboarding_smoke import FIXTURE, start, turn, until
+from smoke_lib import Daemon, control, finish, find_jarvisd, ok, pair_device
 
 
-async def smoke(d):
-    adm = await control(d)
-    for stage, ans in (("look", {"body": "cloud", "colour": "#ff9f1c"}), ("names", {"bot_name": "Nova", "user_name": "Sam"}),
-                       ("personality", {"vibe": "Calm"}), ("life", {"areas": ["school"]}),
-                       ("connect", {"grants": []}), ("facts", {"keep": []})):
-        await adm.call("onboarding.answer", {"stage": stage, "answer": ans})
-    st = await adm.call("onboarding.get", {})
-    ok(st.get("stage") == "pair", "the first-run chat waits at pair", st.get("stage"))
+async def run(d, sidebar):
+    admin = await control(d)
+    state = await start(admin, False)
+    sid = state["session_id"]
+    await until(lambda: admin.call("onboarding.get"), lambda s: not s.get("busy"))
+    await turn(admin, sid, "PAIR_CARD")
+    pending = await admin.call("onboarding.get")
+    ok(any(c["kind"] == "pair" for c in pending["cards"].values()), "the model requested a typed pairing card")
+    pair = await admin.call("devices.pair_start")
+    ok("<svg" in pair.get("qr_svg", "") and bool(pair.get("code")), "the native pairing API creates a real QR")
+    phone, pid, _, _ = await pair_device(d, admin, "setup-galaxy", {"kind": "phone", "platform": "android"})
+    state = await phone.call("onboarding.get")
+    ok(bool(pid) and state.get("phase") == "active" and state.get("session_id") == sid,
+       "pairing keeps the same executive conversation open")
+    await admin.call("settings.set", {"patch": {"auth_lock_enabled": False}})
+    with Path(d.cfg, "config.toml").open("a") as cfg:
+        cfg.write(f"\n[ports]\ncontrol = {d.cport}\n")
+    screen = Path(d.home, "screen.json")
+    screen.write_text(json.dumps({"screens": [
+        {"name": "QA", "x": 0, "y": 0, "width": 1440, "height": 900, "logicalDpi": 96}
+    ]}))
+    env = d.env()
+    env.update({"QT_QPA_PLATFORM": f"offscreen:configfile={screen}", "QT_FORCE_STDERR_LOGGING": "1",
+                "CINDRO_SHOT_DELAY_MS": "5500"})
+    shot = Path(d.home, "pair-card.png")
+    process = await asyncio.create_subprocess_exec(str(sidebar), "--page", "onboarding", "--shot", str(shot),
+        env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), 25)
+    finally:
+        if process.returncode is None:
+            process.terminate()
+            await process.wait()
+    issues = [line for line in output.decode(errors="replace").splitlines()
+              if "OnboardingChat.qml:" in line or "ConnectionsCard.qml:" in line or "QQmlApplicationEngine failed" in line]
+    ok(process.returncode == 0 and shot.is_file(), "the desktop renders the setup overlay", process.returncode)
+    ok(not issues, "setup QML reports no runtime errors", issues[:10])
 
-    sidebar = extra.sidebar or os.path.join(os.path.dirname(d.binary), "..", "desktop", "cindro-sidebar")
-    if not os.path.exists(sidebar):
-        ok(False, "desktop app binary found", sidebar)
-        return
-    await adm.call("settings.set", {"patch": {"auth_lock_enabled": False, "setup_complete": True}})
-    with open(os.path.join(d.cfg, "config.toml"), "a") as fh:
-        fh.write(f"\n[ports]\ncontrol = {d.cport}\n")
-    scr = os.path.join(d.home, "screen.json")
-    with open(scr, "w") as fh:
-        json.dump({"screens": [{"name": "s", "x": 0, "y": 0, "width": 1440, "height": 900, "logicalDpi": 96}]}, fh)
-    env = {k: v for k, v in d.env().items() if "proxy" not in k.lower()}
-    env.update({"QT_QPA_PLATFORM": f"offscreen:configfile={scr}", "QT_FORCE_STDERR_LOGGING": "1", "CINDRO_SHOT_DELAY_MS": "16000"})
-    shot = os.path.join(d.home, "pair.png")
-    proc = subprocess.Popen([sidebar, "--page", "onboarding", "--shot", shot], env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    await asyncio.sleep(6)  # the desktop connects, opens the chat at "pair" and shows the QR
-    phone, pid, _, _ = await pair_device(d, adm, "sam-galaxy")
-    ok(bool(pid), "a phone pairs while the chat shows the QR", pid)
 
-    async def stage():
-        return (await adm.call("onboarding.get", {})).get("stage")
-    for _ in range(40):
-        if await stage() == "voice":
-            break
-        await asyncio.sleep(0.25)
-    s = await stage()
-    ok(s == "voice", "the desktop noticed the phone and the chat moved on by itself", s)
-    out, _ = await asyncio.to_thread(proc.communicate, None, 40)
-    bad = [l for l in out.splitlines() if (".qml:" in l or "TypeError" in l or "ReferenceError" in l) and "shot saved" not in l]
-    ok(proc.returncode == 0 and os.path.exists(shot), "the desktop ran and rendered", proc.returncode)
-    ok(not bad, "no QML errors", bad[:5])
+async def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jarvisd")
+    parser.add_argument("--sidebar")
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args()
+    binary = find_jarvisd(args.jarvisd)
+    if not binary:
+        parser.error("pass --jarvisd PATH")
+    sidebar = Path(args.sidebar) if args.sidebar else Path(binary).parent.parent / "desktop" / "cindro-sidebar"
+    d = Daemon(binary, "cindro-pair-card-", fake_codex=FIXTURE)
+    try:
+        d.start()
+        await d.wait_ready()
+        await run(d, sidebar)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        ok(False, f"pairing smoke raised {type(exc).__name__}: {exc}")
+    return finish(d, args.keep)
 
 
 if __name__ == "__main__":
-    run_main(smoke, "cindro-onbpair-", __doc__)
+    sys.exit(asyncio.run(main()))

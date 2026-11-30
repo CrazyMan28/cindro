@@ -64,6 +64,7 @@ data class SettingsRow(val route: String, val title: String, val desc: String)
 val SETTINGS_ROWS = listOf(
     SettingsRow("set_appearance", "Appearance", "Simple or detailed, motion, start-up"),
     SettingsRow("set_botstudio", "Bot Studio", "Looks and personalities"),
+    SettingsRow("executive_setup", "Executive setup", "Continue your setup conversation"),
     SettingsRow("brains", "Models", "Who thinks with what, where"),
     SettingsRow("phone", "Phone tools", "What the phone lets bots do"),
     SettingsRow("files", "Files", "Bot folders on cindro-core"),

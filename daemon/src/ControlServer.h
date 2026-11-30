@@ -290,7 +290,7 @@ public:
                           const QString &agentPromptOverride = QString(),
                           const QString &scheduleTargetRef = QString(),
                           bool inheritSelfPlanMode = false,
-                          const QString &standingBotId = {});
+                          const QString &standingBotId = {}, bool executiveSetup = false);
 
     // target="real" take-over: after a biometric approval the agent drives the
     // user's ACTIVE real session via the global :8794 engine. requestTakeOver
@@ -309,7 +309,8 @@ public:
     // Send a user turn into an existing live session. False if unknown/inactive.
     bool sendToSession(const QString &sessionId, const QString &text,
                        const QStringList &images, QString *err,
-                       const QString &turnSource = {}, const QString &scheduleId = {});
+                       const QString &turnSource = {}, const QString &scheduleId = {},
+                       bool setupRetry = false);
     bool cancelSession(const QString &sessionId, QString *err);
     // Permanently delete a session: cancel/tear down its live brain + nested
     // desktop first, then drop the row + its event stream from the store.
@@ -1668,11 +1669,28 @@ public:
     struct WsSha { qint64 size = 0; qint64 mtime = 0; QString sha; };
     QHash<QString, WsSha> m_wsShaCache;          // abs path -> last hash (workspace.manifest)
     QString cachedSha(const QString &abs, const QFileInfo &fi);
-    Response dispatchOnboarding(const Request &req);
-    QJsonArray onboardingFactCandidates(); // E21.08
+    Response dispatchOnboarding(const Request &req, bool proofVerified = false);
+    void seedOnboardingSkill();
     QJsonObject onboardingState();
-    void saveOnboarding();
+    bool saveOnboarding(const QJsonObject &next);
+    void publishOnboarding();
+    void refreshOnboardingCodex();
+    QJsonArray onboardingProviders() const;
+    std::optional<ModelProfile> onboardingProfile(const QJsonObject &selection,
+                                                  QString *error) const;
+    QString onboardingPrompt(const SessionRow &row);
+    void filterOnboardingEvent(const QString &id, NormalizedBrainEvent &event);
+    void commitOnboardingCards(const QString &id);
+    Response applyOnboardingCard(const Request &req, const QJsonObject &card);
+    static bool isExecutiveSetup(const SessionRow &row);
     QJsonObject m_onboarding;
+    QHash<QString, QJsonArray> m_onboardingCards;
+    QString m_onboardingPartial;
+    QJsonArray m_onboardingCodexModels;
+    QJsonObject m_onboardingCodexAccount;
+    QSet<QString> m_onboardingCodexQueries;
+    QString m_onboardingCodexError;
+    qint64 m_onboardingCodexChecked = 0;
     QJsonObject uiPrefs();
 private:
     QJsonObject m_uiPrefs;
@@ -1680,7 +1698,7 @@ private:
 public:
     static bool isMemoryV2Method(const QString &m);
 private:
-    Response dispatchMemoryV2(const Request &req);
+    Response dispatchMemoryV2(const Request &req, const QString &newMemoryId = {});
     void initMemoryLayers();
     void saveMemorySettings();
     MemoryAccess memoryAccessForSession(const QString &sid);

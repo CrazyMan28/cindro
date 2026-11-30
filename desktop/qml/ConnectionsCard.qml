@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import CindroSidebar
 
@@ -15,6 +16,7 @@ Rectangle {
     property var scopes: []
     property var bots: []
     property string msg: ""
+    property url githubKeyFile
     Layout.fillWidth: true
     radius: Theme.radiusSm
     color: Theme.surface
@@ -34,6 +36,8 @@ Rectangle {
         function onIntelResult(method, result, error) {
             if (method.indexOf("connector.") !== 0) return
             cc.msg = error.length ? error : (method === "connector.google.oauth.finish" ? "Google connected: " + (result.account || "") : cc.msg)
+            if (method === "connector.github.app.manifest" && !error && result.create_url)
+                Qt.openUrlExternally(result.create_url)
             if (method === "connector.list" && !error.length) { cc.conns = result.connections || []; cc.grants = result.grants || {}; cc.scopes = result.scopes || [] }
             else if (method !== "connector.list" && method !== "connector.google.oauth.begin") cc.load()
         }
@@ -51,38 +55,80 @@ Rectangle {
             model: cc.conns
             delegate: RowLayout {
                 required property var modelData
-                Text { text: modelData.provider + " — " + (modelData.account || "") + "  [" + (modelData.scopes || []).join(", ") + "]  " + modelData.status; color: modelData.status === "connected" ? Theme.text : Theme.textFaint; font.pixelSize: 12; Layout.fillWidth: true }
+                Text { text: modelData.provider + " — " + (modelData.account || "") + "  [" + (modelData.scopes || []).join(", ") + "]  " + modelData.status; color: modelData.status === "connected" ? Theme.text : Theme.textFaint; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap }
                 Button { visible: modelData.status === "connected"; text: "REVOKE"; onClicked: bridge.intelCall("connector.revoke", { "id": modelData.id }) }
             }
         }
-        RowLayout {
-            CheckBox { id: gCal; text: "Calendar"; checked: true }
+        ColumnLayout {
+            Layout.fillWidth: true
+            CheckBox { id: gCal; text: "Google Calendar"; checked: true }
             CheckBox { id: gMail; text: "Gmail" }
-            CheckBox { id: gDrive; text: "Drive" }
-            TextField { id: gId; placeholderText: "Google OAuth client id (first time)"; Layout.fillWidth: true }
-            TextField { id: gSecret; placeholderText: "client secret"; echoMode: TextInput.Password; Layout.preferredWidth: 140 }
+            CheckBox { id: gDrive; text: "Google Drive" }
+            TextField { id: gId; placeholderText: "Google OAuth client ID (first time)"; Layout.fillWidth: true }
+            TextField {
+                id: gSecret
+                placeholderText: "OAuth client secret"
+                Accessible.name: placeholderText
+                echoMode: TextInput.Password
+                Layout.fillWidth: true
+            }
             Button {
-                text: "CONNECT GOOGLE"
+                text: "Connect Google"
+                enabled: gCal.checked || gMail.checked || gDrive.checked
                 onClicked: {
-                    var s = []
-                    if (gCal.checked) s.push("calendar")
-                    if (gMail.checked) s.push("gmail")
-                    if (gDrive.checked) s.push("drive")
-                    bridge.connectGoogle(s, gId.text, gSecret.text)
-                    cc.msg = "Finish the consent in your browser…"
+                    var services = []
+                    if (gCal.checked) services.push("calendar")
+                    if (gMail.checked) services.push("gmail")
+                    if (gDrive.checked) services.push("drive")
+                    bridge.connectGoogle(services, gId.text, gSecret.text)
+                    gSecret.clear()
                 }
             }
         }
-        RowLayout {
-            TextField { id: ghTok; placeholderText: "GitHub token (or set up the Cindro GitHub App)"; echoMode: TextInput.Password; Layout.fillWidth: true }
-            TextField { id: ghRepos; placeholderText: "repos to watch: owner/name, ..."; Layout.fillWidth: true }
+        Button { text: "Set up the Cindro GitHub App"; checkable: true; id: ghSetup }
+        ColumnLayout {
+            visible: ghSetup.checked
+            Layout.fillWidth: true
+            Text {
+                text: "Create and install a GitHub App. Enter its App ID, installation IDs, and generated private key here."
+                color: Theme.textMuted
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            Button { text: "Open GitHub App settings"; onClicked: bridge.intelCall("connector.github.app.manifest", {}) }
+            TextField { id: appId; placeholderText: "App ID"; Layout.fillWidth: true; Accessible.name: placeholderText }
+            TextField { id: installations; placeholderText: "Installation IDs, comma separated"; Layout.fillWidth: true; Accessible.name: placeholderText }
+            FileDialog {
+                id: githubKeyPicker
+                title: "Choose the GitHub App PEM private key"
+                nameFilters: ["PEM private keys (*.pem)"]
+                onAccepted: cc.githubKeyFile = selectedFile
+            }
+            Button { text: cc.githubKeyFile.toString() ? "Key selected" : "Choose private key"; onClicked: githubKeyPicker.open() }
+            TextField { id: ghRepos; placeholderText: "Repositories to watch, owner/name"; Layout.fillWidth: true; Accessible.name: placeholderText }
             Button {
-                text: "CONNECT GITHUB"
+                text: "Save GitHub App"
+                enabled: /^\d+$/.test(appId.text.trim()) && !!cc.githubKeyFile.toString()
+                onClicked: {
+                    var ids = installations.text.split(",").map(x => x.trim()).filter(x => /^\d+$/.test(x))
+                    bridge.connectGithubApp(cc.githubKeyFile, appId.text.trim(), ids,
+                        ghRepos.text.split(",").map(x => x.trim()).filter(Boolean))
+                    cc.githubKeyFile = ""
+                }
+            }
+        }
+        Button { text: "Use a GitHub token"; checkable: true; id: tokenSetup }
+        ColumnLayout {
+            visible: tokenSetup.checked
+            Layout.fillWidth: true
+            TextField { id: ghTok; placeholderText: "GitHub token"; echoMode: TextInput.Password; Layout.fillWidth: true }
+            Button {
+                text: "Connect with token"
                 enabled: ghTok.text.length > 0
                 onClicked: {
-                    bridge.intelCall("connector.github.token.set", { "token": ghTok.text,
-                        "watch_repos": ghRepos.text.split(",").map(function (x) { return x.trim() }).filter(function (x) { return x.length }) })
-                    ghTok.text = ""
+                    bridge.intelCall("connector.github.token.set", { token: ghTok.text,
+                        watch_repos: ghRepos.text.split(",").map(x => x.trim()).filter(Boolean) })
+                    ghTok.clear()
                 }
             }
         }

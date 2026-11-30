@@ -53,16 +53,19 @@ async function ensureConnected() {
   if (connecting || (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING))) {
     return;
   }
-  const { port, token } = await getConfig();
-  if (!token) {
-    console.warn("computer-use: no token configured — open the extension Options page");
-    return;
-  }
+  // Startup, alarms and Options can all request a connection. Claim the
+  // attempt before the async config read, and track the socket during its handshake.
   connecting = true;
   try {
+    const { port, token } = await getConfig();
+    if (!token) {
+      console.warn("computer-use: no token configured — open the extension Options page");
+      return;
+    }
     const sock = new WebSocket(`ws://127.0.0.1:${port}/ws/extension?token=${encodeURIComponent(token)}`);
+    ws = sock;
     sock.onopen = () => {
-      ws = sock;
+      if (ws !== sock) return;
       reconnectDelay = 1000;
       lastCloseCode = null;
       setBadge(true);
@@ -77,7 +80,8 @@ async function ensureConnected() {
     };
     sock.onmessage = (ev) => onCommand(sock, ev.data);
     sock.onclose = (ev) => {
-      if (ws === sock) ws = null;
+      if (ws !== sock) return;
+      ws = null;
       lastCloseCode = ev.code;
       setBadge(false);
       // 4401 = bad token: retry slowly, the user needs to fix Options.
@@ -103,6 +107,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === "cu-reconnect") {
     if (ws) try { ws.close(); } catch (e) {}
     ws = null;
+    setBadge(false);
     reconnectDelay = 1000;
     ensureConnected();
     sendResponse({ ok: true });

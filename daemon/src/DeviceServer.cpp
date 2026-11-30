@@ -223,9 +223,13 @@ bool DeviceServer::start()
         connect(m_control, &ControlServer::onboardingChanged, this, [this](const QJsonObject &st) {
             const QString text = QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("v"), 1},
                 {QStringLiteral("event"), QStringLiteral("onboarding.changed")}, {QStringLiteral("data"), st}}).toJson(QJsonDocument::Compact));
-            for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it)
-                if (it.value().authed)
+            for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it) {
+                if (!it.value().authed)
+                    continue;
+                const auto device = m_control->devices().get(it.value().deviceId);
+                if (device && (device->role == QStringLiteral("client") || device->role == QStringLiteral("phone")))
                     it.key()->sendTextMessage(text);
+            }
         });
         // E05.03: approval.resolved{by_device} to EVERY authed device, so a
         // second phone/laptop showing the same prompt marks it stale at once.
@@ -975,6 +979,8 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("auth.chatgpt.cancel") ||
         method == QStringLiteral("checkin.create") ||
         method == QStringLiteral("checkin.update") ||
+        method == QStringLiteral("connector.google.oauth.begin") ||
+        method == QStringLiteral("connector.github.app.set") ||
         method == QStringLiteral("connector.grant") ||
         method == QStringLiteral("connector.revoke") ||
         method == QStringLiteral("bots.identity.set") ||
@@ -1043,7 +1049,9 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("memory.list"),     QStringLiteral("memory.search"),
         QStringLiteral("ui.prefs.get"),    QStringLiteral("ui.prefs.set"),
         QStringLiteral("home.summary"),    QStringLiteral("devices.status"),
-        QStringLiteral("onboarding.get"),  QStringLiteral("onboarding.answer"), QStringLiteral("onboarding.reset"),
+        QStringLiteral("onboarding.get"), QStringLiteral("onboarding.start"), QStringLiteral("onboarding.finish"),
+        QStringLiteral("onboarding.suspend"), QStringLiteral("onboarding.reset"), QStringLiteral("onboarding.retry"),
+        QStringLiteral("onboarding.select_model"), QStringLiteral("onboarding.card"), QStringLiteral("onboarding.objective"),
         QStringLiteral("recovery_pin.status"), QStringLiteral("recovery_pin.set"),
         QStringLiteral("memory.add"),      QStringLiteral("memory.remove"),
         QStringLiteral("auth.chatgpt.status"), QStringLiteral("auth.chatgpt.login"), QStringLiteral("auth.chatgpt.cancel"),

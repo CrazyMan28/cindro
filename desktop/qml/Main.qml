@@ -38,14 +38,21 @@ Window {
     property bool locked: false
     property bool authChecked: false
 
-    // ---- first-launch SETUP WIZARD -----------------------------------------
-    // Shown (modal overlay) until settings report setup_complete=true. Defaults
-    // FALSE so a fresh install (and the offscreen gui_selftest, where no daemon
-    // ever answers settings.get) instantiates the wizard; a configured install
-    // flips it true on the first settings load, hiding it.
-    property bool setupComplete: typeof shotMode !== "undefined" && shotMode === true
-    // Settings › Appearance › First-run setup: show the wizard again
-    Connections { target: Theme; function onSetupReplaysChanged() { floatWin.setupComplete = false } }
+    property bool onboardingOpen: typeof startPageName !== "undefined" && startPageName === "onboarding"
+    property bool onboardingDismissed: false
+    Connections {
+        target: Theme
+        function onOnboardingReplaysChanged() { floatWin.reopenOnboarding() }
+    }
+    function reopenOnboarding() {
+        onboardingDismissed = false
+        bridge.onboarding("onboarding.reset")
+        onboardingOpen = true
+    }
+    function dismissOnboarding() {
+        onboardingOpen = false
+        onboardingDismissed = true
+    }
 
     function applyLock(enabled) {
         // Only arm the gate ONCE per launch (never re-lock mid-session on a
@@ -60,12 +67,24 @@ Window {
         target: bridge
         function onSettingsLoaded(s) {
             floatWin.applyLock(s.auth_lock_enabled === true)
-            // Drop the wizard once the daemon confirms setup is done.
-            floatWin.setupComplete = (s.setup_complete === true)
         }
         function onConnectedChanged() {
-            if (bridge.connected)
+            if (bridge.connected) {
                 bridge.loadSettings()
+                bridge.onboarding("onboarding.get")
+            }
+        }
+        function onOnboardingState(s, error) {
+            if (error || !s.phase)
+                return
+            if (s.phase === "completed" || s.phase === "suspended") {
+                const completedWhileOpen = floatWin.onboardingOpen && s.phase === "completed"
+                floatWin.onboardingOpen = false
+                if (completedWhileOpen)
+                    floatWin.panel.openBotChat("exec")
+            }
+            else if (!floatWin.onboardingDismissed && !(typeof shotMode !== "undefined" && shotMode === true))
+                floatWin.onboardingOpen = true
         }
         // A session was opened (locally from the Sessions page / a subagent click /
         // a remote session.opened broadcast). Navigate the shell to the CHAT page
@@ -199,35 +218,11 @@ Window {
             Connections { target: Theme; function onBootReplaysChanged() { bootLoader.done = false } }
         }
 
-        // ---- M4 / E21.01: the first-run chat (server state, resumable) --------
-        // Opens on connect while onboarding isn't done (once per launch unless
-        // "Finish later"), from Settings › Run the first-run chat again, or with
-        // --page onboarding for design shots.
         Loader {
-            id: onbLoader
             anchors.fill: parent
             z: 9500
-            property bool open: typeof startPageName !== "undefined" && startPageName === "onboarding"
-            property bool dismissed: false
-            active: open && WindowController.mode !== "dock"
-            sourceComponent: OnboardingChat {
-                onFinished: {
-                    if (stage === "done" && !demo)
-                        floatWin.panel.openBotChat("exec")
-                    onbLoader.open = false
-                    onbLoader.dismissed = true
-                }
-            }
-            Connections {
-                target: bridge
-                function onConnectedChanged() { if (bridge.connected && !onbLoader.dismissed) bridge.onboarding("onboarding.get") }
-                function onOnboardingState(s, e) {
-                    if (!e && s && s.done === false && !onbLoader.dismissed && floatWin.setupComplete
-                        && !(typeof shotMode !== "undefined" && shotMode === true))
-                        onbLoader.open = true
-                }
-            }
-            Connections { target: Theme; function onOnboardingReplaysChanged() { onbLoader.dismissed = false; bridge.onboarding("onboarding.reset"); onbLoader.open = true } }
+            active: floatWin.onboardingOpen && WindowController.mode !== "dock"
+            sourceComponent: onboardingOverlay
         }
 
         // ---- M4 / E21.06: a laptop / PC finds and pairs with cindro-core -------
@@ -251,13 +246,15 @@ Window {
             Connections { target: bridge; function onConnectedChanged() { if (bridge.connected && !bridge.remoteConfigured && !connectLoader.replay) connectLoader.open = false } }
         }
 
-        // ---- SetupWizard overlay (first-launch; below the LockGate) --------
-        Loader {
-            anchors.fill: parent
-            active: !floatWin.setupComplete && WindowController.mode !== "dock"
-            z: 9998
-            sourceComponent: SetupWizard {
-                onFinished: floatWin.setupComplete = true
+    }
+
+    Component {
+        id: onboardingOverlay
+        OnboardingChat {
+            onFinished: floatWin.dismissOnboarding()
+            onOpenSettings: function(section) {
+                floatWin.dismissOnboarding()
+                floatWin.panel.openSettingsSection(section)
             }
         }
     }
@@ -323,14 +320,11 @@ Window {
                 }
             }
 
-            // ---- SetupWizard overlay (docked surface) ----------------------
             Loader {
                 anchors.fill: parent
-                active: !floatWin.setupComplete && WindowController.mode === "dock"
-                z: 9998
-                sourceComponent: SetupWizard {
-                    onFinished: floatWin.setupComplete = true
-                }
+                active: floatWin.onboardingOpen && WindowController.mode === "dock"
+                z: 9500
+                sourceComponent: onboardingOverlay
             }
         }
     }

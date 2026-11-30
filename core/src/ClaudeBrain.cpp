@@ -209,6 +209,9 @@ QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &ima
     // no --mcp-config, --strict-mcp-config alone yields ZERO MCP servers — the
     // correct, safe default for a Jarvis session.
     args << QStringLiteral("--strict-mcp-config");
+    if (m_opts.conversationOnly)
+        args << QStringLiteral("--tools=") << QStringLiteral("--setting-sources=")
+             << QStringLiteral("--include-partial-messages");
     if (!m_opts.permissionMode.isEmpty())
         args << QStringLiteral("--permission-mode") << m_opts.permissionMode;
     if (!m_opts.disallowedTools.isEmpty())
@@ -399,6 +402,17 @@ void ClaudeBrain::onReadyReadStderr()
 
 void ClaudeBrain::handleLine(const QByteArray &line)
 {
+    if (m_opts.conversationOnly) {
+        const QJsonObject frame = QJsonDocument::fromJson(line).object();
+        if (frame.value(QStringLiteral("type")).toString() == QStringLiteral("stream_event")) {
+            const QJsonObject delta = frame.value(QStringLiteral("event")).toObject()
+                                           .value(QStringLiteral("delta")).toObject();
+            const QString text = delta.value(QStringLiteral("text")).toString();
+            if (delta.value(QStringLiteral("type")).toString() == QStringLiteral("text_delta") && !text.isEmpty())
+                emitEvent(NormalizedBrainEvent(NormalizedBrainEvent::Kind::MessageDelta, {{QStringLiteral("text"), text}}));
+            return;
+        }
+    }
     for (const NormalizedBrainEvent &ev : parseClaudeLine(line)) {
         emitEvent(ev);
         if (ev.kind == NormalizedBrainEvent::Kind::Final)
