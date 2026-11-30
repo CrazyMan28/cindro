@@ -127,6 +127,10 @@ HTTPServer(("127.0.0.1", int(os.environ["COMPUTER_USE_PORT"])), Handler).serve_f
           "seed an ephemeral browser profile");
     check(restarted.ensure("session-ephemeral", &error).up, "ephemeral desktop starts");
     restarted.releaseSession("session-ephemeral");
-    check(!QFileInfo::exists(legacy), "release removes the ephemeral browser profile");
+    check(QFileInfo::exists(legacy + "/old"), "stopping a retained session preserves its older browser profile");
+    const QString orphan = tmp.filePath("data/agent/cu-sess_orphan");
+    check(QDir().mkpath(orphan) && write(orphan + "/config.yaml", "stale"), "seed an orphaned engine config");
+    restarted.sweepOrphans();
+    check(!QFileInfo::exists(orphan), "orphan sweep removes engine configs without depending on sway filenames");
     return failures != 0;
 }

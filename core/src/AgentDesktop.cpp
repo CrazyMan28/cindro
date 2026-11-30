@@ -29,6 +29,7 @@
 #include <QScopeGuard>
 #include <QStringList>
 #include <QTimer>
+#include <QThread>
 #include <QTemporaryDir>
 #include <QUrl>
 
@@ -78,16 +79,6 @@ bool privateChild(const QString &parent, const QString &name)
                                                 QFileDevice::ExeOwner);
 }
 
-void removeLegacyProfile(const QString &sessionId)
-{
-    if (!safeSegment(sessionId))
-        return;
-    const QString agentRoot = dataDir() + QStringLiteral("/agent");
-    const QString dir = agentRoot + QLatin1Char('/') + sessionId;
-    const QString profile = dir + QStringLiteral("/chrome");
-    if (!QFileInfo(agentRoot).isSymLink() && !QFileInfo(dir).isSymLink() && !QFileInfo(profile).isSymLink())
-        QDir(profile).removeRecursively();
-}
 
 } // namespace
 
@@ -221,6 +212,20 @@ void AgentDesktop::killProc(QProcess *p, int graceMs)
 
 AgentDesktop::Compositor::~Compositor()
 {
+    const QString lock = profileDir + QStringLiteral("/SingletonLock");
+    if (!profileDir.isEmpty() && QFileInfo(lock).isSymLink() && process &&
+        process->state() == QProcess::Running && !swaysock.isEmpty()) {
+        // Give applications on this desktop a normal close before disconnecting
+        // the display. Chromium flushes the profile and releases its lock.
+        QProcess close;
+        close.start(QStringLiteral("swaymsg"), {QStringLiteral("-s"), swaysock, QStringLiteral("[all] kill")});
+        if (close.waitForFinished(750) && close.exitCode() == 0) {
+            QElapsedTimer wait;
+            wait.start();
+            while (wait.elapsed() < 1500 && QFileInfo(lock).isSymLink())
+                QThread::msleep(25);
+        }
+    }
     killProc(process);
     if (!runtimeDir.isEmpty())
         QDir(runtimeDir).removeRecursively();
@@ -476,6 +481,7 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
     if (!d.compositor || d.compositor->process->state() == QProcess::NotRunning) {
         d.compositor = std::make_shared<Compositor>();
         Compositor &c = *d.compositor;
+        c.profileDir = profileDir;
         const QByteArray digest = QCryptographicHash::hash(ownerKey.toUtf8(), QCryptographicHash::Sha256);
         QTemporaryDir runtime(runtimeRoot() + QStringLiteral("/jarvis-agent-desk-") +
                               QString::fromLatin1(digest.toHex().left(16)) + QStringLiteral("-XXXXXX"));
@@ -716,7 +722,6 @@ void AgentDesktop::releaseSession(const QString &sessionId)
 {
     teardown(sessionId);
     m_reserved.erase(sessionId);
-    removeLegacyProfile(sessionId);
 }
 
 void AgentDesktop::teardownAll()
@@ -861,6 +866,13 @@ int AgentDesktop::sweepOrphans()
             QDir(rt).removeRecursively();
             QDir(cu).removeRecursively();
         }
+    }
+    const auto engineDirs = ad.entryInfoList({QStringLiteral("cu-sess_*")}, QDir::Dirs | QDir::NoSymLinks);
+    for (const QFileInfo &dir : engineDirs) {
+        const QString sessionId = dir.fileName().mid(3);
+        if (!m_desks.contains(sessionId) && !m_startingSessions.contains(sessionId) &&
+            isOrphanDir(dir.absoluteFilePath()))
+            QDir(dir.absoluteFilePath()).removeRecursively();
     }
     for (const QString &conf : ad.entryList({QStringLiteral("sway-desk-*.conf")}, QDir::Files)) {
         const QString runtimeId = conf.mid(5, conf.size() - 10);

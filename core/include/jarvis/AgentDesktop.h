@@ -143,6 +143,7 @@ private:
         QProcess *process = nullptr;
         QString runtimeDir;
         QString confPath;
+        QString profileDir;
         QString waylandDisplay;
         QString swaysock;
         qint64 pid = 0;

@@ -933,6 +933,10 @@ private:
     // re-provision / rebind, and returns the overrides to feed makeBrain().
     // Returns empty overrides if `row` doesn't want computer-use at all.
     AgentDesktopInfo ensureAgentDesktop(const QString &sessionId, QString *err);
+    QString agentDesktopDomain(const QString &sessionId);
+    QString persistentDesktopBot(const QString &sessionId, const QString &domain);
+    void revalidateAgentDesktopBindings();
+    QSet<QString> m_explicitServerDesktops;
     CodexMcpOverrides provisionAutoComputerDesktop(const SessionRow &row);
 
     // Claude `--mcp-config` JSON ({"mcpServers":{...}}) for a coworker session:
