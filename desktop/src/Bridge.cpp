@@ -1728,6 +1728,19 @@ void Bridge::taskCreate(const QString &title, const QString &prompt)
                         {QStringLiteral("request_id"), jarvis::ClientOutbox::newRequestId()}});
 }
 
+// ---- E04.07 Devices card ------------------------------------------------------
+
+void Bridge::devicesOverview()
+{
+    request(QStringLiteral("devices.overview"), {});
+}
+
+void Bridge::lendSet(const QString &deviceId, const QVariantMap &patch)
+{
+    request(QStringLiteral("devices.lend.set"),
+            QVariantMap{{QStringLiteral("device_id"), deviceId}, {QStringLiteral("patch"), patch}});
+}
+
 // ---- Diff review actions ---------------------------------------------------
 
 void Bridge::diffStage(const QString &path)
@@ -4080,6 +4093,12 @@ void Bridge::onTextMessageReceived(const QString &message)
     // Sessions list; the user switches between them there. Here we only RAISE the
     // window so "a new session opened" still surfaces Jarvis. Our own create's echo
     // is ignored entirely via m_creatingSession.
+    // E04.05/E04.07: a device came online / went offline / changed what it lends.
+    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("devices.changed")) {
+        emit devicesChanged();
+        return;
+    }
+
     if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("session.opened")) {
         const QJsonObject data = obj.value(QStringLiteral("data")).toObject();
         const QString sid = data.value(QStringLiteral("session_id")).toString();
@@ -4855,6 +4874,10 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit auditListed(result.value(QStringLiteral("entries")).toList());
     } else if (method == QStringLiteral("task.list")) {
         emit tasksListed(result.value(QStringLiteral("tasks")).toList());
+    } else if (method == QStringLiteral("devices.overview")) {
+        emit devicesOverviewLoaded(result);
+    } else if (method == QStringLiteral("devices.lend.set")) {
+        devicesOverview();
     } else if (method.startsWith(QStringLiteral("task."))) {
         taskList(); // any task mutation: show the new state
 

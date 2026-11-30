@@ -468,6 +468,10 @@ public:
     Q_INVOKABLE void taskReassign(const QString &id, const QString &affinity);
     Q_INVOKABLE void taskCreate(const QString &title, const QString &prompt);
 
+    // ---- E04.07 Devices card ---------------------------------------------------
+    Q_INVOKABLE void devicesOverview();
+    Q_INVOKABLE void lendSet(const QString &deviceId, const QVariantMap &patch);
+
     // ---- Diff review actions (chat diff panel) -----------------------------
     // diff.stage / diff.commit / diff.revert / diff.open_pr {path?,message?} for the
     // active session. Best-effort: the daemon/brain may not implement these yet, so
@@ -911,6 +915,7 @@ signals:
     // ---- Audit results ------------------------------------------------------
     void auditListed(const QVariantList &entries);
     void tasksListed(const QVariantList &tasks);
+    void devicesOverviewLoaded(const QVariantMap &overview);
     void taskActionFailed(const QString &message);
 
     // ---- Diff review results ------------------------------------------------

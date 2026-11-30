@@ -1048,6 +1048,10 @@ public:
         QJsonObject resources;
         qint64 lastHeartbeat = 0;
         bool online = false;
+        // Sent device.heartbeat at least once on this connection. Only those are
+        // swept for missed heartbeats; an older app that never heartbeats counts
+        // as online while its socket is open (no disconnect loop after an update).
+        bool heartbeats = false;
     };
     void noteDeviceLive(const QString &deviceId, const DeviceLive &d);
     void noteDeviceOffline(const QString &deviceId);

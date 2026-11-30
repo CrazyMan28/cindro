@@ -91,6 +91,10 @@ class DeviceClient(
     private val _sessionOpened = MutableSharedFlow<SessionOpened>(extraBufferCapacity = 16)
     val sessionOpened: SharedFlow<SessionOpened> = _sessionOpened.asSharedFlow()
 
+    /** E04.05/E04.07: a device came online / went offline / changed what it lends. */
+    private val _devicesChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    val devicesChanged: SharedFlow<Unit> = _devicesChanged.asSharedFlow()
+
     /** `auth.challenge` events: a desktop/Chrome unlock request (the no-Firebase path). */
     private val _authChallenges = MutableSharedFlow<AuthChallenge>(extraBufferCapacity = 8)
     val authChallenges: SharedFlow<AuthChallenge> = _authChallenges.asSharedFlow()
@@ -203,6 +207,9 @@ class DeviceClient(
                 addProperty("hello", true)
                 addProperty("device_pubkey", identity.publicKeyB64)
                 addProperty("name", deviceName)
+                // E04.01: say what this device is (one device model on the server).
+                addProperty("kind", "phone")
+                addProperty("platform", "android")
             }
             ws.send(hello.toString())
         }
@@ -275,6 +282,10 @@ class DeviceClient(
             }
             SessionOpenedEvent.from(obj)?.let {
                 _sessionOpened.tryEmit(it.opened)
+                return
+            }
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "devices.changed") {
+                _devicesChanged.tryEmit(Unit)
                 return
             }
             AuthChallenge.from(obj)?.let {

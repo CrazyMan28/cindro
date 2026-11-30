@@ -579,6 +579,7 @@ void DeviceServer::onDeviceAuthed(QWebSocket *client, Conn &c)
     live.caps = row->caps;
     live.lastHeartbeat = QDateTime::currentMSecsSinceEpoch(); // connecting is a heartbeat
     live.online = true;
+    live.heartbeats = false; // until this connection sends one
     m_control->noteDeviceLive(c.deviceId, live);
     Q_UNUSED(client);
 }
@@ -603,6 +604,7 @@ Response DeviceServer::devHeartbeat(Conn &c, const Request &req)
     }
     live.lastHeartbeat = now;
     live.online = true;
+    live.heartbeats = true;
     m_control->noteDeviceLive(c.deviceId, live);
     QJsonObject r;
     r.insert(QStringLiteral("ok"), true);
@@ -626,7 +628,7 @@ void DeviceServer::sweepOffline()
     const qint64 cutoff = QDateTime::currentMSecsSinceEpoch() - heartbeatMs() * kMissedBeforeOffline;
     const auto live = m_control->deviceLive();
     for (auto it = live.cbegin(); it != live.cend(); ++it) {
-        if (it.value().online && it.value().lastHeartbeat < cutoff) {
+        if (it.value().online && it.value().heartbeats && it.value().lastHeartbeat < cutoff) {
             m_control->noteDeviceOffline(it.key());
             closeDeviceSockets(it.key(), QStringLiteral("missed heartbeats"));
         }

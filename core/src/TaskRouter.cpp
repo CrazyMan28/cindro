@@ -59,10 +59,10 @@ RouteResult TaskRouter::route(const RouteSpec &spec, const RouteDevices &dev,
     const bool laptopUsable = dev.laptopOnline && osMatches;
     auto laptopDown = [&](const QString &needs, const QString &what) {
         if (dev.laptopOnline && !osMatches)
-            return queued(needs, what + QStringLiteral(" needs the laptop booted into ") + spec.os
+            return queued(needs, QStringLiteral("waits for the laptop booted into ") + spec.os
                                      + QStringLiteral(" (it is in ") + dev.laptopOs
-                                     + QStringLiteral(" now)"));
-        return queued(needs, what + QStringLiteral(" needs the laptop, which is offline"));
+                                     + QStringLiteral(" now) — ") + what);
+        return queued(needs, QStringLiteral("waits for your laptop, which is offline — ") + what);
     };
 
     // --- Claude Code: laptop only, never the server (global rule 2) ---------
@@ -73,7 +73,7 @@ RouteResult TaskRouter::route(const RouteSpec &spec, const RouteDevices &dev,
             return make("none", false, QStringLiteral("you turned Claude Code lending off"),
                         QStringLiteral("Claude Code not lent (Settings → Devices)"));
         if (!laptopUsable)
-            return laptopDown(QStringLiteral("claude-code"), QStringLiteral("Claude Code"));
+            return laptopDown(QStringLiteral("claude-code"), QStringLiteral("Claude Code runs only there"));
         return make("laptop", true, QStringLiteral("Claude Code runs only on your laptop"),
                     QStringLiteral("Claude Code on your laptop"));
     }
@@ -99,7 +99,7 @@ RouteResult TaskRouter::route(const RouteSpec &spec, const RouteDevices &dev,
             return make("none", false, QStringLiteral("you set real-screen use to Never"),
                         QStringLiteral("Your real screen is off-limits (Settings → Devices)"));
         if (!laptopUsable)
-            return laptopDown(QStringLiteral("real-screen"), QStringLiteral("your real screen"));
+            return laptopDown(QStringLiteral("real-screen"), QStringLiteral("you asked for your real screen"));
         return make("real_screen", true, QStringLiteral("you asked for your screen in words"),
                     QStringLiteral("Your real laptop screen (asks you first)"));
     }
@@ -108,7 +108,7 @@ RouteResult TaskRouter::route(const RouteSpec &spec, const RouteDevices &dev,
             return make("none", false, QStringLiteral("you turned the isolated laptop desktop off"),
                         QStringLiteral("Isolated laptop desktop not lent (Settings → Devices)"));
         if (!laptopUsable)
-            return laptopDown(QStringLiteral("laptop-desktop"), QStringLiteral("that app"));
+            return laptopDown(QStringLiteral("laptop-desktop"), QStringLiteral("that app is only on the laptop"));
         return make("laptop_desktop", true, QStringLiteral("that app only exists on the laptop"),
                     QStringLiteral("Isolated desktop on your laptop (not your screen)"));
     }
@@ -123,7 +123,7 @@ RouteResult TaskRouter::route(const RouteSpec &spec, const RouteDevices &dev,
                                 QStringLiteral("laptop is offline; the ") + root
                                     + QStringLiteral(" folder is synced"),
                                 QStringLiteral("Synced copy on cindro-core (laptop offline)"));
-            return laptopDown(QStringLiteral("laptop-files"), QStringLiteral("those files"));
+            return laptopDown(QStringLiteral("laptop-files"), QStringLiteral("those files are on the laptop"));
         }
         return make("laptop", true, QStringLiteral("the files you named live on the laptop"),
                     QStringLiteral("Your laptop’s files, via Outpost (read-only)"));
@@ -131,7 +131,7 @@ RouteResult TaskRouter::route(const RouteSpec &spec, const RouteDevices &dev,
     if (!spec.os.isEmpty()) {
         // OS-specific work that is not files/app/screen (e.g. a Windows build).
         if (!laptopUsable)
-            return laptopDown(QStringLiteral("laptop-") + spec.os, QStringLiteral("that work"));
+            return laptopDown(QStringLiteral("laptop-") + spec.os, QStringLiteral("it needs ") + spec.os);
         return make("laptop", true, QStringLiteral("it needs ") + spec.os,
                     QStringLiteral("Your laptop (") + spec.os + QStringLiteral(")"));
     }

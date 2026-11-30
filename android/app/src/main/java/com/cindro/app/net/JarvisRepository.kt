@@ -74,8 +74,26 @@ class JarvisRepository(
         client.events.onEach { if (it.seq >= 0) outbox.noteSeq(it.sessionId, it.seq) }.launchIn(scope)
         // Every (re)authentication: resume viewed sessions, then flush the outbox.
         client.state.onEach { st ->
-            if (st == DeviceClient.State.CONNECTED) scope.launch { resumeAndFlush() }
+            if (st == DeviceClient.State.CONNECTED) {
+                scope.launch { resumeAndFlush() }
+                startHeartbeat()
+            } else {
+                heartbeatJob?.cancel()
+            }
         }.launchIn(scope)
+    }
+
+    // E04.02: tell the server this phone is alive every 30 s (3 missed => offline).
+    private var heartbeatJob: kotlinx.coroutines.Job? = null
+    private fun startHeartbeat() {
+        heartbeatJob?.cancel()
+        heartbeatJob = scope.launch {
+            while (true) {
+                val next = runCatching { client.request("device.heartbeat", JsonObject(), timeoutMs = 10_000) }
+                    .getOrNull()?.result?.get("next_heartbeat_ms")?.takeIf { it.isJsonPrimitive }?.asLong
+                kotlinx.coroutines.delay((next ?: 30_000L).coerceIn(5_000L, 60_000L))
+            }
+        }
     }
 
     private suspend fun resumeAndFlush() {
@@ -120,6 +138,12 @@ class JarvisRepository(
 
     /** session.opened pushes: a new session was created (any surface) — open its chat. */
     val sessionOpened: SharedFlow<SessionOpened> get() = client.sessionOpened
+
+    /** E04.07: devices.changed pushes (refresh the Devices card). */
+    val devicesChanged: SharedFlow<Unit> get() = client.devicesChanged
+
+    /** E04.01: server + laptop + phone with lent tools and work waiting. */
+    suspend fun devicesOverview(): JsonObject = client.request("devices.overview").orThrow()
 
     /** auth.challenge pushes (no-Firebase unlock requests) for the background service. */
     val authChallenges: SharedFlow<com.cindro.app.protocol.AuthChallenge> get() = client.authChallenges
