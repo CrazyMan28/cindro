@@ -37,15 +37,17 @@ namespace {
 #ifdef Q_OS_LINUX
 void removeBundledLibraryPath()
 {
-    const QDir libDir(QCoreApplication::applicationDirPath() + QStringLiteral("/../lib"));
-    if (!QFileInfo::exists(libDir.filePath(QStringLiteral("libQt6Core.so.6"))))
+    const QDir appDir(QCoreApplication::applicationDirPath() + QStringLiteral("/../.."));
+    if (!QFileInfo::exists(appDir.filePath(QStringLiteral("AppRun"))))
         return;
 
     // AppRun and the Cindro Core unit set LD_LIBRARY_PATH for packaged Qt.
     // glibc saves that search path at exec, including for later dlopen calls.
     // Drop the bundle from the environment that new processes inherit so host
     // tools such as npm's Codex launcher load their own OpenSSL and other libs.
-    const QString bundlePath = libDir.canonicalPath();
+    const QString bundlePath = QDir(appDir.filePath(QStringLiteral("usr/lib"))).canonicalPath();
+    if (bundlePath.isEmpty())
+        return;
     QStringList paths = qEnvironmentVariable("LD_LIBRARY_PATH")
                             .split(QRegularExpression(QStringLiteral("[:;]")));
     const auto removed = paths.removeIf([&bundlePath](const QString &path) {
