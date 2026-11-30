@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
@@ -45,6 +46,14 @@ class MainActivity : FragmentActivity() {
     private val deepLinkSession = mutableStateOf<String?>(null)
     private val deepLinkWake = mutableStateOf(false)
     private val deepLinkAuth = mutableStateOf<String?>(null)
+
+    // E19.11: the boot plays once per launch (not again on rotation)
+    private val bootShown = mutableStateOf(false)
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("boot_shown", bootShown.value)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -102,11 +111,13 @@ class MainActivity : FragmentActivity() {
             enabled = { app.appPrefs.hapticsEnabled },
         )
 
+        bootShown.value = savedInstanceState?.getBoolean("boot_shown") == true
         setContent {
             JarvisTheme {
                 val activity = this
                 CompositionLocalProvider(LocalHaptics provides hapticController) {
                     Surface(modifier = Modifier.fillMaxSize()) {
+                      androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                         AppNav(
                             app = app,
                             activity = activity,
@@ -119,6 +130,13 @@ class MainActivity : FragmentActivity() {
                                 deepLinkAuth.value = null
                             },
                         )
+                        // M4 / E19.11: the boot sequence, once per launch (off in ui.prefs)
+                        val prefs by app.repository.uiPrefs.collectAsState()
+                        val bootOff = prefs?.get("boot")?.takeIf { it.isJsonPrimitive }?.asBoolean == false
+                        if (!bootShown.value && !bootOff) {
+                            com.cindro.app.ui.boot.BootSequence(repo = app.repository) { bootShown.value = true }
+                        }
+                      }
                     }
                 }
             }
