@@ -161,6 +161,12 @@ jobs:
       # minutes of LZMA); tag builds keep lzma2/max for what users actually download.
       - name: Build Cindro (Windows)
         shell: pwsh
+        # E22.05: tag builds sign Cindro's exes + Cindro-Setup.exe when the repo has a
+        # code-signing certificate (secrets WINDOWS_SIGN_PFX_B64 / WINDOWS_SIGN_PASSWORD).
+        # PR builds never see the certificate and stay unsigned.
+        env:
+          CINDRO_SIGN_PFX_B64: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.WINDOWS_SIGN_PFX_B64 || '' }}
+          CINDRO_SIGN_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.WINDOWS_SIGN_PASSWORD || '' }}
         run: .\windows\scripts\build.ps1 -Version ${{ steps.ver.outputs.version }} -VcpkgRoot $env:VCPKG_ROOT -FastCompress:$${{ github.event_name == 'pull_request' }}
 
       - name: Upload installer artifact

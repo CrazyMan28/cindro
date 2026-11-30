@@ -31,7 +31,13 @@ param(
   # PR-validation builds pass -FastCompress: the installer only needs to EXIST
   # (7-day artifact), so jarvis.iss compresses with zip instead of lzma2/max and
   # saves minutes. Tag/release builds never set this — user downloads stay small.
-  [switch]$FastCompress
+  [switch]$FastCompress,
+  # E22.05: Authenticode signing. When a code-signing certificate is provided
+  # (CINDRO_SIGN_PFX_B64 = the .pfx, base64; CINDRO_SIGN_PASSWORD = its password,
+  # both CI secrets on tag builds) Cindro's own exes and Cindro-Setup.exe are
+  # signed + timestamped. -RequireSigned fails the build instead of shipping
+  # unsigned when the certificate is missing.
+  [switch]$RequireSigned
 )
 $ErrorActionPreference = "Stop"
 $repo   = Resolve-Path (Join-Path $PSScriptRoot "..\..")
@@ -41,6 +47,44 @@ $win    = Join-Path $repo "windows"
 # segment ninja can't mkdir (the reason the QML build used to need NO_CACHEGEN).
 $build  = Join-Path $win "build-win"
 $payload= Join-Path $win "dist\payload"
+
+# ---- E22.05: code signing ------------------------------------------------------
+function Find-SignTool {
+  $c = Get-Command signtool.exe -ErrorAction SilentlyContinue
+  if ($c) { return $c.Source }
+  $kits = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+  if (Test-Path $kits) {
+    return Get-ChildItem $kits -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending |
+      Select-Object -First 1 -ExpandProperty FullName
+  }
+  return $null
+}
+$script:SignPfx = $null
+if ($env:CINDRO_SIGN_PFX_B64) {
+  $script:SignPfx = Join-Path ([IO.Path]::GetTempPath()) ("cindro-sign-" + [guid]::NewGuid().ToString("N") + ".pfx")
+  [IO.File]::WriteAllBytes($script:SignPfx, [Convert]::FromBase64String($env:CINDRO_SIGN_PFX_B64))
+} elseif ($RequireSigned) {
+  throw "-RequireSigned: no code-signing certificate (set CINDRO_SIGN_PFX_B64 / CINDRO_SIGN_PASSWORD)"
+}
+function Invoke-CodeSign([string[]]$Files) {
+  if (-not $script:SignPfx) {
+    Write-Host "    (unsigned: no code-signing certificate configured)" -ForegroundColor Yellow
+    return
+  }
+  if (-not $Files) { return }
+  $signtool = Find-SignTool
+  if (-not $signtool) { throw "signtool.exe not found (Windows SDK)" }
+  foreach ($f in $Files) {
+    & $signtool sign /f $script:SignPfx /p $env:CINDRO_SIGN_PASSWORD /fd sha256 `
+        /tr "http://timestamp.digicert.com" /td sha256 /d "Cindro" $f
+    if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $f (exit $LASTEXITCODE)" }
+    & $signtool verify /pa /q $f
+    if ($LASTEXITCODE -ne 0) { throw "signature did not verify for $f" }
+    Write-Host "    signed $([IO.Path]::GetFileName($f))" -ForegroundColor Green
+  }
+}
+
 Write-Host "==> Cindro Windows build  (repo=$repo  version=$Version)" -ForegroundColor Cyan
 
 # Early input validation — BEFORE any background job is launched, so a
@@ -748,6 +792,11 @@ if ((Test-Path $outpostAgentBinSrc) -and (Test-Path (Join-Path $payload "outpost
   Copy-Item (Join-Path $outpostAgentBinSrc "*") $outpostAgentBinDst -Force -ErrorAction SilentlyContinue
 }
 
+# 4b. Sign Cindro's own executables (not third-party/Qt ones) before packaging.
+Write-Host "==> code signing" -ForegroundColor Cyan
+Invoke-CodeSign @(Get-ChildItem $payload -Recurse -File -Include "cindro*.exe","jarvis*.exe","outpost*.exe" -ErrorAction SilentlyContinue |
+  Select-Object -ExpandProperty FullName)
+
 # 5. Installer -----------------------------------------------------------------
 Write-Host "==> building installer" -ForegroundColor Cyan
 $isccArgs = @("/DMyAppVersion=$Version")
@@ -757,9 +806,12 @@ if ($FastCompress) {
 }
 iscc @isccArgs (Join-Path $win "installer\jarvis.iss")
 if ($LASTEXITCODE -ne 0) { throw "iscc failed (exit $LASTEXITCODE)" }
+Invoke-CodeSign @(Get-ChildItem (Join-Path $win "dist") -Filter "Cindro-Setup-*.exe" | Select-Object -ExpandProperty FullName)
 Write-Host "==> done: windows\dist\Cindro-Setup-$Version.exe" -ForegroundColor Green
 
 } finally {
+  # E22.05: never leave the decoded signing certificate on the runner.
+  if ($script:SignPfx -and (Test-Path $script:SignPfx)) { Remove-Item -Force -LiteralPath $script:SignPfx -ErrorAction SilentlyContinue }
   # On an early foreground failure (cmake, windeployqt, …) don't leave the
   # background pyinstaller/npm/go processes running as orphans on the runner.
   $bgJobs | Where-Object { $_.State -eq "Running" } | Stop-Job -PassThru -ErrorAction SilentlyContinue | Out-Null
