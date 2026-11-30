@@ -74,6 +74,9 @@ Name: "lend_files"; Description: "Your files (folders you pick, synced both ways
 Name: "lend_apps"; Description: "Windows apps (in an isolated desktop, not your screen)"; GroupDescription: "What may bots use on this PC? (only while it's on; bots keep working on the server when it's off)"
 Name: "lend_claude"; Description: "Claude Code (runs on this PC only, never on the server)"; GroupDescription: "What may bots use on this PC? (only while it's on; bots keep working on the server when it's off)"
 Name: "lend_real"; Description: "Your real screen (asks every time; unticked = never)"; GroupDescription: "What may bots use on this PC? (only while it's on; bots keep working on the server when it's off)"
+; E22.01: thin client — this PC connects to cindro-core (bots run there) instead of
+; running its own daemon + engine. jarvis-launch.vbs reads client-mode.ini.
+Name: "clientmode"; Description: "Connect this PC to my Cindro server (bots run there; this PC only lends tools)"; GroupDescription: "Mode:"
 
 [Dirs]
 Name: "{userappdata}\Cindro"
@@ -88,6 +91,9 @@ Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "claud
 Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "claude"; String: "false"; Tasks: not lend_claude
 Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "real"; String: "ask"; Tasks: lend_real
 Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "real"; String: "never"; Tasks: not lend_real
+; E22.01: thin client (client) vs the full standalone stack on this PC (standalone).
+Filename: "{userappdata}\Cindro\client-mode.ini"; Section: "cindro"; Key: "mode"; String: "client"; Tasks: clientmode
+Filename: "{userappdata}\Cindro\client-mode.ini"; Section: "cindro"; Key: "mode"; String: "standalone"; Tasks: not clientmode
 
 [Files]
 ; The whole staged payload (binaries + Qt runtime + engine folder + node server).

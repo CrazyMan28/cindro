@@ -12,6 +12,29 @@ Set sh  = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 dir = fso.GetParentFolderName(WScript.ScriptFullName)
 
+' E22.01: THIN CLIENT. Bots run on cindro-core; this PC is a client that lends
+' tools while it's on. When it's paired with a server (remote_server.json, written
+' by the app's connect setup) or the installer chose "connect to my Cindro server"
+' (client-mode.ini mode=client), start ONLY the app: no local engine, outpost,
+' phone server or daemon. cindro-sidebar connects to the remote core itself.
+Dim thinRemote, thinIni, thinF, thinS, thin
+thinRemote = sh.ExpandEnvironmentStrings("%USERPROFILE%\.config\jarvis\remote_server.json")
+thinIni = sh.ExpandEnvironmentStrings("%APPDATA%\Cindro\client-mode.ini")
+thin = fso.FileExists(thinRemote)
+If Not thin And fso.FileExists(thinIni) Then
+    On Error Resume Next
+    Set thinF = fso.OpenTextFile(thinIni, 1)
+    thinS = LCase(thinF.ReadAll())
+    thinF.Close
+    On Error GoTo 0
+    If InStr(1, thinS, "mode=client", 1) > 0 Then thin = True
+End If
+If thin Then
+    p = dir & "\cindro-sidebar.exe"
+    If fso.FileExists(p) Then sh.Run """" & p & """", 1, True
+    WScript.Quit 0
+End If
+
 ' 0. Windows v2 "beside-you" agent desktop: pick the isolation tier for THIS box
 '    (sandbox / hyperv / takeover) and export it so the daemon (a child of THIS
 '    process, inheriting the process environment) tiers correctly instead of always
