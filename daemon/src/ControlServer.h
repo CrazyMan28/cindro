@@ -309,6 +309,7 @@ public:
     // with lent tools, state and work waiting for each.
     Response devicesOverviewResponse(const Request &req);
     QJsonObject devicesOverview();
+    QString executiveFaceState();
 
     // 2FA + fingerprint cross-device unlock (FEATURE). Called by the DeviceServer
     // when a paired phone (already passed BiometricPrompt) sends auth.approve over

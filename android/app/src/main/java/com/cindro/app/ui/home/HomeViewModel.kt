@@ -78,7 +78,7 @@ internal fun parseDevicesOverview(ov: com.google.gson.JsonObject): Pair<List<Dev
 /** Backs the Home dashboard: recent sessions + the most recent live canvas + connection. */
 class HomeViewModel(
     private val repo: JarvisRepository,
-    appContext: Context,
+    private val appContext: Context,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -100,10 +100,23 @@ class HomeViewModel(
 
     init {
         viewModelScope.launch {
-            repo.connectionState.collect { if (it == DeviceClient.State.CONNECTED) refresh() }
+            repo.connectionState.collect {
+                if (it == DeviceClient.State.CONNECTED) refresh()
+                else if (it == DeviceClient.State.DISCONNECTED || it == DeviceClient.State.ERROR)
+                    com.cindro.app.widget.BotFaceWidgetProvider.push(appContext, "offline")
+            }
         }
         // E04.07: the Devices card updates live.
         viewModelScope.launch { repo.devicesChanged.collect { refreshDevices() } }
+        // E01.05: chats starting/finishing change the executive's face — re-read the
+        // aggregate at most every 3 s while events stream in.
+        viewModelScope.launch {
+            var last = 0L
+            repo.events.collect {
+                val now = System.currentTimeMillis()
+                if (now - last > 3_000) { last = now; refreshDevices() }
+            }
+        }
         viewModelScope.launch {
             repo.widgetEvents.collect { w ->
                 // Skip the session-private plan/checklist card (id "__todo__:<session>")
@@ -190,6 +203,10 @@ class HomeViewModel(
                 .onSuccess { ov ->
                     val (list, waiting) = parseDevicesOverview(ov)
                     _uiState.update { it.copy(devices = list, workWaiting = waiting) }
+                    // E01.05: the home-screen face follows the executive's state.
+                    ov.getAsJsonObject("server")?.get("face_state")?.asString?.let {
+                        com.cindro.app.widget.BotFaceWidgetProvider.push(appContext, it)
+                    }
                 }
         }
     }

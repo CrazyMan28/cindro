@@ -61,6 +61,13 @@ async def smoke(d: Daemon):
                                                {"kind": "laptop", "platform": "linux", "machine_id": "victus"})
     ov = await overview(ctl)
     ok(ov.get("server", {}).get("kind") == "server", "E04.01 overview has the server")
+    ok(ov["server"].get("face_state") == "idle", "E01.05 aggregate executive face: idle",
+       ov["server"].get("face_state"))
+    eng0 = await control(d, d.engine_token())
+    ask = await eng0.call("approval.request", {"kind": "tool", "question": "Allow?", "timeout_ms": 60000})
+    ok((await overview(ctl))["server"].get("face_state") == "blocked",
+       "E01.05 an unanswered approval makes the executive's face 'blocked' (needs you)")
+    await eng0.call("approval.cancel", {"approval_id": ask["approval_id"]})
     ok(dev(ov, phone_id).get("kind") == "phone" and dev(ov, fed_id).get("kind") == "laptop",
        "E04.01 overview lists phone and laptop with their kind",
        [(x["name"], x["kind"], x["state"]) for x in ov.get("devices", [])])

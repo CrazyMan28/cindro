@@ -9578,6 +9578,10 @@ QJsonObject ControlServer::devicesOverview()
         }
     }
     server.insert(QStringLiteral("tasks_running"), running);
+    // E01.05/E19: ONE aggregate face for the executive (home-screen widget,
+    // notification icon): the most urgent state across every top-level chat,
+    // from the same truthful per-session signals as session.list face_state.
+    server.insert(QStringLiteral("face_state"), executiveFaceState());
     out.insert(QStringLiteral("server"), server);
 
     QJsonArray devices;
@@ -12960,6 +12964,32 @@ void ControlServer::noteFaceEvent(const QString &sessionId, const NormalizedBrai
     default:
         break;
     }
+}
+
+QString ControlServer::executiveFaceState()
+{
+    // Most urgent first: needs-you beats busy beats a recent success beats idle.
+    static const QStringList urgency = {
+        QStringLiteral("alert"), QStringLiteral("blocked"), QStringLiteral("working"),
+        QStringLiteral("talking"), QStringLiteral("thinking"), QStringLiteral("listening"),
+        QStringLiteral("surprised"), QStringLiteral("happy"), QStringLiteral("idle"),
+        QStringLiteral("sleeping")};
+    if (m_emergency.isEngaged())
+        return QStringLiteral("alert");
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    int best = urgency.indexOf(QStringLiteral("idle"));
+    // Registry asks with no session still need the user.
+    for (auto it = m_pendingApprovals.cbegin(); it != m_pendingApprovals.cend(); ++it)
+        if (it->sessionId.isEmpty() && it->expiresAt > now)
+            best = qMin(best, int(urgency.indexOf(QStringLiteral("blocked"))));
+    for (const SessionRow &row : m_store.list()) {
+        if (!row.parentSessionId.isEmpty())
+            continue;
+        const int i = urgency.indexOf(faceStateFor(row.id, now));
+        if (i >= 0)
+            best = qMin(best, i);
+    }
+    return urgency.value(best, QStringLiteral("idle"));
 }
 
 QString ControlServer::faceStateFor(const QString &sessionId, qint64 nowMs) const
