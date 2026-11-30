@@ -9,7 +9,7 @@ from typing import Any, Optional
 
 from mcp.server.fastmcp import FastMCP, Image
 
-from computer_use_mcp import tools_browser_visual
+from computer_use_mcp import managed_browser, tools_browser_visual
 from computer_use_mcp.browser_bridge import bridge
 
 
@@ -27,7 +27,7 @@ def register(mcp: FastMCP) -> None:
         """Is the Chrome extension connected? Returns extension version/UA when
         it is, plus per-tab debugger attach state."""
         try:
-            if not bridge.connected:
+            if not bridge.connected and not managed_browser.enabled():
                 return json.dumps({
                     "connected": False,
                     "hint": "Open Chrome with the computer-use extension loaded "

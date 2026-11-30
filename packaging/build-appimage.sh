@@ -72,6 +72,7 @@ if ( set -e
         --distpath "$APPDIR/usr/bin/engine" --workpath "$BUILD/pyi-appimg" \
         --collect-data jsonschema_specifications --collect-data jsonschema \
         --copy-metadata mcp \
+        --add-data "$REPO/computer-use/extension:extension" \
         --collect-all faster_whisper --collect-all ctranslate2 --collect-all av \
         --collect-all onnxruntime \
         --collect-data huggingface_hub --copy-metadata huggingface_hub \
@@ -131,8 +132,8 @@ HERE="$(dirname "$(readlink -f "${0}")")"
 unset PYTHONPATH
 L="$HERE/usr/lib"
 # global computer-use engine (:8794) — PyInstaller, brings its own libs.
-if [ -x "$HERE/usr/bin/engine/jarvis-engine" ] && ! pgrep -f computer_use_mcp >/dev/null 2>&1; then
-  "$HERE/usr/bin/engine/jarvis-engine" >/dev/null 2>&1 &
+if [ -x "$HERE/usr/bin/engine/jarvis-engine/jarvis-engine" ] && ! pgrep -f 'computer_use_mcp|jarvis-engine' >/dev/null 2>&1; then
+  "$HERE/usr/bin/engine/jarvis-engine/jarvis-engine" >/dev/null 2>&1 &
 fi
 # outpost-mcp (:8798, pair/exec/screenshot remote machines) — PyInstaller,
 # self-contained. Its own bundled agent-bin/ (Go outpost-agent binaries for

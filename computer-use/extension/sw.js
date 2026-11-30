@@ -81,35 +81,39 @@ function scheduleReconnect(delayOverride) {
   setTimeout(ensureConnected, delay);
 }
 
-chrome.alarms.create("cu-reconnect", { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener((a) => { if (a.name === "cu-reconnect") ensureConnected(); });
-chrome.runtime.onStartup.addListener(ensureConnected);
-chrome.runtime.onInstalled.addListener(ensureConnected);
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg && msg.type === "cu-reconnect") {
-    if (ws) try { ws.close(); } catch (e) {}
-    ws = null;
-    setBadge(false);
-    reconnectDelay = 1000;
-    ensureConnected();
-    sendResponse({ ok: true });
-  } else if (msg && msg.type === "cu-status") {
-    getConfig().then((cfg) => {
-      sendResponse({
-        connected: !!(ws && ws.readyState === WebSocket.OPEN),
-        port: cfg.port,
-        tokenSet: !!cfg.token,
-        lastPing: lastPingTs,
-        lastCloseCode,
-        attachedTabs: [...attached],
-        extVersion: chrome.runtime.getManifest().version,
+if (chrome.runtime.getManifest().name === "Cindro Desktop Browser") {
+  importScripts("managed.js");
+} else {
+  chrome.alarms.create("cu-reconnect", { periodInMinutes: 0.5 });
+  chrome.alarms.onAlarm.addListener((a) => { if (a.name === "cu-reconnect") ensureConnected(); });
+  chrome.runtime.onStartup.addListener(ensureConnected);
+  chrome.runtime.onInstalled.addListener(ensureConnected);
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg && msg.type === "cu-reconnect") {
+      if (ws) try { ws.close(); } catch (e) {}
+      ws = null;
+      setBadge(false);
+      reconnectDelay = 1000;
+      ensureConnected();
+      sendResponse({ ok: true });
+    } else if (msg && msg.type === "cu-status") {
+      getConfig().then((cfg) => {
+        sendResponse({
+          connected: !!(ws && ws.readyState === WebSocket.OPEN),
+          port: cfg.port,
+          tokenSet: !!cfg.token,
+          lastPing: lastPingTs,
+          lastCloseCode,
+          attachedTabs: [...attached],
+          extVersion: chrome.runtime.getManifest().version,
+        });
       });
-    });
-    return true; // async sendResponse
-  }
-  return true;
-});
-ensureConnected();
+      return true; // async sendResponse
+    }
+    return true;
+  });
+  ensureConnected();
+}
 
 // ---------------------------------------------------------------- dispatch
 

@@ -9,6 +9,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
 from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 
@@ -17,7 +20,7 @@ from nacl.signing import SigningKey
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from remote_client_smoke import client_connect
-from smoke_lib import Daemon, control, pair_device, wait_for
+from smoke_lib import Daemon, control, free_port, pair_device, wait_for
 
 
 # Use the distro's real Node for the turn so it exercises the same loader as
@@ -59,6 +62,56 @@ def selftest(image, home):
             # Stop only the AppRun session we started, including its background services.
             with suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
+
+
+def check_packaged_engine(app):
+    engine = app / "usr/bin/engine/jarvis-engine/jarvis-engine"
+    assets = engine.parent / "_internal/extension"
+    for asset in ("manifest.json", "managed.js", "sw.js", "content.js", "visual.js"):
+        assert (assets / asset).is_file(), f"Missing packaged browser asset: {asset}"
+    with tempfile.TemporaryDirectory(prefix="cindro-packaged-engine-") as temporary:
+        root = Path(temporary)
+        port = free_port()
+        env = {
+            **os.environ, "HOME": str(root), "COMPUTER_USE_PORT": str(port),
+            "COMPUTER_USE_BEARER": "fixture-desktop-bearer", "JARVIS_AGENT_SESSION": "packaged-engine-test",
+            "JARVIS_AGENT_RUNTIME_DIR": str(root), "CU_CONFIG_DIR": str(root / "engine-config"),
+            "JARVIS_DATA_DIR": str(root / "state"),
+        }
+        env.pop("PYTHONPATH", None)
+        with (root / "engine.log").open("w+") as log, subprocess.Popen(
+            [engine], env=env, stdout=log, stderr=log
+        ) as proc:
+            try:
+                url = f"http://127.0.0.1:{port}"
+                deadline = time.monotonic() + 25
+                while True:
+                    try:
+                        with urllib.request.urlopen(url + "/health", timeout=1) as response:
+                            assert json.load(response)["service"] == "computer-use-mcp"
+                        break
+                    except OSError:
+                        if proc.poll() is not None or time.monotonic() >= deadline:
+                            log.seek(0)
+                            raise RuntimeError("Packaged engine unavailable: " + log.read()) from None
+                        time.sleep(0.2)
+                try:
+                    urllib.request.urlopen(url + "/ready", timeout=3)
+                    raise AssertionError("Unauthenticated packaged agent readiness")
+                except urllib.error.HTTPError as error:
+                    assert error.code == 401
+                request = urllib.request.Request(url + "/ready", headers={"Authorization": "Bearer fixture-desktop-bearer"})
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    assert json.load(response)["ready"]
+                assert not (root / ".computer-use/config.yaml").exists()
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+    print("PASS packaged agent engine uses its private endpoint and ships the Chromium bridge", flush=True)
 
 
 async def server_checks(app, host_libs, codex):
@@ -158,6 +211,7 @@ def main(image, codex):
         app.symlink_to("squashfs-root", target_is_directory=True)
         host_libs = work / "host-libs"
         host_libs.mkdir()
+        check_packaged_engine(app)
         asyncio.run(server_checks(app, host_libs, codex))
 
 
