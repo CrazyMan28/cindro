@@ -89,6 +89,7 @@ private:
     // Per-connection state.
     struct Conn {
         bool authed = false;
+        bool phoneEvents = true; // Existing device clients receive call events by default.
         QString deviceId;        // set once paired/verified
         QByteArray pubkey;       // raw ed25519 (during handshake)
         QString name;
