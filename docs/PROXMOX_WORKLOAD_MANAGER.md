@@ -196,6 +196,33 @@ opted into per-session).
    the machine in the daemon's `proxmox_machines.json` so agent questions and
    fired pinged rules ping your inbox (see below).
 
+## Read-only fleet inventory
+
+`proxmox-inventory.service` runs the `proxmox_inventory` MCP tool as an unprivileged
+systemd user on `127.0.0.1:8802`. It lists QEMU VMs and LXC containers visible to
+its Proxmox API token and reads current CPU and memory usage through HTTPS.
+
+On the inventory host, set up the service once you have approved its scope:
+
+1. In Proxmox, create a dedicated API user and a privilege-separated token. Give
+   the user and token a custom role with `VM.Audit` on the VM or pool paths that
+   the inventory should include. Select propagation only for the paths intended
+   to include their children. Leave VM write and power privileges unassigned.
+2. Save a mode `0600` `inventory-token.json` under `/etc/jarvis-proxmox-agent`
+   with `token_id` (`user@realm!token`) and `secret` (the issued token value).
+   Store a separate random MCP bearer in `inventory-mcp-token` with mode `0600`.
+   Save the CA that signed the PVE endpoint certificate as `inventory-ca.pem` in
+   the same directory. In `inventory.env`, set `PROXMOX_INVENTORY_URL` to the
+   endpoint's `https://<certificate-hostname>:8006/api2/json` URL.
+3. Install the unit from `proxmox-mcp/packaging/`, reload systemd and start
+   `proxmox-inventory.service`. With the MCP bearer, call `proxmox_inventory`
+   at `http://127.0.0.1:8802/mcp`. Check that the results contain the authorized
+   guests and omit one outside the token's scope. Confirm that its tool list
+   contains only `proxmox_inventory`.
+
+The existing workload-manager and operator services retain their current
+configuration and are independent of the inventory service.
+
 ## MCP tools
 
 ### On the Proxmox host (`proxmox-mcp`, called by the scheduled brain)

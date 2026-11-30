@@ -1,4 +1,4 @@
-"""Pure decision logic + qm/pvesh shellouts for the Proxmox workload manager.
+"""Read-only PVE inventory and the existing on-host workload manager.
 
 Kept as two halves on purpose: the shellout helpers below are the only things
 that ever spawn a subprocess (monkeypatch `run` in tests), and every decision
@@ -10,8 +10,113 @@ unit-testable without a real qm/pvesh binary anywhere near CI.
 from __future__ import annotations
 
 import json
+import os
+import re
+import ssl
 import subprocess
 import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+
+from proxmox_mcp.provision import DEFAULT_API, ProvisionError, load_token
+
+
+class InventoryError(RuntimeError):
+    """An inventory failure safe to show to the caller."""
+
+
+class Inventory:
+    """HTTPS GET-only client. Proxmox ACLs filter the visible inventory."""
+
+    def __init__(self, url: str, token_id: str, secret: str, ca_file: str | None = None,
+                 *, transport: httpx.BaseTransport | None = None):
+        try:
+            endpoint = urlsplit(url)
+            valid = (endpoint.scheme == "https" and endpoint.hostname and endpoint.port != 0
+                     and endpoint.username is None and not endpoint.query and not endpoint.fragment
+                     and endpoint.path.rstrip("/") == "/api2/json")
+        except ValueError:
+            valid = False
+        if not valid:
+            raise InventoryError("inventory URL must be an HTTPS Proxmox /api2/json endpoint")
+        if (not isinstance(token_id, str) or not isinstance(secret, str)
+                or not re.fullmatch(r"[^@!\s=]+@[^@!\s=]+![A-Za-z0-9_-]+", token_id)
+                or not re.fullmatch(r"[A-Za-z0-9_-]+", secret)):
+            raise InventoryError("invalid Proxmox inventory token file")
+        try:
+            tls = ssl.create_default_context(cafile=ca_file)
+        except (OSError, ValueError):
+            raise InventoryError("cannot load the Proxmox inventory CA") from None
+        self._client = httpx.Client(
+            base_url=url.rstrip("/") + "/", verify=tls, transport=transport,
+            trust_env=False, follow_redirects=False, timeout=10.0,
+            headers={"Authorization": f"PVEAPIToken={token_id}={secret}", "Accept": "application/json"},
+        )
+
+    @classmethod
+    def from_environment(cls, *, transport: httpx.BaseTransport | None = None):
+        token_file = os.environ.get("PROXMOX_INVENTORY_TOKEN_FILE")
+        credentials_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+        if not token_file and credentials_dir:
+            token_file = str(Path(credentials_dir) / "pve_inventory_token")
+        if not token_file:
+            raise InventoryError("configure a least-privilege Proxmox inventory API token")
+        try:
+            token_id, secret = load_token(token_file)
+        except (ProvisionError, OSError, KeyError, TypeError, ValueError):
+            raise InventoryError("cannot read a private Proxmox inventory API token file") from None
+        ca_file = os.environ.get("PROXMOX_INVENTORY_CA_FILE")
+        if not ca_file and credentials_dir:
+            path = Path(credentials_dir) / "pve_inventory_ca"
+            ca_file = str(path) if path.is_file() else None
+        return cls(os.environ.get("PROXMOX_INVENTORY_URL") or DEFAULT_API,
+                   token_id, secret, ca_file, transport=transport)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self._client.close()
+
+    def _resources(self, kind: str) -> list[dict]:
+        try:
+            response = self._client.get("cluster/resources", params={"type": kind})
+        except httpx.HTTPError:
+            raise InventoryError("cannot reach the Proxmox inventory API") from None
+        if response.status_code != 200:
+            raise InventoryError(f"Proxmox inventory API returned HTTP {response.status_code}")
+        try:
+            rows = response.json()["data"]
+        except (KeyError, TypeError, ValueError):
+            raise InventoryError("invalid response from the Proxmox inventory API") from None
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise InventoryError("invalid resources from the Proxmox inventory API")
+        return rows
+
+    def guests(self) -> list[dict]:
+        guests = []
+        try:
+            for row in self._resources("vm"):
+                if row.get("type") not in {"qemu", "lxc"} or not row.get("node"):
+                    continue
+                vmid = int(row["vmid"])
+                maxmem = int(row.get("maxmem") or 0)
+                guests.append({
+                    "vmid": vmid,
+                    "name": row.get("name") or str(vmid),
+                    "node": row["node"],
+                    "type": row["type"],
+                    "status": row.get("status") or "unknown",
+                    "cores": int(row.get("maxcpu") or 0),
+                    "memory_mb": maxmem // (1024 * 1024),
+                    "cpu_pct": round(float(row.get("cpu") or 0) * 100, 1),
+                    "mem_pct": round(int(row.get("mem") or 0) * 100 / maxmem, 1) if maxmem else 0,
+                })
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise InventoryError("invalid VM data from the Proxmox inventory API") from None
+        return sorted(guests, key=lambda guest: (guest["node"], guest["vmid"]))
 
 
 class CommandError(RuntimeError):
