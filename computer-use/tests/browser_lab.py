@@ -409,6 +409,7 @@ class Lab:
     def open(self, page: str, origin: Optional[str] = None) -> int:
         url = f"{origin or self.origin_a}/{page}"
         res = self.call("browser_tab_new", url=url)
+        assert "id" in res, f"Could not open {url}: {res}"
         return res["id"]
 
     def eval(self, js: str, tab_id: Optional[int] = None) -> Any:

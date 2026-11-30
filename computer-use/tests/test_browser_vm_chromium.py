@@ -357,7 +357,7 @@ def test_two_tabs_stay_isolated(lab):
 def test_extension_disconnect_and_recovery(lab):
     tab = lab.open("novnc.html")
     inspect(lab, tab_id=tab)
-    lab.sw_eval("(() => { const s = ws; ws = null; s.close(); return true; })()")
+    lab.sw_eval("(() => { ws.close(); return true; })()")
     deadline = time.time() + 5
     while lab.bridge.connected and time.time() < deadline:
         time.sleep(0.05)
@@ -370,6 +370,37 @@ def test_extension_disconnect_and_recovery(lab):
     lab.call("browser_click_xy", x=440, y=330, tab_id=tab)
     assert near(downs(lab.log(tab))[0], (512, 384))
     lab.call("browser_tab_close", tab_id=tab)
+
+
+def test_concurrent_extension_connects_use_one_socket(lab):
+    attempts = lab.sw_eval("""(async () => {
+        await new Promise(resolve => {
+            ws.addEventListener('close', resolve, {once: true});
+            ws.close();
+        });
+        const Socket = globalThis.WebSocket;
+        let attempts = 0;
+        globalThis.WebSocket = class extends Socket {
+            constructor(url) {
+                super(url);
+                attempts++;
+            }
+        };
+        try {
+            await Promise.all([ensureConnected(), ensureConnected()]);
+            await ensureConnected();
+            if (attempts === 1 && ws.readyState === Socket.CONNECTING) {
+                await new Promise((resolve, reject) => {
+                    ws.addEventListener('open', resolve, {once: true});
+                    ws.addEventListener('close', () => reject(new Error('bridge closed')), {once: true});
+                });
+            }
+            return attempts;
+        } finally {
+            globalThis.WebSocket = Socket;
+        }
+    })()""")
+    assert attempts == 1
 
 
 def test_failed_sequence_releases_held_input(lab):
