@@ -234,6 +234,26 @@ int main(int argc, char **argv)
         check(PolicyEngine::decide(act("github.pr.merge"), c).decision == "ask", "Auto asks on merge");
         check(PolicyEngine::decide(act("mail.send"), c).decision == "ask", "Auto asks on an external send");
         check(PolicyEngine::decide(act("files.read"), c).decision == "allow", "Auto: routine read allowed");
+        // E20.02: the real Chrome (extension browser_* tools) always asks, even in
+        // Auto, even for a read of your tabs; only the connection check is free.
+        for (const char *t : {"browser_click", "browser_navigate", "browser_snapshot", "browser_tabs",
+                              "mcp__computer-use__browser_type"}) {
+            const Decision d = PolicyEngine::decide(act(t), c);
+            check(d.decision == "ask" && d.ruleIds.contains("R-ask-realchrome"),
+                  qPrintable(QStringLiteral("real Chrome asks: ") + QString::fromLatin1(t)));
+        }
+        {
+            PolicyContext on = c;
+            on.laptopOnline = true;
+            const Decision d = PolicyEngine::decide(act("laptop.chrome.click"), on);
+            check(d.decision == "ask" && d.ruleIds.contains("R-ask-realchrome"), "the laptop's lent Chrome asks");
+            check(PolicyEngine::decide(act("laptop.chrome.click"), c).decision == "deny",
+                  "the laptop's Chrome is unavailable while the laptop is offline");
+        }
+        check(!PolicyEngine::decide(act("browser_status"), c).ruleIds.contains("R-ask-realchrome"),
+              "browser_status (is the extension connected?) does not ask");
+        check(!PolicyEngine::decide(act("browser.open"), c).ruleIds.contains("R-ask-realchrome"),
+              "a bot's own server browser (browser.*) is not the real Chrome");
 
         c.mode = "custom:repo-only";
         c.profileBase = "Auto";

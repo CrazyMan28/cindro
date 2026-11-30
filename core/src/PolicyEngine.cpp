@@ -32,6 +32,11 @@ const AskRule kAskRules[] = {
     {"calendar\\.(create|update|delete|move)", "R-ask-calendar", "Calendar changes ask you first"},
     {"workspace\\.request_root", "R-ask-root", "A new shared folder asks you first"},
     {"desktop\\.real", "R-ask-realdesk", "Using your real screen asks you first"},
+    // E20.02: the browser_* tools drive YOUR real Chrome through the extension
+    // (the laptop's lent tool) — every one but the connection check asks you,
+    // and the ask is a fingerprint approval on the phone. The bots' own
+    // browsers on cindro-core are browser.* (dot), not browser_* (underscore).
+    {"(^|__|\\.)browser_(?!status$)|^laptop\\.chrome|chrome\\.real", "R-ask-realchrome", "Using your real Chrome asks you first"},
     {"skill\\.install|tool\\.install|agent\\.promote|agent\\.create", "R-ask-install", "Installing or promoting asks you first"},
     {"proxmox\\.vm\\.create|proxmox\\.host", "R-ask-host", "Changing the Proxmox host asks you first"},
     {"file\\.delete\\.bulk", "R-ask-bulk", "Bulk deletes ask you first"},
