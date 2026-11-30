@@ -208,7 +208,7 @@ void WindowController::applyMode(const QString &mode, bool persist)
             // LAUNCH PLACEMENT: open FULLY on-screen, centered within the CURRENT
             // output's available work area, clamped so the whole window fits. If
             // the window is taller than the work area, shrink its height to fit.
-            int fw = 620, fh = 880;
+            int fw = 1280, fh = 800; // M4: the prototype laptop app size (shrinks to fit)
             QRect geo(0, 0, fw, fh);
             if (QScreen *scr = m_float->screen()) {
                 const QRect avail = scr->availableGeometry();

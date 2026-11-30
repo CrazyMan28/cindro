@@ -135,6 +135,8 @@ int main(int argc, char **argv)
     // A non-numeric value (e.g. "faces") is passed as startPageName instead.
     bool pageIsIndex = false;
     const int pageIndex = parser.value(pageOpt).toInt(&pageIsIndex);
+    // --shot (design QA): pages render without the first-run wizard on top.
+    engine.rootContext()->setContextProperty(QStringLiteral("shotMode"), parser.isSet(shotOpt));
     engine.rootContext()->setContextProperty(QStringLiteral("startPage"),
                                               pageIsIndex ? pageIndex : -1);
     engine.rootContext()->setContextProperty(QStringLiteral("startPageName"),
@@ -183,7 +185,7 @@ int main(int argc, char **argv)
             if (win) {
                 // Render at a desktop width so screenshots represent the docked/wide
                 // app (the float window is a narrow sidebar).
-                win->resize(1180, 760);
+                win->resize(1280, 800); // the prototype laptop app size (M4)
                 win->setVisible(true);
             }
             QTimer::singleShot(900, qApp, [win, shotPath]() {

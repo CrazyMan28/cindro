@@ -14,8 +14,9 @@ import CindroSidebar
 Window {
     id: floatWin
     objectName: "floatWin"
-    width: 620
-    height: 880
+    // M4: the prototype's laptop app is 1280×800 (the dock stays a sidebar)
+    width: 1280
+    height: 800
     minimumWidth: 520
     minimumHeight: 560
     visible: false               // shown by WindowController per persisted mode
@@ -42,7 +43,7 @@ Window {
     // FALSE so a fresh install (and the offscreen gui_selftest, where no daemon
     // ever answers settings.get) instantiates the wizard; a configured install
     // flips it true on the first settings load, hiding it.
-    property bool setupComplete: false
+    property bool setupComplete: typeof shotMode !== "undefined" && shotMode === true
 
     function applyLock(enabled) {
         // Only arm the gate ONCE per launch (never re-lock mid-session on a
@@ -145,6 +146,7 @@ Window {
             id: floatBar
             win: floatWin
             dockedSurface: false
+            shell: floatWin.panel
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
@@ -220,6 +222,7 @@ Window {
                 id: dockBar
                 win: dockWin
                 dockedSurface: true
+                shell: floatWin.panel
                 anchors.top: parent.top
                 anchors.left: parent.left
                 anchors.right: parent.right
