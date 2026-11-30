@@ -58,6 +58,10 @@ int main(int argc, char **argv)
     QCommandLineOption drivingDemoOpt(QStringLiteral("driving-demo"),
                                       QStringLiteral("Show the take-over overlay with a fake agent pointer."));
     parser.addOption(drivingDemoOpt);
+    // Design QA: open the Bots page's BigView (read via Qt.application.arguments).
+    QCommandLineOption bigviewOpt(QStringLiteral("bigview"),
+                                  QStringLiteral("Open the bot BigView (design preview)."));
+    parser.addOption(bigviewOpt);
     // Start straight on the Voice Mode page (the plasmoid's "Voice Mode" button
     // launches `cindro-sidebar --voice`).
     QCommandLineOption voiceOpt(QStringLiteral("voice"),
