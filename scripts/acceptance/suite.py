@@ -101,12 +101,32 @@ def static_readme_links():
     return _file_has(REPO / "README.md", "docs/redesign/prototype", "scripts/acceptance")
 
 
+def static_claude_guard():
+    """E03.07: the server Claude guard runs only the pinned 2.1.112 and refuses + audits the rest."""
+    import localchecks
+    rc, lines = localchecks._run_script(localchecks.GUARD)
+    summary = next((ln for ln in reversed(lines) if " passed, " in ln), f"exit {rc}")
+    return rc == 0, f"{localchecks.GUARD}: {summary}"
+
+
+def static_appimage_glibc_baseline():
+    """E03.09: the release AppImage is built on the glibc 2.41 baseline and gated on it."""
+    wf = REPO / ".github" / "workflows" / "linux-release.yml"
+    ok, ev = _file_has(wf, "image: fedora:42", "check-glibc-baseline.sh dist/Cindro-*.AppImage 2.41",
+                       "appimage-distro-smoke", '"debian:trixie"')
+    if not ok:
+        return ok, ev
+    return _file_has(REPO / "packaging" / "check-glibc-baseline.sh", "GLIBC_")
+
+
 STATIC_CHECKS = {
     "decisions": static_decisions,
     "prototype_simulated": static_prototype_simulated,
     "rule_not_evidence": static_rule_not_evidence,
     "parity_checklist": static_parity_checklist,
     "readme_links": static_readme_links,
+    "claude_guard": static_claude_guard,
+    "appimage_glibc_baseline": static_appimage_glibc_baseline,
 }
 
 

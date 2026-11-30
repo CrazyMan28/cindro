@@ -7,6 +7,12 @@ unit for the daemon, and adds a Sway keybind to toggle the sidebar.
 
 Everything installs under `$HOME`. **No `sudo` is used or required.**
 
+> **cindro-core (the server VM on the Proxmox host)** has its own installer:
+> `packaging/cindro-core-install.sh` (system units under an unprivileged `cindro` user,
+> `/srv/cindro`, Tailscale, Codex, the pinned Claude Code guard, pairing). See
+> [docs/CINDRO_CORE_INSTALL.md](../docs/CINDRO_CORE_INSTALL.md). This page is the
+> per-user desktop/laptop install.
+
 ## Contents
 
 | File                | Purpose                                                                 |
@@ -21,6 +27,11 @@ Everything installs under `$HOME`. **No `sudo` is used or required.**
 | `tests/`            | `env -u PYTHONPATH python3 -m pytest packaging/tests -q` (uses a real jarvisd when built). |
 | `sway-cindro.conf`  | Reference Sway snippet (the installer writes its own `config.d/90-cindro.conf`). |
 | `mako/config`       | mako notification styling (used in later waves).                        |
+| `cindro-core-install.sh` | cindro-core one-prompt installer (Proxmox host or inside the VM). See docs/CINDRO_CORE_INSTALL.md. |
+| `cindro-core/`      | cindro-core system units, the server Claude guard, headless bot desktop helper, pairing + migration tools. |
+| `tailnet-acl.hujson` | Tailnet policy template for `tag:cindro-core`.                         |
+| `check-glibc-baseline.sh`, `appimage-distro-smoke.sh` | AppImage glibc ≤ 2.41 gate and the Debian trixie / Fedora run check (E03.09). |
+| `tests/`            | pytest + fakes for the cindro-core installer (`python3 -m pytest packaging/tests`). |
 
 ## Install
 

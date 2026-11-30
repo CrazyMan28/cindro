@@ -1,0 +1,31 @@
+[Unit]
+Description=Cindro bot desktop %i (headless nested Sway, ADR 0001)
+Documentation=https://github.com/CrazyMan28/jarvis/blob/main/docs/CINDRO_CORE_INSTALL.md
+PartOf=cindro-jarvisd.service
+After=cindro-jarvisd.service
+
+[Service]
+Type=simple
+User=cindro
+Group=cindro
+Environment=HOME=/srv/cindro/state/home
+Environment=SHELL=/bin/bash
+Environment=PATH=/opt/cindro/bin:/usr/local/bin:/usr/bin:/bin
+# Each desktop gets /run/cindro-desktop-<bot>/ (0700) for its wayland + sway-ipc sockets.
+RuntimeDirectory=cindro-desktop-%i
+RuntimeDirectoryMode=0700
+WorkingDirectory=/srv/cindro/workspaces
+ExecStart=/opt/cindro/bin/cindro-headless-desktop start %i
+Restart=on-failure
+RestartSec=5
+# The R710 is CPU-bound (DECISIONS.md E00.11): one desktop may use at most one core,
+# and awake desktops yield to jarvisd. jarvisd suspends idle ones (E23).
+CPUQuota=100%
+CPUWeight=50
+MemoryHigh=1536M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

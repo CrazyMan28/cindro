@@ -2291,6 +2291,76 @@ the single `control_token` and call `policy.set_default allow`, `approval.respon
   forger writing `.answer` files). Acceptance: `policy` c05 and `security` c11 are live now
   (`LiveContext.engine_call` opens a second, engine-token connection).
 
+## New subsystems (2026-11-29, E03) — cindro-core VM and one-prompt installer gotchas
+
+Operator doc: [`docs/CINDRO_CORE_INSTALL.md`](docs/CINDRO_CORE_INSTALL.md). Bot desktops: [ADR 0001](docs/adr/0001-cindro-core-bot-desktops.md).
+
+- **One script, two roles.** `packaging/cindro-core-install.sh` detects the Proxmox host (`pvesh` or `/etc/pve`)
+  vs the VM. Every step is `desc_X`/`check_X`/`apply_X`: the check is read-only and decides; apply only runs when the
+  check fails, and the check runs again after apply. State is `/var/lib/cindro/install.state` and is only rewritten
+  when a value changes, so a second run is byte-identical (`changed=0`); only the install log and the guard audit
+  log grow. Add new steps the same way, never as an unconditional command.
+- **Test seams, not test modes:** `CINDRO_ROOT` (path prefix), `CINDRO_TTY` (answers), `CINDRO_USER/GROUP`, and the
+  `CINDRO_GUARD_*` vars. `packaging/tests/fakes.sh` provides fake dnf/systemctl/tailscale/npm/sway/pveum that log
+  every machine change as `CHANGE …`; `scripts/installer_idempotency.sh` asserts zero `CHANGE` lines on a re-run.
+  Run with a PATH that excludes any real `claude` (the guard's "no other claude on PATH" rule will, correctly, fail).
+- **The Proxmox host is touched only after one `y`.** `host-confirm` lists every change; `n`/no tty/
+  `--non-interactive` without `--yes` exits 3 before any `pveum` write. `host-token` is the ONLY root CLI step
+  (creates `cindro@pve!provision`, privsep, no Sys.Modify/Permissions.Modify); everything after goes through
+  `proxmox-mcp/proxmox_mcp/provision.py` with that token over HTTPS (`/etc/pve/pve-root-ca.pem`). provision.py is
+  **stdlib-only on purpose** (runs on the host's python3 before any venv) and **never modifies an existing VM**;
+  the CPU type is hard-wired to `host` (not a parameter); vCPUs are capped at 6.
+- **Fedora 44 gotcha:** `nodejs`/`npm` are *provides* of `nodejs22`/`nodejs22-npm`, so `rpm -q nodejs` fails even
+  when installed. `check_packages` uses `rpm -q --whatprovides`. Found only by running in a real fedora:44 container.
+- **AppImage dirs extract as 0700** (squashfs perms): the `cindro` user got "Permission denied" on jarvisd until
+  `apply_app` started `chmod -R go+rX` on `/opt/cindro/app-<ver>`; `check_app` now tests execution *as cindro*.
+- **Under `set -o pipefail`, `cmd | grep -q` can fail with SIGPIPE** when grep exits early on a big output (it broke
+  the desktop self-test's `swaymsg -t get_tree | grep -q app_id`). Capture into a variable, then match.
+- **The cindro account's shell is nologin**, so terminals in a bot desktop (foot, Konsole) exited at once until
+  `headless-desktop.sh` and the units set `SHELL=/bin/bash`. KDE apps also need `dbus-run-session` (package
+  `dbus-daemon`) since a system service has no session bus.
+- **System units get no `/run/user/<uid>`:** `cindro-jarvisd.service` sets `RuntimeDirectory=cindro` +
+  `XDG_RUNTIME_DIR=/run/cindro` because `AgentDesktop::runtimeRoot()` needs one for nested Sway sockets.
+- **cindro-core carries E07's unit contract as SYSTEM units** (merge of E03 with E07/E44): `cindro-jarvisd.service`
+  has the same `Type=notify`/`NotifyAccess=main`/`WatchdogSec=90`/`StartLimit*` in `[Unit]`/`OnFailure=` as
+  `packaging/jarvisd.service` (pinned by `test_cindro_jarvisd_carries_e07_settings_like_the_user_unit`; change
+  both). `cindro-watchdog`/`cindro-backup` honor `JARVIS_CONFIG_DIR` (like core `Config::configDir()`), and the
+  watchdog's `CINDRO_WATCHDOG_SCOPE=system` drops `--user`; `/etc/polkit-1/rules.d/50-cindro-watchdog.rules` lets
+  the `cindro` user start/restart/reset-failed ONLY `cindro-jarvisd.service`. The timers are E07's files as-is.
+  The installer creates `config/admin` 0700 (E44 `ControlTokens`) and `cindro-pair` uses the ADMIN token
+  (pairing is admin-only); never fall back to `control_token` (engine scope).
+- **No systemd-as-PID-1 test here:** this host has cgroup v1 and Fedora 44's systemd needs v2, so the Fedora
+  container tests run without systemd; `systemd-analyze verify` checks the units offline. Boot/timer/polkit
+  behaviour is owed on the R710.
+- **Server Claude (E00.04):** jarvisd with `role = "server"` (config.toml, or `JARVIS_ROLE=server` which wins) runs
+  Claude Code ONLY through `/opt/cindro/bin/claude-guard` (`core/include/jarvis/ServerClaudePolicy.h`, header-only so
+  `windows/CMakeLists.txt` needs no change). A missing guard refuses the brain (`claude.refused` in the audit log),
+  never falls back to PATH. The guard pins 2.1.112 by package.json AND exact `--version` (`2.1.112 (Claude Code)`,
+  verified against the real npm package in fedora:44), blocks `update/install/migrate-installer/doctor --fix`, uses
+  only the server's own setup-token in `/srv/cindro/state/claude` (refuses symlinks, home dirs, Syncthing markers,
+  a copied `.credentials.json`), hides `/srv/cindro/state/config` (control token, secrets) via bubblewrap, and
+  audits every decision to `/srv/cindro/state/audit/claude-guard.jsonl`. Never copy a laptop `~/.claude` there.
+- **AppImage glibc baseline (E03.09):** `linux-release.yml` builds in **fedora:42** (glibc 2.41, Qt 6.10.2,
+  layer-shell-qt 6.6.4: the newest stack whose glibc is ≤ Debian trixie's); `packaging/check-glibc-baseline.sh`
+  fails the build if any bundled ELF needs > 2.41 (the F42 build's highest is 2.39); `appimage-distro-smoke` runs the
+  artifact unpatched on debian:trixie and fedora:44 (selftest + headless jarvisd). Fedora 42 is EOL: if its repos
+  move to archives.fedoraproject.org, point dnf there before considering a newer image. The quarantine workaround in
+  PROXMOX_WORKLOAD_MANAGER.md §7 is no longer needed for new releases. linux-ci still tests on fedora:44.
+- **Acceptance `local(...)` checks** (scripts/acceptance/verifier.py): a check that needs no daemon, runs a repo
+  script and records that script's own output; it runs in `--static` (so CI runs it) and MUST carry a note saying
+  what it does not prove. install.c01–c04 and setupview.c01 use it (sandboxed installer); install.c05/setupview.c03
+  are live and need `JARVIS_ACCEPT_CINDRO_CORE=1`. `static:claude_guard` and `static:appimage_glibc_baseline` are new.
+- **CI:** `packaging/tests/` (E03 + E07) runs in linux-ci's build-test job (fedora:44, with `openssl` for the
+  migration secrets and `ShellCheck` for the shell-script lint test added to its package list).
+- **Migration (E03.12)** `packaging/cindro-core/migrate-laptop-state.py`: secrets are read on the laptop (Secret
+  Service via `secret-tool lookup purpose secrets_json`), re-wrapped with a passphrase (openssl AES-256-CTR + stdlib
+  HMAC/PBKDF2), and written 0600 on the server. The diff compares rows by rowid on the LAPTOP's columns, so a newer
+  server schema is not a false loss. Import refuses a server that already has sessions/memories/schedules.
+- **Proven vs owed:** sandbox + a fedora:44 container (real packages, useradd, layout, AppImage, real Claude Code
+  2.1.112 through real bubblewrap, headless Sway + Konsole as cindro, jarvisd as cindro, second run changed=0). Owed
+  on the R710: real PVE API/token privileges/`import-from`/cloud-init, boot with nobody logged in, tailnet + ACL,
+  Codex/Claude logins, pairing, migration of the real laptop state (steps in the install doc).
+
 ## Conventions
 
 - C++: match surrounding Qt style; logic in `core` with a `core/tests` ctest; daemon/desktop stay thin.

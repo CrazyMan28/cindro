@@ -74,6 +74,11 @@ fi
 # Stdlib-only Python scripts + their oneshot services/timers, and the alert unit
 # jarvisd.service names in OnFailure=. Timers are NOT enabled here (see "Next
 # steps"); backups additionally need an age recipient (cindro-backup init-key).
+# This is the laptop/user path (systemctl --user, ~/.config/jarvis). cindro-core
+# installs the SAME two scripts as SYSTEM units under the cindro user instead
+# (packaging/cindro-core/units/cindro-{watchdog,watchdog-alert,backup}.service +
+# these timers, CINDRO_WATCHDOG_SCOPE=system, JARVIS_CONFIG_DIR=/srv/cindro/...;
+# see packaging/cindro-core-install.sh). Defaults here are unchanged.
 log "Installing cindro-watchdog / cindro-backup and their units..."
 install -m 0755 "${PKG_DIR}/cindro-watchdog" "${BIN_DIR}/cindro-watchdog"
 install -m 0755 "${PKG_DIR}/cindro-backup"   "${BIN_DIR}/cindro-backup"

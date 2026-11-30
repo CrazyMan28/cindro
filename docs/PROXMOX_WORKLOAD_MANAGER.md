@@ -378,4 +378,7 @@ default (all VMs in scope).
    symlink, and quarantine the whole bundled glib family together (a half
    bundled/half system glib mix aborts with `undefined symbol:
    g_string_copy`). The real fix is pinning the CI AppImage build to an older
-   baseline image.
+   baseline image. **Done in E03.09:** releases are now built on fedora:42
+   (glibc 2.41), gated by `packaging/check-glibc-baseline.sh` (highest need in
+   the F42 build: 2.39) and run unpatched on debian:trixie in CI
+   (`appimage-distro-smoke`). The quarantine above is only for older releases.

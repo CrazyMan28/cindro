@@ -4,7 +4,9 @@ Steps and checks are the prototype's, word for word; each is tagged with the epi
 makes it real. Pending checks name that epic. Baseline checks run against today's jarvisd.
 """
 
-from verifier import scenario, step, pending, live
+from verifier import scenario, step, pending, live, local
+import localchecks
+import probes
 
 SCENARIO = scenario(
     id="setupview",
@@ -19,9 +21,14 @@ SCENARIO = scenario(
         step("“Try the chat setup” opens the first-run chat on the laptop", "E21"),
     ],
     checks=[
-        pending("Installer asks before changing the Proxmox host", "E03"),
-        pending("Server joins the tailnet and signs in Codex on the server", "E03"),
-        pending("Installer ends with pairing codes for laptop and phone", "E03"),
+        local("Installer asks before changing the Proxmox host", localchecks.installer_asks_before_host_change,
+              epic="E03", note=localchecks.SANDBOX_NOTE),
+        pending("Server joins the tailnet and signs in Codex on the server", "E03",
+                note="installer steps exist and are sandbox-tested (tailscale up --advertise-tags=tag:cindro-core, "
+                     "codex login --device-auth); a real tailnet + ChatGPT login on the R710 is still owed"),
+        live("Installer ends with pairing codes for laptop and phone", probes.pairing_codes_for_laptop_and_phone,
+             epic="E03", needs=probes.NEEDS_CINDRO_CORE,
+             note="against an installed cindro-core; the installer's last step prints exactly these two RPC results"),
         pending("Laptop finds cindro-core and reaches the chat setup", "E21"),
         pending("Phone sets fingerprint approvals and the default assistant", "E21"),
         pending("Computers choose what bots may borrow (Windows and Linux)", "E04"),

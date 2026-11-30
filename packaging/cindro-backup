@@ -39,6 +39,7 @@ Configuration (environment):
   CINDRO_BACKUP_IDENTITY    identity file for verify/restore (else --identity)
   CINDRO_BACKUP_KEEP        7
   CINDRO_BACKUP_AGE         age binary (default: `age` on PATH)
+  JARVIS_CONFIG_DIR         ~/.config/jarvis (same override as jarvisd; cindro-core sets it)
 """
 
 from __future__ import annotations
@@ -98,6 +99,9 @@ def env(name: str, default: str = "") -> str:
 
 
 def config_dir() -> str:
+    # JARVIS_CONFIG_DIR: same override as core Config::configDir() (cindro-core).
+    if env("JARVIS_CONFIG_DIR"):
+        return env("JARVIS_CONFIG_DIR")
     return os.path.join(os.path.expanduser("~"), ".config", "jarvis")
 
 

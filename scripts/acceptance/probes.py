@@ -330,10 +330,26 @@ async def watchdog_brings_daemon_back(ctx) -> None:
     after = await ctx.call("status.get")
     ctx.note("versions", {"before": before.get("version"), "after": after.get("version")})
 
+# --- cindro-core installer (E03.08) ---------------------------------------------------------------
+
+async def pairing_codes_for_laptop_and_phone(ctx) -> None:
+    """The two RPCs the installer's last step (packaging/cindro-core/cindro-pair.py) prints: a phone
+    pairing code + QR payload, and the laptop's Outpost one-liner from the hub on cindro-core."""
+    phone = await ctx.call("devices.pair_start")
+    code = str(phone.get("code", ""))
+    _require(len(code) == 6 and code.isdigit(), f"devices.pair_start gave no 6-digit code: {phone}")
+    _require(bool(phone.get("payload")), "devices.pair_start gave no QR payload")
+    lap = await ctx.call("outpost.pair_start", {"name": "acceptance-probe", "os_hint": "linux"})
+    cmd = str(lap.get("install_cmd_linux", ""))
+    _require(cmd.startswith("curl -fsSL ") and cmd.endswith("| bash"),
+             f"outpost.pair_start gave no laptop one-liner: {lap}")
+
 
 # Env switches for checks that need more than a reachable daemon.
 NEEDS_BRAIN = ("JARVIS_ACCEPT_BRAIN",)            # a brain signed in on the daemon (a real turn)
 NEEDS_RESTART = ("JARVIS_ACCEPT_RESTART_CMD",)    # e.g. "systemctl --user restart jarvisd"
 NEEDS_WATCHDOG = ("JARVIS_ACCEPT_KILL_CMD", "JARVIS_ACCEPT_WATCHDOG_CMD")  # disposable daemons only
+
+NEEDS_CINDRO_CORE = ("JARVIS_ACCEPT_CINDRO_CORE",)  # the daemon under test is an installed cindro-core
 
 __all__ = [n for n in dir() if not n.startswith("_") and n not in ("asyncio", "os", "subprocess", "time")]

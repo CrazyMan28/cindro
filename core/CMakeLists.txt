@@ -505,3 +505,9 @@ add_test(NAME settings_modes_comprehensive_test
 add_executable(e44_security_test tests/e44_security_test.cpp)
 target_link_libraries(e44_security_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
 add_test(NAME e44_security_test COMMAND e44_security_test)
+
+# E03.11: role=server launches Claude Code only through the pinned 2.1.112 guard;
+# a missing guard refuses (no PATH fallback); clients are unchanged.
+add_executable(server_claude_policy_test tests/server_claude_policy_test.cpp)
+target_link_libraries(server_claude_policy_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME server_claude_policy_test COMMAND server_claude_policy_test)
