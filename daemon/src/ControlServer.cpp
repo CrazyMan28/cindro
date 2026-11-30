@@ -46,6 +46,7 @@
 #include <QCryptographicHash>
 
 #include <sodium.h>
+#include <unistd.h>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSharedPointer>
