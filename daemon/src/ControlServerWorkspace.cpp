@@ -18,6 +18,7 @@
 #include "jarvis/DataPaths.h"
 #include "jarvis/ActionCanon.h"
 #include "jarvis/PolicyEngine.h"
+#include "jarvis/WorkspaceExcludes.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -79,12 +80,8 @@ bool safeRel(const QString &rel, QString *clean)
     if (c.isEmpty() || c == QStringLiteral(".") || c.startsWith(QStringLiteral("../")) || c == QStringLiteral("..")
         || c.contains(QStringLiteral("/../")))
         return false;
-    // Hidden files/dirs (and .cindro-*) are not synced, on either side: the laptop
-    // scan never sees them, so the server must never offer or accept them either
-    // (otherwise the next sync reads "absent here" as "deleted here").
-    for (const QString &part : c.split(QLatin1Char('/')))
-        if (part.startsWith(QLatin1Char('.')))
-            return false;
+    if (workspaceSyncExcluded(c))
+        return false;
     *clean = c;
     return true;
 }
@@ -353,24 +350,19 @@ Response ControlServer::dispatchWorkspace(const Request &req)
 
     if (req.method == QStringLiteral("workspace.manifest")) {
         QJsonArray files, skipped;
-        QDirIterator it(root, QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden, QDirIterator::Subdirectories);
+        QDirIterator it(root, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
         bool truncated = false;
         while (it.hasNext()) {
             const QString abs = it.next();
             const QFileInfo fi(abs);
-            if (fi.isSymLink() || fi.size() > kMaxFile) {
-                skipped.append(QDir(root).relativeFilePath(abs));
-                continue;
-            }
             const QString rel = QDir(root).relativeFilePath(abs);
-            bool hidden = false;
-            for (const QString &part : rel.split(QLatin1Char('/')))
-                hidden = hidden || part.startsWith(QLatin1Char('.'));
-            if (hidden)
-                continue;
-            if (files.size() >= kMaxFiles) {
+            if (files.size() + skipped.size() >= kMaxFiles) {
                 truncated = true;
                 break;
+            }
+            if (fi.isSymLink() || fi.size() > kMaxFile || workspaceSyncExcluded(rel)) {
+                skipped.append(rel); // never let an excluded path look like a deletion
+                continue;
             }
             files.append(QJsonObject{{QStringLiteral("path"), rel}, {QStringLiteral("size"), double(fi.size())},
                                      {QStringLiteral("mtime"), double(fi.lastModified().toMSecsSinceEpoch())},

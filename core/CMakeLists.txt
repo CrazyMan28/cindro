@@ -635,3 +635,7 @@ endif()
 add_executable(workspace_registry_test tests/workspace_registry_test.cpp)
 target_link_libraries(workspace_registry_test PRIVATE jarvis-core)
 add_test(NAME workspace_registry_test COMMAND workspace_registry_test)
+
+add_executable(workspace_excludes_test tests/workspace_excludes_test.cpp)
+target_link_libraries(workspace_excludes_test PRIVATE jarvis-core)
+add_test(NAME workspace_excludes_test COMMAND workspace_excludes_test)

@@ -1,4 +1,5 @@
 #include "FolderSync.h"
+#include "jarvis/WorkspaceExcludes.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -112,11 +113,8 @@ void FolderSync::sync(const QString &bot, const QString &localDir, Done done)
         const QString abs = it.next();
         const QFileInfo fi(abs);
         const QString rel = QDir(r->dir).relativeFilePath(abs);
-        bool hidden = false;
-        for (const QString &part : rel.split(QLatin1Char('/')))
-            hidden = hidden || part.startsWith(QLatin1Char('.'));
-        if (hidden)
-            continue; // never synced, on either side
+        if (jarvis::workspaceSyncExcluded(rel))
+            continue;
         if (fi.isSymLink() || fi.size() > kMaxFile) {
             r->skipped.insert(rel); // present here: never read as "deleted here"
             continue;
@@ -153,7 +151,8 @@ void FolderSync::sync(const QString &bot, const QString &localDir, Done done)
               QSet<QString> all;
               for (const auto *h : {&r->local, &r->remote, &r->base})
                   for (auto it = h->begin(); it != h->end(); ++it)
-                      all.insert(it.key());
+                      if (!jarvis::workspaceSyncExcluded(it.key()))
+                          all.insert(it.key());
               r->todo = QStringList(all.begin(), all.end());
               r->todo.sort();
               step(r);
