@@ -359,7 +359,7 @@ bool ControlServer::start()
         // The scheduler fires due jobs by creating a session + sending the prompt.
         m_scheduler.setFireCallback(
             [this](const ScheduleRow &row) { return fireScheduledJob(row); });
-        syncBriefingSchedules(); // E15: built-ins exist from the first start (initProactive ran before open())
+        syncBriefingSchedules(); // E15: seed built-ins once the scheduler database is open.
         // On a fired job: desktop notify + audit (HERMES_FEATURES §5).
         connect(&m_scheduler, &Scheduler::jobFired, this,
                 [this](const ScheduleRow &row, const QString &sessionId) {
@@ -2315,8 +2315,8 @@ Response ControlServer::handlePhoneMcp(const Request &req, int timeoutMs)
 // keeps ONE persistent client socket authed as the user extension (100, the
 // DEVICE role allows multiple sockets so the real phone app is never evicted)
 // and fans the events out: control clients that sent phone.event.subscribe get
-// {"event":"phone.event","data":<raw phone frame>}; paired phones get the same
-// via the device channel signal.
+// {"event":"phone.event","data":<raw phone frame>}; paired devices get the same
+// via the device channel signal, with separate per-connection subscriptions.
 
 void ControlServer::connectPhoneWs()
 {
@@ -2810,7 +2810,7 @@ void ControlServer::onPhoneWsMessage(const QString &raw)
     if (!kForward.contains(type))
         return;
     broadcastPhoneEvent(o);
-    emit phoneEvent(o); // device channel mirror (paired phones)
+    emit phoneEvent(o);
 }
 
 void ControlServer::broadcastPhoneEvent(const QJsonObject &data)
@@ -2836,6 +2836,11 @@ Response ControlServer::handlePhoneEventSubscribe(QWebSocket *client, const Requ
         m_phoneEventClients.insert(client);
     else
         m_phoneEventClients.remove(client);
+    return phoneEventSubscriptionResponse(req, on);
+}
+
+Response ControlServer::phoneEventSubscriptionResponse(const Request &req, bool on) const
+{
     QJsonObject result;
     result.insert(QStringLiteral("ok"), true);
     result.insert(QStringLiteral("subscribed"), on);

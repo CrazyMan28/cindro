@@ -5016,6 +5016,10 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         // delivery is just unscoped (the pre-fix behavior) rather than an error toast.
         if (method == QStringLiteral("session.subscribe"))
             return;
+        // Older device servers may push call events without a subscription RPC.
+        if (method == QStringLiteral("phone.event.subscribe") &&
+            code == QStringLiteral("unknown_method"))
+            return;
         // approval.list against a pre-E44 daemon (no registry): nothing to replay.
         if (method == QStringLiteral("approval.list") &&
             code == QStringLiteral("unknown_method"))

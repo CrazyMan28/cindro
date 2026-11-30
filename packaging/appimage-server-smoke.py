@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Exercise the extracted AppImage using Cindro Core's server launch environment."""
+
+import asyncio
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from contextlib import AsyncExitStack, suppress
+from pathlib import Path
+
+import websockets
+from nacl.signing import SigningKey
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from remote_client_smoke import client_connect
+from smoke_lib import Daemon, control, pair_device, wait_for
+
+
+# Use the distro's real Node for the turn so it exercises the same loader as
+# the npm Codex launcher. Only the model's response is synthetic.
+CODEX = """#!/usr/bin/env node
+const fs = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const args = process.argv.slice(2);
+if (process.env.LD_LIBRARY_PATH !== process.env.CINDRO_TEST_HOST_LIBS) {
+    console.error("Unexpected child LD_LIBRARY_PATH:", process.env.LD_LIBRARY_PATH);
+    process.exit(1);
+}
+if (args[0] !== "exec") {
+    const result = spawnSync(process.env.CINDRO_TEST_CODEX, args, { stdio: "inherit" });
+    process.exit(result.status ?? 1);
+}
+if (!fs.readFileSync(0, "utf8").includes("Packaged server probe"))
+    process.exit(2);
+console.log(JSON.stringify({type: "thread.started", thread_id: "appimage-test"}));
+console.log(JSON.stringify({type: "item.completed", item: {
+    id: "reply", type: "agent_message", text: "Host Node ran the Codex turn"
+}}));
+console.log(JSON.stringify({type: "turn.completed", usage: {input_tokens: 1, output_tokens: 1}}));
+"""
+
+
+def selftest(image, home):
+    home.mkdir()
+    with subprocess.Popen(
+        [image, "--selftest"], start_new_session=True,
+        env={**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+             "XDG_DATA_HOME": str(home / ".local/share"), "JARVIS_CONFIG_DIR": str(home / "cfg"),
+             "JARVIS_DATA_DIR": str(home / "data"), "APPIMAGE_EXTRACT_AND_RUN": "1",
+             "QT_QPA_PLATFORM": "offscreen"},
+    ) as proc:
+        try:
+            assert proc.wait(timeout=120) == 0, f"AppImage selftest exit {proc.returncode}"
+        finally:
+            # Stop only the AppRun session we started, including its background services.
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+
+
+async def server_checks(app, host_libs, codex):
+    daemon = Daemon(str(app / "usr/bin/jarvisd"), "appimage-server-", fake_codex=CODEX,
+                    extra_env={"JARVIS_ROLE": "server", "LD_LIBRARY_PATH": f"{app}/usr/lib:{host_libs}",
+                               "QT_FORCE_STDERR_LOGGING": "1",
+                               "QT_LOGGING_RULES": "qt.sql.qsqlquery.warning=true",
+                               "CINDRO_TEST_HOST_LIBS": str(host_libs), "CINDRO_TEST_CODEX": str(codex)})
+    daemon.extra_env.update(JARVIS_CONFIG_DIR=daemon.cfg, JARVIS_DATA_DIR=str(Path(daemon.home, "data")))
+    bridge = asyncio.get_running_loop().create_future()
+
+    async def phone_bridge(ws):
+        assert json.loads(await ws.recv())["type"] == "auth"
+        bridge.set_result(ws)
+        await ws.wait_closed()
+
+    try:
+        async with websockets.serve(phone_bridge, "127.0.0.1", 0) as srv:
+            port = srv.sockets[0].getsockname()[1]
+            Path(daemon.cfg, "phone.env").write_text(f"DEVICE_TOKEN=test-phone-token\nSERVER_PORT={port}\n")
+            daemon.start()
+            await daemon.wait_ready()
+            startup = Path(daemon.home, "jarvisd.log").read_text().lower()
+            assert "database not open" not in startup and "database is not open" not in startup
+
+            async with AsyncExitStack() as sockets:
+                ctl = await control(daemon)
+                sockets.push_async_callback(ctl.close)
+                schedules = await ctl.call("schedule.list")
+                assert {row["kind"] for row in schedules["schedules"]} == {"briefing", "recap", "prep"}, schedules
+                print("PASS bundled SQLite is available and briefing schedules are seeded at startup", flush=True)
+
+                # Query the real npm-installed Codex app-server without a login or network call.
+                status = await ctl.call("auth.chatgpt.status", timeout=15)
+                assert status.get("signed_in") is False, status
+                print("PASS packaged jarvisd launched the real npm Codex app-server", flush=True)
+
+                pair = await ctl.call("devices.pair_start", {"role": "client"})
+                remote, _ = await client_connect(daemon.device_url(), SigningKey.generate(), pair["code"])
+                sockets.push_async_callback(remote.close)
+                phone, *_ = await pair_device(daemon, ctl, "test-phone")
+                sockets.push_async_callback(phone.close)
+                await check_phone_events(ctl, remote, phone, await asyncio.wait_for(bridge, 5))
+                await check_codex_turn(remote)
+    except Exception:
+        print(Path(daemon.home, "jarvisd.log").read_text(), file=sys.stderr)
+        raise
+    finally:
+        daemon.stop()
+        daemon.log.close()
+        shutil.rmtree(daemon.home)
+
+
+async def check_phone_events(ctl, remote, phone, bridge):
+    method = "phone.event.subscribe"
+    result = await ctl.call(method, {"on": True})
+    assert result.get("subscribed") is True and result.get("bridge_connected") is True, result
+
+    def received(client, call_id):
+        return [event for event in client.events if event.get("event") == "phone.event"
+                and event.get("data", {}).get("call_id") == call_id]
+
+    for call_id, on in (("subscribed", True), ("unsubscribed", False), ("resubscribed", True)):
+        result = await remote.call(method, {"on": on})
+        assert result.get("subscribed") is on and result.get("bridge_connected") is True, result
+        await bridge.send(json.dumps({"type": "incoming_call", "call_id": call_id}))
+        assert await wait_for(lambda: received(ctl, call_id) and received(phone, call_id), 5)
+        # The ping reply follows any call event queued for this socket.
+        assert (await remote.call("ping")).get("pong") is True
+        assert len(received(remote, call_id)) == int(on), received(remote, call_id)
+    assert (await phone.call(method)).get("subscribed") is True
+    print("PASS remote desktop phone events arrive once and honor unsubscribe", flush=True)
+
+
+async def check_codex_turn(remote):
+    session = await remote.call("session.create", {"profile": "coder", "brain": "codex"})
+    sid = session["session_id"]
+    await remote.call("session.subscribe", {"session_ids": [sid], "mode": "replace"})
+    result = await remote.call("session.send", {"session_id": sid, "text": "Packaged server probe"})
+    assert result.get("accepted") is True, result
+    assert await wait_for(lambda: any(item["ev"]["kind"] == "final"
+                                     for item in remote.session_events(sid)), 15)
+    events = [item["ev"] for item in remote.session_events(sid)]
+    assert any(ev["kind"] == "message" and ev.get("text") == "Host Node ran the Codex turn"
+               for ev in events), events
+    assert not any(ev["kind"] == "error" for ev in events), events
+    print("PASS a remote session launched a host Node Codex turn with clean library paths", flush=True)
+
+
+def main(image, codex):
+    with tempfile.TemporaryDirectory(prefix="cindro-smoke-") as tmp:
+        work = Path(tmp)
+        selftest(image, work / "desktop-home")
+        subprocess.run([image, "--appimage-extract"], cwd=work, stdout=subprocess.DEVNULL,
+                       check=True, timeout=120)
+        app = work / "app"
+        app.symlink_to("squashfs-root", target_is_directory=True)
+        host_libs = work / "host-libs"
+        host_libs.mkdir()
+        asyncio.run(server_checks(app, host_libs, codex))
+
+
+if __name__ == "__main__":
+    main(*(Path(arg).resolve(strict=True) for arg in sys.argv[1:]))
