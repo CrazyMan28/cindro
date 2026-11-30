@@ -128,6 +128,34 @@ Rectangle {
         font.pixelSize: 14
         color: Tokens.fg
     }
+    component SetupField: TextField {
+        id: input
+        color: Tokens.fg
+        placeholderTextColor: Tokens.mut
+        font.family: Theme.fontSans
+        font.pixelSize: 14
+        leftPadding: 12
+        rightPadding: 12
+        topPadding: 10
+        bottomPadding: 10
+        background: Rectangle {
+            radius: 10
+            color: Tokens.s2
+            border.width: 1
+            border.color: input.activeFocus ? Tokens.mut : Tokens.line
+        }
+    }
+    component SetupChoice: ComboBox {
+        palette.base: Tokens.s2
+        palette.window: Tokens.s2
+        palette.button: Tokens.s2
+        palette.buttonText: Tokens.fg
+        palette.text: Tokens.fg
+        palette.highlight: Tokens.s3
+        palette.highlightedText: Tokens.fg
+        font.family: Theme.fontSans
+        font.pixelSize: 14
+    }
     component ProviderPicker: ColumnLayout {
         id: picker
         property var initial: ({})
@@ -142,7 +170,7 @@ Rectangle {
         readonly property bool valid: !!provider.available && !!currentModel.id && efforts.indexOf(effort) >= 0
         function value() { return {provider: providerId, model: modelId, effort: effort} }
 
-        ComboBox {
+        SetupChoice {
             Layout.fillWidth: true
             Accessible.name: qsTr("AI provider")
             model: picker.providers
@@ -156,7 +184,7 @@ Rectangle {
             }
         }
         Copy { visible: !!picker.provider.status; text: picker.provider.status || "" }
-        ComboBox {
+        SetupChoice {
             Layout.fillWidth: true
             Accessible.name: qsTr("AI model")
             enabled: picker.models.length > 0
@@ -166,7 +194,7 @@ Rectangle {
             displayText: currentIndex >= 0 ? currentText : qsTr("Choose a model")
             onActivated: function(i) { picker.modelId = picker.models[i].id; picker.effort = "" }
         }
-        ComboBox {
+        SetupChoice {
             Layout.fillWidth: true
             visible: picker.efforts.length > 1
             Accessible.name: qsTr("Reasoning effort")
@@ -226,7 +254,7 @@ Rectangle {
                         state: "sleeping"
                     }
                     Copy { text: qsTr("Choose your executive’s appearance and model"); font.pixelSize: 18 }
-                    ComboBox {
+                    SetupChoice {
                         id: bodyPicker
                         Layout.fillWidth: true
                         Accessible.name: qsTr("Body")
@@ -248,7 +276,7 @@ Rectangle {
                             }
                         }
                     }
-                    TextField {
+                    SetupField {
                         id: colourField
                         Layout.fillWidth: true
                         Accessible.name: qsTr("Hex colour")
@@ -394,7 +422,7 @@ Rectangle {
                                     required property string modelData
                                     Layout.fillWidth: true
                                     Copy { text: fieldRow.modelData.replaceAll("_", " "); color: Tokens.mut; font.pixelSize: 12 }
-                                    TextField {
+                                    SetupField {
                                         Layout.fillWidth: true
                                         Accessible.name: fieldRow.modelData.replaceAll("_", " ")
                                         text: proposal.changes[fieldRow.modelData] ?? proposal.modelData[fieldRow.modelData] ?? ""
@@ -452,7 +480,7 @@ Rectangle {
                                 visible: proposal.kind === "pair" && !!setup.qrSvg
                                 source: visible ? "data:image/svg+xml;utf8," + encodeURIComponent(setup.qrSvg) : ""
                             }
-                            ComboBox {
+                            SetupChoice {
                                 id: voicePicker
                                 Layout.fillWidth: true
                                 visible: proposal.kind === "voice"
@@ -525,8 +553,10 @@ Rectangle {
         Copy { color: Tokens.mut; visible: !!setup.errorText; text: setup.errorText }
         RowLayout {
             Layout.fillWidth: true
+            Layout.maximumWidth: 840
+            Layout.alignment: Qt.AlignHCenter
             visible: !!setup.sid
-            TextField {
+            SetupField {
                 id: composer
                 Layout.fillWidth: true
                 placeholderText: qsTr("Message your executive")
@@ -541,6 +571,8 @@ Rectangle {
         }
         Flow {
             Layout.fillWidth: true
+            Layout.maximumWidth: 840
+            Layout.alignment: Qt.AlignHCenter
             visible: !!setup.sid
             spacing: 6
             Btn { small: true; text: qsTr("Model"); onClicked: { setup.modelProposal = ({}); setup.modelOpen = !setup.modelOpen } }
