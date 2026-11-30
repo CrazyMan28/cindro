@@ -197,6 +197,9 @@ Item {
                 }
             }
 
+            // ---- E15.11 command center --------------------------------------
+            CommandCenter {}
+
             // ---- greeting -------------------------------------------------
             ColumnLayout {
                 spacing: 3

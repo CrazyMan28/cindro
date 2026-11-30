@@ -40,6 +40,9 @@ data class HomeUiState(
     val incidents: List<IncidentSummary> = emptyList(),
     /** E14.09: providers whose sign-in expired (only their work waits). */
     val authProblems: List<String> = emptyList(),
+    /** E17.04: the active personal mode ("" = normal) + why + next change. */
+    val modeLabel: String = "",
+    val modeDetail: String = "",
     val stopReport: String? = null,
 )
 
@@ -241,6 +244,26 @@ class HomeViewModel(
             }.onSuccess { list -> _uiState.update { it.copy(incidents = list) } }
             runCatching { withContext(Dispatchers.IO) { repo.authProblems() } }
                 .onSuccess { p -> _uiState.update { it.copy(authProblems = p) } }
+            runCatching { withContext(Dispatchers.IO) { repo.rpc("mode.get_active") } }
+                .onSuccess { m ->
+                    val mode = m.get("mode")?.asString.orEmpty()
+                    val next = m.get("next_transition")?.asLong ?: 0L
+                    _uiState.update {
+                        it.copy(
+                            modeLabel = if (mode.isBlank() || mode == "normal") "" else (m.get("label")?.asString ?: mode),
+                            modeDetail = (m.get("reason")?.asString.orEmpty()) +
+                                (if (next > 0) " · ${m.get("next_mode")?.asString.orEmpty()} at " +
+                                    java.text.SimpleDateFormat("HH:mm").format(java.util.Date(next)) else ""),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun clearMode() {
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.rpc("mode.clear_override") } }
+            loadIncidents()
         }
     }
 

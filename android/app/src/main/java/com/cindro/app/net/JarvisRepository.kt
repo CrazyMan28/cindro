@@ -635,6 +635,10 @@ class JarvisRepository(
 
     // --- agents (custom subagents) -----------------------------------------
 
+    // ---- E15 / E17 / E45: one generic call for the proactive screen ---------------
+    suspend fun rpc(method: String, params: com.google.gson.JsonObject = com.google.gson.JsonObject()): com.google.gson.JsonObject =
+        client.request(method, params).orThrow()
+
     // ---- E14 brains ---------------------------------------------------------------
     suspend fun brains(): com.cindro.app.ui.brains.BrainsData {
         fun com.google.gson.JsonObject.s(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()

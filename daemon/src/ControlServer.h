@@ -34,6 +34,9 @@
 #include "jarvis/VaultStore.h"
 #include "jarvis/TeamStore.h"
 #include "jarvis/Intelligence.h"
+#include "jarvis/Proactive.h"
+#include "jarvis/ConnectorBroker.h"
+#include "jarvis/Modes.h"
 #include <optional>
 #include <functional>
 #include <QPointer>
@@ -326,6 +329,12 @@ public:
     // ---- M2 E08: the ONE policy engine -----------------------------------------
     // policy.decide / explain / dry_run / rev, policy.rules.*, grants.*, policy.mode.*
     static bool isPolicyV2Method(const QString &method);
+    // M3 families (also routed over the device channel)
+    static bool isTeamMethod(const QString &m);
+    static bool isIntelMethod(const QString &m);
+    static bool isProactiveMethod(const QString &m);
+    static bool isConnectorMethod(const QString &m);
+    static bool isModeMethod(const QString &m);
     Response dispatchPolicyV2(const Request &req);
     // Decide an action now (also used in-process by operatorGate, the gateway, ...).
     bool redeemBound(const QString &approvalId, const CanonicalAction &a);
@@ -358,6 +367,8 @@ public:
     void replaySessionTo(QWebSocket *client, const QString &sessionId, int sinceSeq);
 
 signals:
+    // E15.05: a routed notification is due -> DeviceServer sends notify.event + FCM.
+    void notifyEvent(const QJsonObject &notification);
     void deviceKilled(const QString &deviceId); // E11.02: close its sockets (not a revoke)
     // E09.07: ask the laptop (a client device) to run the Claude CLI judge.
     void judgeToLaptop(const QString &requestId, const QString &system, const QString &payload);
@@ -1515,7 +1526,6 @@ private:
     QHash<QString, QString> m_heldTurnText;
     QHash<QString, QStringList> m_hiddenSuggestions;     // bot -> hidden suggestion ids
     void initTeam();
-    static bool isTeamMethod(const QString &m);
     Response dispatchTeam(const Request &req);
     void bindSessionBot(const QString &sid, const QString &agentName, const QString &parentSid);
     QString botOf(const QString &sid);
@@ -1545,7 +1555,6 @@ private:
     QJsonArray m_deferrals;                          // recent admission deferrals (newest first)
     QHash<QString, QString> m_lastAdmissionNote;     // work item -> last deferral reason logged
     void initIntel();
-    static bool isIntelMethod(const QString &m);
     Response dispatchIntel(const Request &req);
     void saveCapabilities();
     void seedCapabilities();
@@ -1557,6 +1566,53 @@ private:
                                 std::optional<ModelProfile> *fallback = nullptr);
     void refreshAuthHealth();
     void runProfileTest(const QString &provider, const QString &model);
+
+    // ---- E15 proactive (ControlServerProactive.cpp) ---------------------------------
+public:
+    QJsonArray notificationsForReplay();
+    bool ackNotification(qint64 id) { return m_proactive.ackNotification(id); }
+private:
+    ProactiveStore m_proactive;
+    QJsonObject m_proactiveCfg;
+    qint64 m_lastDigestAt = 0;
+    void initProactive();
+    Response dispatchProactive(const Request &req);
+    void saveProactiveCfg();
+    DeliveryPolicy deliveryPolicy();
+    void syncBriefingSchedules();
+    qint64 modeHoldFor(const Notification &n, qint64 nowMs);
+    qint64 notifyUser(const QString &agent, const QString &kind, const QString &urgency, const QString &title,
+                      const QString &body, const QJsonObject &payload, const QString &dedupe);
+    void deliverNotifications();
+    void noteTurnDone(const QString &sid, const NormalizedBrainEvent &ev);
+    QJsonObject runBriefing(const QString &kind);
+    Response ingestEvent(const Request &req);
+    QList<BusEvent> githubWebhookEvents(const QString &ghEvent, const QString &delivery, const QJsonObject &j);
+    void onBusPublished();
+    QJsonObject commandCenter();
+    std::optional<Response> maybeProposeWrite(const Request &req);
+
+    // ---- E45 connectors (ControlServerConnectors.cpp) --------------------------------
+    ConnectorBroker m_broker;
+    QNetworkAccessManager *m_brokerNet = nullptr;
+    QHash<QString, QJsonObject> m_oauthPendingBroker;
+    QJsonArray m_calendarCache;
+    void initConnectors();
+    Response dispatchConnectors(const Request &req);
+    void withToken(const QString &conn, std::function<void(const QString &token, const QString &err)> cb);
+    void brokerHttp(const QString &conn, const QString &verb, const QUrl &url, const QByteArray &body,
+                    std::function<void(int status, const QByteArray &body, const QString &err)> cb);
+    void pollConnectors();
+    Response connectorQuery(const Request &req);
+    Response connectorAction(const Request &req);
+
+    // ---- E17 personal modes (ControlServerModes.cpp) ----------------------------------
+    ModeStore m_modes;
+    QHash<QString, qint64> m_modeSignals; // signal -> until ms
+    void initModes();
+    ResolvedMode resolveMode(qint64 nowMs);
+    QJsonObject activeModeJson(qint64 nowMs);
+    Response dispatchModes(const Request &req);
     void noteFaceEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
     QString faceStateFor(const QString &sessionId, qint64 nowMs) const;
 

@@ -3,6 +3,7 @@
 #include "jarvis/DataPaths.h"
 
 #include <QDir>
+#include <QTimeZone>
 #include <QFileInfo>
 #include <QRandomGenerator>
 #include <QRegularExpression>
@@ -86,6 +87,19 @@ CronSpec CronSpec::parse(const QString &expr)
         return s;
     }
 
+    // E15.03 one-off: "once 2026-12-01 09:00" / "once 2026-12-01T09:00" / "at 2026-12-01 09:00"
+    static const QRegularExpression onceRe(
+        QStringLiteral(R"(^(?:once|at)\s+(\d{4}-\d{2}-\d{2})[ t](\d{1,2}):(\d{2})$)"));
+    if (const auto om = onceRe.match(lower); om.hasMatch()) {
+        const QDate d = QDate::fromString(om.captured(1), QStringLiteral("yyyy-MM-dd"));
+        const QTime t(om.captured(2).toInt(), om.captured(3).toInt());
+        if (!d.isValid() || !t.isValid())
+            return s;
+        s.kind = Kind::Once;
+        s.onceAt = QDateTime(d, t);
+        return s;
+    }
+
     // "every Nm" / "every N minutes/min/m" / "Nh/hours" / "Ns/seconds".
     static const QRegularExpression everyRe(
         QStringLiteral(R"(^every\s+(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)?$)"));
@@ -142,9 +156,30 @@ CronSpec CronSpec::parse(const QString &expr)
     return s; // Invalid
 }
 
+QDateTime CronSpec::nextAfter(const QDateTime &from, const QString &tz) const
+{
+    if (tz.isEmpty())
+        return nextAfter(from);
+    const QTimeZone zone(tz.toUtf8());
+    if (!zone.isValid())
+        return nextAfter(from);
+    // Evaluate the wall-clock rules in the user's zone (DST-correct), return
+    // an absolute instant.
+    if (kind == Kind::Once) {
+        const QDateTime at(onceAt.date(), onceAt.time(), zone);
+        return at > from ? at : QDateTime();
+    }
+    const QDateTime next = nextAfter(from.toTimeZone(zone));
+    return next.isValid() ? next.toTimeZone(from.timeZone()) : next;
+}
+
 QDateTime CronSpec::nextAfter(const QDateTime &from) const
 {
     switch (kind) {
+    case Kind::Once: {
+        const QDateTime at(onceAt.date(), onceAt.time(), from.timeZone());
+        return at > from ? at : QDateTime();
+    }
     case Kind::Interval:
         return from.addSecs(intervalSecs);
 
@@ -212,6 +247,10 @@ QJsonObject ScheduleRow::toJson() const
         o.insert(QStringLiteral("target"), targetRef);
     if (!reportThread.isEmpty())
         o.insert(QStringLiteral("report_thread"), reportThread);
+    o.insert(QStringLiteral("tz"), tz);
+    o.insert(QStringLiteral("catchup"), catchup);
+    o.insert(QStringLiteral("bot_id"), botId);
+    o.insert(QStringLiteral("kind"), kind);
     return o;
 }
 
@@ -332,6 +371,16 @@ bool Scheduler::migrate()
                M::addColumnIfMissing(db, QStringLiteral("schedules"), QStringLiteral("report_thread"), QStringLiteral("TEXT"), err) &&
                M::addColumnIfMissing(db, QStringLiteral("schedules"), QStringLiteral("webhook_token"), QStringLiteral("TEXT"), err);
     });
+    mig.addStep(2, QStringLiteral("E15: tz, catch-up, target bot, kind + the fire-once ledger"),
+                [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        return M::addColumnIfMissing(db, QStringLiteral("schedules"), QStringLiteral("tz"), QStringLiteral("TEXT DEFAULT ''"), err) &&
+               M::addColumnIfMissing(db, QStringLiteral("schedules"), QStringLiteral("catchup"), QStringLiteral("TEXT DEFAULT 'once'"), err) &&
+               M::addColumnIfMissing(db, QStringLiteral("schedules"), QStringLiteral("bot_id"), QStringLiteral("TEXT DEFAULT ''"), err) &&
+               M::addColumnIfMissing(db, QStringLiteral("schedules"), QStringLiteral("kind"), QStringLiteral("TEXT DEFAULT 'job'"), err) &&
+               M::exec(db, QStringLiteral("CREATE TABLE IF NOT EXISTS schedule_fires (id TEXT NOT NULL, scheduled_ts INTEGER NOT NULL,"
+                                          " fired_at INTEGER, PRIMARY KEY(id, scheduled_ts))"), err);
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -435,6 +484,10 @@ static ScheduleRow rowFromQuery(QSqlQuery &q)
     r.targetRef = q.value(11).toString();
     r.reportThread = q.value(12).toString();
     r.webhookToken = q.value(13).toString();
+    r.tz = q.value(14).toString();
+    r.catchup = q.value(15).toString().isEmpty() ? QStringLiteral("once") : q.value(15).toString();
+    r.botId = q.value(16).toString();
+    r.kind = q.value(17).toString().isEmpty() ? QStringLiteral("job") : q.value(17).toString();
     return r;
 }
 
@@ -444,7 +497,7 @@ QVector<ScheduleRow> Scheduler::list()
     QSqlQuery q(m_db);
     if (!q.exec(QStringLiteral(
             "SELECT id,name,cron,prompt,brain,model,profile,enabled,next_run,last_run,created,"
-            "target_ref,report_thread,webhook_token"
+            "target_ref,report_thread,webhook_token,tz,catchup,bot_id,kind"
             " FROM schedules ORDER BY created ASC"))) {
         m_lastError = q.lastError().text();
         return out;
@@ -459,7 +512,7 @@ std::optional<ScheduleRow> Scheduler::get(const QString &id)
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
         "SELECT id,name,cron,prompt,brain,model,profile,enabled,next_run,last_run,created,"
-        "target_ref,report_thread,webhook_token"
+        "target_ref,report_thread,webhook_token,tz,catchup,bot_id,kind"
         " FROM schedules WHERE id=?"));
     q.addBindValue(id);
     if (!q.exec()) {
@@ -481,7 +534,7 @@ bool Scheduler::setEnabled(const QString &id, bool enabled)
     if (enabled) {
         // Re-enabling: (re)compute next_run from now.
         const CronSpec spec = CronSpec::parse(row->cron);
-        const QDateTime next = spec.nextAfter(QDateTime::currentDateTime());
+        const QDateTime next = spec.nextAfter(QDateTime::currentDateTime(), row->tz);
         nextRun = next.isValid() ? next.toMSecsSinceEpoch() : 0;
     } else {
         nextRun = 0; // disabled jobs are not scheduled
@@ -559,7 +612,7 @@ bool Scheduler::update(const QString &id, const std::optional<QString> &name,
         if (currentSpec.kind == CronSpec::Kind::Webhook && spec.kind != CronSpec::Kind::Webhook)
             r.webhookToken.clear();
         r.cron = spec.raw;
-        const QDateTime next = spec.nextAfter(QDateTime::currentDateTime());
+        const QDateTime next = spec.nextAfter(QDateTime::currentDateTime(), r.tz);
         r.nextRun = (r.enabled && next.isValid()) ? next.toMSecsSinceEpoch() : 0;
     }
 
@@ -640,26 +693,84 @@ int Scheduler::tick(const QDateTime &now)
     for (const ScheduleRow &r : list()) {
         if (!r.enabled || r.nextRun <= 0 || r.nextRun > nowMs)
             continue;
+        const CronSpec spec = CronSpec::parse(r.cron);
+        const qint64 scheduledTs = r.nextRun;
 
-        // Fire the job (daemon creates a session + sends the prompt).
+        // Advance next_run from the SCHEDULED time (no drift); skip past 'now'.
+        QDateTime next = spec.nextAfter(QDateTime::fromMSecsSinceEpoch(scheduledTs), r.tz);
+        int guard = 0;
+        while (next.isValid() && next <= now && guard++ < 100000)
+            next = spec.nextAfter(next, r.tz);
+
+        // E15.02 catch-up: a job that came due long ago (daemon was down, a
+        // 06:58 briefing at 15:00) follows its policy instead of firing stale.
+        const qint64 lateMin = (nowMs - scheduledTs) / 60000;
+        bool fire = true;
+        if (lateMin > 2) {
+            if (r.catchup == QStringLiteral("skip"))
+                fire = false;
+            else if (r.catchup.startsWith(QStringLiteral("within:")))
+                fire = lateMin <= r.catchup.mid(7).toInt();
+        }
+        // E15.02 fire-once: persist the advance AND claim the (id, scheduled
+        // time) key BEFORE firing — a crash between them can never double-fire.
+        const bool once = spec.kind == CronSpec::Kind::Once;
+        persistRunTimes(r.id, fire ? nowMs : r.lastRun, (!once && next.isValid()) ? next.toMSecsSinceEpoch() : 0);
+        if (once)
+            setEnabled(r.id, false);
+        if (!fire || !claimFire(r.id, scheduledTs))
+            continue;
+
         QString sessionId;
         if (m_fire)
             sessionId = m_fire(r);
-
-        // Advance next_run from the SCHEDULED time (not 'now') so cadence doesn't
-        // drift; if we're behind, skip ahead past 'now'.
-        const CronSpec spec = CronSpec::parse(r.cron);
-        QDateTime base = QDateTime::fromMSecsSinceEpoch(r.nextRun);
-        QDateTime next = spec.nextAfter(base);
-        int guard = 0;
-        while (next.isValid() && next <= now && guard++ < 100000)
-            next = spec.nextAfter(next);
-
-        persistRunTimes(r.id, nowMs, next.isValid() ? next.toMSecsSinceEpoch() : 0);
         emit jobFired(r, sessionId);
         ++fired;
     }
     return fired;
+}
+
+bool Scheduler::claimFire(const QString &id, qint64 scheduledTs)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT INTO schedule_fires (id, scheduled_ts, fired_at) VALUES (?,?,?)"));
+    q.addBindValue(id);
+    q.addBindValue(scheduledTs);
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    return q.exec(); // PRIMARY KEY(id, scheduled_ts): a second claim fails
+}
+
+bool Scheduler::validTz(const QString &tz)
+{
+    return tz.isEmpty() || QTimeZone(tz.toUtf8()).isValid();
+}
+
+bool Scheduler::validCatchup(const QString &c)
+{
+    if (c == QStringLiteral("skip") || c == QStringLiteral("once"))
+        return true;
+    return c.startsWith(QStringLiteral("within:")) && c.mid(7).toInt() > 0;
+}
+
+bool Scheduler::setOptions(const QString &id, const QString &tz, const QString &catchup, const QString &botId,
+                           const QString &kind)
+{
+    if (!validTz(tz) || !validCatchup(catchup))
+        return false;
+    auto r = get(id);
+    if (!r)
+        return false;
+    const CronSpec spec = CronSpec::parse(r->cron);
+    const QDateTime next = spec.nextAfter(QDateTime::currentDateTime(), tz);
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE schedules SET tz=?, catchup=?, bot_id=?, kind=?, next_run=? WHERE id=?"));
+    q.addBindValue(tz);
+    q.addBindValue(catchup);
+    q.addBindValue(botId);
+    q.addBindValue(kind.isEmpty() ? QStringLiteral("job") : kind);
+    q.addBindValue((r->enabled && next.isValid()) ? next.toMSecsSinceEpoch() : 0);
+    q.addBindValue(id);
+    return q.exec();
 }
 
 int Scheduler::setPaused(bool paused, const QDateTime &now)
@@ -675,10 +786,10 @@ int Scheduler::setPaused(bool paused, const QDateTime &now)
         if (!r.enabled || r.nextRun <= 0 || r.nextRun > nowMs)
             continue;
         const CronSpec spec = CronSpec::parse(r.cron);
-        QDateTime next = spec.nextAfter(QDateTime::fromMSecsSinceEpoch(r.nextRun));
+        QDateTime next = spec.nextAfter(QDateTime::fromMSecsSinceEpoch(r.nextRun), r.tz);
         int guard = 0;
         while (next.isValid() && next <= now && guard++ < 100000)
-            next = spec.nextAfter(next);
+            next = spec.nextAfter(next, r.tz);
         persistRunTimes(r.id, r.lastRun, next.isValid() ? next.toMSecsSinceEpoch() : 0);
         ++skipped;
     }

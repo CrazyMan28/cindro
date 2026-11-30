@@ -371,6 +371,11 @@ AdmissionDecision AdmissionController::admit(const AdmissionRequest &r, const Ad
         d.deferUntilHint = QStringLiteral("auth");
         return d;
     }
+    if (!s.holdingMode.isEmpty() && r.cls == QStringLiteral("background")) {
+        d.reason = QStringLiteral("you're in %1: background work waits").arg(s.holdingMode);
+        d.deferUntilHint = QStringLiteral("mode");
+        return d;
+    }
     if (!r.provider.isEmpty() && s.providersLimited.contains(r.provider) && !interactive) {
         d.reason = QStringLiteral("%1 reported a rate limit; background work waits for the reset").arg(r.provider);
         d.deferUntilHint = QStringLiteral("rate_limit");

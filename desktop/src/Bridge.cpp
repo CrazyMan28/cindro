@@ -15,6 +15,8 @@
 #include <QStandardPaths>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QRegularExpression>
@@ -1994,7 +1996,55 @@ static bool isIntelMethodName(const QString &m)
 {
     return m.startsWith(QStringLiteral("profile.")) || m.startsWith(QStringLiteral("usage."))
            || m.startsWith(QStringLiteral("capacity.")) || m.startsWith(QStringLiteral("admission."))
-           || m == QStringLiteral("models.capabilities") || m == QStringLiteral("auth.health");
+           || m == QStringLiteral("models.capabilities") || m == QStringLiteral("auth.health")
+           // E15 / E17 / E45
+           || m.startsWith(QStringLiteral("briefing.")) || m.startsWith(QStringLiteral("checkin."))
+           || m.startsWith(QStringLiteral("notify.")) || m.startsWith(QStringLiteral("proactive."))
+           || m.startsWith(QStringLiteral("review.")) || m.startsWith(QStringLiteral("mode."))
+           || m.startsWith(QStringLiteral("connector.")) || m == QStringLiteral("command.center")
+           || m == QStringLiteral("events.list");
+}
+
+// E45.07: connect Google from THIS computer for the (maybe headless) server:
+// a one-shot loopback listener here catches Google's redirect; the code goes to
+// the server, which exchanges it and keeps the refresh token. Nothing secret
+// stays on the laptop.
+void Bridge::connectGoogle(const QStringList &services, const QString &clientId, const QString &clientSecret)
+{
+    auto *srv = new QTcpServer(this);
+    if (!srv->listen(QHostAddress::LocalHost, 0)) {
+        emit intelResult(QStringLiteral("connector.google.oauth.finish"), {}, QStringLiteral("could not open a local port"));
+        srv->deleteLater();
+        return;
+    }
+    const QString redirect = QStringLiteral("http://127.0.0.1:%1/cb").arg(srv->serverPort());
+    m_googleOAuthServer = srv;
+    QTimer::singleShot(5 * 60 * 1000, srv, [srv] { srv->close(); srv->deleteLater(); });
+    connect(srv, &QTcpServer::newConnection, this, [this, srv] {
+        QTcpSocket *sock = srv->nextPendingConnection();
+        connect(sock, &QTcpSocket::readyRead, sock, [this, sock, srv] {
+            const QByteArray line = sock->readLine();
+            const QUrl u(QStringLiteral("http://127.0.0.1") + QString::fromLatin1(line.split(' ').value(1)));
+            const QUrlQuery q(u);
+            const QString code = q.queryItemValue(QStringLiteral("code"));
+            const QString state = q.queryItemValue(QStringLiteral("state"));
+            sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                        "<html><body style='font-family:sans-serif;background:#000;color:#eee'>"
+                        "<h2>Cindro is connected.</h2><p>You can close this tab.</p></body></html>");
+            sock->disconnectFromHost();
+            if (!code.isEmpty())
+                request(QStringLiteral("connector.google.oauth.finish"),
+                        QVariantMap{{QStringLiteral("state"), state}, {QStringLiteral("code"), code}});
+            srv->close();
+            srv->deleteLater();
+        });
+    });
+    QVariantMap p{{QStringLiteral("services"), services}, {QStringLiteral("redirect_uri"), redirect}};
+    if (!clientId.isEmpty()) {
+        p.insert(QStringLiteral("client_id"), clientId);
+        p.insert(QStringLiteral("client_secret"), clientSecret);
+    }
+    request(QStringLiteral("connector.google.oauth.begin"), p);
 }
 
 void Bridge::intelCall(const QString &method, const QVariantMap &params)
@@ -4447,7 +4497,8 @@ void Bridge::onTextMessageReceived(const QString &message)
             return;
         }
         if (evn == QStringLiteral("auth.health") || evn == QStringLiteral("profile.changed")
-            || evn == QStringLiteral("profile.test.result")) {
+            || evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("mode.changed")
+            || evn == QStringLiteral("notify.event")) {
             emit intelChanged();
             return;
         }
@@ -5373,6 +5424,8 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team."))) {
         emit teamResult(method, result, QString());
     } else if (isIntelMethodName(method)) {
+        if (method == QStringLiteral("connector.google.oauth.begin"))
+            QDesktopServices::openUrl(QUrl(result.value(QStringLiteral("auth_url")).toString()));
         emit intelResult(method, result, QString());
     } else if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
                || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))

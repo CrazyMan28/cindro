@@ -527,6 +527,10 @@ Item {
                 }
             }
 
+            // ===== E15.13 proactive + E45.05 connections =====================
+            ProactiveCard {}
+            ConnectionsCard {}
+
             // ===== Server (E43.03) ==========================================
             // This app can drive a REMOTE cindro-core (the R710 VM) over the
             // tailnet with its own device key, instead of a daemon on this machine.

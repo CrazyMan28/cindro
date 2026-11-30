@@ -109,6 +109,9 @@ Item {
             }
         }
 
+        // ---- E17.04: the active personal mode -------------------------------
+        ModeChip { Layout.alignment: Qt.AlignVCenter }
+
         // ---- E11.07: STOP everything (1 click, no fingerprint, no model) ------
         Rectangle {
             id: stopBtn

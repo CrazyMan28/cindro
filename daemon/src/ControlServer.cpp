@@ -264,6 +264,9 @@ bool ControlServer::start()
     loadIntents();
     initTeam();
     initIntel();
+    initConnectors();
+    initModes();
+    initProactive();
     // E24: user MCP servers are reached ONLY through the per-session gateway.
     // Outside $HOME on purpose: the sandbox masks the whole home directory.
     McpRegistry::setStdioSandboxDir(QDir::tempPath() + QStringLiteral("/cindro-mcp-") + QString::number(cindroSandboxUid()));
@@ -703,6 +706,9 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         m_outpostQueue.append(m_replyCtx);
         return Response::deferredReply(req.id);
     }
+    // E15.12: unattended executive memory / skill writes wait for review.
+    if (auto proposed = maybeProposeWrite(req))
+        return *proposed;
     if (m == QStringLiteral("ping"))
         resp = handlePing(req);
     else if (m == QStringLiteral("status.get"))
@@ -813,6 +819,12 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = dispatchTeam(req);
     else if (isIntelMethod(m))
         resp = dispatchIntel(req);
+    else if (isProactiveMethod(m))
+        resp = dispatchProactive(req);
+    else if (isConnectorMethod(m))
+        resp = dispatchConnectors(req);
+    else if (isModeMethod(m))
+        resp = dispatchModes(req);
     else if (m.startsWith(QStringLiteral("recovery_pin.")) || m == QStringLiteral("auth.pin"))
         resp = handleRecoveryPin(req);
     else if (m == QStringLiteral("approval.request"))
@@ -1019,6 +1031,9 @@ bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, Q
         // E14: reads only (dispatchIntel refuses writes from agents).
         QStringLiteral("profile."), QStringLiteral("usage."), QStringLiteral("capacity."), QStringLiteral("admission."),
         QStringLiteral("models.capabilities"), QStringLiteral("auth.health"),
+        // E15 / E45 / E17 (each dispatcher keeps its own agent allowlist).
+        QStringLiteral("briefing."), QStringLiteral("checkin."), QStringLiteral("events."), QStringLiteral("connector."),
+        QStringLiteral("mode."), QStringLiteral("command.center"), QStringLiteral("notify.list"), QStringLiteral("proactive.get"),
     };
     if (exact.contains(m))
         return true;
@@ -10379,6 +10394,11 @@ QString ControlServer::fireScheduledJob(const ScheduleRow &row)
                  qPrintable(row.name));
         return QString();
     }
+    // E15.06: briefing / recap / prep need no brain (they work with the laptop off).
+    if (row.kind == QStringLiteral("briefing") || row.kind == QStringLiteral("recap") || row.kind == QStringLiteral("prep")) {
+        const QJsonObject b = runBriefing(row.kind);
+        return b.value(QStringLiteral("session_id")).toString();
+    }
     // E14.04: a schedule that can't be admitted now (rate limit, expired auth,
     // no free non-interactive slot) is QUEUED instead of dropped; the queue
     // admits it later.
@@ -10393,10 +10413,26 @@ QString ControlServer::fireScheduledJob(const ScheduleRow &row)
             return QString();
         }
     }
+    // E15.04: a schedule runs in its bot's ONE standing session (ten check-ins
+    // share one chat) unless it pins its own brain/model or a routed target.
+    QString err;
+    if (row.brain.isEmpty() && row.model.isEmpty() && row.targetRef.isEmpty() && m_team.isOpen()) {
+        const QString bot = row.botId.isEmpty() ? QStringLiteral("exec") : row.botId;
+        const QString standing = ensureStanding(bot, &err);
+        if (!standing.isEmpty()) {
+            QString prompt = row.kind == QStringLiteral("checkin")
+                                 ? QStringLiteral("[Check-in · %1] %2").arg(row.name, row.prompt)
+                                 : row.prompt;
+            noteIntent(standing, prompt, QStringLiteral("schedule"), row.id); // E09.01: unattended
+            m_routeReason.insert(standing, QStringLiteral("schedule ") + row.name);
+            if (!sendToSession(standing, prompt, {}, &err))
+                qWarning("jarvisd: scheduled job '%s' send failed: %s", qPrintable(row.name), qPrintable(err));
+            return standing;
+        }
+    }
     // Create a session for the scheduled prompt and send it. Uses the row's
     // brain/model/profile overrides (else daemon defaults). Returns the new
     // session id, or empty on failure (the Scheduler logs/notifies accordingly).
-    QString err;
     const QString sid = createSession(row.profile, row.brain, row.model,
                                       /*cwd=*/QString(),
                                       row.name.isEmpty() ? QStringLiteral("Scheduled job")
@@ -10422,19 +10458,8 @@ QString ControlServer::fireScheduledJob(const ScheduleRow &row)
     if (!sendToSession(sid, prompt, {}, &err))
         qWarning("jarvisd: scheduled job '%s' send failed: %s",
                  qPrintable(row.name), qPrintable(err));
-    // Push a notification to paired phones (incl. backgrounded ones) that a
-    // scheduled task started — distinct from a manual session.opened. Tapping it
-    // deep-links to the new session's chat (data.session_id).
-    if (m_fcm) {
-        PushMessage msg;
-        msg.title = QStringLiteral("Scheduled task started");
-        msg.body = row.name.isEmpty() ? QStringLiteral("A scheduled Cindro task is running")
-                                       : row.name;
-        msg.data.insert(QStringLiteral("kind"), QStringLiteral("schedule_fired"));
-        msg.data.insert(QStringLiteral("session_id"), sid);
-        for (const PushTokenRow &t : m_store.listPushTokens())
-            m_fcm->send(t.fcmToken, msg);
-    }
+    // E15.01: no "Scheduled task started" push — the result reaches the user
+    // through the NotificationRouter (briefing / digest), not as spam.
     return sid;
 }
 
@@ -13733,6 +13758,7 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
             m_store.updateThreadId(sessionId, threadId);
     } else if (ev.kind == NormalizedBrainEvent::Kind::Final) {
         m_store.updateState(sessionId, QStringLiteral("idle"));
+        noteTurnDone(sessionId, ev); // E15.01: only user chats notify, through the router
         // PRIMARY subagent-done trigger: a subagent's turn just completed (its
         // summary is already persisted above), so wake its parent now. This is far
         // more reliable than turnFinished (which can lag/never fire for a child).

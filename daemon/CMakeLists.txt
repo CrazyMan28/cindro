@@ -28,6 +28,9 @@ add_executable(jarvisd
     src/ControlServer.cpp
     src/ControlServerTeam.cpp
     src/ControlServerIntel.cpp
+    src/ControlServerProactive.cpp
+    src/ControlServerConnectors.cpp
+    src/ControlServerModes.cpp
     src/DeviceServer.cpp
 )
 

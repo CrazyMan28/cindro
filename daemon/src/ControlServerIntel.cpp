@@ -211,6 +211,10 @@ AdmissionState ControlServer::admissionState()
     for (auto it = caps.begin(); it != caps.end(); ++it)
         s.providerCap.insert(it.key(), it.value().toInt());
     s.reservedInteractive = m_capacity.value(QStringLiteral("reserved_interactive")).toInt(1);
+    // E17: a mode that holds background work (sleep, away)
+    if (const QJsonObject am = activeModeJson(QDateTime::currentMSecsSinceEpoch());
+        am.value(QStringLiteral("hold_background")).toBool())
+        s.holdingMode = am.value(QStringLiteral("label")).toString(am.value(QStringLiteral("mode")).toString());
     for (auto it = m_brains.cbegin(); it != m_brains.cend(); ++it) {
         if (!it.value() || !it.value()->isBusy())
             continue;

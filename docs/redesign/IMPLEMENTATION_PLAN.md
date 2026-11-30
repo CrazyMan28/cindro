@@ -1105,6 +1105,8 @@ Exit criteria:
 | E45.10 | Cindro GitHub App (its own identity): manifest setup, install on the user’s personal account and their dad’s org, per-repo permissions, installation tokens kept on the server | `core` | M | Installed on both; Cindro acts as the app, not as the user |
 | E45.11 | GitHub App webhooks reach the private server (relay or funnel per ADR) with signature checks; polling fallback | `core` | M | Events arrive; webhook down → polling keeps working |
 | E45.12 | First wave = GitHub App + personal Google; school Google and Canvas move to a later wave | `docs` | S | Plan and setup chat reflect the order |
+
+**Connector waves (E45.12).** Wave 1 (M3): the Cindro GitHub App (or a fine-grained token) and *personal* Google (Calendar, Gmail read, Drive metadata). Wave 2 (later): *school* Google accounts (admin-managed consent) and Canvas — the Canvas reader exists behind `connector.canvas.set` but is not offered in setup. Scopes: [`docs/CONNECTORS.md`](../CONNECTORS.md).
 | E45.13 | Register the Cindro GitHub App and personal Google OAuth client with minimum scopes | `core` | S | App and client exist; scopes documented |
 
 ### E18 — Desktop app redesign (QML)

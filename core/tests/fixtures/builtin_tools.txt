@@ -20,6 +20,7 @@ bg_start
 bg_status
 bg_stop
 bg_wait
+briefing_now
 browser_cdp
 browser_click
 browser_click_xy
@@ -49,6 +50,7 @@ browser_tabs
 browser_type
 browser_type_trusted
 browser_visual_inspect
+calendar_suggest
 call_extension
 call_user
 call_user_and_wait
@@ -57,8 +59,13 @@ canvas_clear
 canvas_del
 canvas_edit
 canvas_list
+checkin_create
+checkin_list
+checkin_update
 clipboard_get
 clipboard_set
+connector_action
+connector_query
 create_skill
 create_slash_command
 desktop_calibrate
@@ -100,6 +107,7 @@ list_skills
 list_slash_commands
 lsp_diagnostics
 lsp_server_status
+mode_set
 monitor
 mouse_click
 mouse_drag
@@ -111,6 +119,7 @@ pin_skill
 post_group_message
 present_plan
 priority_hold
+proactive_settings
 proxmox_agent_checkin
 proxmox_answer_question
 proxmox_ask_agent

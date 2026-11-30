@@ -40,7 +40,7 @@ namespace jarvis {
 // A parsed schedule expression. `valid` is false when the text could not be
 // parsed; `kind` selects how nextAfter() advances.
 struct CronSpec {
-    enum class Kind { Invalid, Interval, DailyAt, Cron, Webhook };
+    enum class Kind { Invalid, Interval, DailyAt, Cron, Webhook, Once };
 
     Kind kind = Kind::Invalid;
     QString raw;            // the original expression (stored verbatim)
@@ -65,6 +65,10 @@ struct CronSpec {
     // the spec is invalid. For Interval, this is from+interval. For DailyAt /
     // Cron it is the next matching wall-clock minute (local time).
     QDateTime nextAfter(const QDateTime &from) const;
+    QDateTime onceAt;       // Kind::Once: the one wall-clock time (in the row's tz when set)
+    // E15.03: evaluated in an IANA time zone ("" = the server's local time), so
+    // a 07:00 briefing stays 07:00 across DST changes.
+    QDateTime nextAfter(const QDateTime &from, const QString &tz) const;
 };
 
 // One persisted schedule row.
@@ -84,6 +88,11 @@ struct ScheduleRow {
     QString targetRef;    // agent name / paired-machine id (free-text ref, no FK)
     QString reportThread; // inbox thread for the fired session's report ("" => none)
     QString webhookToken; // per-workflow bearer for trigger=="webhook" (never serialized)
+    // E15.02-E15.04
+    QString tz;                              // IANA zone ("" = server local)
+    QString catchup = QStringLiteral("once"); // skip | once | within:<minutes>
+    QString botId;                           // the bot whose standing session it runs in
+    QString kind = QStringLiteral("job");    // job | checkin | briefing | recap | prep
 
     QJsonObject toJson() const;
 };
@@ -152,6 +161,11 @@ public:
     // Run one scheduling pass now (also called by the tick). Fires every enabled
     // job whose next_run <= now, updates last_run/next_run. Returns the number of
     // jobs fired. Exposed for tests.
+    // E15.02-E15.04: time zone, catch-up policy, target bot, kind; recomputes next_run.
+    bool setOptions(const QString &id, const QString &tz, const QString &catchup, const QString &botId,
+                    const QString &kind);
+    static bool validTz(const QString &tz);
+    static bool validCatchup(const QString &c);
     int tick(const QDateTime &now = QDateTime::currentDateTime());
 
     // schedule.run_now: fire one job immediately regardless of enabled/next_run
@@ -181,6 +195,8 @@ private:
     bool exec(const QString &sql, QString *err = nullptr);
     bool migrate();
     bool persistRunTimes(const QString &id, qint64 lastRun, qint64 nextRun);
+    // Fire-once ledger: false if (id, scheduledTs) already fired.
+    bool claimFire(const QString &id, qint64 scheduledTs);
     static QString genId();
 
     QSqlDatabase m_db;
