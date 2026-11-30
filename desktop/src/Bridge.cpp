@@ -2024,7 +2024,7 @@ static bool isIntelMethodName(const QString &m)
 {
     return m.startsWith(QStringLiteral("profile.")) || m.startsWith(QStringLiteral("usage."))
            || m.startsWith(QStringLiteral("capacity.")) || m.startsWith(QStringLiteral("admission."))
-           || m == QStringLiteral("models.capabilities") || m == QStringLiteral("auth.health")
+           || m == QStringLiteral("models.overview") || m == QStringLiteral("models.capabilities") || m == QStringLiteral("auth.health")
            || m.startsWith(QStringLiteral("auth.chatgpt."))
            // E15 / E17 / E45
            || m.startsWith(QStringLiteral("briefing.")) || m.startsWith(QStringLiteral("checkin."))
@@ -4744,7 +4744,11 @@ void Bridge::onTextMessageReceived(const QString &message)
         }
         if (evn == QStringLiteral("auth.health") || evn == QStringLiteral("profile.changed")
             || evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("mode.changed")
-            || evn == QStringLiteral("notify.event") || evn == QStringLiteral("auth.chatgpt.login")) {
+            || evn == QStringLiteral("notify.event") || evn == QStringLiteral("auth.chatgpt.login")
+            || evn == QStringLiteral("models.changed") || evn == QStringLiteral("usage.chatgpt.limits")) {
+            if (evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("auth.chatgpt.login")
+                || evn == QStringLiteral("usage.chatgpt.limits"))
+                emit intelResult(evn, obj.value(QStringLiteral("data")).toObject().toVariantMap(), QString());
             emit intelChanged();
             return;
         }

@@ -145,7 +145,7 @@ Item {
                               easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0.8, 0.2, 1, 1, 1] }
 
             // header — only for native panels; hosted pages bring their own
-            readonly property bool hosted: ["models", "permissions", "devices", "memory", "skills", "mcp", "automations", "phone", "server"].indexOf(set.cur) >= 0
+            readonly property bool hosted: ["models", "usage", "permissions", "devices", "memory", "skills", "mcp", "automations", "phone", "server"].indexOf(set.cur) >= 0
             ColumnLayout {
                 id: head
                 visible: !paneT.hosted
@@ -169,7 +169,8 @@ Item {
                     case "appearance": return appearanceComp
                     case "bots": return botStudioComp
                     case "desktops": return desktopsComp
-                    case "models": return brainsPage
+                    case "models":
+                    case "usage": return brainsPage
                     case "permissions": return policyPage
                     case "devices": return outpostPage
                     case "memory": return memoryPage
@@ -507,7 +508,7 @@ Item {
     }
 
     // ---- panels hosted from the pages that already exist ----
-    Component { id: brainsPage; IntelligencePage {} }
+    Component { id: brainsPage; IntelligencePage { onOpenSecurity: set.open("permissions") } }
     Component { id: policyPage; PolicyPage {} }
     Component { id: outpostPage; OutpostPage {} }
     Component { id: memoryPage; MemoryPage {} }

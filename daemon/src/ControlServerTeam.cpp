@@ -343,7 +343,10 @@ QJsonObject ControlServer::botPanel(const BotRow &b)
         vb.insert(QStringLiteral("brain"), row->brain);
         vb.insert(QStringLiteral("model"), row->model);
     }
+    const QJsonObject brainSettings = botModelSettings(b);
     vb.insert(QStringLiteral("profile_ref"), b.profileRef);
+    vb.insert(QStringLiteral("provider"), brainSettings.value(QStringLiteral("provider")));
+    vb.insert(QStringLiteral("model"), brainSettings.value(QStringLiteral("model")));
     vb.insert(QStringLiteral("voice"), m_settings.ttsVoice());
     p.insert(QStringLiteral("voice_brain"), vb);
     // Suggestions: real pending work for this bot (queued messages, its asks),

@@ -18,7 +18,8 @@ const QStringList &ProfileStore::roleKeys()
 {
     static const QStringList k = {QStringLiteral("executive"), QStringLiteral("worker.default"), QStringLiteral("coding"),
                                   QStringLiteral("review"), QStringLiteral("classifier"), QStringLiteral("escalation"),
-                                  QStringLiteral("memory"), QStringLiteral("stt"), QStringLiteral("tts")};
+                                  QStringLiteral("memory"), QStringLiteral("stt"), QStringLiteral("tts"),
+                                  QStringLiteral("fallback.default")};
     return k;
 }
 
@@ -143,16 +144,29 @@ bool ProfileStore::set(const ModelProfile &in, QString *err)
             return false;
         }
     p->updated = QDateTime::currentMSecsSinceEpoch();
+    const auto previous = get(p->roleKey);
     m_profiles.insert(p->roleKey, *p);
-    return save();
+    if (save())
+        return true;
+    if (previous)
+        m_profiles.insert(p->roleKey, *previous);
+    else
+        m_profiles.remove(p->roleKey);
+    if (err)
+        *err = QStringLiteral("Could not save model profiles");
+    return false;
 }
 
 bool ProfileStore::remove(const QString &roleKey)
 {
-    const bool r = m_profiles.remove(roleKey) > 0;
-    if (r)
-        save();
-    return r;
+    const auto previous = get(roleKey);
+    if (!previous)
+        return false;
+    m_profiles.remove(roleKey);
+    if (save())
+        return true;
+    m_profiles.insert(roleKey, *previous);
+    return false;
 }
 
 std::optional<ModelProfile> ProfileStore::resolve(const QString &botId, const QString &roleDefault) const
@@ -227,7 +241,8 @@ QString ModelCapabilities::unsupportedReason(const ModelProfile &p) const
         return QString(); // no catalog for this provider: nothing to check against
     const auto c = find(p.provider, p.model);
     if (!c)
-        return QStringLiteral("%1 isn't in the %2 catalog").arg(p.model, p.provider);
+        return p.provider.startsWith(QStringLiteral("api:"))
+            ? QString() : QStringLiteral("%1 isn't in the %2 catalog").arg(p.model, p.provider);
     if (c->status == QStringLiteral("failed"))
         return QStringLiteral("%1 failed its last test on %2: %3").arg(p.model, p.provider, c->note);
     if (!p.effort.isEmpty() && !c->efforts.isEmpty() && !c->efforts.contains(p.effort))

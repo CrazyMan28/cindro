@@ -80,6 +80,8 @@ import com.cindro.app.data.PairingStore
 import com.cindro.app.net.DeviceClient
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.security.ApprovalKeys
+import com.cindro.app.ui.brains.BotModelSheet
+import com.cindro.app.ui.brains.ModelAction
 import com.cindro.app.ui.design.DesignTokens
 import com.cindro.app.ui.face.BotFace
 import com.cindro.app.ui.face.FaceStates
@@ -132,6 +134,7 @@ fun PhoneSetupFlow(
 
     // The executive's real face + name (onboarding.get), so the phone greets you as the same bot.
     var exName by remember { mutableStateOf("Cindro") }
+    var showModel by remember { mutableStateOf(false) }
     var exBody by remember { mutableStateOf<String?>(null) }
     var exColour by remember { mutableStateOf<String?>(null) }
     var serverName by remember { mutableStateOf(store.hostPort?.substringBefore(':') ?: "your server") }
@@ -179,7 +182,7 @@ fun PhoneSetupFlow(
                     SetupStep.KEYS -> KeysStep(repo, activity, ::next)
                     SetupStep.PIN -> PinStep(repo, activity, ::next)
                     SetupStep.LENDS -> LendsStep(repo, activity, ::next)
-                    SetupStep.CHAT -> ChatStep(exName, exBody, exColour) {
+                    SetupStep.CHAT -> ChatStep(exName, exBody, exColour, onModel = { showModel = true }) {
                         scope.launch {
                             // The phone was the "pair" stage of the first-run chat: tell the server
                             // so the desktop's chat moves on too (idempotent; ignored if past it).
@@ -202,6 +205,7 @@ fun PhoneSetupFlow(
             }
         }
     }
+    if (showModel) BotModelSheet(repo, "exec", exName, onDismiss = { showModel = false })
 }
 
 @Composable
@@ -530,7 +534,7 @@ private fun Seg(value: String, onPick: (String) -> Unit) {
 }
 
 @Composable
-private fun ChatStep(name: String, body: String?, colour: String?, onGo: () -> Unit) {
+private fun ChatStep(name: String, body: String?, colour: String?, onModel: () -> Unit, onGo: () -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Face(name, body, colour, FaceStates.TALKING, 36)
@@ -546,6 +550,7 @@ private fun ChatStep(name: String, body: String?, colour: String?, onGo: () -> U
             )
         }
         Spacer(Modifier.height(10.dp))
+        ModelAction("Choose executive model", onClick = onModel)
         Btn("Say hi", primary = true, onClick = onGo)
     }
 }

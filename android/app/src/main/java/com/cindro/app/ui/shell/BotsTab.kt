@@ -1,5 +1,6 @@
 package com.cindro.app.ui.shell
 
+import com.cindro.app.ui.brains.BotModelSheet
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,6 +72,7 @@ fun BotsTab(
     var bots by remember { mutableStateOf<List<Bot>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var sheetFor by remember { mutableStateOf<Bot?>(null) }
+    var modelFor by remember { mutableStateOf<Bot?>(null) }
     val prefs by repo.uiPrefs.collectAsState()
     val pins = prefs?.a("pins")?.mapNotNull { it.takeIf { it.isJsonPrimitive }?.asString }.orEmpty()
 
@@ -149,15 +151,17 @@ fun BotsTab(
     sheetFor?.let { b ->
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
         ModalBottomSheet(onDismissRequest = { sheetFor = null }, sheetState = sheet, containerColor = DesignTokens.s1) {
-            BotPanelSheet(repo, b, onOpenComputer = { sheetFor = null; onOpenComputer() },
+            BotPanelSheet(repo, b, onModel = { sheetFor = null; modelFor = b }, onOpenComputer = { sheetFor = null; onOpenComputer() },
                 onSay = { text -> sheetFor = null; onSay(b.standingSessionId, text) })
         }
     }
+    modelFor?.let { bot -> BotModelSheet(repo, bot.id, bot.name, onDismiss = { modelFor = null }) }
+
 }
 
 /** The prototype .bp-sheet: face, role · state, Activity / Tasks / Library. */
 @Composable
-private fun BotPanelSheet(repo: JarvisRepository, b: Bot, onOpenComputer: () -> Unit, onSay: (String) -> Unit) {
+private fun BotPanelSheet(repo: JarvisRepository, b: Bot, onModel: () -> Unit, onOpenComputer: () -> Unit, onSay: (String) -> Unit) {
     var p by remember { mutableStateOf<JsonObject?>(null) }
     var tab by remember { mutableStateOf("activity") }
     LaunchedEffect(b.id) {
@@ -199,7 +203,8 @@ private fun BotPanelSheet(repo: JarvisRepository, b: Bot, onOpenComputer: () -> 
                 SectionLabel("Voice & brain")
                 val vb = pp.o("voice_brain")
                 PanelRow("Voice", vb.s("voice").ifBlank { "Default" })
-                PanelRow("Thinks with", vb.s("brain").ifBlank { "—" } + " on cindro-core")
+                PanelRow("Configure model", com.cindro.app.ui.brains.providerName(vb.s("provider")) + " · " +
+                    com.cindro.app.ui.brains.modelName(vb.s("model")), chevron = true, onClick = onModel)
             }
             "tasks" -> {
                 val tasks = pp.a("tasks").mapNotNull { it.takeIf { it.isJsonObject }?.asJsonObject }

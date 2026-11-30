@@ -374,6 +374,22 @@ def register(mcp: FastMCP) -> None:
             return _err(exc)
 
     @mcp.tool()
+    def team_propose_model(bot_id: str, provider: str, model: str = "", effort: str = "",
+                           chat_only: bool = False) -> str:
+        """Executive only: propose a bot's model change when the user asks.
+        Use the bot ID from team_list. The settings change only after the user
+        approves it with a fingerprint. An empty model uses the provider default.
+        """
+        try:
+            return json.dumps(daemon_client.call("profile.propose", {
+                "session_id": _sid(),
+                "profile": {"role_key": f"agent:{bot_id}", "provider": provider, "model": model,
+                            "effort": effort, "chat_only": chat_only},
+            }))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
     def priority_hold(target: str, reason: str, scope: str = "*", minutes: int = 60) -> str:
         """Ask a teammate to defer conflicting work while yours has priority. Both
         of you get a message about the deferral."""

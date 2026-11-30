@@ -88,6 +88,9 @@ qt_add_qml_module(cindro-sidebar
         qml/PolicyPage.qml
         qml/TeamRoster.qml
         qml/IntelligencePage.qml
+        qml/ModelChoice.qml
+        qml/ModelProfileSheet.qml
+        qml/ModelSettings.js
         qml/ModeChip.qml
         qml/Icon.qml
         qml/Rail.qml
