@@ -207,3 +207,13 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
 - **Fallback.** If Windows won't register the combination (taken, or reserved like the input-language switch on some setups), the app falls back to Ctrl+Alt+J. `WindowController.hotkey` says which one is active.
 - **What it does.** Pressing it opens Cindro straight on Voice Mode, the same jump `--voice` makes; pressing it again hides.
 - **Windows only.** The change lives in `windows/shell` only; the shared QML is untouched.
+
+## E22.01 Windows thin client
+
+- **When the PC is a thin client.** Either:
+  - it is paired with cindro-core (`%USERPROFILE%\.config\jarvis\remote_server.json`, written by the app's connect setup), or
+  - the installer's "Connect this PC to my Cindro server" task wrote `%APPDATA%\Cindro\client-mode.ini` with `mode=client`.
+- **What the launcher does then.** `jarvis-launch.vbs` (and `jarvis-start.cmd`) start **only** `cindro-sidebar.exe`, with no local engine, outpost, phone server or daemon. The app's shared Bridge connects to the remote core as a `pc` client (platform `windows`).
+- **Unpaired client.** It opens the connect setup (E21.06).
+- **Standalone.** Unticked, the PC still runs the full standalone stack as before.
+- **Windows only.** All of this lives under `windows/`.
