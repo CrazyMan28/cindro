@@ -24,6 +24,11 @@ Item {
     // True ONLY for live assistant messages — drives the typewriter reveal below.
     required property bool streaming
 
+    // M4: who is talking in this chat (set by the panel from the open bot)
+    property string botName: "Cindro"
+    property string botBody: "blob"
+    property string botColour: "#f4f4f5"
+
     signal allow(string approvalId)
     signal deny(string approvalId)
     signal always(string approvalId)
@@ -124,8 +129,10 @@ Item {
     }
     ParallelAnimation {
         id: appear
-        NumberAnimation { target: del; property: "opacity"; from: 0; to: 1; duration: 220; easing.type: Easing.OutCubic }
-        NumberAnimation { target: slide; property: "y"; from: 8; to: 0; duration: 260; easing.type: Easing.OutCubic }
+        // the prototype msgIn: .45s on the spring curve
+        NumberAnimation { target: del; property: "opacity"; from: 0; to: 1; duration: Theme.reducedMotion ? 0 : 300; easing.type: Easing.OutCubic }
+        NumberAnimation { target: slide; property: "y"; from: 12; to: 0; duration: Theme.reducedMotion ? 0 : 450
+                          easing.type: Easing.BezierSpline; easing.bezierCurve: [0.34, 1.56, 0.64, 1, 1, 1] }
     }
 
     Loader {
@@ -136,7 +143,9 @@ Item {
             case "message":      return messageComp
             case "widget":       return widgetComp
             case "thinking":     return thinkingComp
-            case "tool":         return unifiedToolComp
+            // E18.09: Simple = the activity pill with the server's label;
+            // Detailed = the .tool card (label + real tool, args, result, record).
+            case "tool":         return Theme.detailedChat ? unifiedToolComp : actPillComp
             case "tool_call":    return toolCallComp
             case "tool_result":  return toolResultComp
             case "diff":         return diffComp
@@ -282,6 +291,76 @@ Item {
         }
     }
 
+    // ===== Simple: the prototype .act pill ===================================
+    // run: spinner + shimmer; done: check; fail: red x. Label from the daemon's
+    // ToolLabeler (td.l), never invented here; falls back to the tool name.
+    Component {
+        id: actPillComp
+        Item {
+            implicitHeight: pill.height
+            anchors.left: parent.left
+            anchors.right: parent.right
+            property var td: {
+                try { return JSON.parse(del.text) } catch (e) { return { d: true } }
+            }
+            readonly property bool done: td.d === true
+            readonly property bool failed: done && !del.ok
+            Rectangle {
+                id: pill
+                x: 42   // under the bot's text column (face 30 + gap 12)
+                width: Math.min(parent.width - x, pillRow.implicitWidth + 22)
+                height: 30
+                radius: 15
+                color: Tokens.s2
+                border.width: 1
+                border.color: parent.failed ? Qt.rgba(1, 0.353, 0.373, 0.3) : Tokens.line
+                clip: true
+                // shimmer while running
+                Rectangle {
+                    visible: !parent.parent.done && !Theme.reducedMotion
+                    width: parent.width * 0.6; height: parent.height
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: "transparent" }
+                        GradientStop { position: 0.5; color: Tokens.s3 }
+                        GradientStop { position: 1; color: "transparent" }
+                    }
+                    NumberAnimation on x { from: -pill.width * 0.6; to: pill.width; duration: 1600; loops: Animation.Infinite; running: !pill.parent.done }
+                }
+                RowLayout {
+                    id: pillRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: 11
+                    spacing: 8
+                    // spinner
+                    Rectangle {
+                        visible: !pill.parent.done
+                        width: 11; height: 11; radius: 5.5
+                        color: "transparent"
+                        border.width: 1.6
+                        border.color: Tokens.faint
+                        Rectangle { width: 5; height: 2; color: Tokens.fg; x: 5; y: 0; radius: 1 }
+                        RotationAnimation on rotation { from: 0; to: 360; duration: 800; loops: Animation.Infinite; running: !pill.parent.done }
+                    }
+                    Icon {
+                        visible: pill.parent.done
+                        name: pill.parent.failed ? "x" : "check"
+                        size: 13
+                        color: pill.parent.failed ? Tokens.red : Tokens.mut
+                    }
+                    Text {
+                        Layout.maximumWidth: pill.parent.width - 70
+                        text: (pill.parent.td.l || "").length ? pill.parent.td.l : del.toolName
+                        color: pill.parent.failed ? Tokens.red : Tokens.mut
+                        elide: Text.ElideRight
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                    }
+                }
+            }
+        }
+    }
+
     // ===== Unified tool card (call + result merged) =========================
     // Collapsed by default: a small working bot face while running, a check / error
     // glyph when done, the tool name + status. Click to expand the INPUT (params)
@@ -292,7 +371,8 @@ Item {
             id: toolCard
             anchors.left: parent.left
             anchors.right: parent.right
-            radius: Theme.radiusXs
+            anchors.leftMargin: 42
+            radius: 12
             property var td: {
                 try { return JSON.parse(del.text) }
                 catch (e) { return { i: "", o: del.text, d: true, s: "" } }
@@ -310,10 +390,10 @@ Item {
             readonly property string server: td.s || ""
             property bool expanded: false
             implicitHeight: toolCol.implicitHeight + 16
-            color: Theme.surfaceDeep
+            // the prototype .tool card
+            color: Tokens.s1
             border.width: 1
-            border.color: !toolDone ? Theme.accentDim
-                          : (del.ok ? Theme.hairlineSoft : Theme.danger)
+            border.color: toolDone && !del.ok ? Qt.rgba(1, 0.353, 0.373, 0.3) : Tokens.line
             clip: true
 
             MouseArea {
@@ -609,91 +689,91 @@ Item {
     // ===== Message bubble (role-edged with glow) =============================
     Component {
         id: messageComp
+        // M4 / E18.09: the prototype .msg — you on the right in a soft bubble
+        // (s3, 18/18/4/18 corners, max 72%); the bot on the left with its face and
+        // a "who" line, text on the page (no box). Spring-in on append (msgIn).
         Item {
-            implicitHeight: bubble.y + bubble.implicitHeight
+            id: msgRow
+            implicitHeight: del.isUser ? userBubble.implicitHeight : Math.max(botCol.implicitHeight, 30)
             anchors.left: parent.left
             anchors.right: parent.right
+            readonly property string body: del.displayText.length > del.maxMessageChars
+                  ? del.displayText.substring(0, del.maxMessageChars)
+                    + "\n… (" + del.displayText.length + " chars — truncated for display)"
+                  : del.displayText
 
-            // role label
-            Row {
-                id: roleTag
-                visible: del.isAssistant || del.isUser
-                spacing: 5
-                anchors.left: del.isUser ? undefined : parent.left
-                anchors.right: del.isUser ? parent.right : undefined
-                anchors.leftMargin: 5
-                anchors.rightMargin: 5
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 4; height: 4; radius: 2
-                    color: del.isUser ? Theme.amber : Theme.accent
-                }
-                Text {
-                    text: del.isUser ? "OPERATOR" : "CINDRO"
-                    color: del.isUser ? Theme.amber : Theme.accent
-                    opacity: 0.8
-                    font.family: Theme.fontDisplay
-                    font.pixelSize: 9
-                    font.letterSpacing: Theme.trackMid
-                    font.weight: Font.DemiBold
-                }
-            }
-
+            // ---- you ----
             Rectangle {
-                id: bubble
-                y: roleTag.visible ? roleTag.implicitHeight + 5 : 0
-                radius: Theme.radiusSm
-                width: Math.min(parent.width * 0.90, msgText.implicitWidth + 30)
-                implicitHeight: msgText.implicitHeight + 22
-                anchors.right: del.isUser ? parent.right : undefined
-                anchors.left: del.isUser ? undefined : parent.left
-
-                color: del.isUser ? Qt.rgba(1.0, 0.706, 0.329, 0.10)
-                                  : (del.isAssistant ? Theme.surfaceStrong : Theme.surface)
+                id: userBubble
+                visible: del.isUser
+                anchors.right: parent.right
+                width: Math.min(parent.width * 0.72, userText.implicitWidth + 28)
+                implicitHeight: userText.implicitHeight + 18
+                color: Tokens.s3
                 border.width: 1
-                border.color: del.isUser ? Theme.amberDim : Theme.accentDim
-
-                // role-colored edge bar. THE "random bright text" BUG: this bar used
-                // CONDITIONAL left/right anchors (anchors.left: isUser?undefined:left,
-                // anchors.right: isUser?right:undefined). On ListView delegate REUSE
-                // (reuseItems:true) when isUser flips, the old anchor wasn't cleared
-                // before the new one was set, so the 2.5px bar briefly anchored BOTH
-                // left AND right → stretched the full bubble width → flooded it with
-                // the bar's color (cyan for assistant, amber for user). Fixed by
-                // positioning with an explicit x (no flipping anchors), so it can
-                // never span the bubble.
-                Rectangle {
-                    anchors.top: parent.top; anchors.bottom: parent.bottom
-                    anchors.topMargin: 4; anchors.bottomMargin: 4
-                    width: 2.5
-                    x: del.isUser ? (bubble.width - width - 1) : 1
-                    radius: 1.5
-                    color: del.isUser ? Theme.amber : Theme.accent
-                }
-
+                border.color: Tokens.line2
+                topLeftRadius: 18; topRightRadius: 18; bottomLeftRadius: 18; bottomRightRadius: 4
                 Text {
-                    id: msgText
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.leftMargin: del.isUser ? 13 : 15
-                    anchors.rightMargin: del.isUser ? 15 : 13
-                    anchors.topMargin: 11
-                    anchors.bottomMargin: 11
-                    // Cap what the layout engine measures: Text lays out + wraps the
-                    // WHOLE string on the GUI thread every time the delegate is
-                    // created (i.e. on every scroll-in), so one pasted file / log dump
-                    // made scrolling past it stutter. Same cap as Android's bubble.
-                    text: del.displayText.length > del.maxMessageChars
-                          ? del.displayText.substring(0, del.maxMessageChars)
-                            + "\n… (" + del.displayText.length + " chars — truncated for display)"
-                          : del.displayText
-                    color: Theme.text
+                    id: userText
+                    x: 14; y: 9
+                    width: Math.min(msgRow.width * 0.72 - 28, implicitWidth)
+                    text: del.isUser ? msgRow.body : ""
+                    color: Tokens.fg
                     wrapMode: Text.Wrap
                     font.family: Theme.fontSans
                     font.pixelSize: 14
-                    lineHeight: 1.4
+                    lineHeight: 1.45
                     textFormat: Text.PlainText
+                }
+            }
+
+            // ---- the bot ----
+            RowLayout {
+                visible: !del.isUser
+                anchors.left: parent.left
+                anchors.right: parent.right
+                spacing: 12
+                BotFace {
+                    Layout.alignment: Qt.AlignTop
+                    size: 30
+                    bodyName: del.botBody
+                    color: del.botColour
+                    state: del.streaming || del.revealing ? (del.shown > 0 ? "talking" : "thinking") : "idle"
+                }
+                ColumnLayout {
+                    id: botCol
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: msgRow.width * 0.86
+                    spacing: 3
+                    Text {
+                        text: del.isAssistant ? del.botName : (del.role.length ? del.role : "note")
+                        color: Tokens.mut
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: del.isUser ? "" : msgRow.body
+                        color: Tokens.fg
+                        wrapMode: Text.Wrap
+                        font.family: Theme.fontSans
+                        font.pixelSize: 14
+                        lineHeight: 1.5
+                        textFormat: Text.PlainText
+                        // the streaming caret
+                        Rectangle {
+                            visible: del.streaming || (del.revealing && del.shown < del.text.length)
+                            width: 7; height: 15; radius: 1
+                            color: Tokens.fg
+                            x: Math.min(parent.width - width, parent.contentWidth + 3)
+                            y: parent.contentHeight - height - 2
+                            SequentialAnimation on opacity {
+                                loops: Animation.Infinite; running: parent.visible
+                                NumberAnimation { to: 0; duration: 500 }
+                                NumberAnimation { to: 1; duration: 500 }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1358,37 +1438,37 @@ Item {
     // ===== Error ==============================================================
     Component {
         id: errorComp
-        Rectangle {
+        // E18.09: a failure reads like the prototype .act.fail — quiet, red, not a wall
+        Item {
             anchors.left: parent.left
             anchors.right: parent.right
-            radius: Theme.radiusXs
-            implicitHeight: errRow.implicitHeight + 18
-            color: Qt.rgba(1, 0.42, 0.42, 0.08)
-            border.color: Qt.rgba(1, 0.42, 0.42, 0.30)
-            border.width: 1
-            RowLayout {
-                id: errRow
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 11
-                spacing: 9
-                Text {
-                    text: "!"
-                    color: Theme.danger
-                    font.bold: true
-                    font.pixelSize: 14
-                    Layout.alignment: Qt.AlignTop
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: del.text
-                    color: Theme.danger
-                    wrapMode: Text.Wrap
-                    font.pixelSize: 12
-                    font.family: Theme.fontMono
-                    lineHeight: 1.35
-                    textFormat: Text.PlainText
+            implicitHeight: errBox.implicitHeight
+            Rectangle {
+                id: errBox
+                x: 42
+                width: Math.min(parent.width - x, errRow.implicitWidth + 24)
+                implicitHeight: errRow.implicitHeight + 14
+                radius: 15
+                color: Tokens.s1
+                border.width: 1
+                border.color: Qt.rgba(1, 0.353, 0.373, 0.3)
+                RowLayout {
+                    id: errRow
+                    x: 12; y: 7
+                    width: Math.min(implicitWidth, errBox.parent.width - errBox.x - 24)
+                    spacing: 8
+                    Icon { Layout.alignment: Qt.AlignTop; Layout.topMargin: 2; name: "x"; size: 13; color: Tokens.red }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: errBox.parent.width - errBox.x - 50
+                        text: del.text
+                        color: Tokens.red
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 13
+                        font.family: Theme.fontSans
+                        lineHeight: 1.35
+                        textFormat: Text.PlainText
+                    }
                 }
             }
         }
