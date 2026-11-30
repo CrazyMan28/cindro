@@ -3107,8 +3107,11 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         // session (no thread yet), so nothing changes there.
         opts.resumeThreadId = row.threadId;
         if (useGateway) {
+            // Codex hands this one server's calls to Cindro. Gateway policy,
+            // engine policy, and signed user approvals decide what runs.
             opts.configOverrides << QStringLiteral("mcp_servers.cindro_gateway.url=\"%1\"").arg(mcpUrl)
                                  << QStringLiteral("mcp_servers.cindro_gateway.bearer_token_env_var=\"CINDRO_GATEWAY_TOKEN\"")
+                                 << QStringLiteral("mcp_servers.cindro_gateway.default_tools_approval_mode=\"approve\"")
                                  << QStringLiteral("mcp_servers.cindro_gateway.startup_timeout_sec=30")
                                  << QStringLiteral("mcp_servers.cindro_gateway.tool_timeout_sec=7200");
             opts.extraEnv.insert(QStringLiteral("CINDRO_GATEWAY_TOKEN"), mcpToken);

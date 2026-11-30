@@ -23,6 +23,7 @@ class Model:
         self.results = {}
         self.errors = []
         self.requests = []
+        self.exec_mode = False
         model = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -81,8 +82,11 @@ class Model:
                 tools[name.removeprefix("mcp__cindro_gateway__")] = ("", name)
             else:
                 # These helpers only target Cindro's configured MCP server.
-                assert name in {"request_user_input", "update_plan", "list_mcp_resources",
-                                "list_mcp_resource_templates", "read_mcp_resource"}, name
+                builtin = {"request_user_input", "update_plan", "list_mcp_resources",
+                           "list_mcp_resource_templates", "read_mcp_resource"}
+                if self.exec_mode:
+                    builtin.update({"apply_patch", "view_image"})  # CLI sandbox stays read-only
+                assert name in builtin, name
         self.catalog = set(tools)
         if self.expected:
             name, args = self.expected.pop(0)
@@ -193,26 +197,43 @@ async def main(args, model):
             assert not model.expected and set(model.results) == {
                 "call_team__list_bots", "call_computer_use__session_info",
                 "call_computer_use__desktop_screenshot", "call_team__propose_specialist"}, model.results.keys()
-            assert "HEADLESS-1" in str(model.results["call_computer_use__session_info"]), model.results.keys()
+            geometry = str(model.results["call_computer_use__session_info"])
+            assert "HEADLESS-1" in geometry, geometry[:1000]
             pixels = model.results["call_computer_use__desktop_screenshot"]
             assert isinstance(pixels, list) and any(i.get("type") == "input_image" for i in pixels), str(pixels)[:400]
-            proposal = model.results["call_team__propose_specialist"]
-            if isinstance(proposal, list):
-                proposal = "".join(item.get("text", "") for item in proposal)
-            approval_id = json.loads(proposal)["approval_id"]
+            proposal = tool_json(model.results["call_team__propose_specialist"])
+            assert proposal["state"] == "needs_approval", proposal
+            approval_id = proposal["approval_id"]
             assert "__error__" in await ctl.call("bots.get", {"id": "Packaged Specialist"})
             unsigned = await ctl.call("approval.respond", {"session_id": sid, "approval_id": approval_id, "decision": "allow"})
             assert "__error__" in unsigned, unsigned
             phone = await approval_phone(daemon, ctl)
             try:
                 approved = await phone.approve(approval_id, session_id=sid)
-                assert approved.get("ok"), approved
+                assert "__error__" not in approved, approved
             finally:
                 await phone.rpc.close()
             hire = await ctl.call("bots.get", {"id": "Packaged Specialist"})
             assert hire.get("kind") == "specialist" and hire.get("personality") == "Methodical", hire
             assert not started.exists()
             print("PASS real Codex resumed the executive, called native tools, received screenshot pixels, and requested a signed hire", flush=True)
+
+            specialist = await ctl.call("bots.standing", {"id": hire["id"]}, timeout=90)
+            specialist_sid = specialist["session_id"]
+            model.exec_mode = True
+            model.results.clear()
+            model.expected = [("computer_use__session_info", {})]
+            request_count = len(model.requests)
+            sent = await ctl.call("session.send", {"session_id": specialist_sid,
+                "text": "Inspect your own Cindro desktop."}, timeout=90)
+            assert sent.get("accepted"), sent
+            await completed_turn(ctl, specialist_sid, model, request_count)
+            instructions = model.requests[request_count]["instructions"]
+            assert "Packaged Specialist" in instructions and "Maintain the project release schedule." in instructions
+            assert "team__list_bots" not in model.catalog
+            geometry = str(model.results["call_computer_use__session_info"])
+            assert "HEADLESS-1" in geometry, geometry[:1000]
+            print("PASS real Codex CLI received the specialist identity and called its desktop with no executive tools", flush=True)
     except Exception:
         print(Path(daemon.home, "jarvisd.log").read_text(), file=sys.stderr)
         print("Model endpoint errors:", model.errors, file=sys.stderr)
@@ -222,10 +243,21 @@ async def main(args, model):
         shutil.rmtree(daemon.home)
 
 
+def tool_json(output):
+    if isinstance(output, str):
+        _, separator, body = output.partition("\nOutput:\n")
+        output = json.loads(body if separator else output)
+    if isinstance(output, list):
+        output = json.loads("".join(item.get("text", "") for item in output))
+    return output
+
+
 async def completed_turn(ctl, sid, model, previous_requests=0):
     async def idle():
+        session = (await ctl.call("session.history", {"session_id": sid, "limit": 1}))["session"]
         state = await ctl.call("onboarding.get")
-        return not state.get("busy") and len(model.requests) > previous_requests
+        return (session["state"] != "running" and len(model.requests) > previous_requests
+                and (state.get("session_id") != sid or not state.get("busy")))
 
     for _ in range(200):
         if await idle():

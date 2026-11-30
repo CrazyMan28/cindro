@@ -1335,7 +1335,7 @@ private:
     void wakeParentForSubagent(const QString &childSid);
 
     // Wave 5: per-coworker(agent) nested desktops + their bound engines.
-    AgentDesktop m_agentDesktops{AgentDesktop::Options{}};
+    AgentDesktop m_agentDesktops{AgentDesktop::Options{.daemonControlPort = m_config.controlPort}};
     // sessionId set: real-session take-over currently active (overlay shown).
     QSet<QString> m_takeOverActive;
     // Pending daemon-side gated approvals (real-screen take-over + injection gate),

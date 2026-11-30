@@ -72,6 +72,7 @@ public:
 #ifdef Q_OS_LINUX
         QString engineBinary;  // optional bundled engine executable
 #endif
+        int daemonControlPort = 0; // the owning daemon's loopback port
         int basePort = 8810;        // first per-session engine port
         int width = 1600;
         int height = 1000;
