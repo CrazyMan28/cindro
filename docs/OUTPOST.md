@@ -7,6 +7,24 @@ allow-list + exec console with a dial-out WebSocket relay, so there's no
 inbound firewall/NAT change needed on the target and pairing survives the
 target roaming networks.
 
+## Fleet enrollment
+
+Pairing registers the machine’s connection. Fleet enrollment gives it a purpose,
+trust domain, labels, fleet groups and approved directories. A paired-only
+machine is omitted from the agent’s fleet listing and refuses agent exec and
+screenshot calls. The host operator can still manage the paired connection.
+
+On cindro-core, store a distinct enrollment credential in
+`$OUTPOST_CONFIG_DIR/admin/outpost_fleet_token`, readable only by the Outpost
+service user. The directory defaults to `~/.config/jarvis`. Use the Outpost
+bearer and `X-Outpost-Fleet-Admin` header to `PUT /api/fleet/<machine-id>` with
+`purpose`, `domain`, `labels`, `groups` and `approved_dirs`. Obtain the exact
+machine ID from the operator’s paired-machine list. Eligible groups are `ci`,
+`dev`, `school`, `business`, `lab` and `production`. Each approved directory is
+an absolute path for the machine’s OS. The regular Outpost bearer can read the
+enrolled list at `GET /api/fleet`. `DELETE /api/fleet/<machine-id>` with the
+administrator credential revokes enrollment while retaining the pairing.
+
 ## Bringing up outpost-mcp
 
 Outpost is a standalone MCP service, `outpost-mcp` (port `8798`), that owns

@@ -21,6 +21,11 @@ def _free_port():
 async def server(tmp_path):
     port = _free_port()
     token = "selftest-token"
+    admin_dir = tmp_path / "admin"
+    admin_dir.mkdir(mode=0o700)
+    fleet_credential = admin_dir / "outpost_fleet_token"
+    fleet_credential.write_text("selftest-fleet-admin")
+    fleet_credential.chmod(0o600)
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
     env.update({
@@ -210,3 +215,27 @@ def test_pairing_routes_refuse_off_tailnet_plain_http():
     assert _pairing_peer_ok(req("203.0.113.9", "https"))      # TLS is fine
     # a spoofed X-Forwarded-Proto from a LAN peer is not trusted
     assert not _pairing_peer_ok(req("10.0.0.2", headers=[("x-forwarded-proto", "https")]))
+
+
+async def test_fleet_enrollment_requires_admin_credential(server):
+    base, _, token = server
+    auth = {"Authorization": f"Bearer {token}"}
+    admin = {**auth, "X-Outpost-Fleet-Admin": "selftest-fleet-admin"}
+    async with httpx.AsyncClient() as hc:
+        start = (await hc.post(f"{base}/api/pair/start", headers=auth, json={"name": "builder"})).json()
+        paired = (await hc.post(f"{base}/pair/{start['bootstrap_id']}/complete", json={
+            "pairing_code": start["pairing_code"], "os": "linux"})).json()
+        enrollment = f"{base}/api/fleet/{paired['machine_id']}"
+        payload = {"purpose": "CI runner", "domain": "personal", "groups": ["ci"],
+                   "labels": ["runner"], "approved_dirs": ["/srv/ci"]}
+        assert (await hc.get(f"{base}/api/fleet", headers=auth)).json() == {"machines": []}
+        assert (await hc.put(enrollment, headers=auth, json=payload)).status_code == 403
+        denied_path = (await hc.put(enrollment, headers=admin, json={**payload, "approved_dirs": ["/srv/../etc"]}))
+        assert denied_path.status_code == 400
+        accepted = await hc.put(enrollment, headers=admin, json=payload)
+        assert accepted.status_code == 200
+        assert accepted.json()["machine"]["groups"] == ["ci"]
+        assert (await hc.delete(enrollment, headers=auth)).status_code == 403
+        assert (await hc.delete(enrollment, headers=admin)).json() == {"unenrolled": True}
+        assert (await hc.get(f"{base}/api/fleet", headers=auth)).json() == {"machines": []}
+        assert len((await hc.get(f"{base}/api/machines", headers=auth)).json()["machines"]) == 1

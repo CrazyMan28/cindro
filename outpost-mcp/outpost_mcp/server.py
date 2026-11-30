@@ -205,6 +205,40 @@ async def api_machines():
     return {"machines": registry.list()}
 
 
+
+@app.get("/api/fleet")
+async def api_fleet():
+    return {"machines": registry.fleet()}
+
+
+@app.put("/api/fleet/{machine_id}")
+async def api_fleet_enroll(machine_id: str, request: Request):
+    if not auth.fleet_admin_ok(request):
+        return JSONResponse({"error": "fleet_admin_required"}, status_code=403)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("enrollment metadata must be an object")
+        row = registry.enroll(machine_id, purpose=body.get("purpose"), domain=body.get("domain"),
+                              labels=body.get("labels", []), groups=body.get("groups", []),
+                              approved_dirs=body.get("approved_dirs", []))
+    except KeyError:
+        return JSONResponse({"error": "unknown_machine"}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": "invalid_enrollment", "message": str(exc)}, status_code=400)
+    except OSError:
+        return JSONResponse({"error": "enrollment_write_failed"}, status_code=500)
+    return {"machine": row}
+
+
+@app.delete("/api/fleet/{machine_id}")
+async def api_fleet_unenroll(machine_id: str, request: Request):
+    if not auth.fleet_admin_ok(request):
+        return JSONResponse({"error": "fleet_admin_required"}, status_code=403)
+    if not registry.unenroll(machine_id):
+        return JSONResponse({"error": "unknown_machine"}, status_code=404)
+    return {"unenrolled": True}
+
 def _revoke_machine(machine: str) -> bool:
     """Shared by both revoke routes: look the machine up (by id OR name),
     drop its live socket via the hub, then delete it from the registry. A

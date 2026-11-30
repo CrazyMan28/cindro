@@ -11,8 +11,9 @@ import hmac
 import json
 import os
 import secrets
+import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Optional
 
 from outpost_mcp import audit, config
@@ -20,7 +21,17 @@ from outpost_mcp import audit, config
 _PUBLIC_KEYS = ("id", "name", "os", "transport", "status", "last_seen", "paired_at",
                 # E04.01/E04.02: advertised capabilities, lend settings, heartbeat.
                 "caps", "lend", "version", "labels", "groups", "approved_dirs",
-                "last_heartbeat")
+                "last_heartbeat", "enrolled", "purpose", "domain", "enrolled_at")
+FLEET_GROUPS = frozenset({"ci", "dev", "school", "business", "lab", "production"})
+TRUST_DOMAINS = frozenset({"personal", "school", "business", "lab", "production"})
+
+
+def _text_list(value, label: str, limit: int, size: int) -> list[str]:
+    if (not isinstance(value, list) or len(value) > limit or
+            any(not isinstance(item, str) or not item.strip() or len(item) > size or
+                any(ord(char) < 32 for char in item) for item in value)):
+        raise ValueError(f"invalid {label}")
+    return list(dict.fromkeys(item.strip() for item in value))
 
 
 def _hash_token(token: str) -> str:
@@ -40,16 +51,26 @@ class MachineRegistry:
         except (OSError, json.JSONDecodeError):
             self._machines = []
 
-    def _persist(self) -> None:
+    def _persist(self, *, sync: bool = False) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._machines, indent=2))
-        os.chmod(tmp, 0o600)
-        tmp.replace(self._path)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self._path.parent,
+                                         prefix=".machines-", delete=False) as file:
+            tmp = Path(file.name)
+            try:
+                json.dump(self._machines, file, indent=2)
+                if sync:
+                    file.flush()
+                    os.fsync(file.fileno())
+                file.close()
+                tmp.replace(self._path)
+            finally:
+                tmp.unlink(missing_ok=True)
 
     @staticmethod
     def _public(m: dict[str, Any]) -> dict[str, Any]:
-        return {k: m.get(k) for k in _PUBLIC_KEYS}
+        public = {k: m.get(k) for k in _PUBLIC_KEYS}
+        public["enrolled"] = m.get("enrolled") is True
+        return public
 
     def add(self, name: str, os_name: str, transport: str = "ws") -> dict[str, Any]:
         mid = secrets.token_hex(8)
@@ -70,6 +91,57 @@ class MachineRegistry:
 
     def list(self) -> list[dict[str, Any]]:
         return [self._public(m) for m in self._machines]
+
+    def fleet(self) -> list[dict[str, Any]]:
+        return [self._public(row) for row in self._machines if row.get("enrolled") is True]
+
+    def is_enrolled(self, machine: str) -> bool:
+        row = self.get(machine)
+        return row is not None and row.get("enrolled") is True
+
+    def enroll(self, machine_id: str, *, purpose: str, domain: str, labels: list[str],
+               groups: list[str], approved_dirs: list[str]) -> dict[str, Any]:
+        row = next((item for item in self._machines if item["id"] == machine_id), None)
+        if row is None:
+            raise KeyError(machine_id)
+        if not isinstance(purpose, str) or not purpose.strip() or len(purpose) > 160 or any(ord(c) < 32 for c in purpose):
+            raise ValueError("invalid purpose")
+        if not isinstance(domain, str) or domain not in TRUST_DOMAINS:
+            raise ValueError("unknown trust domain")
+        labels = _text_list(labels, "labels", 32, 60)
+        groups = _text_list(groups, "groups", len(FLEET_GROUPS), 24)
+        if not groups or not set(groups).issubset(FLEET_GROUPS):
+            raise ValueError("choose known fleet groups")
+        approved_dirs = _text_list(approved_dirs, "approved directories", 64, 1024)
+        path_type = PureWindowsPath if row.get("os", "").lower().startswith("win") else PurePosixPath
+        for directory in approved_dirs:
+            path = path_type(directory)
+            if not path.is_absolute() or ".." in path.parts or len(path.parts) < 2:
+                raise ValueError("approved directories must be absolute paths below the filesystem root")
+        updated = {**row, "enrolled": True, "purpose": purpose.strip(), "domain": domain, "labels": labels,
+                   "groups": groups, "approved_dirs": approved_dirs,
+                   "enrolled_at": (row.get("enrolled_at") or int(time.time() * 1000))}
+        self._commit_row(row, updated)
+        audit.record("fleet.enroll", machine_id, row["name"], ok=True)
+        return self._public(updated)
+
+    def unenroll(self, machine_id: str) -> bool:
+        row = next((item for item in self._machines if item["id"] == machine_id), None)
+        if row is None:
+            return False
+        updated = {**row, "enrolled": False, "enrolled_at": None}
+        self._commit_row(row, updated)
+        audit.record("fleet.unenroll", machine_id, row["name"], ok=True)
+        return True
+
+    def _commit_row(self, old: dict[str, Any], updated: dict[str, Any]) -> None:
+        index = self._machines.index(old)
+        self._machines[index] = updated
+        try:
+            self._persist(sync=True)
+        except OSError:
+            self._machines[index] = old
+            raise
 
     def get(self, machine: str) -> Optional[dict[str, Any]]:
         for m in self._machines:
@@ -142,6 +214,8 @@ class MachineRegistry:
     def set_labels(self, machine_id: str, labels=None, groups=None, approved_dirs=None) -> bool:
         for m in self._machines:
             if m["id"] == machine_id:
+                if m.get("enrolled") is True:
+                    return False  # enrolled permission metadata changes only via enroll()
                 if labels is not None:
                     m["labels"] = [str(x) for x in labels][:32]
                 if groups is not None:

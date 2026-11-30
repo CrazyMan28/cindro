@@ -9,6 +9,7 @@ are the only open routes. Machines persist to ~/.config/jarvis/outpost_machines.
 import os
 import secrets
 import socket
+import stat
 import subprocess
 from pathlib import Path
 
@@ -16,6 +17,7 @@ OUTPOST_CONFIG_DIR = Path(os.environ.get("OUTPOST_CONFIG_DIR")
                           or str(Path.home() / ".config" / "jarvis"))
 TOKEN_FILE = OUTPOST_CONFIG_DIR / "outpost_mcp_token"
 MACHINES_FILE = OUTPOST_CONFIG_DIR / "outpost_machines.json"
+FLEET_TOKEN_FILE = OUTPOST_CONFIG_DIR / "admin" / "outpost_fleet_token"
 
 DEFAULT_HOST = "0.0.0.0"
 # 8797 jarvis-mcp is the last taken port; 8798 is the next free one.
@@ -67,6 +69,19 @@ def get_bearer_token() -> str:
     print(f"outpost-mcp: created bearer token at {TOKEN_FILE}")
     return token
 
+
+
+def get_fleet_admin_token() -> str:
+    """Enrollment grants require a dedicated administrator credential."""
+    try:
+        fd = os.open(FLEET_TOKEN_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_size > 4096:
+                return ""
+            return file.read(4096).strip()
+    except (AttributeError, OSError, UnicodeError):
+        return ""
 
 def resolve_advertise_host() -> str:
     """Tailscale IP > LAN IP > localhost (mirrors enrollmentService order)."""
