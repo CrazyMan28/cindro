@@ -915,11 +915,13 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
             if (kind == QStringLiteral("briefing"))
                 title = QStringLiteral("schedule the morning briefing (%1, %2, %3)")
                     .arg(str(card, "time"), str(card, "days"), str(card, "tz"));
+            QJsonObject review = PolicyEngine::approvalCard(approval, decision, QStringLiteral("high"));
+            review.insert(QStringLiteral("choices"), QJsonArray{QStringLiteral("once"), QStringLiteral("deny")});
             const QString aid = registerAsk(QStringLiteral("ask"), QStringLiteral("onboarding"), sid,
                 QStringLiteral("Approve this change to executive setup: %1?").arg(title),
                 {QStringLiteral("Approve"), QStringLiteral("Deny")}, QStringLiteral("high"),
                 {{QStringLiteral("binding"), binding}, {QStringLiteral("onboarding_card"), actionParams},
-                 {QStringLiteral("card"), PolicyEngine::approvalCard(approval, decision, QStringLiteral("high"))}},
+                 {QStringLiteral("card"), review}},
                 10 * 60 * 1000);
             QJsonObject result = onboardingState();
             result.insert(QStringLiteral("approval_id"), aid);

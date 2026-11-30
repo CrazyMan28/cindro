@@ -398,8 +398,12 @@ Rectangle {
                                         Layout.fillWidth: true
                                         Accessible.name: fieldRow.modelData.replaceAll("_", " ")
                                         text: proposal.changes[fieldRow.modelData] ?? proposal.modelData[fieldRow.modelData] ?? ""
-                                        onTextEdited: setup.cardEdits[proposal.modelData.id] =
-                                            Object.assign({}, proposal.changes, {[fieldRow.modelData]: text})
+                                        onTextEdited: {
+                                            const edits = Object.assign({}, setup.cardEdits)
+                                            edits[proposal.modelData.id] =
+                                                Object.assign({}, proposal.changes, {[fieldRow.modelData]: text})
+                                            setup.cardEdits = edits
+                                        }
                                     }
                                 }
                             }
