@@ -3047,8 +3047,10 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.mcpEndpoint = McpRegistry::proxmoxOperatorEndpoint();
             opts.mcpBearer = McpRegistry::proxmoxOperatorBearer();
             const QString sid = row.id;
-            opts.approveTool = [this, sid](const QString &name, const QJsonObject &args) {
-                return operatorGate(sid, name, args);
+            // E08.08: async gate — the daemon loop keeps running while the user decides.
+            opts.approveToolAsync = [this, sid](const QString &name, const QJsonObject &args,
+                                                std::function<void(int)> done) {
+                operatorGateAsync(sid, name, args, std::move(done));
             };
             opts.maxBackoffRetries = 6;
             opts.backoffBaseMs = 3000;
@@ -5119,6 +5121,8 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                     operatorAppendAllowRule(oit->match);
                 if (oit->loop)
                     oit->loop->quit();
+                else
+                    finishOperatorApproval(approvalId, allow ? 0 : 1);
             }
             m_audit.record(QStringLiteral("proxmoxop.approval"), allow,
                            allow ? QStringLiteral("high") : QStringLiteral("low"),
@@ -11554,6 +11558,85 @@ void ControlServer::operatorAppendAllowRule(const QJsonObject &match)
     opWriteJson(kOpPolicyPath(), policy);
 }
 
+void ControlServer::operatorGateAsync(const QString &sessionId, const QString &tool,
+                                      const QJsonObject &args, std::function<void(int)> done)
+{
+    auto answer = [done](int d) {
+        // Never call back inside the caller's frame.
+        QTimer::singleShot(0, [done, d] { done(d); });
+    };
+    // E08.08: the shared engine first — platform stops, hard denies (user v2
+    // rules, emergency stop, kill switches) apply to the operator too. The
+    // operator's own proxmox rules then decide allow / ask exactly as before.
+    {
+        CanonicalAction a;
+        a.tool = QStringLiteral("proxmox.") + tool;
+        a.args = args;
+        a.actor = QStringLiteral("proxmox-operator");
+        a.actorKind = QStringLiteral("agent");
+        const Decision d = decideAction(a, sessionId);
+        if (d.decision == QStringLiteral("deny") && d.layer != QStringLiteral("fail_closed")) {
+            m_audit.record(QStringLiteral("proxmoxop.gate"), false, QStringLiteral("high"),
+                           QStringLiteral("policy engine denied operator tool %1 (%2)")
+                               .arg(tool, d.ruleIds.join(QLatin1Char(','))), sessionId);
+            answer(1);
+            return;
+        }
+    }
+    if (operatorToolIsFree(tool, args)) {
+        answer(0);
+        return;
+    }
+    QJsonObject match;
+    const QString effect = operatorResolveEffect(tool, args, &match);
+    if (effect == QStringLiteral("allow")) {
+        answer(0);
+        return;
+    }
+    if (effect == QStringLiteral("deny")) {
+        m_audit.record(QStringLiteral("proxmoxop.gate"), false, QStringLiteral("high"),
+                       QStringLiteral("policy denied operator tool %1").arg(tool), sessionId);
+        answer(1);
+        return;
+    }
+    // "ask": the same card + event as before; the brain resumes on the answer.
+    reapPendingApprovals(sessionId, QStringLiteral("proxmox-op"));
+    const QString approvalId = genApprovalId(QStringLiteral("proxmox-op"));
+    m_pendingApprovals.insert(
+        approvalId, PendingApproval{sessionId, QStringLiteral("proxmox-op"),
+                                    QDateTime::currentMSecsSinceEpoch() + kApprovalTtlMs});
+    OperatorApproval oa;
+    oa.done = std::move(done);
+    oa.sessionId = sessionId;
+    oa.summary = opApprovalSummary(tool, args);
+    oa.risk = opRisk(tool, args);
+    oa.match = match;
+    oa.ttl = new QTimer(this);
+    oa.ttl->setSingleShot(true);
+    connect(oa.ttl, &QTimer::timeout, this, [this, approvalId] { finishOperatorApproval(approvalId, 1); });
+    oa.ttl->start(int(kApprovalTtlMs));
+    const QString summary = oa.summary, risk = oa.risk;
+    m_operatorApprovals.insert(approvalId, oa);
+    onBrainEvent(sessionId, NormalizedBrainEvent::approval(approvalId, summary, risk));
+    broadcastProxmoxOpApproval(sessionId, approvalId, summary, risk);
+}
+
+void ControlServer::finishOperatorApproval(const QString &approvalId, int decision)
+{
+    auto it = m_operatorApprovals.find(approvalId);
+    if (it == m_operatorApprovals.end() || it->loop)
+        return;
+    OperatorApproval oa = it.value();
+    m_operatorApprovals.erase(it);
+    m_pendingApprovals.remove(approvalId);
+    if (oa.ttl) {
+        oa.ttl->stop();
+        oa.ttl->deleteLater();
+    }
+    if (oa.done)
+        QTimer::singleShot(0, this, [done = oa.done, decision] { done(decision); });
+}
+
 int ControlServer::operatorGate(const QString &sessionId, const QString &tool,
                                 const QJsonObject &args)
 {
@@ -11616,6 +11699,12 @@ void ControlServer::abortOperatorApprovals(const QString &sessionId)
                 it->loop->quit();
         }
     }
+    QStringList async;
+    for (auto it = m_operatorApprovals.begin(); it != m_operatorApprovals.end(); ++it)
+        if (it->sessionId == sessionId && !it->loop)
+            async << it.key();
+    for (const QString &id : std::as_const(async))
+        finishOperatorApproval(id, 1);
 }
 
 void ControlServer::broadcastProxmoxOpApproval(const QString &sessionId,
@@ -13540,12 +13629,17 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
         broadcastAdminEvent(QStringLiteral("approval.resolved"), ev);
     }
     m_pendingApprovals.clear();
+    QStringList asyncOps;
     for (auto it = m_operatorApprovals.begin(); it != m_operatorApprovals.end(); ++it) {
         it->decision = 1; // deny
         if (it->loop)
             it->loop->quit();
+        else
+            asyncOps << it.key();
         ++approvals;
     }
+    for (const QString &id : std::as_const(asyncOps))
+        finishOperatorApproval(id, 1);
     int pending = 0;
     if (m_kanban.isOpen())
         pending = int(m_kanban.list(QStringLiteral("pending"), 100000).size());

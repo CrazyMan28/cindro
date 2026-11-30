@@ -789,6 +789,10 @@ private:
     // allow, 1 to deny. Free tools return immediately; "ask" blocks in a nested
     // event loop until approval.respond resolves it (mirrors the synchronous MCP
     // client). Mirrors proxmox_mcp/operator_store.py's resolver — keep in sync.
+    // E08.08: async — answers via done(0 allow | 1 deny); never blocks the loop.
+    void operatorGateAsync(const QString &sessionId, const QString &tool, const QJsonObject &args,
+                           std::function<void(int)> done);
+    void finishOperatorApproval(const QString &approvalId, int decision);
     int operatorGate(const QString &sessionId, const QString &tool,
                      const QJsonObject &args);
     // Resolve a mutating tool's effect ("allow"|"ask"|"deny") from the policy
@@ -1277,7 +1281,9 @@ private:
     // user answers via approval.respond. Keyed by the same random approval id
     // that's registered in m_pendingApprovals (kind "proxmox-op").
     struct OperatorApproval {
-        QEventLoop *loop = nullptr; // quit on resolve; owned by operatorGate's frame
+        QEventLoop *loop = nullptr; // legacy sync gate only: quit on resolve
+        std::function<void(int)> done; // E08.08 async gate: called once with the decision
+        QTimer *ttl = nullptr;      // async gate TTL (deny on expiry)
         int decision = 1;           // 0 allow, 1 deny (default deny on TTL/cancel)
         QString sessionId;
         QString summary;

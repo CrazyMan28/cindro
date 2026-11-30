@@ -76,7 +76,12 @@ public:
     // restricted tuning catalog above (:8799), so the autonomous tick can never
     // reach the power/create/delete tools. Co-located with jarvisd on the host,
     // hence a fixed localhost port like the others.
-    static QString proxmoxOperatorEndpoint() { return QStringLiteral("http://127.0.0.1:8800/mcp"); }
+    static QString proxmoxOperatorEndpoint()
+    {
+        // Loopback-only override for live smokes (scripts/operator_gate_async_smoke.py).
+        const QString o = qEnvironmentVariable("JARVIS_PROXMOX_OPERATOR_MCP_URL");
+        return o.startsWith(QStringLiteral("http://127.0.0.1:")) ? o : QStringLiteral("http://127.0.0.1:8800/mcp");
+    }
     // /etc/jarvis-proxmox-agent/operator_mcp_token -> bearer (installer-written;
     // best-effort, empty if absent).
     static QString proxmoxOperatorBearer();
