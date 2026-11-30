@@ -233,8 +233,26 @@ data class MemoryEntry(
     val content: String,
     val target: String?,
     val createdAt: Long?,
+    // E16 (defaults keep older daemons happy)
+    val kind: String = "fact",
+    val provenance: String = "user",
+    val owner: String = "",
+    val pinned: Boolean = false,
+    val shared: Boolean = true,
+    val verified: Boolean = false,
 ) {
+    /** "PREFERENCE · from you · yours" — the badge line under a memory. */
+    fun badge(): String = buildString {
+        if (pinned) append("PINNED · ")
+        append(kind.uppercase())
+        if (kind == "engineering") append(if (verified) " · verified" else " · hypothesis")
+        append(" · from ").append(if (provenance == "user") "you" else provenance)
+        append(" · ").append(if (owner.isBlank()) "yours" else owner + if (shared) " (shared)" else " (private)")
+    }
+
     companion object {
+        private fun JsonObject.str(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asString
+        private fun JsonObject.bool(k: String, d: Boolean) = get(k)?.takeIf { it.isJsonPrimitive }?.asBoolean ?: d
         fun from(o: JsonObject): MemoryEntry = MemoryEntry(
             id = o.get("id")?.asString.orEmpty(),
             content = o.get("content")?.takeIf { !it.isJsonNull }?.asString
@@ -243,6 +261,12 @@ data class MemoryEntry(
             createdAt = o.get("created_at")?.takeIf { !it.isJsonNull }?.asLong
                 ?: o.get("created")?.takeIf { !it.isJsonNull }?.asLong
                 ?: o.get("ts")?.takeIf { !it.isJsonNull }?.asLong,
+            kind = o.str("kind") ?: "fact",
+            provenance = o.str("provenance") ?: "user",
+            owner = o.str("owner").orEmpty(),
+            pinned = o.bool("pinned", false),
+            shared = o.bool("shared", true),
+            verified = o.bool("verified", false),
         )
     }
 }

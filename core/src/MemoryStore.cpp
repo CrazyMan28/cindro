@@ -2,6 +2,9 @@
 #include "jarvis/SchemaMigrator.h"
 #include "jarvis/FtsQuery.h"
 #include "jarvis/DataPaths.h"
+#include "jarvis/Redactor.h"
+
+#include <QJsonDocument>
 
 #include <QDir>
 #include <QFileInfo>
@@ -12,6 +15,8 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
+#include <QSqlRecord>
+#include <cstring>
 
 namespace jarvis {
 
@@ -73,7 +78,71 @@ QVector<MemoryRow> excludeAgentScoped(const QVector<MemoryRow> &rows)
     return out;
 }
 
+// Every memory SELECT uses this column list + rowAt(), so a new column is one edit.
+QString memCols(const QString &p = QString())
+{
+    static const QStringList cols = {
+        QStringLiteral("id"), QStringLiteral("text"), QStringLiteral("tags"), QStringLiteral("created"),
+        QStringLiteral("updated"), QStringLiteral("scope"), QStringLiteral("entity_ref"), QStringLiteral("kind"),
+        QStringLiteral("domain"), QStringLiteral("owner"), QStringLiteral("shared"), QStringLiteral("pinned"),
+        QStringLiteral("state"), QStringLiteral("superseded_by"), QStringLiteral("provenance"),
+        QStringLiteral("confidence"), QStringLiteral("source_ref"), QStringLiteral("evidence"),
+        QStringLiteral("derived_from"), QStringLiteral("verified")};
+    QStringList out;
+    for (const QString &c : cols)
+        out << p + c;
+    return out.join(QLatin1Char(','));
+}
+constexpr int kMemColCount = 20;
+
+MemoryRow rowAt(const QSqlQuery &q)
+{
+    MemoryRow r;
+    r.id = q.value(0).toString();
+    r.text = q.value(1).toString();
+    r.tags = tagsFromStorage(q.value(2).toString());
+    r.created = q.value(3).toLongLong();
+    r.updated = q.value(4).toLongLong();
+    r.scope = q.value(5).toString();
+    r.entityRef = q.value(6).toString();
+    r.kind = q.value(7).toString().isEmpty() ? QStringLiteral("fact") : q.value(7).toString();
+    r.domain = q.value(8).toString();
+    r.owner = q.value(9).toString();
+    r.shared = q.value(10).isNull() ? true : q.value(10).toInt() != 0;
+    r.pinned = q.value(11).toInt() != 0;
+    r.state = q.value(12).toString().isEmpty() ? QStringLiteral("active") : q.value(12).toString();
+    r.supersededBy = q.value(13).toString();
+    r.provenance = q.value(14).toString().isEmpty() ? QStringLiteral("user") : q.value(14).toString();
+    r.confidence = q.value(15).isNull() ? 1.0 : q.value(15).toDouble();
+    r.sourceRef = q.value(16).toString();
+    r.evidence = QJsonDocument::fromJson(q.value(17).toString().toUtf8()).array();
+    r.derivedFrom = q.value(18).toString();
+    r.verified = q.value(19).toInt() != 0;
+    return r;
+}
+
+const QStringList &proceduralKinds()
+{
+    static const QStringList k = {QStringLiteral("procedure"), QStringLiteral("engineering"),
+                                  QStringLiteral("instruction")};
+    return k;
+}
+
 } // namespace
+
+QString MemoryRow::layer() const
+{
+    return proceduralKinds().contains(kind) ? QStringLiteral("procedural") : QStringLiteral("semantic");
+}
+
+QJsonObject MemoryEpisode::toJson() const
+{
+    return QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("session_id"), sessionId},
+                       {QStringLiteral("bot"), bot}, {QStringLiteral("kind"), kind},
+                       {QStringLiteral("title"), title}, {QStringLiteral("summary"), summary},
+                       {QStringLiteral("evidence"), evidence}, {QStringLiteral("domain"), domain},
+                       {QStringLiteral("project"), project}, {QStringLiteral("ts"), ts}};
+}
 
 QJsonObject MemoryRow::toJson() const
 {
@@ -92,6 +161,25 @@ QJsonObject MemoryRow::toJson() const
         o.insert(QStringLiteral("entityRef"), entityRef);
     if (score != 0.0)
         o.insert(QStringLiteral("score"), score);
+    o.insert(QStringLiteral("kind"), kind);
+    o.insert(QStringLiteral("layer"), layer());
+    o.insert(QStringLiteral("domain"), domain);
+    o.insert(QStringLiteral("owner"), owner);
+    o.insert(QStringLiteral("shared"), shared);
+    o.insert(QStringLiteral("pinned"), pinned);
+    o.insert(QStringLiteral("state"), state);
+    if (!supersededBy.isEmpty())
+        o.insert(QStringLiteral("superseded_by"), supersededBy);
+    o.insert(QStringLiteral("provenance"), provenance);
+    o.insert(QStringLiteral("confidence"), confidence);
+    if (!sourceRef.isEmpty())
+        o.insert(QStringLiteral("source_ref"), sourceRef);
+    if (!evidence.isEmpty())
+        o.insert(QStringLiteral("evidence"), evidence);
+    if (!derivedFrom.isEmpty())
+        o.insert(QStringLiteral("derived_from"), derivedFrom);
+    if (kind == QStringLiteral("engineering"))
+        o.insert(QStringLiteral("verified"), verified);
     return o;
 }
 
@@ -264,6 +352,65 @@ bool MemoryStore::migrate()
                M::exec(db, QStringLiteral(
                    "CREATE INDEX IF NOT EXISTS memory_links_to_idx ON memory_links(to_id)"), err);
     });
+    // E16 step 2: typed, owned, revisable memories + the other layers' tables.
+    // Existing rows are kept and typed (E16.22): provenance "imported", kind
+    // from their tags, agent-scoped rows keep their scope.
+    mig.addStep(2, QStringLiteral("E16 layered memory: typed columns, revisions, episodes, usage, compactions, embeddings"),
+                [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        const QList<QPair<QString, QString>> cols = {
+            {QStringLiteral("kind"), QStringLiteral("TEXT NOT NULL DEFAULT 'fact'")},
+            {QStringLiteral("domain"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
+            {QStringLiteral("owner"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
+            {QStringLiteral("shared"), QStringLiteral("INTEGER NOT NULL DEFAULT 1")},
+            {QStringLiteral("pinned"), QStringLiteral("INTEGER NOT NULL DEFAULT 0")},
+            {QStringLiteral("state"), QStringLiteral("TEXT NOT NULL DEFAULT 'active'")},
+            {QStringLiteral("superseded_by"), QStringLiteral("TEXT")},
+            {QStringLiteral("provenance"), QStringLiteral("TEXT NOT NULL DEFAULT 'user'")},
+            {QStringLiteral("confidence"), QStringLiteral("REAL NOT NULL DEFAULT 1.0")},
+            {QStringLiteral("source_ref"), QStringLiteral("TEXT")},
+            {QStringLiteral("evidence"), QStringLiteral("TEXT")},
+            {QStringLiteral("derived_from"), QStringLiteral("TEXT")},
+            {QStringLiteral("verified"), QStringLiteral("INTEGER NOT NULL DEFAULT 0")}};
+        for (const auto &c : cols)
+            if (!M::addColumnIfMissing(db, QStringLiteral("memories"), c.first, c.second, err))
+                return false;
+        return M::exec(db, QStringLiteral("UPDATE memories SET provenance='imported'"), err) &&
+               M::exec(db, QStringLiteral(
+                   "UPDATE memories SET kind='preference' WHERE (' '||tags||' ') LIKE '% preference %'"
+                   " OR (' '||tags||' ') LIKE '% pref %'"), err) &&
+               M::exec(db, QStringLiteral(
+                   "UPDATE memories SET kind='engineering' WHERE (' '||tags||' ') LIKE '% bug %'"
+                   " OR (' '||tags||' ') LIKE '% engineering %' OR (' '||tags||' ') LIKE '% debug %'"), err) &&
+               M::exec(db, QStringLiteral(
+                   "UPDATE memories SET kind='procedure' WHERE (' '||tags||' ') LIKE '% howto %'"
+                   " OR (' '||tags||' ') LIKE '% procedure %' OR (' '||tags||' ') LIKE '% workflow %'"), err) &&
+               M::exec(db, QStringLiteral(
+                   "UPDATE memories SET kind='person' WHERE (' '||tags||' ') LIKE '% person %'"), err) &&
+               M::exec(db, QStringLiteral("UPDATE memories SET kind='project' WHERE kind='fact' AND scope='project'"), err) &&
+               M::exec(db, QStringLiteral("CREATE INDEX IF NOT EXISTS memories_owner_idx ON memories(owner, state)"), err) &&
+               M::exec(db, QStringLiteral(
+                   "CREATE TABLE IF NOT EXISTS memory_revisions (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                   " memory_id TEXT NOT NULL, text TEXT NOT NULL, tags TEXT, kind TEXT, at INTEGER,"
+                   " by TEXT, reason TEXT)"), err) &&
+               M::exec(db, QStringLiteral("CREATE INDEX IF NOT EXISTS memory_revisions_idx ON memory_revisions(memory_id)"), err) &&
+               M::exec(db, QStringLiteral(
+                   "CREATE TABLE IF NOT EXISTS memory_episodes (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                   " session_id TEXT, bot TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, title TEXT, summary TEXT,"
+                   " evidence TEXT, domain TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', ts INTEGER)"), err) &&
+               M::exec(db, QStringLiteral("CREATE INDEX IF NOT EXISTS memory_episodes_ts ON memory_episodes(ts)"), err) &&
+               M::exec(db, QStringLiteral(
+                   "CREATE TABLE IF NOT EXISTS memory_usage (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                   " session_id TEXT NOT NULL, epoch TEXT NOT NULL DEFAULT '', turn INTEGER, memory_id TEXT,"
+                   " layer TEXT, reason TEXT, tokens INTEGER, ts INTEGER)"), err) &&
+               M::exec(db, QStringLiteral("CREATE INDEX IF NOT EXISTS memory_usage_sess ON memory_usage(session_id, epoch)"), err) &&
+               M::exec(db, QStringLiteral(
+                   "CREATE TABLE IF NOT EXISTS memory_compactions (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                   " session_id TEXT NOT NULL, ts INTEGER, before_tokens INTEGER, after_tokens INTEGER,"
+                   " dropped INTEGER, kept TEXT, summary TEXT)"), err) &&
+               M::exec(db, QStringLiteral(
+                   "CREATE TABLE IF NOT EXISTS memory_embeddings (memory_id TEXT PRIMARY KEY, dims INTEGER, vec BLOB)"), err);
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -273,92 +420,352 @@ bool MemoryStore::migrate()
 QString MemoryStore::add(const QString &text, const QStringList &tags, const QString &id,
                          const QString &scope, const QString &entityRef)
 {
+    MemoryWrite w;
+    w.scope = scope.isEmpty() ? QStringLiteral("global") : scope;
+    w.entityRef = entityRef;
+    if (w.scope == QStringLiteral("project"))
+        w.kind = QStringLiteral("project");
+    return addTyped(text, tags, w, id);
+}
+
+bool MemoryStore::looksLikeCredential(const QString &text)
+{
+    if (Redactor::containsSecret(text))
+        return true;
+    // Prose the redactor (built for logs) leaves alone: "my password is hunter2",
+    // "the wifi passcode: 1234", "recovery code 8f2k-…".
+    static const QRegularExpression prose(
+        QStringLiteral("\\b(password|passcode|passphrase|pin code|pin|2fa code|otp|recovery code|backup code|"
+                       "api key|secret key|private key|access token|refresh token)\\b[^\\n.]{0,20}?\\b(is|=|:|was)\\s*[\"']?\\S{4,}"),
+        QRegularExpression::CaseInsensitiveOption);
+    return prose.match(text).hasMatch();
+}
+
+QString MemoryStore::addTyped(const QString &text, const QStringList &tags, const MemoryWrite &w,
+                              const QString &id)
+{
     if (text.trimmed().isEmpty()) {
         m_lastError = QStringLiteral("memory text is empty");
+        return QString();
+    }
+    if (looksLikeCredential(text) || looksLikeCredential(tags.join(QLatin1Char(' ')))) {
+        m_lastError = QStringLiteral("credential: passwords, tokens and keys are never stored as memories "
+                                     "(keep them in the vault)");
         return QString();
     }
     const QString memId = id.isEmpty() ? genMemoryId() : id;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const QString tagStr = tagsToStorage(tags);
-
-    // Upsert into memories.
+    const QString effectiveScope = w.scope.isEmpty() ? QStringLiteral("global") : w.scope;
     {
         QSqlQuery q(m_db);
         q.prepare(QStringLiteral(
-            "INSERT INTO memories (id,text,tags,created,updated,scope,entity_ref)"
-            " VALUES (?,?,?,?,?,?,?)"
+            "INSERT INTO memories (id,text,tags,created,updated,scope,entity_ref,kind,domain,owner,shared,pinned,"
+            " state,provenance,confidence,source_ref,evidence,derived_from,verified)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?,?,?,?)"
             " ON CONFLICT(id) DO UPDATE SET text=excluded.text, tags=excluded.tags,"
-            " updated=excluded.updated, scope=excluded.scope, entity_ref=excluded.entity_ref"));
+            " updated=excluded.updated, scope=excluded.scope, entity_ref=excluded.entity_ref,"
+            " kind=excluded.kind, domain=excluded.domain, owner=excluded.owner, shared=excluded.shared,"
+            " state='active', provenance=excluded.provenance, confidence=excluded.confidence,"
+            " source_ref=excluded.source_ref, evidence=excluded.evidence, verified=excluded.verified"));
         q.addBindValue(memId);
         q.addBindValue(text);
         q.addBindValue(tagStr);
         q.addBindValue(now);
         q.addBindValue(now);
-        const QString effectiveScope = scope.isEmpty() ? QStringLiteral("global") : scope;
         q.addBindValue(effectiveScope);
-        q.addBindValue(entityRef);
+        q.addBindValue(w.entityRef.isNull() ? QStringLiteral("") : w.entityRef);
+        q.addBindValue(w.kind.isEmpty() ? QStringLiteral("fact") : w.kind);
+        q.addBindValue(w.domain.isNull() ? QStringLiteral("") : w.domain);
+        q.addBindValue(w.owner.isNull() ? QStringLiteral("") : w.owner);
+        q.addBindValue(w.shared ? 1 : 0);
+        q.addBindValue(w.pinned ? 1 : 0);
+        q.addBindValue(w.provenance.isEmpty() ? QStringLiteral("user") : w.provenance);
+        q.addBindValue(w.confidence);
+        q.addBindValue(w.sourceRef.isNull() ? QStringLiteral("") : w.sourceRef);
+        q.addBindValue(w.evidence.isEmpty() ? QStringLiteral("") :
+                       QString::fromUtf8(QJsonDocument(w.evidence).toJson(QJsonDocument::Compact)));
+        q.addBindValue(w.derivedFrom.isNull() ? QStringLiteral("") : w.derivedFrom);
+        q.addBindValue(w.verified ? 1 : 0);
         if (!q.exec()) {
             m_lastError = q.lastError().text();
             return QString();
         }
-        // Write-time flag flip only (no read-time query): keeps
-        // agentRefsMentionedIn()'s short-circuit correct without adding a
-        // query to every write. Monotonic — see the flag's doc comment.
         if (effectiveScope == QStringLiteral("agent"))
             m_hasAgentScopedRows = true;
     }
-    // Keep FTS in sync: delete any prior row then insert fresh.
     {
         QSqlQuery del(m_db);
         del.prepare(QStringLiteral("DELETE FROM memories_fts WHERE id=?"));
         del.addBindValue(memId);
         del.exec();
         QSqlQuery ins(m_db);
-        ins.prepare(QStringLiteral(
-            "INSERT INTO memories_fts (id,text,tags) VALUES (?,?,?)"));
+        ins.prepare(QStringLiteral("INSERT INTO memories_fts (id,text,tags) VALUES (?,?,?)"));
         ins.addBindValue(memId);
         ins.addBindValue(text);
         ins.addBindValue(tagStr);
-        if (!ins.exec()) {
+        if (!ins.exec())
             m_lastError = ins.lastError().text();
-            // The base row is already written; report but do not roll back.
-        }
     }
-    autoExtractEntities(memId, text, tags);
+    relink(memId, text, tags);
     return memId;
+}
+
+// E16.01: a memory's auto-extracted edges are rebuilt from its CURRENT text +
+// tags (an edit no longer leaves links to entities it stopped mentioning);
+// hand-made links (memory.link, relation outside the auto set) are kept.
+void MemoryStore::relink(const QString &memId, const QString &text, const QStringList &tags)
+{
+    QSqlQuery d(m_db);
+    d.prepare(QStringLiteral("DELETE FROM memory_links WHERE from_id=? AND relation IN ('part_of','tagged','mentions')"));
+    d.addBindValue(memId);
+    d.exec();
+    autoExtractEntities(memId, text, tags);
+    pruneOrphanEntities();
+}
+
+void MemoryStore::pruneOrphanEntities()
+{
+    exec(QStringLiteral("DELETE FROM entities WHERE id NOT IN (SELECT from_id FROM memory_links)"
+                        " AND id NOT IN (SELECT to_id FROM memory_links)"));
+}
+
+void MemoryStore::addRevision(const MemoryRow &old, const QString &by, const QString &reason)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT INTO memory_revisions (memory_id,text,tags,kind,at,by,reason) VALUES (?,?,?,?,?,?,?)"));
+    q.addBindValue(old.id);
+    q.addBindValue(old.text);
+    q.addBindValue(tagsToStorage(old.tags));
+    q.addBindValue(old.kind);
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    q.addBindValue(by.isEmpty() ? QStringLiteral("user") : by);
+    q.addBindValue(reason.isNull() ? QStringLiteral("") : reason);
+    q.exec();
 }
 
 bool MemoryStore::replace(const QString &id, const QString &text, const QStringList &tags)
 {
-    if (!get(id)) {
+    return replace(id, text, tags, QStringLiteral("user"), QString());
+}
+
+bool MemoryStore::replace(const QString &id, const QString &text, const QStringList &tags,
+                          const QString &by, const QString &reason)
+{
+    const auto old = get(id);
+    if (!old) {
         m_lastError = QStringLiteral("no such memory: ") + id;
         return false;
     }
-    return !add(text, tags, id).isEmpty();
-}
-
-bool MemoryStore::remove(const QString &id)
-{
+    if (text.trimmed().isEmpty()) {
+        m_lastError = QStringLiteral("memory text is empty");
+        return false;
+    }
+    if (looksLikeCredential(text) || looksLikeCredential(tags.join(QLatin1Char(' ')))) {
+        m_lastError = QStringLiteral("credential: passwords, tokens and keys are never stored as memories");
+        return false;
+    }
+    if (old->text != text || old->tags != tags)
+        addRevision(*old, by, reason);
+    // E16.01: scope, entity_ref, kind, owner, domain ... are kept (the old
+    // add()-based replace reset them to global).
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("DELETE FROM memories WHERE id=?"));
+    q.prepare(QStringLiteral("UPDATE memories SET text=?, tags=?, updated=? WHERE id=?"));
+    q.addBindValue(text);
+    q.addBindValue(tagsToStorage(tags));
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
     q.addBindValue(id);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return false;
     }
-    const bool removed = q.numRowsAffected() > 0;
-    QSqlQuery fts(m_db);
-    fts.prepare(QStringLiteral("DELETE FROM memories_fts WHERE id=?"));
-    fts.addBindValue(id);
-    fts.exec();
-    return removed;
+    QSqlQuery del(m_db);
+    del.prepare(QStringLiteral("DELETE FROM memories_fts WHERE id=?"));
+    del.addBindValue(id);
+    del.exec();
+    QSqlQuery ins(m_db);
+    ins.prepare(QStringLiteral("INSERT INTO memories_fts (id,text,tags) VALUES (?,?,?)"));
+    ins.addBindValue(id);
+    ins.addBindValue(text);
+    ins.addBindValue(tagsToStorage(tags));
+    ins.exec();
+    exec(QStringLiteral("DELETE FROM memory_embeddings WHERE memory_id='%1'").arg(QString(id).replace(QLatin1Char('\''), QStringLiteral("''"))));
+    relink(id, text, tags);
+    return true;
+}
+
+QString MemoryStore::supersede(const QString &oldId, const QString &text, const QStringList &tags,
+                               const QString &by, const QString &reason)
+{
+    const auto old = get(oldId);
+    if (!old) {
+        m_lastError = QStringLiteral("no such memory: ") + oldId;
+        return QString();
+    }
+    MemoryWrite w;
+    w.kind = old->kind;
+    w.domain = old->domain;
+    w.owner = old->owner;
+    w.shared = old->shared;
+    w.pinned = old->pinned;
+    w.scope = old->scope;
+    w.entityRef = old->entityRef;
+    w.provenance = by.isEmpty() ? QStringLiteral("user") : (by == QStringLiteral("user") ? QStringLiteral("user") : old->provenance);
+    w.sourceRef = old->sourceRef;
+    w.evidence = old->evidence;
+    w.verified = old->verified;
+    const QString nid = addTyped(text, tags.isEmpty() ? old->tags : tags, w);
+    if (nid.isEmpty())
+        return QString();
+    addRevision(*old, by, reason.isEmpty() ? QStringLiteral("superseded") : reason);
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE memories SET state='superseded', superseded_by=?, pinned=0, updated=? WHERE id=?"));
+    q.addBindValue(nid);
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    q.addBindValue(oldId);
+    q.exec();
+    // The old fact leaves search (it stays readable through revisions()).
+    QSqlQuery f(m_db);
+    f.prepare(QStringLiteral("DELETE FROM memories_fts WHERE id=?"));
+    f.addBindValue(oldId);
+    f.exec();
+    return nid;
+}
+
+QJsonArray MemoryStore::revisions(const QString &id)
+{
+    QJsonArray out;
+    // Walk back through the supersede chain: id, its predecessors, theirs ...
+    QStringList chain = {id};
+    QSet<QString> seen = {id};
+    for (int i = 0; i < chain.size() && chain.size() < 64; ++i) {
+        QSqlQuery q(m_db);
+        q.prepare(QStringLiteral("SELECT id FROM memories WHERE superseded_by=?"));
+        q.addBindValue(chain[i]);
+        if (q.exec())
+            while (q.next())
+                if (!seen.contains(q.value(0).toString())) {
+                    seen.insert(q.value(0).toString());
+                    chain << q.value(0).toString();
+                }
+    }
+    for (const QString &mid : chain) {
+        if (mid != id)
+            if (auto r = get(mid))
+                out.append(QJsonObject{{QStringLiteral("memory_id"), mid}, {QStringLiteral("text"), r->text},
+                                       {QStringLiteral("state"), r->state}, {QStringLiteral("at"), r->updated},
+                                       {QStringLiteral("superseded_by"), r->supersededBy},
+                                       {QStringLiteral("kind"), QStringLiteral("superseded")}});
+        QSqlQuery q(m_db);
+        q.prepare(QStringLiteral("SELECT text,tags,kind,at,by,reason FROM memory_revisions WHERE memory_id=? ORDER BY id DESC"));
+        q.addBindValue(mid);
+        if (q.exec())
+            while (q.next())
+                out.append(QJsonObject{{QStringLiteral("memory_id"), mid}, {QStringLiteral("text"), q.value(0).toString()},
+                                       {QStringLiteral("tags"), q.value(1).toString()}, {QStringLiteral("at"), q.value(3).toLongLong()},
+                                       {QStringLiteral("by"), q.value(4).toString()}, {QStringLiteral("reason"), q.value(5).toString()},
+                                       {QStringLiteral("kind"), QStringLiteral("edit")}});
+    }
+    return out;
+}
+
+bool MemoryStore::setPinned(const QString &id, bool on)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE memories SET pinned=? WHERE id=? AND state='active'"));
+    q.addBindValue(on ? 1 : 0);
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+bool MemoryStore::setShared(const QString &id, bool on)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE memories SET shared=? WHERE id=?"));
+    q.addBindValue(on ? 1 : 0);
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+// E16.21: deleting a memory removes every trace — its FTS row, graph edges
+// (both directions), embedding, revisions, usage records, the superseded
+// versions before it and anything derived from it; orphaned entities go too.
+bool MemoryStore::remove(const QString &id)
+{
+    if (!get(id)) {
+        // FTS/links can still hold a stale row for an id that is already gone.
+        QSqlQuery f(m_db);
+        f.prepare(QStringLiteral("DELETE FROM memories_fts WHERE id=?"));
+        f.addBindValue(id);
+        f.exec();
+        return false;
+    }
+    QStringList doomed = {id};
+    QSet<QString> seen = {id};
+    for (int i = 0; i < doomed.size() && doomed.size() < 512; ++i) {
+        QSqlQuery q(m_db);
+        q.prepare(QStringLiteral("SELECT id FROM memories WHERE superseded_by=? OR derived_from=?"));
+        q.addBindValue(doomed[i]);
+        q.addBindValue(doomed[i]);
+        if (q.exec())
+            while (q.next())
+                if (!seen.contains(q.value(0).toString())) {
+                    seen.insert(q.value(0).toString());
+                    doomed << q.value(0).toString();
+                }
+    }
+    m_db.transaction();
+    for (const QString &d : doomed) {
+        static const char *const stmts[] = {
+            "DELETE FROM memories WHERE id=?",
+            "DELETE FROM memories_fts WHERE id=?",
+            "DELETE FROM memory_revisions WHERE memory_id=?",
+            "DELETE FROM memory_embeddings WHERE memory_id=?",
+            "DELETE FROM memory_usage WHERE memory_id=?",
+        };
+        for (const char *sql : stmts) {
+            QSqlQuery q(m_db);
+            q.prepare(QString::fromLatin1(sql));
+            q.addBindValue(d);
+            q.exec();
+        }
+        QSqlQuery l(m_db);
+        l.prepare(QStringLiteral("DELETE FROM memory_links WHERE from_id=? OR to_id=?"));
+        l.addBindValue(d);
+        l.addBindValue(d);
+        l.exec();
+    }
+    m_db.commit();
+    pruneOrphanEntities();
+    return true;
+}
+
+int MemoryStore::traceCount(const QString &id)
+{
+    int n = 0;
+    static const char *const stmts[] = {
+        "SELECT COUNT(*) FROM memories WHERE id=?",
+        "SELECT COUNT(*) FROM memories_fts WHERE id=?",
+        "SELECT COUNT(*) FROM memory_revisions WHERE memory_id=?",
+        "SELECT COUNT(*) FROM memory_embeddings WHERE memory_id=?",
+        "SELECT COUNT(*) FROM memory_usage WHERE memory_id=?",
+        "SELECT COUNT(*) FROM memory_links WHERE from_id=?",
+        "SELECT COUNT(*) FROM memory_links WHERE to_id=?",
+    };
+    for (const char *sql : stmts) {
+        QSqlQuery q(m_db);
+        q.prepare(QString::fromLatin1(sql));
+        q.addBindValue(id);
+        if (q.exec() && q.next())
+            n += q.value(0).toInt();
+    }
+    return n;
 }
 
 std::optional<MemoryRow> MemoryStore::get(const QString &id)
 {
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral(
-        "SELECT id,text,tags,created,updated,scope,entity_ref FROM memories WHERE id=?"));
+    q.prepare(QStringLiteral("SELECT %1 FROM memories WHERE id=?").arg(memCols()));
     q.addBindValue(id);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
@@ -366,15 +773,7 @@ std::optional<MemoryRow> MemoryStore::get(const QString &id)
     }
     if (!q.next())
         return std::nullopt;
-    MemoryRow r;
-    r.id = q.value(0).toString();
-    r.text = q.value(1).toString();
-    r.tags = tagsFromStorage(q.value(2).toString());
-    r.created = q.value(3).toLongLong();
-    r.updated = q.value(4).toLongLong();
-    r.scope = q.value(5).toString();
-    r.entityRef = q.value(6).toString();
-    return r;
+    return rowAt(q);
 }
 
 // --- Knowledge graph (entities + links) -------------------------------
@@ -700,8 +1099,7 @@ QVector<MemoryRow> MemoryStore::list(int limit)
 {
     QVector<MemoryRow> out;
     QSqlQuery q(m_db);
-    QString sql = QStringLiteral(
-        "SELECT id,text,tags,created,updated,scope,entity_ref FROM memories ORDER BY updated DESC");
+    QString sql = QStringLiteral("SELECT %1 FROM memories WHERE state='active' ORDER BY updated DESC").arg(memCols());
     if (limit > 0)
         sql += QStringLiteral(" LIMIT ") + QString::number(limit);
     if (!q.exec(sql)) {
@@ -709,15 +1107,7 @@ QVector<MemoryRow> MemoryStore::list(int limit)
         return out;
     }
     while (q.next()) {
-        MemoryRow r;
-        r.id = q.value(0).toString();
-        r.text = q.value(1).toString();
-        r.tags = tagsFromStorage(q.value(2).toString());
-        r.created = q.value(3).toLongLong();
-        r.updated = q.value(4).toLongLong();
-        r.scope = q.value(5).toString();
-        r.entityRef = q.value(6).toString();
-        out.push_back(r);
+        out.push_back(rowAt(q));
     }
     return out;
 }
@@ -733,10 +1123,9 @@ QVector<MemoryRow> MemoryStore::search(const QString &query, int limit, const QS
     const QString fts = toFtsQuery(query);
     if (!fts.isEmpty()) {
         QString sql = QStringLiteral(
-            "SELECT m.id,m.text,m.tags,m.created,m.updated,m.scope,m.entity_ref,"
-            "       bm25(memories_fts) AS rank"
+            "SELECT %1, bm25(memories_fts) AS rank"
             " FROM memories_fts f JOIN memories m ON m.id=f.id"
-            " WHERE memories_fts MATCH ?");
+            " WHERE memories_fts MATCH ? AND m.state='active'").arg(memCols(QStringLiteral("m.")));
         if (scoped)
             sql += QStringLiteral(" AND m.entity_ref = ?");
         else if (!includeAgentScoped)
@@ -754,15 +1143,8 @@ QVector<MemoryRow> MemoryStore::search(const QString &query, int limit, const QS
         q.addBindValue(limit);
         if (q.exec()) {
             while (q.next()) {
-                MemoryRow r;
-                r.id = q.value(0).toString();
-                r.text = q.value(1).toString();
-                r.tags = tagsFromStorage(q.value(2).toString());
-                r.created = q.value(3).toLongLong();
-                r.updated = q.value(4).toLongLong();
-                r.scope = q.value(5).toString();
-                r.entityRef = q.value(6).toString();
-                const double rank = q.value(7).toDouble();
+                MemoryRow r = rowAt(q);
+                const double rank = q.value(kMemColCount).toDouble();
                 r.score = 1.0 / (1.0 + (rank < 0 ? -rank : rank));
                 out.push_back(r);
             }
@@ -776,8 +1158,7 @@ QVector<MemoryRow> MemoryStore::search(const QString &query, int limit, const QS
     // Fallback: LIKE scan over text+tags (covers FTS-tokenless queries, empty
     // query, and any FTS error). Recency-ordered.
     QString sql = QStringLiteral(
-        "SELECT id,text,tags,created,updated,scope,entity_ref FROM memories"
-        " WHERE (text LIKE ? OR tags LIKE ?)");
+        "SELECT %1 FROM memories WHERE state='active' AND (text LIKE ? OR tags LIKE ?)").arg(memCols());
     if (scoped)
         sql += QStringLiteral(" AND entity_ref = ?");
     else if (!includeAgentScoped)
@@ -797,14 +1178,7 @@ QVector<MemoryRow> MemoryStore::search(const QString &query, int limit, const QS
         return out;
     }
     while (q.next()) {
-        MemoryRow r;
-        r.id = q.value(0).toString();
-        r.text = q.value(1).toString();
-        r.tags = tagsFromStorage(q.value(2).toString());
-        r.created = q.value(3).toLongLong();
-        r.updated = q.value(4).toLongLong();
-        r.scope = q.value(5).toString();
-        r.entityRef = q.value(6).toString();
+        MemoryRow r = rowAt(q);
         r.score = 0.5; // unranked match
         out.push_back(r);
     }
@@ -955,7 +1329,7 @@ QVector<MemoryRow> MemoryStore::prefetch(const QString &query, int k)
                 // Same ambient-context rule applies to graph-expanded siblings:
                 // an agent-scoped row must not ride in via a shared entity link
                 // either, or the whole point of the filter above is defeated.
-                if (r->scope != QStringLiteral("agent")) {
+                if (r->scope != QStringLiteral("agent") && r->state == QStringLiteral("active")) {
                     hits.push_back(*r);
                     ++added;
                 }
@@ -975,6 +1349,344 @@ QVector<MemoryRow> MemoryStore::prefetch(const QString &query, int k)
         hits.resize(maxTotal);
 
     return hits;
+}
+
+// ---- E16: ACL'd reads ---------------------------------------------------------
+// Bot reads see: active rows; the user's own rows ("" owner) and rows the bot
+// owns, plus other bots' rows only when shared; and only domains the bot may
+// read ("" general always). Paired-machine rows (scope=agent) stay out unless
+// asked for by name, as before. The human browser sees everything.
+QString MemoryStore::aclSql(const MemoryAccess &a, QVariantList *binds, const QString &p) const
+{
+    QString sql = QStringLiteral(" %1state='active'").arg(p);
+    if (a.human)
+        return sql;
+    sql += QStringLiteral(" AND %1scope != 'agent'").arg(p);
+    sql += QStringLiteral(" AND (%1owner='' OR %1owner=? OR %1shared=1)").arg(p);
+    binds->append(a.bot);
+    if (!a.domains.contains(QStringLiteral("*"))) {
+        QStringList qs;
+        for (const QString &d : a.domains) {
+            qs << QStringLiteral("?");
+            binds->append(d);
+        }
+        sql += qs.isEmpty() ? QStringLiteral(" AND %1domain=''").arg(p)
+                            : QStringLiteral(" AND (%1domain='' OR %1domain IN (%2))").arg(p, qs.join(QLatin1Char(',')));
+    }
+    return sql;
+}
+
+bool MemoryStore::canRead(const MemoryRow &r, const MemoryAccess &a) const
+{
+    if (r.state != QStringLiteral("active"))
+        return false;
+    if (a.human)
+        return true;
+    if (r.scope == QStringLiteral("agent"))
+        return false;
+    if (!(r.owner.isEmpty() || r.owner == a.bot || r.shared))
+        return false;
+    return a.domains.contains(QStringLiteral("*")) || r.domain.isEmpty() || a.domains.contains(r.domain);
+}
+
+QVector<MemoryRow> MemoryStore::runRows(const QString &sql, const QVariantList &binds)
+{
+    QVector<MemoryRow> out;
+    QSqlQuery q(m_db);
+    q.prepare(sql);
+    for (const QVariant &b : binds)
+        q.addBindValue(b);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return out;
+    }
+    while (q.next()) {
+        MemoryRow r = rowAt(q);
+        if (q.record().count() > kMemColCount) {
+            const double rank = q.value(kMemColCount).toDouble();
+            r.score = 1.0 / (1.0 + (rank < 0 ? -rank : rank));
+        }
+        out.push_back(r);
+    }
+    return out;
+}
+
+static QString kindsSql(const QStringList &kinds, QVariantList *binds, const QString &p)
+{
+    if (kinds.isEmpty())
+        return QString();
+    QStringList qs;
+    for (const QString &k : kinds) {
+        qs << QStringLiteral("?");
+        binds->append(k);
+    }
+    return QStringLiteral(" AND %1kind IN (%2)").arg(p, qs.join(QLatin1Char(',')));
+}
+
+QVector<MemoryRow> MemoryStore::searchFor(const QString &query, const MemoryAccess &a, int limit,
+                                          const QStringList &kinds)
+{
+    if (limit <= 0)
+        limit = 20;
+    const QString fts = toFtsQuery(query);
+    if (!fts.isEmpty()) {
+        QVariantList binds{fts};
+        QString sql = QStringLiteral("SELECT %1, bm25(memories_fts) AS rank FROM memories_fts f JOIN memories m ON m.id=f.id"
+                                     " WHERE memories_fts MATCH ? AND").arg(memCols(QStringLiteral("m.")));
+        sql += aclSql(a, &binds, QStringLiteral("m."));
+        sql += kindsSql(kinds, &binds, QStringLiteral("m."));
+        sql += QStringLiteral(" ORDER BY m.pinned DESC, rank ASC LIMIT ?");
+        binds << limit;
+        const QVector<MemoryRow> hits = runRows(sql, binds);
+        if (!hits.isEmpty() || query.trimmed().isEmpty())
+            return hits;
+    }
+    if (query.trimmed().isEmpty())
+        return listFor(a, limit, kinds);
+    QVariantList binds;
+    const QString like = QStringLiteral("%") + query.trimmed() + QStringLiteral("%");
+    binds << like << like;
+    QString sql = QStringLiteral("SELECT %1 FROM memories WHERE (text LIKE ? OR tags LIKE ?) AND").arg(memCols());
+    sql += aclSql(a, &binds, QString());
+    sql += kindsSql(kinds, &binds, QString());
+    sql += QStringLiteral(" ORDER BY pinned DESC, updated DESC LIMIT ?");
+    binds << limit;
+    QVector<MemoryRow> out = runRows(sql, binds);
+    for (MemoryRow &r : out)
+        r.score = 0.5;
+    return out;
+}
+
+QVector<MemoryRow> MemoryStore::listFor(const MemoryAccess &a, int limit, const QStringList &kinds,
+                                        const QString &owner, bool includeSuperseded)
+{
+    QVariantList binds;
+    QString sql = QStringLiteral("SELECT %1 FROM memories WHERE").arg(memCols());
+    QString acl = aclSql(a, &binds, QString());
+    if (includeSuperseded && a.human)
+        acl.replace(QStringLiteral("state='active'"), QStringLiteral("state IN ('active','superseded')"));
+    sql += acl;
+    sql += kindsSql(kinds, &binds, QString());
+    if (!owner.isEmpty()) {
+        sql += QStringLiteral(" AND owner=?");
+        binds << (owner == QStringLiteral("user") ? QString(QStringLiteral("")) : owner);
+    }
+    sql += QStringLiteral(" ORDER BY pinned DESC, updated DESC");
+    if (limit > 0) {
+        sql += QStringLiteral(" LIMIT ?");
+        binds << limit;
+    }
+    return runRows(sql, binds);
+}
+
+QVector<MemoryRow> MemoryStore::pinnedFor(const MemoryAccess &a, int limit)
+{
+    QVariantList binds;
+    QString sql = QStringLiteral("SELECT %1 FROM memories WHERE pinned=1 AND").arg(memCols());
+    sql += aclSql(a, &binds, QString());
+    sql += QStringLiteral(" ORDER BY updated DESC LIMIT ?");
+    binds << limit;
+    return runRows(sql, binds);
+}
+
+// ---- episodes ------------------------------------------------------------------
+qint64 MemoryStore::addEpisode(const MemoryEpisode &e)
+{
+    if (looksLikeCredential(e.summary) || looksLikeCredential(e.title)) {
+        m_lastError = QStringLiteral("credential in episode");
+        return 0;
+    }
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT INTO memory_episodes (session_id,bot,kind,title,summary,evidence,domain,project,ts)"
+                             " VALUES (?,?,?,?,?,?,?,?,?)"));
+    q.addBindValue(e.sessionId.isNull() ? QStringLiteral("") : e.sessionId);
+    q.addBindValue(e.bot.isNull() ? QStringLiteral("") : e.bot);
+    q.addBindValue(e.kind);
+    q.addBindValue(e.title.left(300));
+    q.addBindValue(e.summary.left(4000));
+    q.addBindValue(QString::fromUtf8(QJsonDocument(e.evidence).toJson(QJsonDocument::Compact)));
+    q.addBindValue(e.domain.isNull() ? QStringLiteral("") : e.domain);
+    q.addBindValue(e.project.isNull() ? QStringLiteral("") : e.project);
+    q.addBindValue(e.ts > 0 ? e.ts : QDateTime::currentMSecsSinceEpoch());
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return 0;
+    }
+    return q.lastInsertId().toLongLong();
+}
+
+QVector<MemoryEpisode> MemoryStore::timeline(const MemoryAccess &a, const QString &sessionId,
+                                             const QString &kind, int limit, const QString &query)
+{
+    QVector<MemoryEpisode> out;
+    QString sql = QStringLiteral("SELECT id,session_id,bot,kind,title,summary,evidence,domain,project,ts FROM memory_episodes WHERE 1=1");
+    QVariantList binds;
+    if (!sessionId.isEmpty()) {
+        sql += QStringLiteral(" AND session_id=?");
+        binds << sessionId;
+    }
+    if (!kind.isEmpty()) {
+        sql += QStringLiteral(" AND kind=?");
+        binds << kind;
+    }
+    if (!query.trimmed().isEmpty()) {
+        sql += QStringLiteral(" AND (title LIKE ? OR summary LIKE ?)");
+        const QString like = QStringLiteral("%") + query.trimmed() + QStringLiteral("%");
+        binds << like << like;
+    }
+    if (!a.human) {
+        // A bot sees its own episodes and the user's plain chats in its domains.
+        sql += QStringLiteral(" AND (bot='' OR bot=? OR bot='exec')");
+        binds << a.bot;
+        if (!a.domains.contains(QStringLiteral("*"))) {
+            QStringList qs;
+            for (const QString &d : a.domains) {
+                qs << QStringLiteral("?");
+                binds << d;
+            }
+            sql += qs.isEmpty() ? QStringLiteral(" AND domain=''")
+                                : QStringLiteral(" AND (domain='' OR domain IN (%1))").arg(qs.join(QLatin1Char(',')));
+        }
+    }
+    sql += QStringLiteral(" ORDER BY ts DESC, id DESC LIMIT ?");
+    binds << (limit > 0 ? limit : 50);
+    QSqlQuery q(m_db);
+    q.prepare(sql);
+    for (const QVariant &b : binds)
+        q.addBindValue(b);
+    if (!q.exec())
+        return out;
+    while (q.next()) {
+        MemoryEpisode e;
+        e.id = q.value(0).toLongLong();
+        e.sessionId = q.value(1).toString();
+        e.bot = q.value(2).toString();
+        e.kind = q.value(3).toString();
+        e.title = q.value(4).toString();
+        e.summary = q.value(5).toString();
+        e.evidence = QJsonDocument::fromJson(q.value(6).toString().toUtf8()).array();
+        e.domain = q.value(7).toString();
+        e.project = q.value(8).toString();
+        e.ts = q.value(9).toLongLong();
+        out.push_back(e);
+    }
+    return out;
+}
+
+// ---- usage + compactions --------------------------------------------------------
+void MemoryStore::recordUsage(const QString &sessionId, const QString &epoch, int turn, const QJsonArray &items)
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_db.transaction();
+    for (const QJsonValue &v : items) {
+        const QJsonObject o = v.toObject();
+        QSqlQuery q(m_db);
+        q.prepare(QStringLiteral("INSERT INTO memory_usage (session_id,epoch,turn,memory_id,layer,reason,tokens,ts) VALUES (?,?,?,?,?,?,?,?)"));
+        q.addBindValue(sessionId);
+        q.addBindValue(epoch.isNull() ? QStringLiteral("") : epoch);
+        q.addBindValue(turn);
+        q.addBindValue(o.value(QStringLiteral("id")).toString());
+        q.addBindValue(o.value(QStringLiteral("layer")).toString());
+        q.addBindValue(o.value(QStringLiteral("reason")).toString());
+        q.addBindValue(o.value(QStringLiteral("tokens")).toInt());
+        q.addBindValue(now);
+        q.exec();
+    }
+    m_db.commit();
+}
+
+QJsonArray MemoryStore::usage(const QString &sessionId, int limit)
+{
+    QJsonArray out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT turn,memory_id,layer,reason,tokens,ts,epoch FROM memory_usage WHERE session_id=?"
+                             " ORDER BY id DESC LIMIT ?"));
+    q.addBindValue(sessionId);
+    q.addBindValue(limit);
+    if (q.exec())
+        while (q.next())
+            out.append(QJsonObject{{QStringLiteral("turn"), q.value(0).toInt()}, {QStringLiteral("id"), q.value(1).toString()},
+                                   {QStringLiteral("layer"), q.value(2).toString()}, {QStringLiteral("reason"), q.value(3).toString()},
+                                   {QStringLiteral("tokens"), q.value(4).toInt()}, {QStringLiteral("ts"), q.value(5).toLongLong()},
+                                   {QStringLiteral("epoch"), q.value(6).toString()}});
+    return out;
+}
+
+QSet<QString> MemoryStore::injectedIn(const QString &sessionId, const QString &epoch)
+{
+    QSet<QString> out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT DISTINCT memory_id FROM memory_usage WHERE session_id=? AND epoch=?"));
+    q.addBindValue(sessionId);
+    q.addBindValue(epoch.isNull() ? QStringLiteral("") : epoch);
+    if (q.exec())
+        while (q.next())
+            out.insert(q.value(0).toString());
+    return out;
+}
+
+qint64 MemoryStore::recordCompaction(const QString &sessionId, const QJsonObject &c)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT INTO memory_compactions (session_id,ts,before_tokens,after_tokens,dropped,kept,summary)"
+                             " VALUES (?,?,?,?,?,?,?)"));
+    q.addBindValue(sessionId);
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    q.addBindValue(c.value(QStringLiteral("before_tokens")).toInt());
+    q.addBindValue(c.value(QStringLiteral("after_tokens")).toInt());
+    q.addBindValue(c.value(QStringLiteral("dropped")).toInt());
+    q.addBindValue(QString::fromUtf8(QJsonDocument(c.value(QStringLiteral("kept")).toObject()).toJson(QJsonDocument::Compact)));
+    q.addBindValue(c.value(QStringLiteral("summary")).toString().left(8000));
+    if (!q.exec())
+        return 0;
+    return q.lastInsertId().toLongLong();
+}
+
+QJsonArray MemoryStore::compactions(const QString &sessionId, int limit)
+{
+    QJsonArray out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT id,ts,before_tokens,after_tokens,dropped,kept,summary FROM memory_compactions"
+                             " WHERE session_id=? ORDER BY id DESC LIMIT ?"));
+    q.addBindValue(sessionId);
+    q.addBindValue(limit);
+    if (q.exec())
+        while (q.next())
+            out.append(QJsonObject{{QStringLiteral("id"), q.value(0).toLongLong()}, {QStringLiteral("ts"), q.value(1).toLongLong()},
+                                   {QStringLiteral("before_tokens"), q.value(2).toInt()}, {QStringLiteral("after_tokens"), q.value(3).toInt()},
+                                   {QStringLiteral("dropped"), q.value(4).toInt()},
+                                   {QStringLiteral("kept"), QJsonDocument::fromJson(q.value(5).toString().toUtf8()).object()},
+                                   {QStringLiteral("summary"), q.value(6).toString()}});
+    return out;
+}
+
+bool MemoryStore::setEmbedding(const QString &id, const QVector<float> &v)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT OR REPLACE INTO memory_embeddings (memory_id,dims,vec) VALUES (?,?,?)"));
+    q.addBindValue(id);
+    q.addBindValue(int(v.size()));
+    q.addBindValue(QByteArray(reinterpret_cast<const char *>(v.constData()), int(v.size() * sizeof(float))));
+    return q.exec();
+}
+
+QHash<QString, QVector<float>> MemoryStore::embeddings()
+{
+    QHash<QString, QVector<float>> out;
+    QSqlQuery q(m_db);
+    if (!q.exec(QStringLiteral("SELECT e.memory_id, e.dims, e.vec FROM memory_embeddings e JOIN memories m ON m.id=e.memory_id"
+                               " WHERE m.state='active'")))
+        return out;
+    while (q.next()) {
+        const int dims = q.value(1).toInt();
+        const QByteArray b = q.value(2).toByteArray();
+        if (dims <= 0 || b.size() != int(dims * sizeof(float)))
+            continue;
+        QVector<float> v(dims);
+        std::memcpy(v.data(), b.constData(), b.size());
+        out.insert(q.value(0).toString(), v);
+    }
+    return out;
 }
 
 QString MemoryStore::renderPromptBlock(const QVector<MemoryRow> &memories)

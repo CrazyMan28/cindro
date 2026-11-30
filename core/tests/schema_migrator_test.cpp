@@ -119,7 +119,7 @@ void expectCurrentSchema(Probe &p, const char *label)
         check(cond, buf);
     };
     c(p.version("sessions") == 1, "sessions at v1");
-    c(p.version("memory") == 1, "memory at v1");
+    c(p.version("memory") == 2, "memory at v2");
     c(p.version("scheduler") == 2, "scheduler at v2");
     c(p.version("work_queue") == 2, "work_queue at v2 (E06.02 task fabric)");
     c(p.version("audit") == 3, "audit at v3 (hash chain + actor)");
@@ -156,8 +156,8 @@ int main(int argc, char **argv)
         expectCurrentSchema(p, "fresh");
         check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_version")) == 5,
               "fresh: one schema_version row per component");
-        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 9,
-              "fresh: nine steps logged (5 baselines + audit v2, v3 + work_queue v2 + scheduler v2)");
+        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 10,
+              "fresh: ten steps logged (5 baselines + audit v2, v3 + work_queue v2 + scheduler v2 + memory v2)");
         check(p.str(QStringLiteral("SELECT description FROM schema_migrations WHERE component='sessions'"))
                   .indexOf(QStringLiteral("adopted")) < 0,
               "fresh: baseline not marked as adopted");

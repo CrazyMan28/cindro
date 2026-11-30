@@ -177,6 +177,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/Proactive.cpp      # M3 E15
     ${CORE_DIR}/src/ConnectorBroker.cpp # M3 E45
     ${CORE_DIR}/src/Modes.cpp          # M3 E17
+    ${CORE_DIR}/src/ContextCompiler.cpp # M3 E16
     ${CORE_DIR}/src/PolicyStore.cpp   # M2 E08 (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/ClientOutbox.cpp   # M1 E05 (must match core/CMakeLists.txt)
     # Headers (AUTOMOC) — same set as core/CMakeLists.txt.
@@ -260,6 +261,7 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/ControlServerProactive.cpp
     ${DAEMON_DIR}/src/ControlServerConnectors.cpp
     ${DAEMON_DIR}/src/ControlServerModes.cpp
+    ${DAEMON_DIR}/src/ControlServerMemory.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
     ${DAEMON_DIR}/src/ControlServer.h
     ${DAEMON_DIR}/src/DeviceServer.h

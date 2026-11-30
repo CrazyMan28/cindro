@@ -545,6 +545,23 @@ class ChatViewModel(
 
     fun toggleDetailed() = _uiState.update { it.copy(detailed = !it.detailed) }
 
+    // ---- E16.05 / E16.24: context meter + "why did it know that?" ----------------
+    private val _memInfo = MutableStateFlow<Pair<com.google.gson.JsonObject?, List<com.google.gson.JsonObject>>>(null to emptyList())
+    val memInfo: StateFlow<Pair<com.google.gson.JsonObject?, List<com.google.gson.JsonObject>>> = _memInfo.asStateFlow()
+
+    fun loadMemInfo() {
+        val sid = _uiState.value.sessionId
+        viewModelScope.launch {
+            val budget = runCatching {
+                withContext(Dispatchers.IO) { repo.rpc("context.budget", com.cindro.app.protocol.Params.of("session" to sid)) }
+            }.getOrNull()
+            val usage = runCatching {
+                withContext(Dispatchers.IO) { repo.rpc("memory.usage", com.cindro.app.protocol.Params.of("session" to sid, "limit" to 60)) }
+            }.getOrNull()?.getAsJsonArray("usage")?.map { it.asJsonObject }.orEmpty()
+            _memInfo.value = budget to usage
+        }
+    }
+
     private fun mergeToolResult(ev: BrainEvent) {
         val callId = ev.callId ?: return
         val images = extractImages(ev.output)

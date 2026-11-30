@@ -12,6 +12,7 @@ Item {
     id: del
 
     // model roles (provided by ListModel append in JarvisPanel)
+    required property int index   // the view injects it once any property is required
     required property string kind
     required property string role
     required property string text

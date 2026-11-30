@@ -769,6 +769,20 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("task.route") ||
         method == QStringLiteral("memory.list") ||
         method == QStringLiteral("memory.search") ||
+        method == QStringLiteral("memory.get") ||
+        method == QStringLiteral("memory.revisions") ||
+        method == QStringLiteral("memory.timeline") ||
+        method == QStringLiteral("memory.usage") ||
+        method == QStringLiteral("memory.compactions") ||
+        method == QStringLiteral("memory.expand") ||
+        method == QStringLiteral("memory.life") ||
+        method == QStringLiteral("memory.settings.get") ||
+        method == QStringLiteral("memory.bots") ||
+        method == QStringLiteral("history.expand") ||
+        method == QStringLiteral("context.budget") ||
+        method == QStringLiteral("memory.session_context") ||
+        method == QStringLiteral("memory.project_instructions") ||
+        method == QStringLiteral("memory.export") ||
         method == QStringLiteral("skills.list") ||
         method == QStringLiteral("skills.get") ||
         method == QStringLiteral("skills.today") ||
@@ -843,6 +857,14 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("push.register") ||
         method == QStringLiteral("memory.add") ||
         method == QStringLiteral("memory.remove") ||
+        method == QStringLiteral("memory.edit") ||
+        method == QStringLiteral("memory.supersede") ||
+        method == QStringLiteral("memory.pin") ||
+        method == QStringLiteral("memory.share") ||
+        method == QStringLiteral("memory.capture") ||
+        method == QStringLiteral("memory.life.set") ||
+        method == QStringLiteral("memory.settings.set") ||
+        method == QStringLiteral("session.switch_brain") ||
         method == QStringLiteral("skills.create") ||
         method == QStringLiteral("skills.invoke") ||
         method == QStringLiteral("skills.remove") ||
@@ -966,6 +988,29 @@ QJsonObject DeviceServer::capabilityMap()
         // Contract A v3 mirrored to the phone: memory + self-authored skills.
         QStringLiteral("memory.list"),     QStringLiteral("memory.search"),
         QStringLiteral("memory.add"),      QStringLiteral("memory.remove"),
+        // E16 layered memory on the phone (parity).
+        QStringLiteral("memory.get"),
+        QStringLiteral("memory.revisions"),
+        QStringLiteral("memory.timeline"),
+        QStringLiteral("memory.usage"),
+        QStringLiteral("memory.compactions"),
+        QStringLiteral("memory.expand"),
+        QStringLiteral("memory.life"),
+        QStringLiteral("memory.settings.get"),
+        QStringLiteral("memory.bots"),
+        QStringLiteral("history.expand"),
+        QStringLiteral("context.budget"),
+        QStringLiteral("memory.session_context"),
+        QStringLiteral("memory.project_instructions"),
+        QStringLiteral("memory.export"),
+        QStringLiteral("memory.edit"),
+        QStringLiteral("memory.supersede"),
+        QStringLiteral("memory.pin"),
+        QStringLiteral("memory.share"),
+        QStringLiteral("memory.capture"),
+        QStringLiteral("memory.life.set"),
+        QStringLiteral("memory.settings.set"),
+        QStringLiteral("session.switch_brain"),
         QStringLiteral("skills.list"),     QStringLiteral("skills.get"),
         QStringLiteral("skills.create"),   QStringLiteral("skills.invoke"),
         QStringLiteral("skills.remove"),   QStringLiteral("skills.today"),
@@ -1223,7 +1268,7 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devWidgetPin(c, req);
     } else if (m == QStringLiteral("widget.unpin")) {
         resp = devWidgetUnpin(c, req);
-    } else if (ControlServer::isMemoryOrSkillMethod(m)) {
+    } else if (ControlServer::isMemoryOrSkillMethod(m) || ControlServer::isMemoryV2Method(m)) {
         // Contract A v3 mirror: memory + skills share the SAME store as the
         // desktop, so the phone curates one coherent memory/skill world.
         resp = m_control->dispatchMemoryOrSkill(req);

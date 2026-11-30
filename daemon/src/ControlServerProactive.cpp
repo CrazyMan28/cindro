@@ -633,6 +633,16 @@ std::optional<Response> ControlServer::maybeProposeWrite(const Request &req)
         unattended = true;
     if (!unattended)
         return std::nullopt;
+    // E16.20: a credential never reaches the review queue either.
+    {
+        QString blob;
+        for (auto it = req.params.constBegin(); it != req.params.constEnd(); ++it)
+            if (it.value().isString())
+                blob += it.value().toString() + QLatin1Char('\n');
+        if (MemoryStore::looksLikeCredential(blob))
+            return Response::failure(req.id, QStringLiteral("credential_refused"),
+                                     QStringLiteral("credential: passwords, tokens and keys are never stored (keep them in the vault)"));
+    }
     Proposal pr;
     pr.kind = m == QStringLiteral("memory.add") ? QStringLiteral("memory") : QStringLiteral("skill");
     pr.by = botOf(sid).isEmpty() ? QStringLiteral("exec") : botOf(sid);

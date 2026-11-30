@@ -9,7 +9,7 @@ import CindroSidebar
 // prep — all from command.center (real server events, nothing invented).
 Rectangle {
     id: cc
-    property var data: ({})
+    property var info: ({})
     Layout.fillWidth: true
     radius: Theme.radiusSm
     color: Theme.surfaceDeep
@@ -24,7 +24,7 @@ Rectangle {
         target: bridge
         function onIntelChanged() { cc.load() }
         function onIntelResult(method, result, error) {
-            if (method === "command.center" && !error.length) cc.data = result
+            if (method === "command.center" && !error.length) cc.info = result
             else if (method === "briefing.run_now") cc.load()
         }
     }
@@ -41,10 +41,10 @@ Rectangle {
             Button { text: "PREP TOMORROW"; onClicked: bridge.intelCall("briefing.run_now", { "kind": "prep" }) }
         }
         Repeater {
-            model: [["NOW", cc.data.active || [], function (x) { return (x.title || x.task_id || "work") + " — " + (x.activity || "") }],
-                    ["BLOCKED", cc.data.blockers || [], function (x) { return "[" + x.kind + "] " + (x.title || "") + (x.why ? " — " + x.why : "") }],
-                    ["GOALS", cc.data.milestones || [], function (x) { return x.title + " — " + x.status }],
-                    ["EVENTS", (cc.data.events || []).slice(-6), function (x) { return x.subject || x.kind }]]
+            model: [["NOW", cc.info.active || [], function (x) { return (x.title || x.task_id || "work") + " — " + (x.activity || "") }],
+                    ["BLOCKED", cc.info.blockers || [], function (x) { return "[" + x.kind + "] " + (x.title || "") + (x.why ? " — " + x.why : "") }],
+                    ["GOALS", cc.info.milestones || [], function (x) { return x.title + " — " + x.status }],
+                    ["EVENTS", (cc.info.events || []).slice(-6), function (x) { return x.subject || x.kind }]]
             delegate: ColumnLayout {
                 required property var modelData
                 visible: modelData[1].length > 0
@@ -62,13 +62,13 @@ Rectangle {
             }
         }
         Text {
-            visible: (cc.data.active || []).length + (cc.data.blockers || []).length + (cc.data.milestones || []).length === 0
+            visible: (cc.info.active || []).length + (cc.info.blockers || []).length + (cc.info.milestones || []).length === 0
             text: "Nothing running and nothing blocked."
             color: Theme.textFaint; font.pixelSize: 12
         }
         Text {
-            text: "Briefing " + ((cc.data.next || {}).briefing || "—") + " · recap " + ((cc.data.next || {}).recap || "—")
-                  + " · prep " + ((cc.data.next || {}).prep || "—")
+            text: "Briefing " + ((cc.info.next || {}).briefing || "—") + " · recap " + ((cc.info.next || {}).recap || "—")
+                  + " · prep " + ((cc.info.next || {}).prep || "—")
             color: Theme.textFaint; font.pixelSize: 10
         }
     }

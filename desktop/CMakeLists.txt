@@ -88,6 +88,7 @@ qt_add_qml_module(cindro-sidebar
         qml/TeamRoster.qml
         qml/IntelligencePage.qml
         qml/ModeChip.qml
+        qml/ContextMeter.qml
         qml/CommandCenter.qml
         qml/ProactiveCard.qml
         qml/ConnectionsCard.qml

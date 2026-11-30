@@ -889,6 +889,8 @@ class JarvisRepository(
             "settings.get", "model.list", "mcp.list", "mcp.cli_list",
             "plugins.catalog", "plugins.list",
             "memory.list", "memory.search",
+            "memory.get", "memory.revisions", "memory.timeline", "memory.usage", "memory.compactions",
+            "memory.expand", "memory.life", "memory.bots", "context.budget", "history.expand",
             "skills.list", "skills.get", "skills.today" -> Tier.READ
 
             "session.create", "session.send", "session.cancel", "session.delete",

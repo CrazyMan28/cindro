@@ -80,3 +80,13 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
 - **Unattended executive work proposes, never writes.** Memory and skill writes from schedule/briefing sessions become Review proposals. Calendar writes and PR merges always ask, and each approval runs exactly once.
 - **Modes feed delivery and admission only.** The policy hash is unchanged by any mode (tested). Precedence is manual > rule priority > default, with a 5-minute hysteresis on automatic switches. Leaving a mode folds what it held into one backlog notification.
 - **Connector waves.** Wave 1 is the GitHub App/token plus personal Google. School Google and Canvas wait for a later wave. Each install registers its own GitHub App and OAuth client; nothing is shared. The GitHub App asks for `checks: read`, not write: reruns go through `actions: write`. Scopes are in `docs/CONNECTORS.md`.
+
+## 2026-11-30 — M3: layered memory v1 (E16)
+
+- **One store, four layers.** The working, episodic, semantic and procedural layers sit behind one `MemoryLayer` interface in SQLite. A separate vector database didn't pay off: FTS5 plus optional local hashed-trigram embeddings beat FTS-only recall in the benchmark (8/8 vs 7/8) and need no download. A neural embedder can slot in behind `Embedder` later.
+- **Access comes from the session row.** That means the session's bot and its trust domain, never request params. An agent call with no real session reads general and personal memories only.
+- **Corrections supersede; they don't overwrite.** The old fact stays in revisions. Deleting a memory removes every trace, including earlier versions and derived memories.
+- **No re-injection.** `memory_usage` per (session, brain epoch). A brain switch or an API-brain process restart starts a new epoch, so the new brain gets the memories again.
+- **Budgets.** The memory block is 2.5% of the window, clamped to 300–6000 tokens (numbers in `MEMORY_RESEARCH.md`).
+- **The compaction contract.** Decisions, constraints, unfinished work and evidence references are kept verbatim. `history_expand` always returns the originals.
+- **Project files get scoped project memory only.** Never private or personal facts.

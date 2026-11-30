@@ -1096,6 +1096,9 @@ Item {
                 }
             }
 
+            // E16.05 context meter + "why did it know that?"
+            ContextMeter { Layout.alignment: Qt.AlignVCenter }
+
             Item { Layout.fillWidth: true }
 
             // Switch session — pick a recent conversation WITHOUT leaving the chat

@@ -151,6 +151,8 @@ public:
     bool updateState(const QString &id, const QString &state);
     bool updateTitle(const QString &id, const QString &title);
     bool updateThreadId(const QString &id, const QString &threadId);
+    // E16.11 brain switch: new brain/model, thread cleared (the new brain starts fresh).
+    bool updateBrain(const QString &id, const QString &brain, const QString &model);
     // Persistent goal + auto-continuation bookkeeping (jarvis#76 item 9).
     bool setGoals(const QString &id, const QString &goals);
     bool setContinuationCount(const QString &id, int count);

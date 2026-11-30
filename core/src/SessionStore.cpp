@@ -408,6 +408,21 @@ bool SessionStore::updateThreadId(const QString &id, const QString &threadId)
     return true;
 }
 
+bool SessionStore::updateBrain(const QString &id, const QString &brain, const QString &model)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE sessions SET brain=?, model=?, thread_id='', updated=? WHERE id=?"));
+    q.addBindValue(brain);
+    q.addBindValue(model.isNull() ? QStringLiteral("") : model);
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    q.addBindValue(id);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return q.numRowsAffected() > 0;
+}
+
 bool SessionStore::setGoals(const QString &id, const QString &goals)
 {
     QSqlQuery q(m_db);

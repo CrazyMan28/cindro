@@ -114,6 +114,36 @@ fun ChatScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val voicePhase by viewModel.voicePhase.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    var showMemInfo by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val memInfo by viewModel.memInfo.collectAsStateWithLifecycle()
+    if (showMemInfo) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showMemInfo = false },
+            containerColor = JarvisPalette.Surface,
+            title = { Text("Context", color = JarvisPalette.TextPrimary) },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn {
+                    item {
+                        val b = memInfo.first
+                        Text(
+                            if (b == null) "…" else "~${b.get("used_tokens")?.asInt ?: 0} of ${b.get("window")?.asInt ?: 0} tokens · " +
+                                "memory this turn ${b.get("memory_tokens")?.asInt ?: 0} · compactions ${b.get("compactions")?.asInt ?: 0}",
+                            style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary,
+                        )
+                        Text("WHY IT KNEW THAT", style = MaterialTheme.typography.labelSmall, color = JarvisPalette.Accent)
+                        if (memInfo.second.isEmpty()) Text("No memory was injected into this chat yet.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    items(memInfo.second.size) { i ->
+                        val u = memInfo.second[i]
+                        Text("turn ${u.get("turn")?.asInt} · ${u.get("reason")?.asString}: " +
+                            (u.get("text")?.asString ?: u.get("id")?.asString.orEmpty()),
+                            style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextPrimary)
+                    }
+                }
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { showMemInfo = false }) { Text("Close") } },
+        )
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
@@ -192,6 +222,9 @@ fun ChatScreen(
                         }
                     },
                     actions = {
+                        androidx.compose.material3.TextButton(onClick = { viewModel.loadMemInfo(); showMemInfo = true }) {
+                            Text("CONTEXT", color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                        }
                         androidx.compose.material3.TextButton(onClick = viewModel::toggleDetailed) {
                             Text(if (state.detailed) "DETAILED" else "SIMPLE",
                                 color = if (state.detailed) JarvisPalette.Accent else JarvisPalette.TextSecondary,

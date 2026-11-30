@@ -267,6 +267,7 @@ bool ControlServer::start()
     initConnectors();
     initModes();
     initProactive();
+    initMemoryLayers();
     // E24: user MCP servers are reached ONLY through the per-session gateway.
     // Outside $HOME on purpose: the sandbox masks the whole home directory.
     McpRegistry::setStdioSandboxDir(QDir::tempPath() + QStringLiteral("/cindro-mcp-") + QString::number(cindroSandboxUid()));
@@ -915,6 +916,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handleUpdateCheck(req);
     else if (m == QStringLiteral("update.apply"))
         resp = handleUpdateApply(req);
+    else if (isMemoryV2Method(m))
+        resp = dispatchMemoryV2(req); // E16 (memory.* v2, history.expand, context.budget, session.switch_brain)
     else if (isMemoryOrSkillMethod(m))
         resp = dispatchMemoryOrSkill(req);
     else if (isOpsMethod(m))
@@ -1034,6 +1037,8 @@ bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, Q
         // E15 / E45 / E17 (each dispatcher keeps its own agent allowlist).
         QStringLiteral("briefing."), QStringLiteral("checkin."), QStringLiteral("events."), QStringLiteral("connector."),
         QStringLiteral("mode."), QStringLiteral("command.center"), QStringLiteral("notify.list"), QStringLiteral("proactive.get"),
+        // E16: dispatchMemoryV2 limits agents to their own sessions + ACL'd rows.
+        QStringLiteral("history.expand"), QStringLiteral("context.budget"),
     };
     if (exact.contains(m))
         return true;
@@ -3186,6 +3191,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         opts.contextMaxTokens = m_settings.apiContextMaxTokens();
         opts.hooks = &m_hooks;
         opts.sessionId = row.id;
+        configureApiBrainMemory(opts, row.id); // E16.15 compaction records
         // FUNCTION-CALLING (computer-use) loop — the OpenAI-compatible providers
         // (openai/mistral/ollama) get the computer-use MCP tools wired the SAME
         // way codex/claude do: a coworker+agent or auto-spawned session drives its
@@ -3236,6 +3242,10 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         }
         auto *brain = new ApiBrain(opts, this);
         brain->setSessionId(row.id);
+        // E16.08: a resumed API session continues its conversation (text turns
+        // from the transcript; the compactor trims it under the budget).
+        if (const QJsonArray t = sessionTranscript(row.id, 400); !t.isEmpty())
+            brain->seedHistory(t);
         return brain;
     }
 
@@ -3521,6 +3531,7 @@ void ControlServer::sweepIdleDesktops()
 
 void ControlServer::sweepStaleSkills()
 {
+    sweepMemoryRetention(); // E16.10 retention rides the same daily timer
     const int days = m_settings.skillArchiveDays();
     if (days <= 0)
         return; // curation disabled
@@ -3687,15 +3698,10 @@ QString ControlServer::planToolsClause() const
 
 QString ControlServer::memorySystemBlock()
 {
-    // ApiBrain has no CLI system prompt of its own; seed it with recent memory.
-    if (!m_memory.isOpen())
-        return QStringLiteral("You are Cindro, a helpful AI co-worker.");
-    QString block = QStringLiteral(
-        "You are Cindro, a helpful AI co-worker. You have persistent memory.\n");
-    const QString mem = MemoryStore::renderPromptBlock(m_memory.prefetch(QString(), 8));
-    if (!mem.isEmpty())
-        block += QStringLiteral("\n") + mem;
-    return block;
+    // E16.07: memory now arrives per turn from the context compiler (bounded,
+    // only what's new); the system prompt carries identity only.
+    return QStringLiteral("You are Cindro, a helpful AI co-worker. You have persistent, layered memory "
+                          "(memory_search / memory_expand / history_expand).");
 }
 
 void ControlServer::syncTurnMemory(const QString &sessionId, const QString &userText)
@@ -4204,6 +4210,8 @@ void ControlServer::onTurnFinished(const QString &sessionId)
         m_kanban.updateStatus(itemId,
                               failed ? QStringLiteral("error") : QStringLiteral("done"),
                               sessionId, summary);
+        noteTaskEpisode(sessionId, itemId, m_kanban.get(itemId) ? m_kanban.get(itemId)->title : itemId,
+                        summary, failed); // E16.03
         // E06.05: a finished task frees its worktree lock (the checkout stays
         // for review; an error keeps the lock so a retry continues there).
         if (!failed)
@@ -4612,7 +4620,10 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // agent's memory; it only gets its own prompt + task.
     QString effectiveText = text;
     if (!isSubagent) {
-        const QString memBlock = prefetchMemoryBlock(text);
+        // E16.06: the context compiler replaces the old prefetch block — a
+        // bounded, layered, ACL'd block with only what this brain thread
+        // doesn't already have (E16.07), recorded in memory_usage.
+        const QString memBlock = compileTurnContext(sessionId, text);
         if (!memBlock.isEmpty())
             effectiveText = memBlock + QStringLiteral("\n---\n") + text;
         // Active-goal reminder (jarvis#76 item 9): a session with a persistent
@@ -4976,7 +4987,9 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     if (!guide.isEmpty() || !policyPreamble.isEmpty()) {
         const QString sys = guide + policyPreamble;
         brain->setSystemPromptAppend(sys);
-        if (!qobject_cast<ClaudeBrain *>(brain))
+        // E16.08: ApiBrain keeps it in the system message (immutable rules),
+        // so history compression can never drop it.
+        if (!qobject_cast<ClaudeBrain *>(brain) && !qobject_cast<ApiBrain *>(brain))
             effectiveText = sys + QStringLiteral("\n---\n") + effectiveText;
     }
 
@@ -5389,7 +5402,7 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             if (brain) {
                 m_store.updateState(sessionId, QStringLiteral("running"));
                 QString eff = held.text;
-                const QString memBlock = prefetchMemoryBlock(held.text);
+                const QString memBlock = compileTurnContext(sessionId, held.text);
                 if (!memBlock.isEmpty())
                     eff = memBlock + QStringLiteral("\n---\n") + held.text;
                 brain->send(eff, held.images);
@@ -7998,6 +8011,8 @@ bool ControlServer::isMemoryOrSkillMethod(const QString &method)
 Response ControlServer::dispatchMemoryOrSkill(const Request &req)
 {
     const QString &m = req.method;
+    if (isMemoryV2Method(m))
+        return dispatchMemoryV2(req); // E16: the typed, ACL'd versions
     if (m == QStringLiteral("memory.list"))
         return handleMemoryList(req);
     if (m == QStringLiteral("memory.search"))
@@ -13738,6 +13753,7 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
     noteFaceEvent(sessionId, ev);
     annotateToolEvent(sessionId, ev); // E13.07 activity label + E13.10 detail record
     noteUsage(sessionId, ev);         // E14.03 usage ledger
+    noteMemoryEvent(sessionId, ev);   // E16.03 episodes + E16.05 token meter
 
     // Persist first so history is durable even if no client is connected. The
     // assigned seq is stamped onto the live frame (E05.01).

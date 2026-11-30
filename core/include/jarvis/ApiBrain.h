@@ -114,20 +114,29 @@ public:
         // the owning session id for hook payloads.
         HookStore *hooks = nullptr;
         QString sessionId;
-        // TODO(resume): when non-empty, should let a re-spawned brain (e.g.
-        // after a daemon restart) rebuild m_history from persisted events and
-        // resume this session's conversation instead of starting cold. NOT
-        // YET IMPLEMENTED — needs a careful pass to reconstruct history
-        // without resending tool_calls that never got a matching tool result
-        // (unresolved calls would desync the provider's tool-loop state).
-        // Flagged for human review; currently unused.
-        QString resumeSessionId;
+        // E16.08: rules that must survive compression (identity, permission +
+        // trust policy). Sent in the system message after systemPrompt, never
+        // part of m_history, so compressHistory can't drop them.
+        QString immutableRules;
+        // E16.15: called after a compaction with {before_tokens, after_tokens,
+        // dropped, kept:{decisions,constraints,unfinished,evidence}, summary}.
+        std::function<void(const QJsonObject &)> onCompacted;
     };
 
     explicit ApiBrain(Options opts, QObject *parent = nullptr);
     ~ApiBrain() override;
 
     void send(const QString &text, const QStringList &images = {}) override;
+    // E16.08 resume: rebuild the conversation from the persisted transcript
+    // ([{role: user|assistant, text}]) after a daemon restart. Text turns only
+    // (a tool_call without its result would desync the provider), consecutive
+    // same-role turns merged, a trailing unanswered user turn dropped.
+    void seedHistory(const QJsonArray &transcript);
+    // E16.08: the daemon's one-time rules land in the system message.
+    void setSystemPromptAppend(const QString &text) override { m_opts.immutableRules = text; }
+    static QJsonArray historyFromTranscript(const QJsonArray &transcript);
+    int historySize() const { return m_history.size(); }
+    QString systemText() const;
     void cancel() override;
     bool isBusy() const override;
 

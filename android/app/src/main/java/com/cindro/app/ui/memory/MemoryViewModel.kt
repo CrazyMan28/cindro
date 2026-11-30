@@ -19,6 +19,11 @@ data class MemoryUiState(
     val query: String = "",
     val loading: Boolean = false,
     val error: String? = null,
+    // E16
+    val tab: String = "memories",          // memories | timeline
+    val openId: String = "",
+    val revisions: List<String> = emptyList(),
+    val episodes: List<com.google.gson.JsonObject> = emptyList(),
 )
 
 /** memory.list/search/add/remove from the phone. */
@@ -64,6 +69,41 @@ class MemoryViewModel(private val repo: JarvisRepository) : ViewModel() {
             runCatching { withContext(Dispatchers.IO) { repo.removeMemory(id) } }
                 .onSuccess { refresh() }
                 .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
+        }
+    }
+
+    fun setTab(t: String) {
+        _uiState.update { it.copy(tab = t) }
+        if (t == "timeline") viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.rpc("memory.timeline", com.cindro.app.protocol.Params.of("limit" to 80)) } }
+                .onSuccess { r -> _uiState.update { it.copy(episodes = r.getAsJsonArray("episodes")?.map { e -> e.asJsonObject }.orEmpty()) } }
+                .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
+        }
+    }
+
+    private fun op(method: String, vararg p: Pair<String, Any?>) {
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.rpc(method, com.cindro.app.protocol.Params.of(*p)) } }
+                .onSuccess { refresh() }
+                .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
+        }
+    }
+
+    fun pin(e: MemoryEntry) = op("memory.pin", "id" to e.id, "pinned" to !e.pinned)
+    fun share(e: MemoryEntry) = op("memory.share", "id" to e.id, "shared" to !e.shared)
+    /** A correction: the old version stays in its history. */
+    fun correct(e: MemoryEntry, text: String) = op("memory.supersede", "id" to e.id, "text" to text, "reason" to "corrected from the phone")
+    fun edit(e: MemoryEntry, text: String) = op("memory.edit", "id" to e.id, "text" to text)
+
+    fun toggleHistory(e: MemoryEntry) {
+        if (_uiState.value.openId == e.id) { _uiState.update { it.copy(openId = "", revisions = emptyList()) }; return }
+        _uiState.update { it.copy(openId = e.id, revisions = emptyList()) }
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.rpc("memory.revisions", com.cindro.app.protocol.Params.of("id" to e.id)) } }
+                .onSuccess { r ->
+                    val revs = r.getAsJsonArray("revisions")?.map { v -> "was: " + (v.asJsonObject.get("text")?.asString ?: "") }.orEmpty()
+                    _uiState.update { it.copy(revisions = revs.ifEmpty { listOf("No earlier versions.") }) }
+                }
         }
     }
 
