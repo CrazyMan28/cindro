@@ -28,7 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -111,7 +111,7 @@ private fun health(id: String, overview: ModelOverview, account: JsonObject?, ac
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BrainsScreen(repo: JarvisRepository, onOpenDrawer: () -> Unit) {
+fun BrainsScreen(repo: JarvisRepository, onBack: () -> Unit) {
     val vm: BrainsViewModel = viewModel { BrainsViewModel(repo) }
     val state by vm.state.collectAsStateWithLifecycle()
     val motion by repo.uiPrefs.collectAsStateWithLifecycle()
@@ -164,7 +164,7 @@ fun BrainsScreen(repo: JarvisRepository, onOpenDrawer: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = { Text("Models") },
-                navigationIcon = { IconButton(onClick = onOpenDrawer) { Icon(Icons.Filled.Menu, contentDescription = "Open menu") } },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
                 actions = {
                     TextButton(onClick = { vm.refresh(true); reloadAccount++ }, enabled = connection == DeviceClient.State.CONNECTED) {
                         Text("Refresh", color = DesignTokens.mut)

@@ -258,8 +258,37 @@ int main(int argc, char **argv)
               "seq stays out of the persisted event json");
     }
 
+    // The canonical mapping and transcript share one database write. A second
+    // connection (or duplicate open) must never leave an extra session behind.
+    {
+        const QString exec = QStringLiteral("exec");
+        const QString specialist = QStringLiteral("specialist");
+        SessionRow duplicate; duplicate.id = QStringLiteral("duplicate");
+        SessionRow worker; worker.id = QStringLiteral("worker"); worker.parentSessionId = a.id;
+        check(store.create(worker), "worker session created");
+        check(!store.adoptStandingSession(exec, worker.id), "worker cannot become a standing conversation");
+        check(!store.adoptStandingSession(exec, QStringLiteral("missing")), "missing legacy row is skipped");
+        check(store.adoptStandingSession(exec, a.id), "adopt existing executive without rewriting events");
+        check(store.standingBot(a.id) == exec && store.standingSession(exec) == a.id,
+              "standing relationship resolves in both directions");
+        check(!store.adoptStandingSession(exec, b.id), "a second legacy transcript remains unmodified");
+        check(store.standingBot(b.id).isEmpty() && store.listEvents(b.id).size() == 1,
+              "the unadopted legacy transcript and its provenance remain accessible");
+        check(store.adoptStandingSession(specialist, b.id), "another bot gets an independent conversation");
+
+        SessionStore peer;
+        check(peer.open(dbPath, QStringLiteral("canonical-peer")), "second connection opens existing database");
+        check(peer.standingSession(exec) == a.id, "standing relationship survives opening a new store");
+        check(!peer.create(duplicate, exec) && !store.get(duplicate.id), "duplicate insert leaves no orphan row");
+        check(peer.updateBrain(a.id, QStringLiteral("api"), QStringLiteral("different-model")), "provider/model switch");
+        check(store.standingSession(exec) == a.id && store.listEvents(a.id).size() == 4,
+              "provider switch preserves the original session and transcript");
+        check(store.get(a.id)->standingBotId == exec, "canonical metadata is available to clients");
+    }
+
     // --- delete clears the FTS mirror ----------------------------------------
     check(store.deleteSession(a.id), "delete session alpha");
+    check(store.standingSession(QStringLiteral("exec")).isEmpty(), "explicit deletion releases mapping");
     {
         const auto hits = store.searchEvents(QStringLiteral("postgres backup"));
         bool foundAlpha = false;

@@ -289,7 +289,8 @@ public:
                           const QString &agent = QString(),
                           const QString &agentPromptOverride = QString(),
                           const QString &scheduleTargetRef = QString(),
-                          bool inheritSelfPlanMode = false);
+                          bool inheritSelfPlanMode = false,
+                          const QString &standingBotId = {});
 
     // target="real" take-over: after a biometric approval the agent drives the
     // user's ACTIVE real session via the global :8794 engine. requestTakeOver
@@ -307,7 +308,8 @@ public:
     }
     // Send a user turn into an existing live session. False if unknown/inactive.
     bool sendToSession(const QString &sessionId, const QString &text,
-                       const QStringList &images, QString *err);
+                       const QStringList &images, QString *err,
+                       const QString &turnSource = {}, const QString &scheduleId = {});
     bool cancelSession(const QString &sessionId, QString *err);
     // Permanently delete a session: cancel/tear down its live brain + nested
     // desktop first, then drop the row + its event stream from the store.
@@ -1299,6 +1301,8 @@ private:
     struct HeldTurn {
         QString text;
         QStringList images;
+        QString source;
+        QString scheduleId;
     };
     QHash<QString, HeldTurn> m_injectionHeld;
     // Turns the user sent while the brain was still busy; flushed on turnFinished
@@ -1548,18 +1552,18 @@ private:
 
     // ---- E13 the team (ControlServerTeam.cpp) ---------------------------------
     TeamStore m_team;
-    QString m_creatingStandingFor;                       // bot id while ensureStanding() creates its session
     QHash<QString, QString> m_lastToolLabel;             // session -> current activity label
     QHash<QString, QList<QJsonObject>> m_recentDecisions; // session -> recent policy decisions (detail record)
     QHash<QString, QPair<qint64, QString>> m_toolCallStart; // session|call -> (start ms, tool)
     QHash<QString, QJsonObject> m_sessionTokens;         // session -> token totals
     QHash<QString, QString> m_routeReason;               // session -> why it runs where it runs
     QSet<QString> m_heldSyncedTurns, m_heldSyncedWakes;
-    QHash<QString, QString> m_heldTurnText;
+    QHash<QString, QJsonObject> m_heldTurnData;
     QHash<QString, QStringList> m_hiddenSuggestions;     // bot -> hidden suggestion ids
     void initTeam();
     Response dispatchTeam(const Request &req);
-    void bindSessionBot(const QString &sid, const QString &agentName, const QString &parentSid);
+    void bindSessionBot(const QString &sid, const QString &agentName, const QString &parentSid,
+                        const QString &standingBotId);
     QString botOf(const QString &sid);
     std::optional<BotRow> botRowOf(const QString &sid);
     QString ensureStanding(const QString &botId, QString *err = nullptr);
@@ -1596,7 +1600,8 @@ private:
     bool syncStandingModel(const QString &sid, QString *error);
     bool switchSessionModel(const SessionRow &row, const QString &brain, const QString &model);
     QString providerOf(const QString &sid);
-    std::optional<ModelProfile> profileForNewSession(const QString &agentName, const QString &parentSid);
+    std::optional<ModelProfile> profileForNewSession(const QString &agentName, const QString &parentSid,
+                                                      const QString &standingBotId);
     void noteUsage(const QString &sid, const NormalizedBrainEvent &ev);
     AdmissionState admissionState();
     AdmissionDecision admitWork(const QString &cls, const QString &bot, const QString &title,

@@ -202,6 +202,7 @@ bool DeviceServer::start()
                 // E19.09: the phone picks the channel + face from these
                 msg.data.insert(QStringLiteral("urgency"), n.value(QStringLiteral("urgency")).toString());
                 msg.data.insert(QStringLiteral("agent"), n.value(QStringLiteral("agent")).toString());
+                msg.data.insert(QStringLiteral("bot_id"), n.value(QStringLiteral("bot_id")).toString());
                 const QJsonObject face = n.value(QStringLiteral("face")).toObject();
                 msg.data.insert(QStringLiteral("face_body"), face.value(QStringLiteral("body")).toString());
                 msg.data.insert(QStringLiteral("face_colour"), face.value(QStringLiteral("colour")).toString());
@@ -1556,6 +1557,9 @@ Response DeviceServer::devSessionSend(Conn &c, const Request &req)
     const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
     const QString text = req.params.value(QStringLiteral("text")).toString();
 
+    if (sessionId.isEmpty() || !m_control->store().get(sessionId))
+        return Response::failure(req.id, QStringLiteral("no_session"), QStringLiteral("unknown session"));
+
     // images: [{mime,b64}] -> store + forward as on-disk paths.
     const QStringList images =
         storeImages(sessionId, req.params.value(QStringLiteral("images")).toArray());
@@ -1565,11 +1569,11 @@ Response DeviceServer::devSessionSend(Conn &c, const Request &req)
         return Response::failure(req.id, QStringLiteral("emergency_stop"),
                                  QStringLiteral("emergency stop is engaged; call "
                                                 "emergency.resume first"));
-    if (!m_control->sendToSession(sessionId, text, images, &err))
-        return Response::failure(req.id, QStringLiteral("no_session"), err);
-
-    // Ensure this device gets the stream even if it didn't create the session.
+    // Subscribe before sending because canonical user messages are broadcast
+    // synchronously. Do not use the connection reference after dispatch.
     c.subscribedSessions.insert(sessionId);
+    if (!m_control->sendToSession(sessionId, text, images, &err, QStringLiteral("user")))
+        return Response::failure(req.id, QStringLiteral("no_session"), err);
 
     QJsonObject result;
     result.insert(QStringLiteral("accepted"), true);

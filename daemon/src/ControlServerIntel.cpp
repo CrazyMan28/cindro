@@ -209,7 +209,8 @@ QString ControlServer::providerOf(const QString &sid)
     return QStringLiteral("api:") + ApiBrain::resolveProvider(o);
 }
 
-std::optional<ModelProfile> ControlServer::profileForNewSession(const QString &agentName, const QString &parentSid)
+std::optional<ModelProfile> ControlServer::profileForNewSession(const QString &agentName, const QString &parentSid,
+                                                                const QString &standingBotId)
 {
     if (m_nextSessionProfile) {
         auto p = m_nextSessionProfile;
@@ -225,8 +226,8 @@ std::optional<ModelProfile> ControlServer::profileForNewSession(const QString &a
         // a worker runs on worker.default unless its parent bot set its own
         if (auto p = m_modelProfiles.get(QStringLiteral("worker.default")))
             return p;
-    } else if (!m_creatingStandingFor.isEmpty()) {
-        bot = m_creatingStandingFor;
+    } else if (!standingBotId.isEmpty()) {
+        bot = standingBotId;
     } else if (!agentName.isEmpty()) {
         if (auto b = m_team.bot(AgentStore::slug(agentName)))
             bot = b->id;
@@ -268,7 +269,7 @@ QJsonObject ControlServer::botModelSettings(const BotRow &bot)
 {
     const QString key = QStringLiteral("agent:") + bot.id;
     const auto profile = profileForBot(bot);
-    const auto standing = m_store.get(m_team.standingSession(bot.id));
+    const auto standing = m_store.get(m_store.standingSession(bot.id));
     const auto agent = m_agents.get(bot.slug.isEmpty() ? bot.name : bot.slug);
     const QString legacyBrain = standing ? standing->brain
         : agent && !agent->fm.brain.isEmpty() ? agent->fm.brain : m_config.defaultBrain;
@@ -291,10 +292,13 @@ QJsonObject ControlServer::botModelSettings(const BotRow &bot)
 
 bool ControlServer::syncStandingModel(const QString &sid, QString *error)
 {
-    const auto bot = botRowOf(sid);
-    if (!bot || m_team.standingSession(bot->id) != sid)
-        return true;
     if (const Brain *live = m_brains.value(sid); live && live->isBusy())
+        return true;
+    const auto row = m_store.get(sid);
+    if (!row || row->standingBotId.isEmpty())
+        return true;
+    const auto bot = m_team.bot(row->standingBotId);
+    if (!bot)
         return true;
 
     QJsonObject sessions = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
@@ -307,10 +311,6 @@ bool ControlServer::syncStandingModel(const QString &sid, QString *error)
         return true;
     if (!next && !previous && !stored.isString() && !manual.isObject())
         return true;
-    const auto row = m_store.get(sid);
-    if (!row)
-        return true;
-
     const auto agent = m_agents.get(bot->slug.isEmpty() ? bot->name : bot->slug);
     const QString brain = next ? next->brainName()
         : agent && !agent->fm.brain.isEmpty() ? agent->fm.brain : m_config.defaultBrain;

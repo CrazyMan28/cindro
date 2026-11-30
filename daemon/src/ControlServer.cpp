@@ -3961,7 +3961,8 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
                                      const QString &title, QString *err,
                                      const QString &target, const QString &parentSessionId,
                                      const QString &agent, const QString &agentPromptOverride,
-                                     const QString &scheduleTargetRef, bool inheritSelfPlanMode)
+                                     const QString &scheduleTargetRef, bool inheritSelfPlanMode,
+                                     const QString &standingBotId)
 {
     // Custom-agent (subagent) resolution: when this session runs AS an agent,
     // a DEFINED agent supplies its brain/model/profile + system prompt; but an
@@ -3989,7 +3990,7 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
 
     // E14.01: the bot's model profile (session -> agent -> role default). An
     // explicit brain/model from the caller still wins.
-    const std::optional<ModelProfile> mprof = profileForNewSession(agentName, parentSessionId);
+    const std::optional<ModelProfile> mprof = profileForNewSession(agentName, parentSessionId, standingBotId);
     if (mprof) {
         if (const QString why = m_caps.unsupportedReason(*mprof); !why.isEmpty()) {
             if (err)
@@ -4071,14 +4072,14 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
     row.created = QDateTime::currentMSecsSinceEpoch();
     row.updated = row.created;
 
-    if (!m_store.create(row)) {
+    if (!m_store.create(row, standingBotId)) {
         if (err)
             *err = m_store.lastError();
         return QString();
     }
 
     // E13: every session belongs to a bot (executive chat, a specialist, a worker).
-    bindSessionBot(row.id, agentName, parentSessionId);
+    bindSessionBot(row.id, agentName, parentSessionId, standingBotId);
 
     // Stash the agent's system prompt so sendToSession injects it on turn 1.
     if (!agentPrompt.trimmed().isEmpty())
@@ -4259,7 +4260,7 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
     // inside its parent chat's sub-agent tree. Fanning children out here raised
     // windows and pushed a "New session" notification to every phone PER dispatched
     // subagent (part of the jarvis#72 "chats keep popping out as subagents" mess).
-    if (row.parentSessionId.isEmpty()) {
+    if (row.parentSessionId.isEmpty() && standingBotId.isEmpty()) {
         broadcastSessionOpened(row.id, row.title);  // control-WS fan-out (desktop)
         emit sessionOpened(row.id, row.title);      // device-WS + FCM fan-out (phone)
     }
@@ -4461,7 +4462,8 @@ void ControlServer::onTurnFinished(const QString &sessionId)
     const HeldTurn pending = m_pendingTurns.take(sessionId);
     QString err;
     // Re-enter the normal send path (injection gate + memory prefetch re-applied).
-    sendToSession(sessionId, pending.text, pending.images, &err);
+    if (!sendToSession(sessionId, pending.text, pending.images, &err, pending.source, pending.scheduleId))
+        qWarning("jarvisd: queued turn for %s failed: %s", qPrintable(sessionId), qPrintable(err));
 }
 
 // Post-turn self-improvement review (jarvis#76 item 8): after a top-level turn
@@ -4609,7 +4611,8 @@ void ControlServer::generateSessionTitle(const QString &sessionId, const QString
 }
 
 bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
-                                  const QStringList &images, QString *err)
+                                  const QStringList &images, QString *err,
+                                  const QString &turnSource, const QString &scheduleId)
 {
     // E07.05: no new turn of any kind (user, phone, scheduler, queue, subagent
     // wake, auto-continue) while the emergency stop is engaged.
@@ -4618,9 +4621,15 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             *err = QStringLiteral("emergency stop is engaged; call emergency.resume first");
         return false;
     }
+    const bool canonical = !m_store.standingBot(sessionId).isEmpty();
+    if (canonical && !turnSource.isEmpty() && m_injectionHeld.contains(sessionId)) {
+        if (err)
+            *err = QStringLiteral("This conversation is waiting for an approval.");
+        return false;
+    }
     // Any new send (user, phone, scheduler, subagent) re-arms the session after a Stop.
     m_userStopped.remove(sessionId);
-    if (!syncStandingModel(sessionId, err))
+    if (canonical && !syncStandingModel(sessionId, err))
         return false;
     Brain *brain = m_brains.value(sessionId, nullptr);
     if (!brain) {
@@ -4650,8 +4659,20 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                 resumeOverrides = provisionAutoComputerDesktop(*row);
             if (resumeOverrides.args.isEmpty() && m_agentDesktops.has(sessionId))
                 resumeOverrides = agentMcpOverridesFor(m_agentDesktops.info(sessionId));
-            brain = makeBrain(*row, m_sessionCwd.value(sessionId), resumeOverrides);
+            QString cwd = m_sessionCwd.value(sessionId);
+            if (!row->standingBotId.isEmpty()) {
+                if (const auto bot = m_team.bot(row->standingBotId)) {
+                    if (cwd.isEmpty())
+                        cwd = bot->workspaceRoot;
+                    if (!row->agent.isEmpty() && !m_sessionAgentPrompt.contains(sessionId))
+                        if (const auto agent = m_agents.get(bot->slug))
+                            m_sessionAgentPrompt.insert(sessionId, agent->systemPrompt);
+                }
+            }
+            brain = makeBrain(*row, cwd, resumeOverrides);
             if (brain) {
+                if (!cwd.isEmpty())
+                    m_sessionCwd.insert(sessionId, cwd);
                 connect(brain, &Brain::event, this, &ControlServer::onBrainEvent);
                 connect(brain, &Brain::turnFinished, this, &ControlServer::onTurnFinished);
                 m_brains.insert(sessionId, brain);
@@ -4769,8 +4790,22 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // this turn and flush it on turnFinished — never reject the user's message.
     // Only the newest queued turn is kept (a rapid double-send coalesces).
     if (brain->isBusy()) {
-        m_pendingTurns.insert(sessionId, HeldTurn{text, images});
+        if (canonical && m_pendingTurns.contains(sessionId)) {
+            if (err)
+                *err = QStringLiteral("This conversation already has a queued message.");
+            return false;
+        }
+        m_pendingTurns.insert(sessionId, HeldTurn{text, images, turnSource, scheduleId});
+        if (canonical)
+            syncHeldQueues();
         return true;
+    }
+
+    // Assign the new intent only when its turn starts; a message arriving on
+    // another device must not alter the permissions of the in-flight turn.
+    if (canonical && !turnSource.isEmpty()) {
+        m_sessionSchedule.remove(sessionId);
+        noteIntent(sessionId, text, turnSource, scheduleId);
     }
 
     // PROMPT-INJECTION GATING (BUILD_SPEC): scan the user turn (+ any page/
@@ -4843,8 +4878,14 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // Persist the USER's turn to history so it replays on reload. Brain events are
     // persisted via onBrainEvent; WITHOUT this the user's own message is never
     // stored, so a reopened session shows only the assistant's side.
-    m_store.appendEvent(sessionId,
-                        NormalizedBrainEvent::message(QStringLiteral("user"), text));
+    const QString visibleText = text.isEmpty() && !images.isEmpty()
+                                    ? QStringLiteral("Attached %1 image(s)").arg(images.size())
+                                    : text;
+    const auto userEvent = NormalizedBrainEvent::message(QStringLiteral("user"), visibleText);
+    if (!canonical)
+        m_store.appendEvent(sessionId, userEvent);
+    else
+        publishLifecycleEvent(sessionId, userEvent);
 
     // Memory PREFETCH (HERMES_FEATURES §1): prepend a relevant-memory block so the
     // model has context. SKIPPED for a subagent — it must NOT inherit the main
@@ -5222,6 +5263,15 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         // so history compression can never drop it.
         if (!qobject_cast<ClaudeBrain *>(brain) && !qobject_cast<ApiBrain *>(brain))
             effectiveText = sys + QStringLiteral("\n---\n") + effectiveText;
+    }
+
+    if (const QString id = m_store.standingBot(sessionId); !id.isEmpty()) {
+        if (const auto bot = m_team.bot(id)) {
+            QString identity = QStringLiteral("You are %1, the user's %2 bot.").arg(bot->name, bot->kind);
+            if (!bot->personality.trimmed().isEmpty())
+                identity += QStringLiteral(" Your personality: ") + bot->personality;
+            effectiveText = QStringLiteral("[Bot identity]\n") + identity + QStringLiteral("\n---\n") + effectiveText;
+        }
     }
 
     // ONE-TIME agent role injection: if this session runs AS a custom agent, put
@@ -5828,13 +5878,11 @@ Response ControlServer::handleSessionSend(const Request &req)
         return Response::failure(req.id, QStringLiteral("emergency_stop"),
                                  QStringLiteral("emergency stop is engaged; call "
                                                 "emergency.resume first"));
-    {
-        // E09.01: a person's message (re)defines the intent this session acts under.
-        const QString who = currentActor();
-        if (who == QStringLiteral("admin") || who.startsWith(QStringLiteral("device:")))
-            noteIntent(sessionId, text, QStringLiteral("user"));
-    }
-    if (!sendToSession(sessionId, text, images, &err))
+    const QString who = currentActor();
+    const bool human = who == QStringLiteral("admin") || who.startsWith(QStringLiteral("device:"));
+    if (human && m_store.standingBot(sessionId).isEmpty())
+        noteIntent(sessionId, text, QStringLiteral("user"));
+    if (!sendToSession(sessionId, text, images, &err, human ? QStringLiteral("user") : QString()))
         return Response::failure(req.id, QStringLiteral("no_session"), err);
 
     QJsonObject result;
@@ -6058,6 +6106,7 @@ Response ControlServer::sessionHistoryResponse(SessionStore &store, const Reques
         result.insert(QStringLiteral("events"), events);
         result.insert(QStringLiteral("has_more"), page.hasMore);
         result.insert(QStringLiteral("oldest_seq"), page.oldestSeq);
+        result.insert(QStringLiteral("last_seq"), store.lastSeq(sessionId));
         result.insert(QStringLiteral("compact"), true);
         return Response::success(req.id, result);
     }
@@ -7807,7 +7856,7 @@ Response ControlServer::handleAgentDesktopInfo(const Request &req)
             if (m_agentDesktops.info(sid).up) { sessionId = sid; break; }
         }
         if (sessionId.isEmpty())
-            sessionId = m_team.standingSession(botId);
+            sessionId = m_store.standingSession(botId);
     }
     const AgentDesktopInfo desk = m_agentDesktops.info(sessionId);
     if (!desk.up)
@@ -10878,9 +10927,8 @@ QString ControlServer::fireScheduledJob(const ScheduleRow &row)
             QString prompt = row.kind == QStringLiteral("checkin")
                                  ? QStringLiteral("[Check-in · %1] %2").arg(row.name, row.prompt)
                                  : row.prompt;
-            noteIntent(standing, prompt, QStringLiteral("schedule"), row.id); // E09.01: unattended
             m_routeReason.insert(standing, QStringLiteral("schedule ") + row.name);
-            if (!sendToSession(standing, prompt, {}, &err))
+            if (!sendToSession(standing, prompt, {}, &err, QStringLiteral("schedule"), row.id))
                 qWarning("jarvisd: scheduled job '%s' send failed: %s", qPrintable(row.name), qPrintable(err));
             return standing;
         }

@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,7 +50,7 @@ private fun JsonObject.b(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asB
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProactiveScreen(repo: JarvisRepository, onOpenDrawer: () -> Unit) {
+fun ProactiveScreen(repo: JarvisRepository, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var tick by remember { mutableStateOf(0) }
     var cfg by remember { mutableStateOf<JsonObject?>(null) }
@@ -82,7 +82,7 @@ fun ProactiveScreen(repo: JarvisRepository, onOpenDrawer: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = { Text("Proactive") },
-                navigationIcon = { IconButton(onClick = onOpenDrawer) { Icon(Icons.Filled.Menu, contentDescription = "Open menu") } },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = JarvisPalette.Background,
                     titleContentColor = JarvisPalette.TextPrimary),
             )

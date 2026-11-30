@@ -51,6 +51,8 @@ Item {
             sessionModel.clear()
             for (var i = 0; i < list.length && i < 30; i++) {
                 var s = list[i]
+                if (s.standing_bot_id || s.parent_session_id)
+                    continue
                 sessionModel.append({
                     "sid": s.id !== undefined ? "" + s.id : "",
                     "title": (s.title !== undefined && ("" + s.title).length > 0) ? "" + s.title : "Untitled chat",
@@ -90,7 +92,7 @@ Item {
         n = 0
         for (var j = 0; j < sessionModel.count && n < 4; j++) {
             var s = sessionModel.get(j)
-            if (q === "" ? n < 3 : has(s.title, q)) { out.push({ kind: "session", group: "Chats", label: s.title, sub: s.brain, sid: s.sid, src: "chat" }); n++ }
+            if (q.length && has(s.title, q)) { out.push({ kind: "session", group: "Past transcripts", label: s.title, sub: s.brain, sid: s.sid, src: "chat" }); n++ }
         }
         // group headers as rows (a JS-array model has no section roles)
         var withHeads = [], last = ""

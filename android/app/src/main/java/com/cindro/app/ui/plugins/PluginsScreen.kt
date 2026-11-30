@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -37,7 +37,7 @@ import com.cindro.app.ui.theme.JarvisPalette
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PluginsScreen(viewModel: PluginsViewModel, onOpenDrawer: () -> Unit) {
+fun PluginsScreen(viewModel: PluginsViewModel, onBack: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     Scaffold(
@@ -46,8 +46,8 @@ fun PluginsScreen(viewModel: PluginsViewModel, onOpenDrawer: () -> Unit) {
             TopAppBar(
                 title = { Text("Plugins") },
                 navigationIcon = {
-                    IconButton(onClick = onOpenDrawer) {
-                        Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {

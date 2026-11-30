@@ -819,14 +819,18 @@ Response ControlServer::dispatchMemoryV2(const Request &req)
         const auto row = m_store.get(sid);
         if (!row)
             return fail(QStringLiteral("not_found"), QStringLiteral("no such session"));
+        const QString model = s_(p, "model").isEmpty() ? coerceModelForBrain(to, {}) : s_(p, "model");
+        if (row->brain == to && row->model == model)
+            return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("brain"), to},
+                                  {QStringLiteral("model"), model}});
         if (Brain *b = m_brains.value(sid, nullptr); b && b->isBusy())
             return fail(QStringLiteral("busy"), QStringLiteral("wait for the current turn to finish (or stop it)"));
-        if (!switchSessionModel(*row, to, s_(p, "model")))
-            return fail(QStringLiteral("unavailable"), m_store.lastError());
+        if (!switchSessionModel(*row, to, model))
+            return fail(QStringLiteral("store_error"), m_store.lastError());
         // A deliberate per-conversation switch stays in effect until the user
         // changes the bot's configured profile again.
         QJsonObject sessions = m_memSettings.value(QStringLiteral("session_profiles")).toObject();
-        if (const auto bot = botRowOf(sid); bot && m_team.standingSession(bot->id) == sid) {
+        if (const auto bot = m_team.bot(row->standingBotId)) {
             const auto profile = profileForBot(*bot);
             sessions.insert(sid, QJsonObject{{QStringLiteral("manual"), profile ? profile->toJson() : QJsonObject()}});
         } else {
@@ -836,7 +840,8 @@ Response ControlServer::dispatchMemoryV2(const Request &req)
         m_memSettings.insert(QStringLiteral("session_profiles"), sessions);
         saveMemorySettings();
         const QString pkg = m_handoff.value(sid);
-        return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("brain"), to}, {QStringLiteral("handoff"), pkg},
+        return ok(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("brain"), to},
+                              {QStringLiteral("model"), model}, {QStringLiteral("handoff"), pkg},
                               {QStringLiteral("handoff_tokens"), TokenEstimator::estimate(pkg)}});
     }
     return fail(QStringLiteral("unknown_method"), QStringLiteral("unknown method: ") + m);

@@ -155,7 +155,8 @@ class JarvisConnectionService : Service() {
                 // backlog on every reconnect (and dump it all when they're turned back on).
                 if (app.pairingStore.notificationsEnabled) JarvisNotifier.notifyRouted(applicationContext, id, str("urgency"), str("title"), str("body"),
                     n.getAsJsonObject("payload")?.get("session_id")?.takeIf { it.isJsonPrimitive }?.asString,
-                    face?.get("body")?.asString, face?.get("colour")?.asString)
+                    face?.get("body")?.asString, face?.get("colour")?.asString,
+                    str("bot_id").ifBlank { null })
                 if (id > 0) runCatching {
                     app.repository.rpc("notify.ack", com.google.gson.JsonObject().apply { addProperty("id", id) })
                 }
