@@ -59,7 +59,8 @@ async def smoke(d):
     for stage, ans in (("look", {"body": "cloud", "colour": "#ff9f1c"}),
                        ("names", {"bot_name": "Nova", "user_name": "Sam"}),
                        ("personality", {"vibe": "Calm"}),
-                       ("life", {"areas": ["school"]})):
+                       ("life", {"areas": ["school"]}),
+                       ("connect", {"grants": []})):
         await adm.call("onboarding.answer", {"stage": stage, "answer": ans})
     st = await phone.call("onboarding.get", {})
     ok(st.get("stage") == "pair", "the server chat waits at pair", st.get("stage"))

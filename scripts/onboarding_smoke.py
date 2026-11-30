@@ -8,7 +8,8 @@ resumes after a restart, against a REAL jarvisd:
      skipping ahead is refused; an agent can't answer
   3. a paired phone sees onboarding.changed and can continue the chat
   4. after a restart it resumes at the same stage with the same answers
-  5. the briefing answer creates the schedule and finishes; reset is idempotent
+  5. connector cards: reviewed scopes are granted only for connected accounts
+  6. the briefing answer creates the schedule and finishes; reset is idempotent
 
     env -u PYTHONPATH uv run --with 'websockets,pynacl,cryptography' python scripts/onboarding_smoke.py
 """
@@ -30,7 +31,7 @@ async def smoke(d):
     adm = await control(d)
     eng = await control(d, d.engine_token())
     s = await adm.call("onboarding.get", {})
-    ok(s.get("stage") == "look" and (s.get("card") or {}).get("card") == "look" and len(s.get("stages", [])) == 6,
+    ok(s.get("stage") == "look" and (s.get("card") or {}).get("card") == "look" and len(s.get("stages", [])) == 7,
        "starts at look, with the main bot's card", {k: s.get(k) for k in ("stage", "card", "stages")})
 
     r = await adm.call("onboarding.answer", {"stage": "life", "answer": {"areas": ["school"]}})
@@ -61,7 +62,18 @@ async def smoke(d):
     ok(st.get("user_name") == "Sam", "your name is in settings", st.get("user_name"))
 
     r = await adm.call("onboarding.answer", {"stage": "life", "answer": {"areas": ["school", "coding projects", "small business"]}})
-    ok(r.get("stage") == "pair" and isinstance(r.get("team_proposals"), list), "life -> a proposed team", r.get("team_proposals"))
+    ok(r.get("stage") == "connect" and isinstance(r.get("team_proposals"), list), "life -> a proposed team", r.get("team_proposals"))
+    # E21.03: connector cards — the reviewed scopes go to the main bot, only for
+    # providers the user really connected with their own account.
+    r = await adm.call("onboarding.answer", {"stage": "connect", "answer": {"grants": ["calendar.read"]}})
+    ok(err(r) == "not_connected", "a scope for an account that isn't connected is refused", r)
+    r = await adm.call("onboarding.answer", {"stage": "connect", "answer": {"grants": ["root.everything"]}})
+    ok(err(r) == "bad_request", "an unknown scope is refused", r)
+    await adm.call("connector.github.token.set", {"token": "ghp_smoke", "account": "sam"})
+    r = await adm.call("onboarding.answer", {"stage": "connect", "answer": {"grants": ["github.read"]}})
+    ok(r.get("stage") == "pair", "connect -> pair", r.get("stage") or r)
+    g = await adm.call("connector.scopes", {})
+    ok("github.read" in (g.get("grants") or {}).get("exec", []), "the reviewed scope is granted to the main bot", g)
     r = await adm.call("onboarding.answer", {"stage": "pair", "answer": {}})
     ok(r.get("stage") == "brief", "pair recorded", r.get("stage"))
     r = await adm.call("onboarding.answer", {"stage": "brief", "answer": {"time": "6:58"}})
