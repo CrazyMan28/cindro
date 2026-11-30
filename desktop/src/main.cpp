@@ -72,6 +72,10 @@ int main(int argc, char **argv)
                                   QStringLiteral("Open the command palette with a query (design preview)."),
                                   QStringLiteral("query"));
     parser.addOption(paletteOpt);
+    // Live smokes: pages print one "uistate:" line when their data lands.
+    QCommandLineOption logUiOpt(QStringLiteral("log-ui"),
+                                QStringLiteral("Print uistate lines for live smokes."));
+    parser.addOption(logUiOpt);
     // Start straight on the Voice Mode page (the plasmoid's "Voice Mode" button
     // launches `cindro-sidebar --voice`).
     QCommandLineOption voiceOpt(QStringLiteral("voice"),
@@ -185,7 +189,10 @@ int main(int argc, char **argv)
     // --shot: float the panel, let it settle, grab the float window to a PNG, exit.
     if (parser.isSet(shotOpt)) {
         const QString shotPath = parser.value(shotOpt);
-        QTimer::singleShot(2600, &app, [&engine, windowController, shotPath]() {
+        // CINDRO_SHOT_DELAY_MS: live smokes give the real daemon time to answer.
+        const int shotDelay = qEnvironmentVariableIsSet("CINDRO_SHOT_DELAY_MS")
+                                  ? qEnvironmentVariableIntValue("CINDRO_SHOT_DELAY_MS") : 2600;
+        QTimer::singleShot(shotDelay, &app, [&engine, windowController, shotPath]() {
             // Force the shared panel into the FLOAT window (otherwise it may be in
             // the dock window, which is unmapped offscreen → an empty grab).
             QMetaObject::invokeMethod(windowController, "undock");

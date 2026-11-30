@@ -618,6 +618,7 @@ void Bridge::onSessionReady()
     m_reconnectDelayMs = 1000;
     emit connectedChanged();
     request(QStringLiteral("ui.prefs.get"), {}); // E18.01
+    loadUiManifest();                             // E18.15
     request(QStringLiteral("approval.list"), {}); // E18.02: seeds pendingApprovals
     setStatus(QStringLiteral("connected"));
     // Liveness check per Contract A.
@@ -3744,6 +3745,17 @@ void Bridge::watchBotDesktop(const QString &botId, bool on)
     botDeskTick(botId);
 }
 
+bool Bridge::uiVerb(const QString &verb, const QVariantMap &params, const QString &tag)
+{
+    // Only what the server's own manifest declares; anything else is refused here.
+    if (!m_uiVerbs.contains(verb)) {
+        emit uiVerbResult(tag, verb, {}, QStringLiteral("not a manifest verb"));
+        return false;
+    }
+    request(verb, params, QStringLiteral("__uiverb__:") + tag);
+    return true;
+}
+
 bool Bridge::botDesktopUp(const QString &botId) const
 {
     auto it = m_botDesks.constFind(botId);
@@ -4652,6 +4664,10 @@ void Bridge::onTextMessageReceived(const QString &message)
     // simply never answers (the server times out and fails closed -> ask).
     {
         const QString evn = obj.value(QStringLiteral("event")).toString();
+        if (evn == QStringLiteral("ui.manifest.changed")) {
+            loadUiManifest();
+            return;
+        }
         if (evn == QStringLiteral("ui.prefs.changed")) {
             applyUiPrefs(obj.value(QStringLiteral("data")).toObject().toVariantMap());
             return;
@@ -4811,6 +4827,8 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
 {
     const QString method = m_pending.take(id);
     const QString ctx = m_pendingCtx.take(id);
+    if (qEnvironmentVariableIsSet("CINDRO_TRACE_RPC"))
+        qInfo("rpc-trace: id=%d method=%s ctx=%s ok=%d", id, qPrintable(method), qPrintable(ctx), ok);
     // E05.05: a definite answer (accepted, replayed, or refused) clears the
     // held request; only a lost connection keeps it for the next flush.
     if (const QString rid = m_inflightRequestIds.take(id); !rid.isEmpty()) {
@@ -4824,6 +4842,31 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     }
     if (ctx == QStringLiteral("__heartbeat__"))
         return;
+    if (ctx == QStringLiteral("__manifest__")) {
+        if (ok) {
+            m_uiManifest = result;
+            m_uiVerbs.clear();
+            // collect every verb the manifest names: data.list/search, row/page/input actions
+            const auto addVerb = [this](const QVariant &v) {
+                const QString verb = v.toMap().value(QStringLiteral("verb")).toString();
+                if (!verb.isEmpty()) m_uiVerbs.insert(verb);
+            };
+            for (const QVariant &pv : result.value(QStringLiteral("pages")).toList()) {
+                const QVariantMap pg = pv.toMap();
+                const QVariantMap data = pg.value(QStringLiteral("data")).toMap();
+                for (auto it = data.cbegin(); it != data.cend(); ++it) addVerb(it.value());
+                for (const char *k : {"row_actions", "page_actions", "input_actions"})
+                    for (const QVariant &a : pg.value(QString::fromLatin1(k)).toList()) addVerb(a);
+            }
+            emit uiManifestChanged();
+        }
+        return;
+    }
+    if (ctx.startsWith(QStringLiteral("__uiverb__:"))) {
+        emit uiVerbResult(ctx.mid(QStringLiteral("__uiverb__:").size()), method, ok ? result : QVariantMap(),
+                          ok ? QString() : error.value(QStringLiteral("message")).toString());
+        return;
+    }
     if (ctx == QStringLiteral("__boot__")) {
         if (ok)
             emit bootStatusLoaded(result.value(QStringLiteral("boot")).toMap());
