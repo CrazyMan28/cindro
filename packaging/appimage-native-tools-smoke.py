@@ -148,6 +148,9 @@ async def main(args, model):
     codex_home = home / ".codex"
     codex_home.mkdir()
     login_env = daemon.env() | {"CODEX_HOME": str(codex_home)}
+    # This fixture setup runs directly on the host, before jarvisd can strip
+    # its bundle directory from the environment it passes to host Node.
+    login_env.pop("LD_LIBRARY_PATH", None)
     subprocess.run([args.codex.resolve(), "login", "--with-api-key"], input="cindro-test-key\n",
                    text=True, env=login_env, check=True, capture_output=True, timeout=15)
     started = home / "foreign-mcp-started"
