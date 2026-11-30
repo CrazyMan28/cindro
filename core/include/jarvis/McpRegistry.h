@@ -17,6 +17,7 @@
 
 #include "jarvis/SessionStore.h"
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QMap>
 #include <QString>
@@ -29,6 +30,7 @@ struct McpTestResult {
     bool ok = false;
     int toolsCount = 0;
     QString error;
+    QJsonArray tools; // E24: the tools/list result (name, description, inputSchema)
 };
 
 // One executed MCP tools/call (command.invoke's mcp_tool custom commands).
@@ -113,6 +115,15 @@ public:
     // those only echoed the tool name back and nothing ever executed.
     static McpCallResult callTool(const McpServerRow &server, const QString &tool,
                                   const QJsonObject &arguments, int timeoutMs = 30000);
+
+    // E24.03: a USER-ADDED stdio server only ever runs inside PluginSandbox
+    // (bwrap / systemd-run; writes limited to its own scratch dir). With no
+    // sandbox backend it is refused, never run bare. Built-ins are exempt.
+    static void setStdioSandboxDir(const QString &dir);
+    // E24.04: a remote (http) endpoint must be https, must not point at a
+    // private / link-local / metadata address (SSRF), and never gets the
+    // session's own token. Loopback http is allowed for local servers.
+    static bool endpointAllowed(const QString &url, QString *why = nullptr);
 
     // Resolves a row.env value (a "secret:<key>" reference or a literal) to the
     // concrete value to inject. The daemon supplies one backed by SettingsStore;

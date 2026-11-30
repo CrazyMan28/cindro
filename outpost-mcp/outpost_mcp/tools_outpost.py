@@ -33,7 +33,9 @@ def register(mcp: FastMCP, registry: Any, pairing: Any, hub: Any) -> list[str]:
                            shell: str = "auto") -> dict[str, Any]:
         """Run a shell command on a paired machine (by name OR id). shell:
         "auto" = PowerShell on Windows, sh on Linux/macOS. Returns
-        {ok, exit_code, output, error}. Full trust — no post-pairing allow-list."""
+        {ok, exit_code, output, error}. Not full trust: agents reach this only
+        through Cindro's policy gateway (E24.08), and the machine must lend
+        "exec" (its allow_exec)."""
         return await hub.exec(machine, cmd, timeout, shell)
 
     @mcp.tool()

@@ -14,7 +14,16 @@ from typing import Any, Optional
 
 from mcp.server.fastmcp import FastMCP
 
+from jarvis_mcp import scope as _scope
 from jarvis_mcp.control_client import ControlError, client
+
+
+def _sc():
+    return _scope.current.get()
+
+
+def _deny(why: str) -> dict[str, Any]:
+    return {"error": "forbidden", "message": why}
 
 
 async def _call(method: str, params: Optional[dict[str, Any]] = None,
@@ -27,6 +36,21 @@ async def _call(method: str, params: Optional[dict[str, Any]] = None,
         return {"error": "daemon_unreachable", "message": str(exc)}
     except TimeoutError as exc:
         return {"error": "timeout", "message": str(exc)}
+
+
+async def _memory_in_scope(sc: dict, mem_id: str) -> bool:
+    res = await _call("memory.list", {"limit": 5000}, timeout=20)
+    for m in (res.get("memories") or res.get("items") or []):
+        if m.get("id") == mem_id:
+            return _scope.repo_tag(sc) in (m.get("tags") or [])
+    return False
+
+
+def _session_guard(session_id: str):
+    sc = _sc()
+    if sc is not None and not _scope.owns_session(sc, session_id):
+        return _deny("that session belongs to another agent / repo")
+    return None
 
 
 def register(mcp: FastMCP) -> list[str]:
@@ -64,7 +88,13 @@ def register(mcp: FastMCP) -> list[str]:
             params["cwd"] = cwd
         if title:
             params["title"] = title
-        return await _call("session.create", params, timeout=120)
+        sc = _sc()
+        if sc is not None:
+            params["agent"] = sc["agent"]
+        res = await _call("session.create", params, timeout=120)
+        if sc is not None and res.get("session_id"):
+            _scope.remember_session(sc, res["session_id"])
+        return res
 
     @mcp.tool()
     async def jarvis_send(session_id: str, text: str,
@@ -72,6 +102,8 @@ def register(mcp: FastMCP) -> list[str]:
         """Send a user turn to a session. The brain streams events
         asynchronously; poll jarvis_session_history or jarvis_session_events for
         output. images: optional list of base64 data (passed through to the brain)."""
+        if (g := _session_guard(session_id)) is not None:
+            return g
         params: dict[str, Any] = {"session_id": session_id, "text": text}
         if images:
             params["images"] = images
@@ -80,17 +112,25 @@ def register(mcp: FastMCP) -> list[str]:
     @mcp.tool()
     async def jarvis_cancel_session(session_id: str) -> dict[str, Any]:
         """Cancel the current turn (and release a coworker+agent nested desktop)."""
+        if (g := _session_guard(session_id)) is not None:
+            return g
         return await _call("session.cancel", {"session_id": session_id})
 
     @mcp.tool()
     async def jarvis_list_sessions() -> dict[str, Any]:
         """List all Jarvis sessions (id, brain, profile, model, state, title)."""
-        return await _call("session.list", timeout=20)
+        res = await _call("session.list", timeout=20)
+        sc = _sc()
+        if sc is not None and isinstance(res.get("sessions"), list):
+            res["sessions"] = [x for x in res["sessions"] if _scope.owns_session(sc, x.get("id", ""))]
+        return res
 
     @mcp.tool()
     async def jarvis_session_history(session_id: str, limit: int = 100) -> dict[str, Any]:
         """Full event history for a session: the stored NormalizedBrainEvents
         (messages, tool calls/results, diffs, approvals, usage, final)."""
+        if (g := _session_guard(session_id)) is not None:
+            return g
         return await _call("session.history",
                            {"session_id": session_id, "limit": limit})
 
@@ -143,7 +183,7 @@ def register(mcp: FastMCP) -> list[str]:
     @mcp.tool()
     async def jarvis_memory_search(q: str, limit: int = 20) -> dict[str, Any]:
         """Search Jarvis long-term memory (SQLite FTS5). Empty q returns recent."""
-        return await _call("memory.search", {"q": q, "limit": limit})
+        return _scope.filter_memories(_sc(), await _call("memory.search", {"q": q, "limit": limit}))
 
     @mcp.tool()
     async def jarvis_memory_add(text: str,
@@ -154,26 +194,37 @@ def register(mcp: FastMCP) -> list[str]:
         params: dict[str, Any] = {"text": text}
         if tags:
             params["tags"] = tags
+        sc = _sc()
+        if sc is not None:  # E24.05: a scoped token only writes into its repo
+            params["tags"] = list(dict.fromkeys((tags or []) + [_scope.repo_tag(sc)]))
         return await _call("memory.add", params)
 
     @mcp.tool()
     async def jarvis_memory_list(limit: int = 50) -> dict[str, Any]:
         """List all long-term memories (newest first): id, text, tags, created."""
-        return await _call("memory.list", {"limit": limit}, timeout=20)
+        return _scope.filter_memories(_sc(), await _call("memory.list", {"limit": limit}, timeout=20))
 
     @mcp.tool()
     async def jarvis_memory_edit(id: str, text: str,
                                  tags: Optional[list[str]] = None) -> dict[str, Any]:
         """Replace the text (and tags) of an existing memory by id. Same concise-fact
         size limit as add. tags omitted = clears tags."""
+        sc = _sc()
+        if sc is not None and not await _memory_in_scope(sc, id):
+            return _deny("that memory belongs to another repo")
         params: dict[str, Any] = {"id": id, "text": text}
         if tags is not None:
             params["tags"] = tags
+        if sc is not None:
+            params["tags"] = list(dict.fromkeys((tags or []) + [_scope.repo_tag(sc)]))
         return await _call("memory.edit", params)
 
     @mcp.tool()
     async def jarvis_memory_remove(id: str) -> dict[str, Any]:
         """Delete a long-term memory by id."""
+        sc = _sc()
+        if sc is not None and not await _memory_in_scope(sc, id):
+            return _deny("that memory belongs to another repo")
         return await _call("memory.remove", {"id": id})
 
     @mcp.tool()

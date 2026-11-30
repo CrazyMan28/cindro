@@ -41,6 +41,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QRandomGenerator>
+#include <QElapsedTimer>
 #include <QSaveFile>
 #include <QCryptographicHash>
 
@@ -245,6 +246,10 @@ bool ControlServer::start()
     m_snapshots.setDir(dataDir() + QStringLiteral("/snapshots"));
     m_constitution.setPath(Config::configDir() + QStringLiteral("/constitution.json"));
     loadJudgeState();
+    // E24: user MCP servers are reached ONLY through the per-session gateway.
+    McpRegistry::setStdioSandboxDir(dataDir() + QStringLiteral("/mcp-sandbox"));
+    loadToolPins();
+    startGateway();
     if (!m_approvalStore.open())
         qWarning("jarvisd: approval store unavailable: %s",
                  qPrintable(m_approvalStore.lastError()));
@@ -768,6 +773,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = dispatchSecurity(req);
     else if (isJudgeMethod(m))
         resp = dispatchJudge(req);
+    else if (isGatewayMethod(m))
+        resp = dispatchGateway(req);
     else if (m.startsWith(QStringLiteral("recovery_pin.")) || m == QStringLiteral("auth.pin"))
         resp = handleRecoveryPin(req);
     else if (m == QStringLiteral("approval.request"))
@@ -2926,6 +2933,18 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.configOverrides = cu.args;
             opts.extraEnv = cu.env;
         }
+        // E24.06: the user's own MCP servers arrive as ONE gateway server with a
+        // session-scoped token; their bearers/env stay in the daemon.
+        if (m_mcp && m_gatewayPort > 0) {
+            bool anyUser = false;
+            for (const McpServerRow &r : m_mcp->list())
+                anyUser |= r.enabled && !r.builtin;
+            if (anyUser) {
+                opts.configOverrides << QStringLiteral("mcp_servers.cindro_gateway.url=\"%1\"").arg(gatewayUrl(row.id))
+                                     << QStringLiteral("mcp_servers.cindro_gateway.bearer_token_env_var=\"CINDRO_GATEWAY_TOKEN\"");
+                opts.extraEnv.insert(QStringLiteral("CINDRO_GATEWAY_TOKEN"), gatewayToken(row.id));
+            }
+        }
         // ANY codex session that has a computer-use MCP injected MUST drive it
         // headless: codex auto-CANCELS every MCP tool call ("desktop tool not
         // allowed") under any sandbox other than danger-full-access with no
@@ -3011,6 +3030,28 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.disallowedTools = {QStringLiteral("Write"), QStringLiteral("Edit"),
                                      QStringLiteral("NotebookEdit"), QStringLiteral("Bash"),
                                      QStringLiteral("Task")};
+        }
+        // E24.06: the gateway (one server, session token) instead of the user's
+        // raw servers; MCP calls are then policy-gated in the daemon.
+        if (m_mcp && m_gatewayPort > 0) {
+            bool anyUser = false;
+            for (const McpServerRow &r : m_mcp->list())
+                anyUser |= r.enabled && !r.builtin;
+            if (anyUser) {
+                QJsonObject root = mcpJson.isEmpty() ? QJsonObject{{QStringLiteral("mcpServers"), QJsonObject{}}}
+                                                     : QJsonDocument::fromJson(mcpJson.toUtf8()).object();
+                QJsonObject servers = root.value(QStringLiteral("mcpServers")).toObject();
+                servers.insert(QStringLiteral("cindro_gateway"),
+                               QJsonObject{{QStringLiteral("type"), QStringLiteral("http")},
+                                           {QStringLiteral("url"), gatewayUrl(row.id)},
+                                           {QStringLiteral("headers"),
+                                            QJsonObject{{QStringLiteral("Authorization"),
+                                                         QStringLiteral("Bearer ") + gatewayToken(row.id)}}}});
+                root.insert(QStringLiteral("mcpServers"), servers);
+                mcpJson = QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
+                if (opts.permissionMode.isEmpty())
+                    opts.permissionMode = QStringLiteral("bypassPermissions"); // MCP is gated by the gateway
+            }
         }
         opts.mcpConfigJson = mcpJson;
         // E08.04: bypassPermissions skips Claude's own prompts, so its NATIVE
@@ -3262,6 +3303,11 @@ static QJsonObject claudeMcpServersObject(McpRegistry *mcp,
         return servers;
     for (const McpServerRow &srv : mcp->list()) {
         if (!srv.enabled)
+            continue;
+        // E24.06: user-added servers are NOT handed to the CLI (their bearers and
+        // env would land in this model-readable file); they are reached through
+        // the per-session gateway entry the caller adds.
+        if (!srv.builtin)
             continue;
         const QString key = McpRegistry::codexKey(srv);
         QJsonObject entry;
@@ -6475,6 +6521,13 @@ Response ControlServer::handleMcpAdd(const Request &req)
     if (endpoint.isEmpty())
         return Response::failure(req.id, QStringLiteral("bad_request"),
                                  QStringLiteral("endpoint is required"));
+    // E24.04: a remote endpoint must be https and must not be an internal
+    // address (SSRF); stdio servers are sandboxed at launch (E24.03).
+    if (transport == QStringLiteral("http")) {
+        QString why;
+        if (!McpRegistry::endpointAllowed(endpoint, &why))
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("refused: ") + why);
+    }
 
     // Supply-chain gate (jarvis#76 item 12): an npx/uvx stdio server is a
     // package INSTALL the codex CLI will execute on the next brain launch —
@@ -10912,6 +10965,49 @@ Response ControlServer::handleOutpostExec(const Request &req, bool remote)
     if (machine.trimmed().isEmpty() || cmd.trimmed().isEmpty())
         return Response::failure(req.id, QStringLiteral("bad_request"),
                                  QStringLiteral("machine and cmd are required"));
+    // E24.08: Outpost exec goes through the policy — no full trust by default.
+    // The user's own command (admin / device) still meets deny rules and stop
+    // switches; an agent's command also needs an allow rule or a bound approval.
+    {
+        CanonicalAction a;
+        a.tool = QStringLiteral("outpost.exec");
+        a.target = QStringLiteral("machine:") + machine;
+        a.args = QJsonObject{{QStringLiteral("command"), cmd}};
+        const QString actor = currentActor();
+        const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+        if (human) {
+            a.actor = QStringLiteral("you");
+            a.actorKind = QStringLiteral("user");
+        } else {
+            a.actor = QStringLiteral("cindro");
+        }
+        const Decision d = decideAction(a, req.params.value(QStringLiteral("session_id")).toString());
+        if (d.decision == QStringLiteral("deny"))
+            return Response::failure(req.id, QStringLiteral("policy_denied"),
+                                     QStringLiteral("policy denies this command (%1): %2").arg(d.ruleIds.join(QLatin1Char(',')), d.reason));
+        if (!human && d.decision == QStringLiteral("ask")) {
+            const QString aid = req.params.value(QStringLiteral("approval_id")).toString();
+            const auto row = aid.isEmpty() || !m_approvalStore.isOpen() ? std::optional<ApprovalRow>() : m_approvalStore.get(aid);
+            const QJsonObject b = row ? row->payload.value(QStringLiteral("binding")).toObject() : QJsonObject();
+            if (!row || row->state != QStringLiteral("allow") || row->consumed
+                || b.value(QStringLiteral("action_hash")).toString() != a.hash()) {
+                const QString nid = registerAsk(QStringLiteral("ask"), QStringLiteral("outpost"), req.params.value(QStringLiteral("session_id")).toString(),
+                                                QStringLiteral("Run on %1: %2").arg(machine, cmd.left(300)),
+                                                QJsonArray{QStringLiteral("Allow"), QStringLiteral("Deny")}, QStringLiteral("high"),
+                                                QJsonObject{{QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                                                                                    {QStringLiteral("action_hash"), a.hash()},
+                                                                                                    {QStringLiteral("actor"), a.actor},
+                                                                                                    {QStringLiteral("policy_rev"), d.policyRev}}},
+                                                            {QStringLiteral("card"), PolicyEngine::approvalCard(a, d)}},
+                                                600000);
+                QJsonObject r{{QStringLiteral("needs_approval"), true}, {QStringLiteral("approval_id"), nid},
+                              {QStringLiteral("reason"), d.reason}};
+                return Response::failure(req.id, QStringLiteral("needs_approval"),
+                                         QStringLiteral("this command needs the user's approval (%1); retry with approval_id once approved").arg(nid));
+            }
+            m_approvalStore.consume(aid);
+        }
+    }
     const double timeoutSec = req.params.value(QStringLiteral("timeout")).toDouble(0);
     QJsonObject body;
     body.insert(QStringLiteral("machine"), machine);
@@ -15307,6 +15403,361 @@ Response ControlServer::dispatchJudge(const Request &req)
     m_audit.record(m, true, QStringLiteral("high"), QStringLiteral("constitution v%1 by %2").arg(m_constitution.version()).arg(actor));
     onPolicyChanged(m);
     return Response::success(req.id, QJsonObject{{QStringLiteral("version"), m_constitution.version()}});
+}
+
+// ---------------------------------------------------------------------------
+// E24: the per-session MCP gateway.
+bool ControlServer::isGatewayMethod(const QString &m)
+{
+    return m.startsWith(QStringLiteral("mcp.gateway.")) || m.startsWith(QStringLiteral("mcp.pins."))
+           || m == QStringLiteral("mcp.studio.matrix");
+}
+
+QString ControlServer::gatewayUrl(const QString &sessionId) const
+{
+    return QStringLiteral("http://127.0.0.1:%1/mcp/%2").arg(m_gatewayPort).arg(sessionId);
+}
+
+QString ControlServer::gatewayToken(const QString &sessionId)
+{
+    if (auto it = m_gatewayTokenBySession.constFind(sessionId); it != m_gatewayTokenBySession.constEnd())
+        return *it;
+    QByteArray rnd(32, Qt::Uninitialized);
+    for (char &c : rnd)
+        c = char(QRandomGenerator::system()->bounded(256));
+    const QString tok = QStringLiteral("cgw_") + QString::fromLatin1(rnd.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+    m_gatewayTokens.insert(tok, sessionId);
+    m_gatewayTokenBySession.insert(sessionId, tok);
+    Redactor::registerSecret(tok);
+    return tok;
+}
+
+void ControlServer::loadToolPins()
+{
+    QFile f(Config::configDir() + QStringLiteral("/mcp_tool_pins.json"));
+    if (f.open(QIODevice::ReadOnly))
+        m_toolPins = QJsonDocument::fromJson(f.readAll()).object();
+}
+
+void ControlServer::saveToolPins()
+{
+    QSaveFile f(Config::configDir() + QStringLiteral("/mcp_tool_pins.json"));
+    if (f.open(QIODevice::WriteOnly)) {
+        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        f.write(QJsonDocument(m_toolPins).toJson(QJsonDocument::Indented));
+        f.commit();
+    }
+}
+
+void ControlServer::startGateway()
+{
+    m_gatewayServer = new QTcpServer(this);
+    const int want = qEnvironmentVariableIntValue("JARVIS_GATEWAY_PORT");
+    if (!m_gatewayServer->listen(QHostAddress::LocalHost, quint16(want > 0 ? want : 8799))
+        && !m_gatewayServer->listen(QHostAddress::LocalHost, 0)) {
+        qWarning("jarvisd: MCP gateway not started: %s", qPrintable(m_gatewayServer->errorString()));
+        return;
+    }
+    m_gatewayPort = m_gatewayServer->serverPort();
+    connect(m_gatewayServer, &QTcpServer::newConnection, this, &ControlServer::onGatewayConnection);
+}
+
+void ControlServer::onGatewayConnection()
+{
+    while (QTcpSocket *sock = m_gatewayServer->nextPendingConnection()) {
+        auto buf = std::make_shared<QByteArray>();
+        connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        connect(sock, &QTcpSocket::readyRead, this, [this, sock, buf] {
+            buf->append(sock->readAll());
+            if (buf->size() > 4 * 1024 * 1024) {
+                sock->abort();
+                return;
+            }
+            const int he = buf->indexOf("\r\n\r\n");
+            if (he < 0)
+                return;
+            const QList<QByteArray> lines = buf->left(he).split('\n');
+            const QList<QByteArray> reqLine = lines.value(0).trimmed().split(' ');
+            qint64 len = 0;
+            QByteArray auth;
+            for (const QByteArray &l : lines.mid(1)) {
+                const int c = l.indexOf(':');
+                const QByteArray k = l.left(c).trimmed().toLower(), v = l.mid(c + 1).trimmed();
+                if (k == "content-length")
+                    len = v.toLongLong();
+                else if (k == "authorization")
+                    auth = v;
+            }
+            if (buf->size() < he + 4 + len)
+                return;
+            const QByteArray body = buf->mid(he + 4, int(len));
+            auto reply = [sock](int code, const QByteArray &json, const QByteArray &extra = QByteArray()) {
+                const QByteArray status = code == 200 ? "200 OK" : code == 202 ? "202 Accepted"
+                                        : code == 401 ? "401 Unauthorized" : code == 404 ? "404 Not Found" : "400 Bad Request";
+                QByteArray out = "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: "
+                                 + QByteArray::number(json.size()) + "\r\nConnection: close\r\n" + extra + "\r\n" + json;
+                sock->write(out);
+                sock->disconnectFromHost();
+            };
+            const QByteArray path = reqLine.value(1);
+            if (reqLine.value(0) != "POST" || !path.startsWith("/mcp/"))
+                return reply(404, "{}");
+            const QString sid = QString::fromUtf8(path.mid(5)).section(QLatin1Char('?'), 0, 0);
+            // E24.04: the token is audience-bound to exactly this session.
+            const QString tok = QString::fromUtf8(auth.startsWith("Bearer ") ? auth.mid(7) : QByteArray());
+            if (tok.isEmpty() || m_gatewayTokens.value(tok) != sid) {
+                m_audit.record(QStringLiteral("mcp.gateway.auth"), false, QStringLiteral("high"),
+                               QStringLiteral("gateway call refused for session %1 (wrong / foreign token)").arg(sid));
+                return reply(401, R"({"error":"unauthorized"})");
+            }
+            const QJsonObject rpc = QJsonDocument::fromJson(body).object();
+            if (!rpc.contains(QStringLiteral("id")))
+                return reply(202, "{}"); // notification
+            const QJsonObject out = gatewayHandle(sid, rpc);
+            reply(200, QJsonDocument(out).toJson(QJsonDocument::Compact), "Mcp-Session-Id: " + sid.toUtf8() + "\r\n");
+        });
+    }
+}
+
+QJsonArray ControlServer::gatewayTools(const QString &sessionId)
+{
+    // Every enabled user server's tools, as "<server>__<tool>"; a tool whose
+    // schema changed since it was approved is quarantined (hidden + incident);
+    // a tool the policy hard-denies for this session is not even listed.
+    QJsonArray out;
+    if (!m_mcp)
+        return out;
+    bool pinsChanged = false;
+    for (const McpServerRow &srv : m_mcp->list()) {
+        if (!srv.enabled || srv.builtin)
+            continue;
+        if (srv.transport == QStringLiteral("http") && !McpRegistry::endpointAllowed(srv.endpoint))
+            continue;
+        const McpTestResult t = McpRegistry::test(srv, 8000);
+        const QString key = McpRegistry::codexKey(srv);
+        const bool firstListing = !m_toolPins.contains(srv.id + QStringLiteral("/*"));
+        for (const QJsonValue &v : t.tools) {
+            const QJsonObject tool = v.toObject();
+            const QString name = tool.value(QStringLiteral("name")).toString();
+            const QString pinKey = srv.id + QLatin1Char('/') + name;
+            const QString h = ActionCanon::hash(QJsonObject{{QStringLiteral("name"), name},
+                                                            {QStringLiteral("description"), tool.value(QStringLiteral("description"))},
+                                                            {QStringLiteral("schema"), tool.value(QStringLiteral("inputSchema"))}});
+            QJsonObject pin = m_toolPins.value(pinKey).toObject();
+            if (pin.isEmpty()) {
+                // E24.02: the first listing of a server is pinned; a tool that
+                // appears LATER is a privilege expansion and waits for approval.
+                pin = QJsonObject{{QStringLiteral("schema_hash"), h},
+                                  {QStringLiteral("state"), firstListing ? QStringLiteral("approved") : QStringLiteral("quarantined")},
+                                  {QStringLiteral("reason"), firstListing ? QString() : QStringLiteral("new tool")},
+                                  {QStringLiteral("at"), double(QDateTime::currentMSecsSinceEpoch())}};
+                m_toolPins.insert(pinKey, pin);
+                pinsChanged = true;
+                if (!firstListing)
+                    m_audit.record(QStringLiteral("incident.mcp_tool_new"), false, QStringLiteral("high"),
+                                   QStringLiteral("%1: new tool %2 quarantined until you approve it").arg(srv.name, name));
+            } else if (pin.value(QStringLiteral("schema_hash")).toString() != h
+                       && pin.value(QStringLiteral("state")).toString() != QStringLiteral("quarantined")) {
+                pin.insert(QStringLiteral("state"), QStringLiteral("quarantined"));
+                pin.insert(QStringLiteral("reason"), QStringLiteral("schema changed"));
+                pin.insert(QStringLiteral("new_hash"), h);
+                m_toolPins.insert(pinKey, pin);
+                pinsChanged = true;
+                m_audit.record(QStringLiteral("incident.mcp_schema_changed"), false, QStringLiteral("high"),
+                               QStringLiteral("%1: tool %2 changed its schema; quarantined").arg(srv.name, name));
+            }
+            if (pin.value(QStringLiteral("state")).toString() != QStringLiteral("approved"))
+                continue;
+            CanonicalAction a;
+            a.tool = QStringLiteral("mcp.") + key + QLatin1Char('.') + name;
+            a.target = QStringLiteral("mcp:") + key;
+            a.actor = QStringLiteral("cindro");
+            PolicyContext ctx = buildPolicyContext();
+            const Decision d = PolicyEngine::decide(a, ctx);
+            if (d.decision == QStringLiteral("deny")
+                && (d.layer == QStringLiteral("platform") || d.layer == QStringLiteral("hard_deny")))
+                continue; // not granted: the agent never even sees it
+            QJsonObject t2 = tool;
+            t2.insert(QStringLiteral("name"), key + QStringLiteral("__") + name);
+            out.append(t2);
+        }
+        if (firstListing) {
+            m_toolPins.insert(srv.id + QStringLiteral("/*"), QJsonObject{{QStringLiteral("listed_at"), double(QDateTime::currentMSecsSinceEpoch())}});
+            pinsChanged = true;
+        }
+    }
+    if (pinsChanged)
+        saveToolPins();
+    Q_UNUSED(sessionId);
+    return out;
+}
+
+QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonObject &rpc)
+{
+    const QString method = rpc.value(QStringLiteral("method")).toString();
+    const QJsonValue id = rpc.value(QStringLiteral("id"));
+    auto ok = [&](const QJsonObject &result) {
+        return QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id}, {QStringLiteral("result"), result}};
+    };
+    auto toolText = [&](const QString &text, bool isError) {
+        return ok(QJsonObject{{QStringLiteral("content"), QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                                                               {QStringLiteral("text"), text}}}},
+                              {QStringLiteral("isError"), isError}});
+    };
+    ActorScope scope(this, QStringLiteral("engine"));
+    if (method == QStringLiteral("initialize"))
+        return ok(QJsonObject{{QStringLiteral("protocolVersion"), QStringLiteral("2025-03-26")},
+                              {QStringLiteral("capabilities"), QJsonObject{{QStringLiteral("tools"), QJsonObject{}}}},
+                              {QStringLiteral("serverInfo"), QJsonObject{{QStringLiteral("name"), QStringLiteral("cindro-gateway")},
+                                                                         {QStringLiteral("version"), QStringLiteral("1")}}}});
+    if (method == QStringLiteral("tools/list"))
+        return ok(QJsonObject{{QStringLiteral("tools"), gatewayTools(sessionId)}});
+    if (method != QStringLiteral("tools/call"))
+        return QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id},
+                           {QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), -32601},
+                                                                 {QStringLiteral("message"), QStringLiteral("method not found")}}}};
+    const QJsonObject params = rpc.value(QStringLiteral("params")).toObject();
+    const QString full = params.value(QStringLiteral("name")).toString();
+    const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
+    const QString serverKey = full.section(QStringLiteral("__"), 0, 0);
+    const QString tool = full.section(QStringLiteral("__"), 1);
+    std::optional<McpServerRow> srv;
+    for (const McpServerRow &r : m_mcp ? m_mcp->list() : QVector<McpServerRow>{})
+        if (r.enabled && !r.builtin && McpRegistry::codexKey(r) == serverKey)
+            srv = r;
+    if (!srv || tool.isEmpty())
+        return toolText(QStringLiteral("unknown tool"), true);
+    const QJsonObject pin = m_toolPins.value(srv->id + QLatin1Char('/') + tool).toObject();
+    if (pin.value(QStringLiteral("state")).toString() != QStringLiteral("approved"))
+        return toolText(QStringLiteral("this tool is quarantined (new or changed schema) until the user approves it"), true);
+    if (srv->transport == QStringLiteral("http")) {
+        QString why;
+        if (!McpRegistry::endpointAllowed(srv->endpoint, &why))
+            return toolText(QStringLiteral("blocked: ") + why, true);
+    }
+    // canonicalize -> policy.decide -> (bound approval) -> upstream -> redact -> audit
+    CanonicalAction a;
+    a.tool = QStringLiteral("mcp.") + serverKey + QLatin1Char('.') + tool;
+    a.target = QStringLiteral("mcp:") + serverKey;
+    a.args = args;
+    a.actor = QStringLiteral("cindro");
+    const Decision d = decideAction(a, sessionId);
+    if (d.decision == QStringLiteral("deny"))
+        return toolText(QStringLiteral("Blocked by policy (%1): %2").arg(d.ruleIds.join(QLatin1Char(',')), d.reason), true);
+    if (d.decision == QStringLiteral("ask")) {
+        const QString k = sessionId + QLatin1Char('|') + a.hash();
+        const QString prev = m_gatewayApprovals.value(k);
+        const auto row = prev.isEmpty() || !m_approvalStore.isOpen() ? std::optional<ApprovalRow>() : m_approvalStore.get(prev);
+        if (row && row->state == QStringLiteral("allow") && !row->consumed) {
+            m_approvalStore.consume(prev); // bound to exactly this action (hash)
+            m_gatewayApprovals.remove(k);
+        } else if (row && row->state == QStringLiteral("pending")) {
+            return toolText(QStringLiteral("Still waiting for the user's approval (%1). Try again after they approve.").arg(prev), true);
+        } else {
+            QJsonObject payload{{QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                                                         {QStringLiteral("action_hash"), a.hash()},
+                                                                         {QStringLiteral("actor"), a.actor},
+                                                                         {QStringLiteral("policy_rev"), d.policyRev}}},
+                                {QStringLiteral("card"), PolicyEngine::approvalCard(a, d)}};
+            const QString aid = registerAsk(QStringLiteral("ask"), QStringLiteral("mcp"), sessionId,
+                                            QStringLiteral("Cindro wants to call %1 on %2 — %3").arg(tool, srv->name, d.reason),
+                                            QJsonArray{QStringLiteral("Allow"), QStringLiteral("Deny")},
+                                            QStringLiteral("high"), payload, 600000);
+            m_gatewayApprovals.insert(k, aid);
+            return toolText(QStringLiteral("This needs the user's approval (%1); it was sent to their phone. Call the tool again once they approve.").arg(aid), true);
+        }
+    }
+    // Upstream: the bearer / env are injected HERE (server-side); the session's
+    // gateway token is never forwarded (no token passthrough).
+    McpServerRow up = *srv;
+    if (!up.env.isEmpty()) {
+        QJsonObject resolved;
+        for (auto it = up.env.begin(); it != up.env.end(); ++it)
+            resolved.insert(it.key(), resolveConnectorEnv(it.value().toString()));
+        up.env = resolved;
+    }
+    const McpCallResult r = McpRegistry::callTool(up, tool, args, 60000);
+    const QString text = Redactor::redact(r.ok ? r.content : r.error).left(200000);
+    m_audit.record(QStringLiteral("mcp.gateway.call"), r.ok, d.decision == QStringLiteral("allow") ? QStringLiteral("low") : QStringLiteral("medium"),
+                   QStringLiteral("%1 via %2 [%3 rev %4]").arg(tool, srv->name, a.hash().left(12)).arg(d.policyRev), sessionId);
+    return toolText(text, !r.ok);
+}
+
+Response ControlServer::dispatchGateway(const Request &req)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+    if (m == QStringLiteral("mcp.gateway.status"))
+        return Response::success(req.id, QJsonObject{{QStringLiteral("port"), m_gatewayPort},
+                                                     {QStringLiteral("sessions"), int(m_gatewayTokenBySession.size())}});
+    if (!human)
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("forbidden: MCP Studio is the user's"));
+    if (m == QStringLiteral("mcp.gateway.token")) {
+        // For tests / external clients: a token for exactly one session.
+        const QString sid = p.value(QStringLiteral("session_id")).toString();
+        if (!m_store.get(sid))
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such session"));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("url"), gatewayUrl(sid)},
+                                                     {QStringLiteral("token"), gatewayToken(sid)}});
+    }
+    if (m == QStringLiteral("mcp.pins.list"))
+        return Response::success(req.id, QJsonObject{{QStringLiteral("pins"), m_toolPins}});
+    if (m == QStringLiteral("mcp.pins.approve")) {
+        const QString key = p.value(QStringLiteral("server_id")).toString() + QLatin1Char('/') + p.value(QStringLiteral("tool")).toString();
+        QJsonObject pin = m_toolPins.value(key).toObject();
+        if (pin.isEmpty())
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such tool pin"));
+        if (pin.contains(QStringLiteral("new_hash")))
+            pin.insert(QStringLiteral("schema_hash"), pin.take(QStringLiteral("new_hash")));
+        pin.insert(QStringLiteral("state"), QStringLiteral("approved"));
+        pin.insert(QStringLiteral("approved_at"), double(QDateTime::currentMSecsSinceEpoch()));
+        pin.remove(QStringLiteral("reason"));
+        m_toolPins.insert(key, pin);
+        saveToolPins();
+        m_audit.record(QStringLiteral("mcp.pins.approve"), true, QStringLiteral("high"), key + QStringLiteral(" approved by ") + actor);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("mcp.studio.matrix")) {
+        // E24.07: per server -> tools with pin state, schema, and the decision the
+        // policy would make for the executive right now (permission preview).
+        QJsonArray servers;
+        for (const McpServerRow &srv : m_mcp ? m_mcp->list() : QVector<McpServerRow>{}) {
+            if (srv.builtin)
+                continue;
+            QElapsedTimer t;
+            t.start();
+            const McpTestResult tr = McpRegistry::test(srv, 6000);
+            const qint64 ms = t.elapsed();
+            QJsonArray tools;
+            for (const QJsonValue &v : tr.tools) {
+                const QString name = v.toObject().value(QStringLiteral("name")).toString();
+                CanonicalAction a;
+                a.tool = QStringLiteral("mcp.") + McpRegistry::codexKey(srv) + QLatin1Char('.') + name;
+                a.target = QStringLiteral("mcp:") + McpRegistry::codexKey(srv);
+                a.actor = QStringLiteral("cindro");
+                PolicyContext ctx = buildPolicyContext();
+                const Decision d = PolicyEngine::decide(a, ctx);
+                tools.append(QJsonObject{{QStringLiteral("name"), name},
+                                         {QStringLiteral("pin"), m_toolPins.value(srv.id + QLatin1Char('/') + name)},
+                                         {QStringLiteral("decision"), d.decision},
+                                         {QStringLiteral("rule_ids"), QJsonArray::fromStringList(d.ruleIds)}});
+            }
+            QString why;
+            servers.append(QJsonObject{{QStringLiteral("id"), srv.id}, {QStringLiteral("name"), srv.name},
+                                       {QStringLiteral("transport"), srv.transport}, {QStringLiteral("enabled"), srv.enabled},
+                                       {QStringLiteral("healthy"), tr.ok}, {QStringLiteral("latency_ms"), double(ms)},
+                                       {QStringLiteral("error"), tr.error},
+                                       {QStringLiteral("endpoint_ok"), srv.transport != QStringLiteral("http")
+                                                                           || McpRegistry::endpointAllowed(srv.endpoint, &why)},
+                                       {QStringLiteral("endpoint_note"), why},
+                                       {QStringLiteral("tools"), tools}});
+        }
+        return Response::success(req.id, QJsonObject{{QStringLiteral("servers"), servers},
+                                                     {QStringLiteral("gateway_port"), m_gatewayPort}});
+    }
+    return Response::failure(req.id, QStringLiteral("unknown_method"), m);
 }
 
 } // namespace jarvis

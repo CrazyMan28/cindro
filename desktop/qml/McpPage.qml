@@ -123,6 +123,85 @@ Item {
             }
         }
 
+        // ---- E24.07 MCP Studio: everything goes through the gateway -----------
+        ColumnLayout {
+            id: studio
+            Layout.fillWidth: true
+            spacing: 6
+            property var matrix: ({})
+            property bool open: false
+            property string err: ""
+            Connections {
+                target: bridge
+                function onPolicyResult(method, result, error) {
+                    if (method === "mcp.studio.matrix") { studio.matrix = result; studio.err = error }
+                    else if (method === "mcp.pins.approve") bridge.policyCall("mcp.studio.matrix", {})
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: "Agents reach these servers only through Cindro's gateway: they see the tools you grant, every call is checked by your policy, and the servers' keys never leave this computer."
+                    color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
+                }
+                Widgets.PillButton {
+                    label: studio.open ? "Hide studio" : "Tools & access"
+                    onClicked: { studio.open = !studio.open; if (studio.open) bridge.policyCall("mcp.studio.matrix", {}) }
+                }
+            }
+            Text { visible: studio.err.length > 0; text: studio.err; color: Theme.amber; font.pixelSize: 11 }
+            Repeater {
+                model: studio.open ? (studio.matrix.servers || []) : []
+                delegate: Rectangle {
+                    id: srow
+                    required property var modelData
+                    Layout.fillWidth: true
+                    radius: Theme.radiusSm; color: Theme.panelSoft
+                    border.width: 1; border.color: srow.modelData.healthy ? Theme.hairlineSoft : Theme.dangerDim
+                    implicitHeight: scol.implicitHeight + 16
+                    ColumnLayout {
+                        id: scol
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 8
+                        spacing: 4
+                        Text {
+                            text: srow.modelData.name + "  ·  " + srow.modelData.transport
+                                  + "  ·  " + (srow.modelData.healthy ? ("healthy " + srow.modelData.latency_ms + " ms") : ("down: " + srow.modelData.error))
+                                  + (srow.modelData.endpoint_ok ? "" : "  ·  BLOCKED: " + srow.modelData.endpoint_note)
+                            color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.DemiBold
+                        }
+                        Repeater {
+                            model: srow.modelData.tools || []
+                            delegate: RowLayout {
+                                id: trow
+                                required property var modelData
+                                Layout.fillWidth: true; spacing: 8
+                                Text { text: trow.modelData.name; Layout.preferredWidth: 180; elide: Text.ElideRight
+                                       color: Theme.text; font.family: Theme.fontMono; font.pixelSize: 11 }
+                                Text {
+                                    Layout.preferredWidth: 90
+                                    text: trow.modelData.pin && trow.modelData.pin.state ? trow.modelData.pin.state : "not listed yet"
+                                    color: trow.modelData.pin && trow.modelData.pin.state === "quarantined" ? Theme.danger : Theme.textMuted
+                                    font.family: Theme.fontSans; font.pixelSize: 11
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "agents: " + trow.modelData.decision + ((trow.modelData.rule_ids || []).length ? " (" + trow.modelData.rule_ids.join(", ") + ")" : "")
+                                    color: trow.modelData.decision === "deny" ? Theme.danger : trow.modelData.decision === "ask" ? Theme.amber : Theme.ok
+                                    font.family: Theme.fontSans; font.pixelSize: 11
+                                }
+                                Widgets.PillButton {
+                                    visible: !!(trow.modelData.pin && trow.modelData.pin.state === "quarantined")
+                                    label: "Approve " + (trow.modelData.pin && trow.modelData.pin.reason ? "(" + trow.modelData.pin.reason + ")" : "")
+                                    onClicked: bridge.policyCall("mcp.pins.approve", { "server_id": srow.modelData.id, "tool": trow.modelData.name })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         ListView {
             id: list
             Layout.fillWidth: true

@@ -1133,6 +1133,20 @@ private:
     struct JudgeWait { std::function<void(const JudgeVerdict &)> done; QTimer *timer = nullptr; };
     QHash<QString, JudgeWait> m_judgeLaptopWaits;       // request id -> waiter
     QJsonObject m_judgeEval;                            // last eval report
+    // E24 gateway state.
+    class QTcpServer *m_gatewayServer = nullptr;
+    int m_gatewayPort = 0;
+    QHash<QString, QString> m_gatewayTokens;            // token -> session id (audience)
+    QHash<QString, QString> m_gatewayTokenBySession;
+    QJsonObject m_toolPins;                             // "server/tool" -> {schema_hash, approved_at, state}
+    QHash<QString, QString> m_gatewayApprovals;         // session|action hash -> approval id
+    void startGateway();
+    void onGatewayConnection();
+    QJsonObject gatewayHandle(const QString &sessionId, const QJsonObject &rpc);
+    QJsonArray gatewayTools(const QString &sessionId);
+    void loadToolPins();
+    void saveToolPins();
+    Response dispatchGateway(const Request &req);
     QString judgeKey(const QString &actionHash, int rev, const QString &sessionId) const;
     void runJudge(const CanonicalAction &a, const Decision &d, const QString &sessionId,
                   std::function<void(const JudgeVerdict &)> done);
@@ -1184,6 +1198,11 @@ public:
     static QString nativeHookCommand(const QString &sessionId);
     static bool isSecurityMethod(const QString &m);
     static bool isJudgeMethod(const QString &m);
+    // E24: the per-session MCP gateway.
+    static bool isGatewayMethod(const QString &m);
+    QString gatewayUrl(const QString &sessionId) const;
+    QString gatewayToken(const QString &sessionId);
+    int gatewayPort() const { return m_gatewayPort; }
     // E09.07: a verdict from the laptop's Claude CLI (client device RPC).
     Response handleJudgeResult(const Request &req);
     CanonicalAction callerAction(const QJsonObject &o);   // E08.07

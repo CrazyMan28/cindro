@@ -12,6 +12,8 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
+#include <QHostAddress>
+#include "jarvis/PluginSandbox.h"
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QTimer>
@@ -20,6 +22,52 @@
 namespace jarvis {
 
 namespace {
+
+QString &stdioSandboxDir()
+{
+    static QString dir;
+    return dir;
+}
+
+// E24.03: user-added stdio servers run under PluginSandbox, or not at all.
+bool launchStdio(QProcess &proc, const McpServerRow &server, const QStringList &parts, QString *err)
+{
+    proc.setProcessChannelMode(QProcess::SeparateChannels);
+    if (server.builtin) {
+        proc.setProgram(parts.first());
+        proc.setArguments(parts.mid(1));
+        proc.start();
+        return true;
+    }
+    if (!PluginSandbox::bwrapAvailable() && !PluginSandbox::systemdRunAvailable()) {
+        if (err)
+            *err = QStringLiteral("no sandbox (bwrap / systemd-run) on this machine: refusing to run an unsandboxed MCP server");
+        return false;
+    }
+    const QString base = stdioSandboxDir().isEmpty() ? QDir::tempPath() + QStringLiteral("/cindro-mcp")
+                                                      : stdioSandboxDir();
+    const QString work = base + QLatin1Char('/') + (server.id.isEmpty() ? QStringLiteral("anon") : server.id);
+    QDir().mkpath(work);
+    CommandSandboxOptions o;
+    o.readWritePaths = {work};
+    o.network = true; // MCP servers talk to their own APIs; secrets stay server-side
+    o.workDir = work;
+    o.passEnv << QStringLiteral("NODE_OPTIONS") << QStringLiteral("NPM_CONFIG_CACHE");
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("HOME"), work);
+    env.insert(QStringLiteral("NPM_CONFIG_CACHE"), work + QStringLiteral("/.npm"));
+    const SandboxPlan plan = PluginSandbox::commandPlan(parts.join(QLatin1Char(' ')), o, env);
+    if (plan.backend.isEmpty()) {
+        if (err)
+            *err = QStringLiteral("could not build a sandbox for this MCP server");
+        return false;
+    }
+    proc.setProcessEnvironment(env);
+    proc.setProgram(plan.program);
+    proc.setArguments(plan.arguments);
+    proc.start();
+    return true;
+}
 
 QString genId()
 {
@@ -228,6 +276,7 @@ McpTestResult testHttp(const McpServerRow &server, const QString &bearer, int ti
     }
     res.ok = true;
     res.toolsCount = countTools(*toolsResult);
+    res.tools = toolsResult->value(QStringLiteral("result")).toObject().value(QStringLiteral("tools")).toArray();
     return res;
 }
 
@@ -241,10 +290,8 @@ McpTestResult testStdio(const McpServerRow &server, int timeoutMs)
     }
 
     QProcess proc;
-    proc.setProgram(parts.first());
-    proc.setArguments(parts.mid(1));
-    proc.setProcessChannelMode(QProcess::SeparateChannels);
-    proc.start();
+    if (!launchStdio(proc, server, parts, &res.error))
+        return res;
     if (!proc.waitForStarted(qMin(timeoutMs, 3000))) {
         res.error = QStringLiteral("failed to start stdio server: ") + proc.errorString();
         return res;
@@ -292,6 +339,7 @@ McpTestResult testStdio(const McpServerRow &server, int timeoutMs)
     }
     res.ok = true;
     res.toolsCount = countTools(*toolsResult);
+    res.tools = toolsResult->value(QStringLiteral("result")).toObject().value(QStringLiteral("tools")).toArray();
     return res;
 }
 
@@ -393,10 +441,8 @@ McpCallResult callToolStdio(const McpServerRow &server, const QString &tool,
     }
 
     QProcess proc;
-    proc.setProgram(parts.first());
-    proc.setArguments(parts.mid(1));
-    proc.setProcessChannelMode(QProcess::SeparateChannels);
-    proc.start();
+    if (!launchStdio(proc, server, parts, &res.error))
+        return res;
     if (!proc.waitForStarted(qMin(timeoutMs, 3000))) {
         res.error = QStringLiteral("failed to start stdio server: ") + proc.errorString();
         return res;
@@ -564,6 +610,10 @@ CodexMcpOverrides McpRegistry::codexOverrides(const EnvResolver &resolveEnv)
     for (const McpServerRow &row : m_store.listMcpServers()) {
         if (!row.enabled)
             continue;
+        // E24.06: user-added servers go through the daemon's per-session gateway
+        // (the daemon appends it); their bearers / env never reach the CLI.
+        if (!row.builtin)
+            continue;
         const QString key = codexKey(row);
         if (row.transport == QStringLiteral("stdio")) {
             const QStringList parts = row.endpoint.split(QLatin1Char(' '), Qt::SkipEmptyParts);
@@ -608,6 +658,40 @@ CodexMcpOverrides McpRegistry::codexOverrides(const EnvResolver &resolveEnv)
         }
     }
     return out;
+}
+
+void McpRegistry::setStdioSandboxDir(const QString &dir)
+{
+    stdioSandboxDir() = dir;
+}
+
+bool McpRegistry::endpointAllowed(const QString &urlStr, QString *why)
+{
+    auto no = [&](const QString &w) {
+        if (why)
+            *why = w;
+        return false;
+    };
+    const QUrl u(urlStr);
+    if (!u.isValid() || u.host().isEmpty())
+        return no(QStringLiteral("not a valid URL"));
+    const QString host = u.host().toLower();
+    const QHostAddress addr(host);
+    const bool loopback = host == QStringLiteral("localhost") || (!addr.isNull() && addr.isLoopback());
+    if (loopback)
+        return true; // local servers may use plain http
+    if (u.scheme() != QStringLiteral("https"))
+        return no(QStringLiteral("a remote MCP server must use https"));
+    if (!addr.isNull()) {
+        if (addr.isLinkLocal() || addr.isSiteLocal() || addr.isUniqueLocalUnicast() || addr.isMulticast()
+            || addr.isBroadcast() || addr.isPrivateUse() || host == QStringLiteral("169.254.169.254")
+            || addr.isEqual(QHostAddress(QStringLiteral("0.0.0.0"))))
+            return no(QStringLiteral("that address is private / link-local (SSRF guard)"));
+    }
+    if (host.endsWith(QStringLiteral(".internal")) || host.endsWith(QStringLiteral(".local"))
+        || host == QStringLiteral("metadata.google.internal"))
+        return no(QStringLiteral("internal host names are not allowed (SSRF guard)"));
+    return true;
 }
 
 } // namespace jarvis
