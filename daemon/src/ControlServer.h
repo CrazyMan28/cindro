@@ -31,6 +31,7 @@
 #include "jarvis/RecoveryPin.h"
 #include "jarvis/SecurityStores.h"
 #include "jarvis/Judge.h"
+#include "jarvis/VaultStore.h"
 #include <optional>
 #include <functional>
 #include <QPointer>
@@ -1147,6 +1148,15 @@ private:
     void loadToolPins();
     void saveToolPins();
     Response dispatchGateway(const Request &req);
+    // E12: the model-blind vault + browser profiles.
+    VaultStore m_vault;
+    BrowserProfileStore m_profiles;
+    QHash<QString, qint64> m_vaultLoginAt;              // session -> last fill (frame blackout)
+    QHash<QString, QString> m_vaultApprovals;           // session|origin -> approval id
+    Response dispatchVault(const Request &req);
+    void vaultFillAsync(const QString &profileDir, const VaultEntry &e, const QString &password,
+                        std::function<void(bool, const QString &)> done);
+    QString sessionBot(const QString &sessionId);
     QString judgeKey(const QString &actionHash, int rev, const QString &sessionId) const;
     void runJudge(const CanonicalAction &a, const Decision &d, const QString &sessionId,
                   std::function<void(const JudgeVerdict &)> done);
@@ -1200,6 +1210,7 @@ public:
     static bool isJudgeMethod(const QString &m);
     // E24: the per-session MCP gateway.
     static bool isGatewayMethod(const QString &m);
+    static bool isVaultMethod(const QString &m);
     QString gatewayUrl(const QString &sessionId) const;
     QString gatewayToken(const QString &sessionId);
     int gatewayPort() const { return m_gatewayPort; }

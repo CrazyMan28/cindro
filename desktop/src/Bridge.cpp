@@ -1387,6 +1387,27 @@ void Bridge::killSwitch(const QString &scope, const QString &id, bool stop)
                         {QStringLiteral("reason"), QStringLiteral("from Policy Studio")}});
 }
 
+void Bridge::vaultList()
+{
+    request(QStringLiteral("vault.list"), {});
+    request(QStringLiteral("browser.profile.list"), {});
+}
+
+void Bridge::vaultAdd(const QString &origin, const QString &username, const QString &password,
+                      const QString &profileId, const QString &mode)
+{
+    // Straight to the daemon (never the offline outbox, never a chat event).
+    request(QStringLiteral("vault.add"),
+            QVariantMap{{QStringLiteral("origin"), origin}, {QStringLiteral("username"), username},
+                        {QStringLiteral("password"), password}, {QStringLiteral("profile_id"), profileId},
+                        {QStringLiteral("mode"), mode}});
+}
+
+void Bridge::vaultRemove(const QString &id)
+{
+    request(QStringLiteral("vault.remove"), QVariantMap{{QStringLiteral("id"), id}});
+}
+
 void Bridge::loadSecurity()
 {
     request(QStringLiteral("killswitch.list"), {});
@@ -4553,6 +4574,10 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             emit pinRejected(code == QStringLiteral("locked_out") ? msg : QString());
             return;
         }
+        if (method.startsWith(QStringLiteral("vault.")) || method.startsWith(QStringLiteral("browser.profile."))) {
+            emit vaultListed(m_vaultEntries, m_vaultProfiles, msg);
+            return;
+        }
         if (method == QStringLiteral("recovery_pin.set") || method == QStringLiteral("recovery_pin.status")) {
             emit recoveryPinResult(false, msg);
             return;
@@ -5223,6 +5248,14 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         if (rep.isEmpty())
             rep = result.value(QStringLiteral("last_report")).toMap();
         emit emergencyReport(rep, result.value(QStringLiteral("engaged")).toBool());
+    } else if (method == QStringLiteral("vault.list")) {
+        m_vaultEntries = result.value(QStringLiteral("entries")).toList();
+        emit vaultListed(m_vaultEntries, m_vaultProfiles, QString());
+    } else if (method == QStringLiteral("browser.profile.list")) {
+        m_vaultProfiles = result.value(QStringLiteral("profiles")).toList();
+        emit vaultListed(m_vaultEntries, m_vaultProfiles, QString());
+    } else if (method == QStringLiteral("vault.add") || method == QStringLiteral("vault.remove")) {
+        vaultList();
     } else if (method == QStringLiteral("killswitch.list")) {
         m_lastSwitches = result.value(QStringLiteral("switches")).toList();
         m_lastGlobalStop = result.value(QStringLiteral("global")).toBool();

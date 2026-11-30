@@ -42,6 +42,8 @@ add_library(jarvis-core STATIC
     src/SecurityStores.cpp
     # E09 intent envelope, security judge, constitution.
     src/Judge.cpp
+    # E12 model-blind vault + browser profiles.
+    src/VaultStore.cpp
     src/RecoveryPin.cpp
     src/Config.cpp
     # E44.01 admin vs engine control tokens (admin/admin_token vs control_token).
@@ -389,6 +391,9 @@ add_test(NAME approval_proof_test COMMAND approval_proof_test)
 add_executable(judge_test tests/judge_test.cpp)
 target_link_libraries(judge_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME judge_test COMMAND judge_test)
+add_executable(vault_store_test tests/vault_store_test.cpp)
+target_link_libraries(vault_store_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME vault_store_test COMMAND vault_store_test)
 
 # E07.01: audit hash chain (tamper detection), redaction, JSONL export/verify.
 add_executable(audit_chain_test tests/audit_chain_test.cpp)

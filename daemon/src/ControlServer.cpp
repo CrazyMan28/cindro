@@ -250,6 +250,19 @@ bool ControlServer::start()
     McpRegistry::setStdioSandboxDir(dataDir() + QStringLiteral("/mcp-sandbox"));
     loadToolPins();
     startGateway();
+    // E12: the vault (key via SecretCipher) and the browser profile store.
+    m_vault.setDir(Config::configDir() + QStringLiteral("/vault"));
+    {
+        QString verr;
+        if (!m_vault.open(&verr))
+            qWarning("jarvisd: vault locked: %s", qPrintable(verr));
+    }
+    m_profiles.setDir(dataDir() + QStringLiteral("/browser-profiles"));
+    // E12.05: migrate away from per-session Chrome profiles — sweep the ones whose
+    // session no longer exists (they used to leak forever).
+    for (const QString &sid : QDir(dataDir() + QStringLiteral("/agent")).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+        if (!m_store.get(sid))
+            QDir(dataDir() + QStringLiteral("/agent/") + sid + QStringLiteral("/chrome")).removeRecursively();
     if (!m_approvalStore.open())
         qWarning("jarvisd: approval store unavailable: %s",
                  qPrintable(m_approvalStore.lastError()));
@@ -775,6 +788,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = dispatchJudge(req);
     else if (isGatewayMethod(m))
         resp = dispatchGateway(req);
+    else if (isVaultMethod(m))
+        resp = dispatchVault(req);
     else if (m.startsWith(QStringLiteral("recovery_pin.")) || m == QStringLiteral("auth.pin"))
         resp = handleRecoveryPin(req);
     else if (m == QStringLiteral("approval.request"))
@@ -953,6 +968,10 @@ bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, Q
         // E09: read the judge / constitution / intent; PROPOSE a constitution rule.
         QStringLiteral("judge.profile.get"), QStringLiteral("judge.status"), QStringLiteral("constitution.list"),
         QStringLiteral("constitution.propose"), QStringLiteral("intent.get"), QStringLiteral("policy.decisions"),
+        // E12: the agent may ASK to be logged in (it never sees a password) and
+        // take / release a browser profile it is allowed to use.
+        QStringLiteral("vault.list"), QStringLiteral("vault.login"), QStringLiteral("browser.profile.acquire"),
+        QStringLiteral("browser.profile.release"), QStringLiteral("browser.profile.list"),
         QStringLiteral("phone.policy.list"), QStringLiteral("phone.policy.test"),
         // phone.mcp is hard-gated daemon-side by Phone Permissions.
         QStringLiteral("phone.mcp"),
@@ -4999,6 +5018,11 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
 
 bool ControlServer::deleteSession(const QString &sessionId, QString *err)
 {
+    // E12.05: a deleted session gives back its browser profile and leaves no
+    // stray per-session Chrome profile behind.
+    m_profiles.release(sessionId);
+    QDir(dataDir() + QStringLiteral("/agent/") + sessionId + QStringLiteral("/chrome")).removeRecursively();
+    m_vaultLoginAt.remove(sessionId);
     // 1) Tear down any live brain for this session (cancel its turn first so a
     //    running tool loop is asked to stop, then delete + drop the map entry).
     if (Brain *brain = m_brains.take(sessionId)) {
@@ -14069,6 +14093,31 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
     if (!sessionId.isEmpty() && !m_planApprovedSessions.contains(sessionId)
         && (m_settings.agentMode() == QStringLiteral("plan") || m_selfPlanModeSessions.contains(sessionId)))
         ctx.sessionMode = QStringLiteral("Plan");
+    // E12.02 / E12.03: a session on a vault-bound profile (where logins happen)
+    // can never read the page (eval / raw CDP / DOM snapshot / devtools), and no
+    // screen frame is taken for 15 s after a fill.
+    if (!sessionId.isEmpty()) {
+        const QString held = m_profiles.heldBy(sessionId);
+        const auto prof = held.isEmpty() ? std::optional<BrowserProfile>() : m_profiles.get(held);
+        if (prof && prof->vaultBound)
+            for (const char *t : {"browser.eval", "browser.cdp", "browser.snapshot", "browser.devtools*", "browser.console*"}) {
+                PolicyRule r;
+                r.id = QStringLiteral("VAULT-BOUND");
+                r.layer = QStringLiteral("deny");
+                r.match = QJsonObject{{QStringLiteral("tool"), QString::fromLatin1(t)}};
+                r.note = QStringLiteral("This browser holds your logins: agents cannot read the page here");
+                ctx.rules.prepend(r);
+            }
+        if (QDateTime::currentMSecsSinceEpoch() - m_vaultLoginAt.value(sessionId, 0) < 15000)
+            for (const char *t : {"*screenshot*", "*snapshot*", "*frame*", "video.*", "screen.*", "clipboard.*"}) {
+                PolicyRule r;
+                r.id = QStringLiteral("VAULT-BLACKOUT");
+                r.layer = QStringLiteral("deny");
+                r.match = QJsonObject{{QStringLiteral("tool"), QString::fromLatin1(t)}};
+                r.note = QStringLiteral("A login was just filled: no screen capture for a moment");
+                ctx.rules.prepend(r);
+            }
+    }
     // E11.01: trust domains. Untagged actors are "personal"; a target's domain
     // comes from its tag. Crossing domains is denied by default (engine H-3).
     if (a.actorDomain.isEmpty()) {
@@ -15756,6 +15805,394 @@ Response ControlServer::dispatchGateway(const Request &req)
         }
         return Response::success(req.id, QJsonObject{{QStringLiteral("servers"), servers},
                                                      {QStringLiteral("gateway_port"), m_gatewayPort}});
+    }
+    return Response::failure(req.id, QStringLiteral("unknown_method"), m);
+}
+
+// ---------------------------------------------------------------------------
+// E12: the model-blind vault + browser profiles.
+bool ControlServer::isVaultMethod(const QString &m)
+{
+    return m.startsWith(QStringLiteral("vault.")) || m.startsWith(QStringLiteral("browser.profile."));
+}
+
+QString ControlServer::sessionBot(const QString &sessionId)
+{
+    const auto row = m_store.get(sessionId);
+    return row && !row->agent.isEmpty() ? row->agent : QStringLiteral("cindro");
+}
+
+void ControlServer::vaultFillAsync(const QString &profileDir, const VaultEntry &e, const QString &password,
+                                   std::function<void(bool, const QString &)> done)
+{
+    // The fill happens HERE, over the profile's own DevTools endpoint — the
+    // password never reaches the engine or the model. Only a page whose origin
+    // is exactly the credential's origin is filled (origin binding).
+    QFile f(profileDir + QStringLiteral("/DevToolsActivePort"));
+    if (!f.open(QIODevice::ReadOnly))
+        return done(false, QStringLiteral("the browser for this profile is not running (no DevTools port)"));
+    const int port = QString::fromLatin1(f.readLine()).trimmed().toInt();
+    if (port <= 0)
+        return done(false, QStringLiteral("bad DevTools port"));
+    if (!m_nam)
+        m_nam = new QNetworkAccessManager(this);
+    QNetworkRequest lr{QUrl(QStringLiteral("http://127.0.0.1:%1/json/list").arg(port))};
+    lr.setTransferTimeout(5000);
+    QNetworkReply *reply = m_nam->get(lr);
+    connect(reply, &QNetworkReply::finished, this, [reply, e, password, done] {
+        reply->deleteLater();
+        QString wsUrl;
+        for (const QJsonValue &v : QJsonDocument::fromJson(reply->readAll()).array()) {
+            const QJsonObject t = v.toObject();
+            if (t.value(QStringLiteral("type")).toString() == QStringLiteral("page")
+                && VaultStore::normalizeOrigin(t.value(QStringLiteral("url")).toString()) == e.origin) {
+                wsUrl = t.value(QStringLiteral("webSocketDebuggerUrl")).toString();
+                break;
+            }
+        }
+        if (wsUrl.isEmpty())
+            return done(false, QStringLiteral("open the %1 login page in the agent's browser first").arg(e.origin));
+        auto *ws = new QWebSocket();
+        auto finished = std::make_shared<bool>(false);
+        auto finish = [ws, done, finished](bool ok, const QString &why) {
+            if (*finished)
+                return;
+            *finished = true;
+            ws->close();
+            ws->deleteLater();
+            done(ok, why);
+        };
+        QObject::connect(ws, &QWebSocket::connected, ws, [ws, e, password] {
+            // Values go in as JSON string literals (no script injection), then the
+            // page's own input events fire so frameworks see them.
+            const QString js = QStringLiteral(
+                "(() => { if (location.origin !== %1) return 'wrong-origin';"
+                " const pw = document.querySelector('input[type=password]'); if (!pw) return 'no-field';"
+                " const form = pw.form || document;"
+                " const user = form.querySelector('input[type=email],input[autocomplete=username],input[name*=user i],input[name*=login i],input[type=text]');"
+                " const set = (el, v) => { const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');"
+                "   d.set.call(el, v); el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); };"
+                " if (user) set(user, %2); set(pw, %3); return 'filled'; })()")
+                                   .arg(QString::fromUtf8(QJsonDocument(QJsonArray{e.origin}).toJson(QJsonDocument::Compact)).mid(1).chopped(1),
+                                        QString::fromUtf8(QJsonDocument(QJsonArray{e.username}).toJson(QJsonDocument::Compact)).mid(1).chopped(1),
+                                        QString::fromUtf8(QJsonDocument(QJsonArray{password}).toJson(QJsonDocument::Compact)).mid(1).chopped(1));
+            ws->sendTextMessage(QString::fromUtf8(QJsonDocument(QJsonObject{
+                {QStringLiteral("id"), 1}, {QStringLiteral("method"), QStringLiteral("Runtime.evaluate")},
+                {QStringLiteral("params"), QJsonObject{{QStringLiteral("expression"), js},
+                                                       {QStringLiteral("returnByValue"), true}}}}).toJson(QJsonDocument::Compact)));
+        });
+        QObject::connect(ws, &QWebSocket::textMessageReceived, ws, [finish](const QString &msg) {
+            const QJsonObject o = QJsonDocument::fromJson(msg.toUtf8()).object();
+            if (o.value(QStringLiteral("id")).toInt() != 1)
+                return;
+            const QString v = o.value(QStringLiteral("result")).toObject().value(QStringLiteral("result")).toObject()
+                                  .value(QStringLiteral("value")).toString();
+            finish(v == QStringLiteral("filled"), v == QStringLiteral("filled") ? QString() : QStringLiteral("fill failed: ") + v);
+        });
+        QObject::connect(ws, &QWebSocket::errorOccurred, ws, [finish](QAbstractSocket::SocketError) {
+            finish(false, QStringLiteral("DevTools connection failed"));
+        });
+        QTimer::singleShot(10000, ws, [finish] { finish(false, QStringLiteral("DevTools timed out")); });
+        ws->open(QUrl(wsUrl));
+    });
+}
+
+Response ControlServer::dispatchVault(const Request &req)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+    static const QSet<QString> engineOk = {QStringLiteral("vault.list"), QStringLiteral("vault.login"),
+                                           QStringLiteral("browser.profile.acquire"), QStringLiteral("browser.profile.release"),
+                                           QStringLiteral("browser.profile.list")};
+    if (!human && !engineOk.contains(m))
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("forbidden: %1 is the user's").arg(m));
+    QString err;
+    if (m == QStringLiteral("vault.list")) {
+        QJsonArray a;
+        for (const VaultEntry &e : m_vault.list())
+            a.append(e.toMeta()); // metadata only, never a secret
+        return Response::success(req.id, QJsonObject{{QStringLiteral("entries"), a}, {QStringLiteral("open"), m_vault.isOpen()}});
+    }
+    if (m == QStringLiteral("vault.add") || m == QStringLiteral("vault.update")) {
+        // E12.07: typed into the desktop / phone dialog — never a transcript.
+        // The password is registered with the Redactor before anything logs.
+        const QString pw = p.value(QStringLiteral("password")).toString();
+        if (!pw.isEmpty())
+            Redactor::registerSecret(pw);
+        VaultEntry e;
+        e.origin = p.value(QStringLiteral("origin")).toString();
+        e.username = p.value(QStringLiteral("username")).toString();
+        e.profileId = p.value(QStringLiteral("profile_id")).toString();
+        e.domain = p.value(QStringLiteral("domain")).toString(QStringLiteral("personal"));
+        e.mode = p.value(QStringLiteral("mode")).toString(QStringLiteral("ask"));
+        QString id;
+        if (m == QStringLiteral("vault.add")) {
+            id = m_vault.add(e, pw, &err);
+        } else {
+            id = p.value(QStringLiteral("id")).toString();
+            auto cur = m_vault.get(id);
+            if (!cur)
+                return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such entry"));
+            e.id = id;
+            e.created = cur->created;
+            e.origin = VaultStore::normalizeOrigin(e.origin.isEmpty() ? cur->origin : e.origin);
+            if (!m_vault.update(id, e, pw))
+                id.clear();
+        }
+        if (id.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), err.isEmpty() ? QStringLiteral("cannot save") : err);
+        m_audit.record(m, true, QStringLiteral("high"), QStringLiteral("credential %1 for %2 (%3)").arg(id, VaultStore::normalizeOrigin(e.origin), e.mode));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("id"), id}});
+    }
+    if (m == QStringLiteral("vault.remove")) {
+        if (!m_vault.remove(p.value(QStringLiteral("id")).toString()))
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such entry"));
+        m_audit.record(m, true, QStringLiteral("high"), p.value(QStringLiteral("id")).toString());
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("vault.recovery.export")) {
+        // Needs the recovery PIN itself (it IS the key that unwraps the blob).
+        if (m_recoveryPin->check(p.value(QStringLiteral("pin")).toString(), 0) != RecoveryPin::Check::Ok)
+            return Response::failure(req.id, QStringLiteral("bad_pin"), QStringLiteral("the recovery PIN is required"));
+        const QByteArray blob = m_vault.recoveryBlob(p.value(QStringLiteral("pin")).toString(), &err);
+        m_audit.record(QStringLiteral("incident.vault_recovery_export"), !blob.isEmpty(), QStringLiteral("high"), QStringLiteral("vault recovery blob exported"));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("blob"), QString::fromLatin1(blob.toBase64())}});
+    }
+    if (m == QStringLiteral("vault.recovery.restore")) {
+        if (!m_vault.restoreFromRecovery(QByteArray::fromBase64(p.value(QStringLiteral("blob")).toString().toLatin1()),
+                                         p.value(QStringLiteral("pin")).toString(), &err))
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        m_audit.record(QStringLiteral("incident.vault_recovery_restore"), true, QStringLiteral("high"), QStringLiteral("vault key restored from the recovery blob"));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("vault.login")) {
+        // E12.02: the agent asks to be logged in; it never sees the password.
+        const QString sid = p.value(QStringLiteral("session_id")).toString();
+        const QString origin = VaultStore::normalizeOrigin(p.value(QStringLiteral("origin")).toString());
+        QString profileId = m_profiles.heldBy(sid);
+        const auto entry = m_vault.forOrigin(origin, profileId);
+        if (origin.isEmpty() || !entry)
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no saved login for that site"));
+        if (profileId.isEmpty())
+            profileId = entry->profileId;
+        const auto prof = m_profiles.get(profileId);
+        if (!prof || !prof->vaultBound)
+            return Response::failure(req.id, QStringLiteral("forbidden"),
+                                     QStringLiteral("logins happen only in a vault-bound browser profile"));
+        if (prof->trustDomain != entry->domain)
+            return Response::failure(req.id, QStringLiteral("forbidden"),
+                                     QStringLiteral("that login is in the %1 domain, the browser is in %2").arg(entry->domain, prof->trustDomain));
+        CanonicalAction a;
+        a.tool = QStringLiteral("vault.autofill");
+        a.target = QStringLiteral("origin:") + origin;
+        a.args = QJsonObject{{QStringLiteral("origin"), origin}, {QStringLiteral("profile"), profileId}};
+        a.actor = sessionBot(sid);
+        const Decision d = decideAction(a, sid);
+        if (d.decision == QStringLiteral("deny"))
+            return Response::failure(req.id, QStringLiteral("policy_denied"), d.reason);
+        // E12.06: a site used for the first time asks; "ask me each time" asks
+        // every time — both as a bound approval answered with the fingerprint.
+        const bool firstUse = !m_vault.usedOrigins().contains(origin);
+        const bool mustAsk = firstUse || entry->mode == QStringLiteral("ask") || d.decision == QStringLiteral("ask");
+        if (mustAsk) {
+            const QString k = sid + QLatin1Char('|') + origin;
+            const QString prev = m_vaultApprovals.value(k);
+            const auto row = prev.isEmpty() || !m_approvalStore.isOpen() ? std::optional<ApprovalRow>() : m_approvalStore.get(prev);
+            if (row && row->state == QStringLiteral("allow") && !row->consumed) {
+                m_approvalStore.consume(prev);
+                m_vaultApprovals.remove(k);
+            } else if (row && row->state == QStringLiteral("pending")) {
+                return Response::failure(req.id, QStringLiteral("needs_approval"),
+                                         QStringLiteral("waiting for the user's approval (%1)").arg(prev));
+            } else {
+                Decision dd = d;
+                dd.reason = firstUse ? QStringLiteral("First login to %1 — confirm it is the site you expect").arg(origin)
+                                     : QStringLiteral("You asked to approve each login to %1").arg(origin);
+                const QString aid = registerAsk(QStringLiteral("ask"), QStringLiteral("vault"), sid,
+                                                QStringLiteral("Log %1 in to %2 as %3?").arg(a.actor, origin, entry->username),
+                                                QJsonArray{QStringLiteral("Log in"), QStringLiteral("Deny")}, QStringLiteral("high"),
+                                                QJsonObject{{QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
+                                                                                                    {QStringLiteral("action_hash"), a.hash()},
+                                                                                                    {QStringLiteral("actor"), a.actor},
+                                                                                                    {QStringLiteral("policy_rev"), d.policyRev}}},
+                                                            {QStringLiteral("card"), PolicyEngine::approvalCard(a, dd)}},
+                                                600000);
+                m_vaultApprovals.insert(k, aid);
+                return Response::failure(req.id, QStringLiteral("needs_approval"),
+                                         QStringLiteral("this login needs the user's approval (%1); call again once approved").arg(aid));
+            }
+        }
+        const QString pw = m_vault.secret(entry->id);
+        if (pw.isEmpty())
+            return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("the vault is locked"));
+        const ReplyCtx rc = m_replyCtx;
+        const VaultEntry e = *entry;
+        vaultFillAsync(m_profiles.profileDir(profileId), e, pw, [this, rc, e, sid, origin](bool ok, const QString &why) {
+            if (ok) {
+                m_vault.markUsed(origin);
+                m_vault.touch(e.id);
+                m_vaultLoginAt.insert(sid, QDateTime::currentMSecsSinceEpoch());
+            }
+            m_audit.record(QStringLiteral("vault.login"), ok, QStringLiteral("high"),
+                           QStringLiteral("%1 as %2: %3").arg(origin, e.username, ok ? QStringLiteral("filled") : why), sid);
+            completeDeferred(rc, Response::success(rc.req.id, QJsonObject{{QStringLiteral("ok"), ok},
+                                                                          {QStringLiteral("message"), ok ? QStringLiteral("logged in fields filled") : why}}));
+        });
+        return Response::deferredReply(req.id);
+    }
+    if (m == QStringLiteral("vault.vaultwarden.configure")) {
+        // E12.08: a SERVICE login (a Vaultwarden user that is a member of ONLY
+        // the "Cindro" collection). Its secrets live in the daemon's encrypted
+        // secrets store; the user's own vault is never touched.
+        const QJsonObject cfg{{QStringLiteral("server"), p.value(QStringLiteral("server")).toString()},
+                              {QStringLiteral("collection_id"), p.value(QStringLiteral("collection_id")).toString()},
+                              {QStringLiteral("profile_id"), p.value(QStringLiteral("profile_id")).toString()},
+                              {QStringLiteral("domain"), p.value(QStringLiteral("domain")).toString(QStringLiteral("personal"))}};
+        if (!cfg.value(QStringLiteral("server")).toString().startsWith(QStringLiteral("https://"))
+            || cfg.value(QStringLiteral("collection_id")).toString().isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("server (https) and collection_id are required"));
+        for (const char *k : {"client_id", "client_secret", "master_password"})
+            if (p.contains(QLatin1String(k))) {
+                Redactor::registerSecret(p.value(QLatin1String(k)).toString());
+                m_settings.setApiKey(QStringLiteral("vaultwarden_") + QLatin1String(k), p.value(QLatin1String(k)).toString());
+            }
+        QSaveFile f(Config::configDir() + QStringLiteral("/vault/vaultwarden.json"));
+        QDir().mkpath(Config::configDir() + QStringLiteral("/vault"));
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write(QJsonDocument(cfg).toJson());
+            f.commit();
+        }
+        m_audit.record(m, true, QStringLiteral("high"), QStringLiteral("Vaultwarden collection %1 on %2")
+                                                           .arg(cfg.value(QStringLiteral("collection_id")).toString(),
+                                                                cfg.value(QStringLiteral("server")).toString()));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("vault.vaultwarden.sync")) {
+        QFile cf(Config::configDir() + QStringLiteral("/vault/vaultwarden.json"));
+        const QJsonObject cfg = cf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(cf.readAll()).object() : QJsonObject();
+        if (cfg.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("configure Vaultwarden first"));
+        const QString coll = cfg.value(QStringLiteral("collection_id")).toString();
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        ControlTokens::scrubChildEnvironment(env);
+        env.insert(QStringLiteral("BITWARDENCLI_APPDATA_DIR"), Config::configDir() + QStringLiteral("/vault/bw"));
+        env.insert(QStringLiteral("BW_CLIENTID"), m_settings.apiKey(QStringLiteral("vaultwarden_client_id")));
+        env.insert(QStringLiteral("BW_CLIENTSECRET"), m_settings.apiKey(QStringLiteral("vaultwarden_client_secret")));
+        env.insert(QStringLiteral("BW_PASSWORD"), m_settings.apiKey(QStringLiteral("vaultwarden_master_password")));
+        auto bw = [&](const QStringList &args, QString *out) {
+            QProcess pr;
+            pr.setProcessEnvironment(env);
+            pr.start(qEnvironmentVariable("JARVIS_BW_PROGRAM", QStringLiteral("bw")), args);
+            if (!pr.waitForFinished(60000)) {
+                pr.kill();
+                return false;
+            }
+            if (out)
+                *out = QString::fromUtf8(pr.readAllStandardOutput());
+            return pr.exitCode() == 0;
+        };
+        QString session;
+        bw({QStringLiteral("config"), QStringLiteral("server"), cfg.value(QStringLiteral("server")).toString()}, nullptr);
+        bw({QStringLiteral("login"), QStringLiteral("--apikey")}, nullptr); // already-logged-in is fine
+        if (!bw({QStringLiteral("unlock"), QStringLiteral("--passwordenv"), QStringLiteral("BW_PASSWORD"), QStringLiteral("--raw")}, &session)
+            || session.trimmed().isEmpty())
+            return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("could not unlock the Cindro service account"));
+        Redactor::registerSecret(session.trimmed());
+        QString items;
+        if (!bw({QStringLiteral("list"), QStringLiteral("items"), QStringLiteral("--collectionid"), coll,
+                 QStringLiteral("--session"), session.trimmed()}, &items))
+            return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("could not list the Cindro collection"));
+        QSet<QString> seen;
+        int added = 0, updated = 0, removed = 0;
+        for (const QJsonValue &v : QJsonDocument::fromJson(items.toUtf8()).array()) {
+            const QJsonObject it = v.toObject();
+            // Belt and braces: only items that really are in the Cindro collection.
+            if (!it.value(QStringLiteral("collectionIds")).toArray().contains(QJsonValue(coll)))
+                continue;
+            const QJsonObject login = it.value(QStringLiteral("login")).toObject();
+            const QString uri = login.value(QStringLiteral("uris")).toArray().at(0).toObject().value(QStringLiteral("uri")).toString();
+            const QString origin = VaultStore::normalizeOrigin(uri);
+            const QString pw = login.value(QStringLiteral("password")).toString();
+            if (origin.isEmpty() || pw.isEmpty())
+                continue;
+            QString mode = QStringLiteral("ask");
+            for (const QJsonValue &fv : it.value(QStringLiteral("fields")).toArray())
+                if (fv.toObject().value(QStringLiteral("name")).toString() == QStringLiteral("cindro_mode")
+                    && fv.toObject().value(QStringLiteral("value")).toString() == QStringLiteral("auto"))
+                    mode = QStringLiteral("auto");
+            const QString ext = it.value(QStringLiteral("id")).toString();
+            seen.insert(ext);
+            VaultEntry e;
+            e.origin = origin;
+            e.username = login.value(QStringLiteral("username")).toString();
+            e.profileId = cfg.value(QStringLiteral("profile_id")).toString();
+            e.domain = cfg.value(QStringLiteral("domain")).toString(QStringLiteral("personal"));
+            e.mode = mode;
+            e.source = QStringLiteral("vaultwarden");
+            e.externalId = ext;
+            QString existing;
+            for (const VaultEntry &x : m_vault.list())
+                if (x.source == QStringLiteral("vaultwarden") && x.externalId == ext)
+                    existing = x.id;
+            if (existing.isEmpty()) {
+                if (!m_vault.add(e, pw).isEmpty())
+                    ++added;
+            } else {
+                e.id = existing;
+                e.created = m_vault.get(existing)->created;
+                m_vault.update(existing, e, pw);
+                ++updated;
+            }
+        }
+        // Un-sharing removes access: anything no longer in the collection goes.
+        for (const VaultEntry &x : m_vault.list())
+            if (x.source == QStringLiteral("vaultwarden") && !seen.contains(x.externalId) && m_vault.remove(x.id))
+                ++removed;
+        bw({QStringLiteral("lock")}, nullptr);
+        m_audit.record(m, true, QStringLiteral("high"), QStringLiteral("Vaultwarden sync: %1 added, %2 updated, %3 removed")
+                                                           .arg(added).arg(updated).arg(removed));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("added"), added}, {QStringLiteral("updated"), updated},
+                                                     {QStringLiteral("removed"), removed}});
+    }
+    if (m == QStringLiteral("browser.profile.list")) {
+        QJsonArray a;
+        for (const BrowserProfile &bp : m_profiles.list())
+            a.append(bp.toJson());
+        return Response::success(req.id, QJsonObject{{QStringLiteral("profiles"), a}});
+    }
+    if (m == QStringLiteral("browser.profile.create")) {
+        const QString id = m_profiles.create(p.value(QStringLiteral("bot_id")).toString(QStringLiteral("cindro")),
+                                             p.value(QStringLiteral("domain")).toString(), p.value(QStringLiteral("vault_bound")).toBool(), &err);
+        if (id.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), err);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("dir"), m_profiles.profileDir(id)}});
+    }
+    if (m == QStringLiteral("browser.profile.share")) {
+        if (!m_profiles.share(p.value(QStringLiteral("id")).toString(), p.value(QStringLiteral("bot_id")).toString(),
+                              p.value(QStringLiteral("on")).toBool(true)))
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such profile"));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("browser.profile.remove")) {
+        if (!m_profiles.remove(p.value(QStringLiteral("id")).toString()))
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such profile"));
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
+    }
+    if (m == QStringLiteral("browser.profile.acquire")) {
+        const QString sid = p.value(QStringLiteral("session_id")).toString();
+        const QString id = p.value(QStringLiteral("profile_id")).toString();
+        QString dom = m_domains.domainOf(QStringLiteral("session"), sid);
+        if (dom.isEmpty())
+            dom = m_domains.domainOf(QStringLiteral("agent"), sessionBot(sid));
+        if (!m_profiles.acquire(id, sid, sessionBot(sid), dom.isEmpty() ? QStringLiteral("personal") : dom, &err))
+            return Response::failure(req.id, QStringLiteral("forbidden"), err);
+        return Response::success(req.id, QJsonObject{{QStringLiteral("dir"), m_profiles.profileDir(id)}});
+    }
+    if (m == QStringLiteral("browser.profile.release")) {
+        m_profiles.release(p.value(QStringLiteral("session_id")).toString());
+        return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
     }
     return Response::failure(req.id, QStringLiteral("unknown_method"), m);
 }

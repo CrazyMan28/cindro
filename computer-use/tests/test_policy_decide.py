@@ -69,3 +69,17 @@ def test_shadow_judge_ask_keeps_legacy_behaviour(monkeypatch):
 def test_old_daemon_falls_back(monkeypatch):
     _daemon(monkeypatch, exc=RuntimeError("unknown method policy.decide"))
     assert policy._decide_gate("bash", {}) is False
+
+
+def test_tool_output_is_redacted():
+    out = policy.redact_text("ok api_key=sk-abcdefghijklmnopqrstuv token: ghp_abcdefghijklmnopqrstuvwxyz12 "
+                             "password=hunter2hunter2 plain text stays")
+    assert "sk-abcdef" not in out and "ghp_abc" not in out and "hunter2" not in out
+    assert "plain text stays" in out
+
+    class B:
+        type = "text"
+        text = "AKIAABCDEFGHIJKLMNOP leaked"
+    blocks = [B()]
+    policy._redact_result((blocks, {}))
+    assert "AKIA" not in blocks[0].text

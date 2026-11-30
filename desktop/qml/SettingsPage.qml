@@ -2648,6 +2648,75 @@ Item {
                 Layout.leftMargin: 2
             }
 
+            // ---- E12.07: Passwords (model-blind vault) --------------------------------
+            Widgets.SectionCard {
+                id: vaultCard
+                Layout.fillWidth: true
+                property var entries: []
+                property var profiles: []
+                property string err: ""
+                Component.onCompleted: if (bridge.connected) bridge.vaultList()
+                Connections {
+                    target: bridge
+                    function onVaultListed(entries, profiles, error) {
+                        vaultCard.entries = entries; vaultCard.profiles = profiles; vaultCard.err = error
+                    }
+                }
+                Text { text: "Passwords"; color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.Medium }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: "Saved here, encrypted on this computer. Cindro logs bots in by filling the page itself — a bot never sees a password. The first login to a site, and sites set to “ask me each time”, need your fingerprint."
+                    color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 12
+                }
+                Repeater {
+                    model: vaultCard.entries
+                    delegate: RowLayout {
+                        id: vrow
+                        required property var modelData
+                        Layout.fillWidth: true; spacing: 8
+                        Text { Layout.fillWidth: true; elide: Text.ElideRight
+                               text: vrow.modelData.origin + "  ·  " + vrow.modelData.username
+                                     + "  ·  " + (vrow.modelData.mode === "auto" ? "logs in by itself" : "asks each time")
+                                     + (vrow.modelData.source === "vaultwarden" ? "  ·  Vaultwarden" : "")
+                               color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12 }
+                        Widgets.PillButton { label: "Delete"; visible: vrow.modelData.source !== "vaultwarden"
+                                             onClicked: bridge.vaultRemove(vrow.modelData.id) }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 6
+                    TextField { id: vOrigin; Layout.fillWidth: true; placeholderText: "https://site.example"
+                                color: Theme.text; placeholderTextColor: Theme.textFaint
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                    TextField { id: vUser; implicitWidth: 140; placeholderText: "username"
+                                color: Theme.text; placeholderTextColor: Theme.textFaint
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                    TextField { id: vPass; implicitWidth: 140; placeholderText: "password"; echoMode: TextInput.Password
+                                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                                color: Theme.text; placeholderTextColor: Theme.textFaint
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 6
+                    ComboBox { id: vProfile; implicitWidth: 200
+                               model: vaultCard.profiles.filter(function(p) { return p.vault_bound })
+                                                       .map(function(p) { return p.id + " · " + p.bot_id + " · " + p.trust_domain }) }
+                    ComboBox { id: vMode; implicitWidth: 170; model: ["ask me each time", "log in by itself"] }
+                    Widgets.PillButton {
+                        label: "Save login"; primary: true
+                        enabledBtn: bridge.connected && vOrigin.text.length > 0 && vPass.text.length > 0
+                        onClicked: {
+                            bridge.vaultAdd(vOrigin.text.trim(), vUser.text.trim(), vPass.text,
+                                            vProfile.currentText.split(" · ")[0] || "",
+                                            vMode.currentIndex === 1 ? "auto" : "ask")
+                            vPass.text = ""   // gone from the UI right away
+                            vOrigin.text = ""; vUser.text = ""
+                        }
+                    }
+                    Text { text: vaultCard.err; color: Theme.amber; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight }
+                }
+            }
+
             // ---- E10: approvals = your phone's fingerprint; recovery PIN ------------
             Widgets.SectionCard {
                 id: approvalsCard

@@ -330,6 +330,11 @@ public:
     Q_INVOKABLE void emergencyResume();
     Q_INVOKABLE void killSwitch(const QString &scope, const QString &id, bool stop);
     Q_INVOKABLE void loadSecurity();
+    // E12.07 Passwords: typed here, never in a transcript, never queued offline.
+    Q_INVOKABLE void vaultList();
+    Q_INVOKABLE void vaultAdd(const QString &origin, const QString &username, const QString &password,
+                              const QString &profileId, const QString &mode);
+    Q_INVOKABLE void vaultRemove(const QString &id);
     Q_INVOKABLE void setRecoveryPin(const QString &pin, const QString &currentPin);
 
     // ---- Memory (Contract A v3) --------------------------------------------
@@ -873,6 +878,7 @@ signals:
     void approvalForwarded(const QString &approvalId, const QString &code, const QString &message);
     void recoveryPinStatus(const QVariantMap &status);
     void emergencyReport(const QVariantMap &report, bool engaged);
+    void vaultListed(const QVariantList &entries, const QVariantList &profiles, const QString &error);
     void securityLoaded(const QVariantList &switches, const QVariantList &incidents, bool globalStop);
     void recoveryPinResult(bool ok, const QString &message);
 
@@ -1102,6 +1108,7 @@ private slots:
 private:
     QString m_pinSetupChallenge, m_pinSetupPin; // E10.12: unlock right after the first PIN is set
     QVariantList m_lastSwitches, m_lastIncidents; // E11
+    QVariantList m_vaultEntries, m_vaultProfiles; // E12
     bool m_lastGlobalStop = false;
 
     int nextId();

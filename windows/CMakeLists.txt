@@ -169,6 +169,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/ApprovalKeyStore.cpp # M2 E10
     ${CORE_DIR}/src/SecurityStores.cpp # M2 E11
     ${CORE_DIR}/src/Judge.cpp          # M2 E09
+    ${CORE_DIR}/src/VaultStore.cpp     # M2 E12
     ${CORE_DIR}/src/PolicyStore.cpp   # M2 E08 (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/ClientOutbox.cpp   # M1 E05 (must match core/CMakeLists.txt)
     # Headers (AUTOMOC) — same set as core/CMakeLists.txt.

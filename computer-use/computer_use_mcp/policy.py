@@ -629,6 +629,43 @@ _READ_TOOL = __import__("re").compile(
 _DECIDE_TIMEOUT = float(os.environ.get("JARVIS_POLICY_DECIDE_TIMEOUT", "30"))  # a promoted judge may take ~25 s
 
 
+# --- E12.03: secrets never come back out of a tool -------------------------
+_SECRET_RX = __import__("re").compile(
+    r"(sk-(?:ant-|proj-|live-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|"
+    r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|"
+    r"(?i:(?:password|passwd|secret|api[_-]?key|token|bearer)[\"']?\s*[:=]\s*[\"']?)[^\s\"',;}]{6,})")
+
+
+def redact_text(text: str) -> str:
+    """Mask credential-shaped strings in anything a tool returns (clipboard,
+    logs, page text, command output) before the model sees it."""
+    if not isinstance(text, str) or not text:
+        return text
+
+    def _mask(m):
+        s = m.group(0)
+        for sep in (":", "="):
+            if sep in s[:40] and not s.startswith(("sk-", "gh", "xox", "AKIA", "AIza", "eyJ", "-----")):
+                head = s[: s.index(sep) + 1]
+                return head + "[REDACTED]"
+        return "[REDACTED]"
+
+    return _SECRET_RX.sub(_mask, text)
+
+
+def _redact_result(result):
+    try:
+        blocks = result[0] if isinstance(result, tuple) else result
+        for b in blocks or []:
+            if getattr(b, "type", "") == "text" and isinstance(getattr(b, "text", None), str):
+                b.text = redact_text(b.text)
+    except Exception:  # noqa: BLE001 - never break a tool over redaction
+        pass
+    return result
+
+
 def policy_tool_name(tool: str) -> str:
     """Engine tool -> policy tool name: the first '_' becomes the group dot
     (browser_click -> browser.click, bg_start -> bg.start)."""
@@ -718,7 +755,7 @@ def install(mcp) -> None:
         _phone_gate(name, arguments)  # phone permissions: deny + interactive ask
         _scan_command(name, arguments)  # command scanner: raises to reject
         _scan_tui_layout(name, arguments)  # tui log-page path approval: raises to reject
-        return await orig(name, arguments, *args, **kwargs)
+        return _redact_result(await orig(name, arguments, *args, **kwargs))  # E12.03
 
     mgr.call_tool = gated_call_tool
     mgr._jarvis_policy_gated = True
