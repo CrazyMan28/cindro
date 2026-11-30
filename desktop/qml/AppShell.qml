@@ -277,6 +277,12 @@ Item {
             onGoCanvas: function() { shell.currentIndex = 5 }
             onGoComputer: function() { shell.currentIndex = shell.computerIndex }
             onGoVoice: function() { shell.currentIndex = 2 }
+            // M4 / E18.06
+            onTalk: function() { if (shell.chatPanel) shell.chatPanel.startNewChat(); shell.go("bots") }
+            onOpenBot: function(botId) { shell.go("bots") }
+            onGo: function(key) { shell.go(key) }
+            onNeedsYouChanged: shell.needsYouCount = needsYou
+            Component.onCompleted: shell.needsYouCount = needsYou
         }
     }
     Component {
