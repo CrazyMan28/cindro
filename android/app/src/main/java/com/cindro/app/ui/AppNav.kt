@@ -36,7 +36,17 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.navigation
+import com.cindro.app.ui.chat.PendingFirstMessage
+import com.cindro.app.ui.shell.BotsTab
+import com.cindro.app.ui.shell.InboxTab
+import com.cindro.app.ui.shell.PhoneTab
+import com.cindro.app.ui.shell.PhoneTabBar
+import com.cindro.app.ui.shell.SearchTab
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
@@ -111,6 +121,10 @@ private object Routes {
     fun chat(id: String, wake: Boolean = false) = "chat/$id?wake=$wake"
     // 2FA + fingerprint cross-device unlock — the phone Approve leg.
     const val APPROVE = "approve/{challengeId}"
+    // M4 / E19.10: tab roots (each inside its own nested graph, PhoneTab.graph)
+    const val TAB_BOTS = "tab_bots"
+    const val TAB_INBOX = "tab_inbox"
+    const val TAB_SEARCH = "tab_search"
     fun approve(challengeId: String) = "approve/$challengeId"
 }
 
@@ -137,7 +151,7 @@ fun AppNav(
         ActivityResultContracts.RequestPermission(),
     ) { /* advisory */ }
 
-    val start = if (app.pairingStore.isPaired) Routes.CHAT_HOME else Routes.PAIR
+    val start = if (app.pairingStore.isPaired) PhoneTab.HOME.graph else Routes.PAIR
 
     LaunchedEffect(app.pairingStore.isPaired) {
         if (app.pairingStore.isPaired) {
@@ -199,6 +213,18 @@ fun AppNav(
 
     fun openDrawer() {
         drawerScope.launch { drawerState.open() }
+    }
+
+    // A bot's one standing chat (E13.06): bots.standing -> its session.
+    fun openStanding(botId: String) {
+        drawerScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    app.repository.rpc("bots.standing", com.google.gson.JsonObject().apply { addProperty("id", botId) })
+                        .get("session_id")?.asString.orEmpty()
+                }
+            }.onSuccess { sid -> if (sid.isNotEmpty()) nav.navigate(Routes.chat(sid)) }
+        }
     }
 
     /**
@@ -313,18 +339,55 @@ fun AppNav(
                 )
             }
 
-            composable(Routes.CHAT_HOME) {
-                Gated(appUnlocked, activity, { appUnlocked = true }) {
-                    NewChatScreen(
-                        viewModel = homeVm,
-                        state = homeState,
-                        conn = conn,
-                        onOpenDrawer = ::openDrawer,
-                        onSessionCreated = { id -> nav.navigate(Routes.chat(id)) },
-                        onOpenVoiceSession = { id -> nav.navigate(Routes.chat(id, wake = true)) },
-                        onTakeOver = { navigateFromDrawer(Routes.COMPUTER) },
-                        onCanvas = { navigateFromDrawer(Routes.CANVAS) },
-                    )
+            // ---- M4 / E19.01: one nested graph per bottom tab -------------------
+            // Every destination is still wrapped in Gated(): after process death the
+            // restored back stack lands on a tab root, appUnlocked is a plain
+            // remember (NOT saveable) so it comes back false, and Gated() shows the
+            // fingerprint gate before any tab content — restore stays gated.
+            navigation(route = PhoneTab.HOME.graph, startDestination = Routes.CHAT_HOME) {
+                composable(Routes.CHAT_HOME) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        NewChatScreen(
+                            viewModel = homeVm,
+                            state = homeState,
+                            conn = conn,
+                            onOpenDrawer = ::openDrawer,
+                            onSessionCreated = { id -> nav.navigate(Routes.chat(id)) },
+                            onOpenVoiceSession = { id -> nav.navigate(Routes.chat(id, wake = true)) },
+                            onTakeOver = { navigateFromDrawer(Routes.COMPUTER) },
+                            onCanvas = { navigateFromDrawer(Routes.CANVAS) },
+                        )
+                    }
+                }
+            }
+            navigation(route = PhoneTab.BOTS.graph, startDestination = Routes.TAB_BOTS) {
+                composable(Routes.TAB_BOTS) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        BotsTab(repo = app.repository, onOpenChat = { sid -> nav.navigate(Routes.chat(sid)) })
+                    }
+                }
+            }
+            navigation(route = PhoneTab.INBOX.graph, startDestination = Routes.TAB_INBOX) {
+                composable(Routes.TAB_INBOX) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        InboxTab(repo = app.repository, onOpenBot = { botId -> openStanding(botId) })
+                    }
+                }
+            }
+            navigation(route = PhoneTab.SEARCH.graph, startDestination = Routes.TAB_SEARCH) {
+                composable(Routes.TAB_SEARCH) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        SearchTab(
+                            repo = app.repository,
+                            onAsk = { text ->
+                                homeVm.createSession(onCreated = { id ->
+                                    PendingFirstMessage.stash(id, text, emptyList())
+                                    nav.navigate(Routes.chat(id))
+                                })
+                            },
+                            onOpenSession = { id -> nav.navigate(Routes.chat(id)) },
+                        )
+                    }
                 }
             }
 
@@ -454,19 +517,23 @@ fun AppNav(
                     PhonePermissionsScreen(viewModel = vm, activity = activity, onOpenDrawer = ::openDrawer)
                 }
             }
-            composable(Routes.SETTINGS) {
-                Gated(appUnlocked, activity, { appUnlocked = true }) {
-                    val vm: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(app))
-                    SettingsScreen(
-                        viewModel = vm,
-                        activity = activity,
-                        onUnpaired = {
-                            nav.navigate(Routes.PAIR) {
-                                popUpTo(nav.graph.findStartDestination().id) { inclusive = true }
-                            }
-                        },
-                        onOpenDrawer = ::openDrawer,
-                    )
+            navigation(route = PhoneTab.SETTINGS.graph, startDestination = Routes.SETTINGS) {
+                composable(Routes.SETTINGS) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        val vm: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(app))
+                        SettingsScreen(
+                            viewModel = vm,
+                            activity = activity,
+                            onUnpaired = {
+                                // pop the whole tab graph set (the start is now a nested graph)
+                                nav.navigate(Routes.PAIR) {
+                                    popUpTo(nav.graph.id) { inclusive = true }
+                                }
+                            },
+                            onOpenDrawer = ::openDrawer,
+                            onNavigate = { route -> nav.navigate(route) },
+                        )
+                    }
                 }
             }
 
@@ -488,6 +555,22 @@ fun AppNav(
                         onOpenDrawer = ::openDrawer,
                         autoStartVoice = wake,
                     )
+                }
+            }
+        }
+
+        // ---- M4 / E19.10: Home · Bots · Inbox · Search · Settings ------------
+        // Only on a tab's root, only once unlocked (never over the gate / pairing).
+        val tabRoots = setOf(Routes.CHAT_HOME, Routes.TAB_BOTS, Routes.TAB_INBOX, Routes.TAB_SEARCH, Routes.SETTINGS)
+        if (appUnlocked && currentRoute in tabRoots) {
+            val dest = currentBackStackEntry?.destination
+            val curTab = PhoneTab.entries.firstOrNull { t -> dest?.hierarchy?.any { it.route == t.graph } == true }
+            val approvalsWaiting by app.repository.pendingApprovalCount.collectAsStateWithLifecycle()
+            PhoneTabBar(current = curTab, badge = approvalsWaiting) { t ->
+                nav.navigate(t.graph) {
+                    popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
                 }
             }
         }

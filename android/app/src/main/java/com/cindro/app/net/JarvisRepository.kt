@@ -175,6 +175,8 @@ class JarvisRepository(
 
     // ---- E18.01 interface prefs (server-side, synced across devices) ----------
     val uiPrefs: StateFlow<com.google.gson.JsonObject?> get() = client.uiPrefs
+    /** M4 / E19.10: approvals waiting on you (Home tab badge). */
+    val pendingApprovalCount: StateFlow<Int> get() = client.pendingApprovalCount
     suspend fun loadUiPrefs() { runCatching { client.setUiPrefs(rpc("ui.prefs.get")) } }
     suspend fun setUiPrefs(patch: com.google.gson.JsonObject) {
         val cur = client.uiPrefs.value?.deepCopy() ?: com.google.gson.JsonObject()
