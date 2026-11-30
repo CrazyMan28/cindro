@@ -1543,6 +1543,9 @@ Response DeviceServer::devSessionSend(Conn &c, const Request &req)
     const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
     const QString text = req.params.value(QStringLiteral("text")).toString();
 
+    if (sessionId.isEmpty() || !m_control->store().get(sessionId))
+        return Response::failure(req.id, QStringLiteral("no_session"), QStringLiteral("unknown session"));
+
     // images: [{mime,b64}] -> store + forward as on-disk paths.
     const QStringList images =
         storeImages(sessionId, req.params.value(QStringLiteral("images")).toArray());
