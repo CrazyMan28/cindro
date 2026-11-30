@@ -23,6 +23,12 @@ object JarvisNotifier {
     const val CHANNEL_ATTENTION = "jarvis_attention"
     const val CHANNEL_UPDATES = "jarvis_updates"
     const val CHANNEL_WAKE = "jarvis_wake"
+    // E19.09: routed notifications by urgency — urgent rings, normal is a
+    // regular update, low lands quietly in one grouped digest.
+    const val CHANNEL_URGENT = "cindro_urgent"
+    const val CHANNEL_DIGEST = "cindro_digest"
+    private const val DIGEST_GROUP = "cindro.digest"
+    private const val DIGEST_SUMMARY_ID = 0x0D16E57
 
     /** tokens.json `fg` — the small-icon tint (black-first; the cyan HUD accent is gone). */
     private const val ACCENT = 0xFFEDEDEF.toInt()
@@ -43,6 +49,14 @@ object JarvisNotifier {
                 "Updates",
                 NotificationManager.IMPORTANCE_DEFAULT,
             ).apply { description = "Task completions and ready files" },
+        )
+        mgr.createNotificationChannel(
+            NotificationChannel(CHANNEL_URGENT, "Urgent", NotificationManager.IMPORTANCE_HIGH)
+                .apply { description = "Things that can't wait (critical / high urgency)" },
+        )
+        mgr.createNotificationChannel(
+            NotificationChannel(CHANNEL_DIGEST, "Digest", NotificationManager.IMPORTANCE_LOW)
+                .apply { description = "Low-urgency updates, grouped quietly" },
         )
         mgr.createNotificationChannel(
             NotificationChannel(
@@ -125,6 +139,86 @@ object JarvisNotifier {
         } catch (_: SecurityException) {
             // POST_NOTIFICATIONS not granted — silently drop.
         }
+    }
+
+    /**
+     * E19.09: a routed notification (notify.event over the device socket, or the
+     * same one over FCM when the app was asleep). Shown ONCE per server id —
+     * the live frame, the FCM push and the reconnect replay all carry the id, and
+     * a small persisted "seen" set drops the repeats. Returns true if it was new
+     * (the caller acks it with notify.ack).
+     */
+    fun notifyRouted(
+        context: Context, id: Long, urgency: String, title: String, body: String,
+        sessionId: String?, faceBody: String?, faceColour: String?,
+    ): Boolean {
+        if (id <= 0 || title.isBlank()) return false
+        if (!markSeen(context, id)) return false
+        ensureChannels(context)
+        val channel = when (urgency) {
+            "critical", "high", "urgent" -> CHANNEL_URGENT
+            "low", "digest" -> CHANNEL_DIGEST
+            else -> CHANNEL_UPDATES
+        }
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            sessionId?.takeIf { it.isNotBlank() }?.let { putExtra(EXTRA_SESSION_ID, it) }
+            putExtra(EXTRA_KIND, "notify")
+        }
+        val pending = PendingIntent.getActivity(context, id.hashCode(), tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        // the sending bot's own face (E19.09), the executive's as the fallback
+        val face = try {
+            if (!faceBody.isNullOrBlank() && !faceColour.isNullOrBlank())
+                FaceBitmap.render(context, "idle", 192, body = faceBody, color = faceColour,
+                    background = com.cindro.app.ui.design.DesignTokens.bg, inset = 0.14f)
+            else FaceBitmap.notificationIcon(context, FaceStates.forNotificationKind("update"))
+        } catch (_: Exception) { null }
+        val b = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setColor(ACCENT)
+            .setLargeIcon(face)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setPriority(when (channel) {
+                CHANNEL_URGENT -> NotificationCompat.PRIORITY_HIGH
+                CHANNEL_DIGEST -> NotificationCompat.PRIORITY_LOW
+                else -> NotificationCompat.PRIORITY_DEFAULT
+            })
+        if (channel == CHANNEL_DIGEST) b.setGroup(DIGEST_GROUP)
+        val nm = NotificationManagerCompat.from(context)
+        if (!nm.areNotificationsEnabled()) return true
+        try {
+            nm.notify(("n" + id).hashCode(), b.build())
+            if (channel == CHANNEL_DIGEST) {
+                nm.notify(DIGEST_SUMMARY_ID, NotificationCompat.Builder(context, CHANNEL_DIGEST)
+                    .setSmallIcon(R.drawable.ic_launcher_foreground)
+                    .setColor(ACCENT)
+                    .setContentTitle("Cindro digest")
+                    .setStyle(NotificationCompat.InboxStyle().setSummaryText("Low-urgency updates"))
+                    .setGroup(DIGEST_GROUP)
+                    .setGroupSummary(true)
+                    .setAutoCancel(true)
+                    .build())
+            }
+        } catch (_: SecurityException) { /* POST_NOTIFICATIONS not granted */ }
+        return true
+    }
+
+    /** Remember a shown notification id (bounded); false if already shown. */
+    @Synchronized
+    internal fun markSeen(context: Context, id: Long): Boolean {
+        val prefs = context.getSharedPreferences("cindro_notify_seen", Context.MODE_PRIVATE)
+        val seen = (prefs.getString("ids", "") ?: "").split(',').filter { it.isNotBlank() }.toMutableList()
+        val key = id.toString()
+        if (key in seen) return false
+        seen.add(key)
+        while (seen.size > 300) seen.removeAt(0)
+        prefs.edit().putString("ids", seen.joinToString(",")).apply()
+        return true
     }
 
     /**

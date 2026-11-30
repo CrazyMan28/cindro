@@ -1575,6 +1575,7 @@ private:
     // ---- E15 proactive (ControlServerProactive.cpp) ---------------------------------
 public:
     QJsonArray notificationsForReplay();
+    QJsonObject notificationJson(const Notification &n);
     bool ackNotification(qint64 id) { return m_proactive.ackNotification(id); }
 private:
     ProactiveStore m_proactive;

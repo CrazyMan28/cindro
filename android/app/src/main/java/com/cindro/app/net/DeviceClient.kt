@@ -118,6 +118,11 @@ class DeviceClient(
     private val _phoneEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 16)
     val phoneEvents: SharedFlow<JsonObject> = _phoneEvents.asSharedFlow()
 
+    // E19.09: routed notifications (briefings, check-ins, done…), live or replayed
+    // on reconnect ("replay": true). The service posts them and acks.
+    private val _notifyEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 64)
+    val notifyEvents: SharedFlow<JsonObject> = _notifyEvents.asSharedFlow()
+
     private val _devicesChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val devicesChanged: SharedFlow<Unit> = _devicesChanged.asSharedFlow()
 
@@ -333,6 +338,10 @@ class DeviceClient(
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "ui.prefs.changed") {
                 obj.getAsJsonObject("data")?.let { _uiPrefs.value = it }
+                return
+            }
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "notify.event") {
+                obj.getAsJsonObject("data")?.let { _notifyEvents.tryEmit(it) }
                 return
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "phone.event") {

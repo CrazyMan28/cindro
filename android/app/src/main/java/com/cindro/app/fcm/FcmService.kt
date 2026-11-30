@@ -35,6 +35,13 @@ class FcmService : FirebaseMessagingService() {
         val challengeId = data["challenge_id"] ?: data["challengeId"]
 
         Log.d(TAG, "push kind=$kind session=$sessionId challenge=$challengeId")
+        // E19.09: a routed notification — same id as the socket frame/replay, so
+        // whichever arrives first shows it and the others are dropped.
+        if (kind == "notify") {
+            JarvisNotifier.notifyRouted(applicationContext, data["notification_id"]?.toLongOrNull() ?: 0L,
+                data["urgency"].orEmpty(), title, body, sessionId, data["face_body"], data["face_colour"])
+            return
+        }
         JarvisNotifier.notify(applicationContext, kind, title, body, sessionId, challengeId)
     }
 

@@ -175,6 +175,8 @@ class JarvisRepository(
 
     // ---- E18.01 interface prefs (server-side, synced across devices) ----------
     val uiPrefs: StateFlow<com.google.gson.JsonObject?> get() = client.uiPrefs
+    /** E19.09: routed notifications (live + replayed on reconnect). */
+    val notifyEvents: kotlinx.coroutines.flow.SharedFlow<com.google.gson.JsonObject> get() = client.notifyEvents
     /** E19.07: the Agent Phone's call/screening events relayed by the daemon. */
     val phoneEvents: kotlinx.coroutines.flow.SharedFlow<com.google.gson.JsonObject> get() = client.phoneEvents
     /** M4 / E19.10: approvals waiting on you (Home tab badge). */
