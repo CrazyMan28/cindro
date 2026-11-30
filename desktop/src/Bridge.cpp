@@ -3399,7 +3399,8 @@ void Bridge::refreshCoworkerBrowser()
     if (!m_connected || m_remoteMode || m_coworkerSessionId.isEmpty())
         return;
     request(QStringLiteral("agent_desktop.info"),
-            {{QStringLiteral("session_id"), m_coworkerSessionId}},
+            {{QStringLiteral("session_id"), m_coworkerSessionId},
+             {QStringLiteral("viewing"), m_pageScope == m_coworkerSessionId}},
             QStringLiteral("__browserdesk__:") + m_coworkerSessionId);
 }
 
@@ -4237,6 +4238,8 @@ void Bridge::setPageViewing(const QString &scope, const QString &kind)
         sendWidgetViewing(scope, true, kind);
         if (scope == m_sessionId)
             refreshAgentDesktop();
+        if (scope == m_coworkerSessionId)
+            refreshCoworkerBrowser();
     }
 }
 
