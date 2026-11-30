@@ -134,9 +134,12 @@ async def smoke(d):
         ok(bool(pid), "the agent proposes a rule (from chat)", r)
         await admin_allow(adm, {"approval_id": pid})
         cl = await eng.call("constitution.list", {})
-        ok(any(x["id"] == "no-hass" for x in cl.get("rules", [])), "approved with a proof -> in the constitution", cl.get("version"))
+        added = [x for x in cl.get("rules", []) if x.get("text") == "Never touch the Home Assistant VM"]
+        ok(len(added) == 1 and added[0]["id"] != "no-hass",
+           "approved with a proof -> in the constitution (under a server-chosen id)", cl.get("version"))
+        hid = added[0]["id"] if added else "?"
         r = await eng.call("policy.decide", {"action": off, "session_id": sid})
-        ok(r.get("decision") == "deny" and r.get("rule_ids") == ["C-no-hass"], "the hard rule denies (rules layer)", r)
+        ok(r.get("decision") == "deny" and r.get("rule_ids") == ["C-" + hid], "the hard rule denies (rules layer)", r)
         r = await adm.call("constitution.rollback", {"version": 0})
         cl = await eng.call("constitution.list", {})
         ok(not cl.get("rules"), "rolled back", cl)

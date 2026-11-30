@@ -3,6 +3,7 @@
 #include <QRegularExpression>
 #include "jarvis/Config.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -26,7 +27,18 @@ bool PolicyStore::load()
         m_lastError = f.errorString();
         return false;
     }
-    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    QJsonParseError pe{};
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+        // A corrupt policy never loads as permissive: policy-down = Read-only
+        // for every bot until the user repairs it (the file is kept as evidence).
+        m_corrupt = true;
+        m_mode = QStringLiteral("Read-only");
+        m_lastError = QStringLiteral("policy file is corrupt: ") + pe.errorString();
+        return false;
+    }
+    m_corrupt = false;
+    const QJsonObject o = doc.object();
     m_rev = qMax(1, o.value(QStringLiteral("rev")).toInt(1));
     m_mode = o.value(QStringLiteral("mode")).toString(QStringLiteral("Auto"));
     m_judgeShadow = o.value(QStringLiteral("judge")).toObject().value(QStringLiteral("shadow")).toBool(true);
@@ -97,6 +109,12 @@ QJsonObject PolicyStore::toJson() const
 
 bool PolicyStore::save()
 {
+    if (m_corrupt) {
+        // The user's first explicit change repairs it: keep the bad file aside.
+        QFile::rename(m_path, m_path + QStringLiteral(".corrupt-")
+                                  + QString::number(QDateTime::currentSecsSinceEpoch()));
+        m_corrupt = false;
+    }
     QDir().mkpath(QFileInfo(m_path).absolutePath());
     QSaveFile f(m_path);
     if (!f.open(QIODevice::WriteOnly)) {

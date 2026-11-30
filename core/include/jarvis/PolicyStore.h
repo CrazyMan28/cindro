@@ -27,6 +27,7 @@ class PolicyStore {
 public:
     explicit PolicyStore(QString path = QString());
     bool load();
+    bool corrupt() const { return m_corrupt; }
     bool save();
     QString lastError() const { return m_lastError; }
 
@@ -62,6 +63,7 @@ public:
     void applyTo(PolicyContext &ctx) const;
 
 private:
+    bool m_corrupt = false;
     void bump() { ++m_rev; save(); }
     QString m_path;
     int m_rev = 1;

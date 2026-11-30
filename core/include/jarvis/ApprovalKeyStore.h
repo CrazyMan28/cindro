@@ -16,6 +16,7 @@ public:
     explicit ApprovalKeyStore(QString path = QString());
     void setPath(const QString &path) { m_path = path; load(); }
     bool load();
+    bool corrupt() const { return m_corrupt; }
     QHash<QString, QString> keys(const QString &deviceId) const; // slot -> spki
     bool hasKeys(const QString &deviceId) const { return !keys(deviceId).isEmpty(); }
     bool anyEnrolled() const;
@@ -26,6 +27,7 @@ public:
     QJsonObject info(const QString &deviceId) const; // no key material beyond public keys
 
 private:
+    bool m_corrupt = false;
     bool save() const;
     QString m_path;
     QJsonObject m_doc;

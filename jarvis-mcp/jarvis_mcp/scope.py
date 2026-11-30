@@ -52,13 +52,13 @@ def _h(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def issue(agent: str, repo: str, ttl: int = 86400) -> str:
+def issue(agent: str, repo: str, ttl: int = 86400, cwd: str = "") -> str:
     if not agent or not repo:
         raise ValueError("agent and repo are required")
     token = "jms_" + secrets.token_urlsafe(32)
     doc = _load()
     doc[_h(token)] = {"agent": agent, "repo": repo, "expires_at": int(time.time()) + int(ttl),
-                      "issued_at": int(time.time()), "sessions": []}
+                      "issued_at": int(time.time()), "sessions": [], "cwd": cwd}
     _save(doc)
     return token
 
@@ -117,11 +117,12 @@ def main() -> None:
     i.add_argument("--agent", required=True)
     i.add_argument("--repo", required=True)
     i.add_argument("--ttl", type=int, default=86400)
+    i.add_argument("--cwd", default="", help="pin the token's sessions to this checkout")
     r = sub.add_parser("revoke")
     r.add_argument("token")
     a = ap.parse_args()
     if a.cmd == "issue":
-        print(issue(a.agent, a.repo, a.ttl))
+        print(issue(a.agent, a.repo, a.ttl, a.cwd))
     else:
         print(f"revoked {revoke(a.token)}")
 

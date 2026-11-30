@@ -15,16 +15,23 @@ ApprovalKeyStore::ApprovalKeyStore(QString path) : m_path(std::move(path))
 bool ApprovalKeyStore::load()
 {
     m_doc = QJsonObject();
+    m_corrupt = false;
     QFile f(m_path);
-    if (m_path.isEmpty() || !f.open(QIODevice::ReadOnly))
+    if (m_path.isEmpty() || !f.exists())
         return false;
-    m_doc = QJsonDocument::fromJson(f.readAll()).object();
+    QJsonParseError pe{};
+    const QJsonDocument d = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll(), &pe) : QJsonDocument();
+    if (pe.error != QJsonParseError::NoError || !d.isObject()) {
+        m_corrupt = true; // fails closed: anyEnrolled() stays true, so the PIN can't bypass
+        return false;
+    }
+    m_doc = d.object();
     return true;
 }
 
 bool ApprovalKeyStore::save() const
 {
-    if (m_path.isEmpty())
+    if (m_corrupt || m_path.isEmpty())
         return false;
     QDir().mkpath(QFileInfo(m_path).absolutePath());
     const QString tmp = m_path + QStringLiteral(".tmp");
@@ -52,6 +59,8 @@ QHash<QString, QString> ApprovalKeyStore::keys(const QString &deviceId) const
 
 bool ApprovalKeyStore::anyEnrolled() const
 {
+    if (m_corrupt)
+        return true;
     for (auto it = m_doc.begin(); it != m_doc.end(); ++it)
         if (!it.value().toObject().value(QStringLiteral("bio")).toString().isEmpty())
             return true;

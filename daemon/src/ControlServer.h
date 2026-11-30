@@ -326,7 +326,8 @@ public:
     static bool isPolicyV2Method(const QString &method);
     Response dispatchPolicyV2(const Request &req);
     // Decide an action now (also used in-process by operatorGate, the gateway, ...).
-    Decision decideAction(CanonicalAction a, const QString &sessionId = QString());
+    bool redeemBound(const QString &approvalId, const CanonicalAction &a);
+    Decision decideAction(CanonicalAction a, const QString &sessionId = QString(), bool dryRun = false);
     PolicyContext buildPolicyContext();
     PolicyStore &policy() { return m_policy; }
     // E04.01/E04.07: server + laptop + phone + Outpost machines in one view,
@@ -1129,6 +1130,8 @@ private:
     std::optional<JudgeProfile> m_judgeProfile;
     QHash<QString, JudgeVerdict> m_judgeCache;          // hash:rev:intent -> verdict
     QSet<QString> m_judgeInflight;
+    void saveIntents();
+    void loadIntents();
     QHash<QString, IntentEnvelope> m_intents;           // session -> envelope
     QHash<QString, QString> m_sessionSchedule;          // session -> schedule id (unattended)
     struct JudgeWait { std::function<void(const JudgeVerdict &)> done; QTimer *timer = nullptr; };

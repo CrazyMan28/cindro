@@ -31,6 +31,7 @@ public:
     explicit TrustDomainStore(QString path = QString());
     void setPath(const QString &p) { m_path = p; load(); }
     bool load();
+    bool corrupt() const { return m_corrupt; }
     QString domainOf(const QString &kind, const QString &id) const; // "" when untagged
     // Domain of a policy target like "repo:cindro" / "vm:prod" / "mcp:github".
     QString domainOfTarget(const QString &target) const;
@@ -39,6 +40,7 @@ public:
     QJsonObject toJson() const { return m_tags; }
 
 private:
+    bool m_corrupt = false;
     bool save() const;
     QString m_path;
     QJsonObject m_tags; // "kind:id" -> domain
@@ -50,12 +52,14 @@ public:
     explicit KillSwitchStore(QString path = QString());
     void setPath(const QString &p) { m_path = p; load(); }
     bool load();
+    bool corrupt() const { return m_corrupt; }
     bool set(const QString &scope, const QString &id, bool on, const QString &reason, QString *err = nullptr);
     QSet<QString> killed(const QString &scope) const;
     bool isKilled(const QString &scope, const QString &id) const { return killed(scope).contains(id); }
     QJsonArray toJson() const;
 
 private:
+    bool m_corrupt = false;
     bool save() const;
     QString m_path;
     QJsonObject m_doc; // scope -> {id: {reason, at}}

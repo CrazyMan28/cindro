@@ -246,8 +246,10 @@ bool ControlServer::start()
     m_snapshots.setDir(dataDir() + QStringLiteral("/snapshots"));
     m_constitution.setPath(Config::configDir() + QStringLiteral("/constitution.json"));
     loadJudgeState();
+    loadIntents();
     // E24: user MCP servers are reached ONLY through the per-session gateway.
-    McpRegistry::setStdioSandboxDir(dataDir() + QStringLiteral("/mcp-sandbox"));
+    // Outside $HOME on purpose: the sandbox masks the whole home directory.
+    McpRegistry::setStdioSandboxDir(QDir::tempPath() + QStringLiteral("/cindro-mcp-") + QString::number(getuid()));
     loadToolPins();
     startGateway();
     // E12: the vault (key via SecretCipher) and the browser profile store.
@@ -5253,7 +5255,10 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             if (auto oit = m_operatorApprovals.find(approvalId);
                 oit != m_operatorApprovals.end()) {
                 oit->decision = allow ? 0 : 1;
-                if (allow && decision == QStringLiteral("always"))
+                // "always" persists only when the user SIGNED a standing scope
+                // (a once-signature can't be relabelled into a permanent rule).
+                if (allow && decision == QStringLiteral("always")
+                    && m_lastApprovalScope == QStringLiteral("standing"))
                     operatorAppendAllowRule(oit->match);
                 if (oit->loop)
                     oit->loop->quit();
@@ -5334,6 +5339,11 @@ Response ControlServer::handleSessionCreate(const Request &req)
         /*scheduleTargetRef=*/p.value(QStringLiteral("target_ref")).toString());
     if (sessionId.isEmpty())
         return Response::failure(req.id, QStringLiteral("session_create_failed"), err);
+    // E09.01: a session the user opened themselves is attended (an engine- or
+    // agent-created one has no intent until a user message, so it asks).
+    if (const QString actor = currentActor();
+        actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:")))
+        noteIntent(sessionId, p.value(QStringLiteral("title")).toString(), QStringLiteral("user"));
 
     QJsonObject result;
     result.insert(QStringLiteral("session_id"), sessionId);
@@ -5588,6 +5598,13 @@ Response ControlServer::handleSessionDelete(const Request &req)
     QString err;
     if (!deleteSession(sessionId, &err))
         return Response::failure(req.id, QStringLiteral("session_delete_failed"), err);
+    // E24: the session's gateway token dies with it; its intent and any
+    // profile lock too.
+    if (const QString tok = m_gatewayTokenBySession.take(sessionId); !tok.isEmpty())
+        m_gatewayTokens.remove(tok);
+    if (m_intents.remove(sessionId) > 0)
+        saveIntents();
+    m_profiles.release(sessionId);
     QJsonObject result;
     result.insert(QStringLiteral("deleted"), true);
     result.insert(QStringLiteral("session_id"), sessionId);
@@ -13841,6 +13858,8 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
         ra.sessionId = it->sessionId;
         ra.at = nowMs;
         m_resolvedApprovals.insert(it.key(), ra);
+        if (m_approvalStore.isOpen()) // the durable row too (a restart must not revive it)
+            m_approvalStore.resolve(it.key(), ra.decision, QStringLiteral("estop"), ra.note, nowMs);
         QJsonObject ev;
         ev.insert(QStringLiteral("approval_id"), it.key());
         ev.insert(QStringLiteral("decision"), ra.decision);
@@ -13849,6 +13868,16 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
         broadcastAdminEvent(QStringLiteral("approval.resolved"), ev);
     }
     m_pendingApprovals.clear();
+    // Approved-but-not-yet-used bound approvals are voided: nothing approved
+    // before the stop can run after it.
+    int voided = 0;
+    if (m_approvalStore.isOpen())
+        for (const ApprovalRow &r : m_approvalStore.resolvedSince(nowMs - 11 * 60 * 1000))
+            if (r.state == QStringLiteral("allow") && !r.consumed
+                && !r.payload.value(QStringLiteral("binding")).toObject().isEmpty() && m_approvalStore.consume(r.id))
+                ++voided;
+    m_gatewayApprovals.clear();
+    m_vaultApprovals.clear();
     QStringList asyncOps;
     for (auto it = m_operatorApprovals.begin(); it != m_operatorApprovals.end(); ++it) {
         it->decision = 1; // deny
@@ -13870,6 +13899,7 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
     report.insert(QStringLiteral("held_queue_items"), pending);
     report.insert(QStringLiteral("dropped_held_turns"), heldTurns);
     report.insert(QStringLiteral("released_approvals"), approvals);
+    report.insert(QStringLiteral("voided_approvals"), voided);
     report.insert(QStringLiteral("schedules_paused"), m_scheduler.isPaused());
     report.insert(QStringLiteral("queue_paused"), true);
     report.insert(QStringLiteral("at"), QDateTime::currentMSecsSinceEpoch());
@@ -14027,6 +14057,10 @@ PolicyContext ControlServer::buildPolicyContext()
                                         o.value(QStringLiteral("action")).toString());
     }
     m_policy.applyTo(ctx);
+    // Policy-down: any corrupt security store means bots get Read-only (fails
+    // closed) until the user repairs it; it never loads as "empty = allow".
+    if (m_policy.corrupt() || m_kills.corrupt() || m_domains.corrupt())
+        ctx.mode = QStringLiteral("Read-only");
     // E09.03: hard constitution rules with a structured match are deny rules.
     ctx.rules += m_constitution.denyRules(ctx.nowMs);
     // E11.02: scoped stop switches, read FIRST by the engine (platform layer).
@@ -14048,7 +14082,7 @@ PolicyContext ControlServer::buildPolicyContext()
     return ctx;
 }
 
-Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId)
+Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId, bool dryRun)
 {
     PolicyContext ctx = buildPolicyContext();
     // E09.01: the intent this session acts under (scheduled / queued = unattended).
@@ -14061,7 +14095,11 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
                 break;
             sid = r->parentSessionId;
         }
-        if (auto it = m_intents.constFind(sid); it != m_intents.constEnd()) {
+        if (auto it = m_intents.constFind(sid); it == m_intents.constEnd()) {
+            // No recorded intent (e.g. a session no user message started):
+            // treat it as unattended, so changes ask (fails closed).
+            ctx.unattended = m_store.get(sid).has_value();
+        } else {
             ctx.unattended = it->unattended();
             if (ctx.unattended) {
                 for (const StandingGrant &g : m_policy.standing())
@@ -14151,6 +14189,8 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
         }
     }
     const Decision d = PolicyEngine::decide(a, ctx);
+    if (dryRun)
+        return d; // no judge call, no counters (used for rechecks)
     // E09.08: whenever the rules leave it to the judge, ask it (async). In
     // shadow mode its verdict is only logged; promoted, the cached verdict
     // decides the next identical decide (policy.decide waits for it).
@@ -14281,6 +14321,8 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
         r.insert(QStringLiteral("rev"), m_policy.rev());
         r.insert(QStringLiteral("mode"), m_policy.mode());
         r.insert(QStringLiteral("judge_shadow"), m_policy.judgeShadow());
+        r.insert(QStringLiteral("policy_down"), m_policy.corrupt() || m_kills.corrupt() || m_domains.corrupt()
+                                                    || m_approvalKeys.corrupt());
         r.insert(QStringLiteral("profiles"), m_policy.profiles());
         r.insert(QStringLiteral("modes"), QJsonArray{QStringLiteral("Auto"), QStringLiteral("Ask"),
                                                      QStringLiteral("Read-only"), QStringLiteral("Plan")});
@@ -14372,7 +14414,7 @@ QString ControlServer::writeNativeHookSettings(const QString &sessionId)
                      {QStringLiteral("command"), nativeHookCommand(sessionId)},
                      {QStringLiteral("timeout"), 330}};
     QJsonObject entry{{QStringLiteral("matcher"),
-                       QStringLiteral("Bash|Write|Edit|MultiEdit|NotebookEdit|Task|WebFetch")},
+                       QStringLiteral("Bash|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|WebFetch|WebSearch")},
                       {QStringLiteral("hooks"), QJsonArray{hook}}};
     QJsonObject root{{QStringLiteral("hooks"),
                       QJsonObject{{QStringLiteral("PreToolUse"), QJsonArray{entry}}}}};
@@ -14409,6 +14451,25 @@ CanonicalAction ControlServer::callerAction(const QJsonObject &o)
         a.channel = a.channel.isEmpty() ? QStringLiteral("gateway") : a.channel;
     }
     return a;
+}
+
+// One redemption rule for every daemon-side executor (gateway, vault, ...):
+// answered "allow" within 10 minutes, the exact bound action + actor, single use.
+bool ControlServer::redeemBound(const QString &approvalId, const CanonicalAction &a)
+{
+    if (!m_approvalStore.isOpen())
+        return false;
+    const auto row = m_approvalStore.get(approvalId);
+    if (!row || row->state != QStringLiteral("allow") || row->consumed)
+        return false;
+    const QJsonObject b = row->payload.value(QStringLiteral("binding")).toObject();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (b.isEmpty() || (row->resolvedAt > 0 && now - row->resolvedAt > 10 * 60 * 1000))
+        return false;
+    if (a.hash() != b.value(QStringLiteral("action_hash")).toString()
+        || a.actor != b.value(QStringLiteral("actor")).toString())
+        return false;
+    return m_approvalStore.consume(approvalId);
 }
 
 Response ControlServer::handlePolicyConsume(const Request &req)
@@ -14480,8 +14541,9 @@ void ControlServer::onPolicyChanged(const QString &reason)
         if (b.isEmpty())
             continue;
         CanonicalAction a = CanonicalAction::fromJson(b.value(QStringLiteral("action")).toObject());
-        PolicyContext ctx = buildPolicyContext();
-        if (PolicyEngine::decide(a, ctx).decision == QStringLiteral("deny"))
+        // the same context the action was asked under: its session's mode,
+        // intent, worker scope and vault state (dry run: no side effects)
+        if (decideAction(a, it->sessionId, true).decision == QStringLiteral("deny"))
             withdraw << it.key();
     }
     for (const QString &id : std::as_const(withdraw)) {
@@ -15071,6 +15133,42 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
     }
     e.signature = QString::fromLatin1(m_deviceReg.signWithIdentity(e.canonicalBytes()).toBase64());
     m_intents.insert(sessionId, e);
+    saveIntents();
+}
+
+// Intents survive a restart, so a resumed unattended job stays unattended.
+void ControlServer::saveIntents()
+{
+    QJsonObject o;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (auto it = m_intents.constBegin(); it != m_intents.constEnd(); ++it)
+        if (it->expiresAt == 0 || it->expiresAt > now)
+            o.insert(it.key(), it->toJson(true));
+    QSaveFile f(Config::configDir() + QStringLiteral("/intents.json"));
+    if (f.open(QIODevice::WriteOnly)) {
+        f.write(QJsonDocument(o).toJson(QJsonDocument::Compact));
+        f.commit();
+    }
+}
+
+void ControlServer::loadIntents()
+{
+    QFile f(Config::configDir() + QStringLiteral("/intents.json"));
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    for (auto it = o.constBegin(); it != o.constEnd(); ++it) {
+        IntentEnvelope e = IntentEnvelope::fromJson(it.value().toObject());
+        // only envelopes this daemon signed
+        const QByteArray sig = QByteArray::fromBase64(e.signature.toLatin1());
+        const QByteArray msg = e.canonicalBytes();
+        const QByteArray pk = m_deviceReg.identityPublicKey();
+        if (sig.size() == crypto_sign_BYTES && pk.size() == crypto_sign_PUBLICKEYBYTES
+            && crypto_sign_verify_detached(reinterpret_cast<const unsigned char *>(sig.constData()),
+                                           reinterpret_cast<const unsigned char *>(msg.constData()), msg.size(),
+                                           reinterpret_cast<const unsigned char *>(pk.constData())) == 0)
+            m_intents.insert(it.key(), e);
+    }
 }
 
 void ControlServer::loadJudgeState()
@@ -15247,8 +15345,9 @@ Response ControlServer::dispatchJudge(const Request &req)
     // agents can read and PROPOSE (a proposal needs a fingerprint approval).
     static const QSet<QString> reads = {QStringLiteral("judge.profile.get"), QStringLiteral("judge.status"),
                                         QStringLiteral("constitution.list"), QStringLiteral("constitution.propose"),
-                                        QStringLiteral("intent.get"), QStringLiteral("policy.decisions"),
-                                        QStringLiteral("judge.result")};
+                                        QStringLiteral("intent.get"), QStringLiteral("policy.decisions")};
+    // judge.result is NOT here: only the user's own laptop (a human client)
+    // may answer a judge request — an agent can never forge a verdict.
     if (!human && !reads.contains(m))
         return Response::failure(req.id, QStringLiteral("forbidden"),
                                  QStringLiteral("forbidden: %1 is the user's (agents cannot change the judge or the constitution)").arg(m));
@@ -15375,6 +15474,14 @@ Response ControlServer::dispatchJudge(const Request &req)
         if (!rule)
             return Response::failure(req.id, QStringLiteral("bad_request"), err);
         rule->owner = QStringLiteral("user");
+        {
+            // The id is the server's: an agent can't overwrite an existing rule
+            // by proposing one with the same id.
+            QByteArray rnd(6, Qt::Uninitialized);
+            for (char &c : rnd)
+                c = char(QRandomGenerator::system()->bounded(256));
+            rule->id = QStringLiteral("p") + QString::fromLatin1(rnd.toHex());
+        }
         CanonicalAction a;
         a.tool = QStringLiteral("constitution.set");
         a.actor = QStringLiteral("you");
@@ -15392,7 +15499,10 @@ Response ControlServer::dispatchJudge(const Request &req)
                             {QStringLiteral("card"), PolicyEngine::approvalCard(a, d, QStringLiteral("medium"))}};
         const QString id = registerAsk(QStringLiteral("ask"), QStringLiteral("constitution"),
                                        p.value(QStringLiteral("session_id")).toString(),
-                                       QStringLiteral("Add to your constitution (%1): %2").arg(rule->kind, rule->text.left(300)),
+                                       QStringLiteral("Add to your constitution (%1): %2%3").arg(rule->kind, rule->text.left(300),
+                                           rule->match.isEmpty() ? QString()
+                                               : QStringLiteral(" — enforces: ")
+                                                     + QString::fromUtf8(QJsonDocument(rule->match).toJson(QJsonDocument::Compact)).left(300)),
                                        QJsonArray{QStringLiteral("Add rule"), QStringLiteral("Don't add")},
                                        QStringLiteral("medium"), payload, 24LL * 3600 * 1000);
         return Response::success(req.id, QJsonObject{{QStringLiteral("approval_id"), id}});
@@ -15515,8 +15625,13 @@ void ControlServer::onGatewayConnection()
 {
     while (QTcpSocket *sock = m_gatewayServer->nextPendingConnection()) {
         auto buf = std::make_shared<QByteArray>();
+        auto handled = std::make_shared<bool>(false); // one request per connection (Connection: close)
         connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
-        connect(sock, &QTcpSocket::readyRead, this, [this, sock, buf] {
+        QPointer<QTcpSocket> guard(sock);
+        connect(sock, &QTcpSocket::readyRead, this, [this, guard, buf, handled] {
+            if (!guard || *handled)
+                return;
+            QTcpSocket *sock = guard.data();
             buf->append(sock->readAll());
             if (buf->size() > 4 * 1024 * 1024) {
                 sock->abort();
@@ -15540,7 +15655,12 @@ void ControlServer::onGatewayConnection()
             if (buf->size() < he + 4 + len)
                 return;
             const QByteArray body = buf->mid(he + 4, int(len));
-            auto reply = [sock](int code, const QByteArray &json, const QByteArray &extra = QByteArray()) {
+            *handled = true; // never parsed or executed twice
+            sock->disconnect(this);
+            auto reply = [guard](int code, const QByteArray &json, const QByteArray &extra = QByteArray()) {
+                if (!guard)
+                    return; // the client went away while an upstream call ran
+                QTcpSocket *sock = guard.data();
                 const QByteArray status = code == 200 ? "200 OK" : code == 202 ? "202 Accepted"
                                         : code == 401 ? "401 Unauthorized" : code == 404 ? "404 Not Found" : "400 Bad Request";
                 QByteArray out = "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: "
@@ -15582,6 +15702,8 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             continue;
         if (srv.transport == QStringLiteral("http") && !McpRegistry::endpointAllowed(srv.endpoint))
             continue;
+        // Always a fresh listing: this is where a changed schema or a new tool
+        // is detected and quarantined (a cache would let a rug-pull through).
         const McpTestResult t = McpRegistry::test(srv, 8000);
         const QString key = McpRegistry::codexKey(srv);
         const bool firstListing = !m_toolPins.contains(srv.id + QStringLiteral("/*"));
@@ -15697,9 +15819,8 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         const QString k = sessionId + QLatin1Char('|') + a.hash();
         const QString prev = m_gatewayApprovals.value(k);
         const auto row = prev.isEmpty() || !m_approvalStore.isOpen() ? std::optional<ApprovalRow>() : m_approvalStore.get(prev);
-        if (row && row->state == QStringLiteral("allow") && !row->consumed) {
-            m_approvalStore.consume(prev); // bound to exactly this action (hash)
-            m_gatewayApprovals.remove(k);
+        if (row && row->state == QStringLiteral("allow") && redeemBound(prev, a)) {
+            m_gatewayApprovals.remove(k); // bound to exactly this action (hash)
         } else if (row && row->state == QStringLiteral("pending")) {
             return toolText(QStringLiteral("Still waiting for the user's approval (%1). Try again after they approve.").arg(prev), true);
         } else {
@@ -15839,7 +15960,7 @@ void ControlServer::vaultFillAsync(const QString &profileDir, const VaultEntry &
     QNetworkRequest lr{QUrl(QStringLiteral("http://127.0.0.1:%1/json/list").arg(port))};
     lr.setTransferTimeout(5000);
     QNetworkReply *reply = m_nam->get(lr);
-    connect(reply, &QNetworkReply::finished, this, [reply, e, password, done] {
+    connect(reply, &QNetworkReply::finished, this, [reply, e, password, done, port] {
         reply->deleteLater();
         QString wsUrl;
         for (const QJsonValue &v : QJsonDocument::fromJson(reply->readAll()).array()) {
@@ -15852,6 +15973,11 @@ void ControlServer::vaultFillAsync(const QString &profileDir, const VaultEntry &
         }
         if (wsUrl.isEmpty())
             return done(false, QStringLiteral("open the %1 login page in the agent's browser first").arg(e.origin));
+        // Only ever the browser's own loopback DevTools page socket on THAT port.
+        const QUrl wu(wsUrl);
+        if (wu.scheme() != QStringLiteral("ws") || wu.host() != QStringLiteral("127.0.0.1") || wu.port() != port
+            || !wu.path().startsWith(QStringLiteral("/devtools/page/")))
+            return done(false, QStringLiteral("refusing an unexpected DevTools endpoint"));
         auto *ws = new QWebSocket();
         auto finished = std::make_shared<bool>(false);
         auto finish = [ws, done, finished](bool ok, const QString &why) {
@@ -15971,12 +16097,16 @@ Response ControlServer::dispatchVault(const Request &req)
         // E12.02: the agent asks to be logged in; it never sees the password.
         const QString sid = p.value(QStringLiteral("session_id")).toString();
         const QString origin = VaultStore::normalizeOrigin(p.value(QStringLiteral("origin")).toString());
-        QString profileId = m_profiles.heldBy(sid);
-        const auto entry = m_vault.forOrigin(origin, profileId);
-        if (origin.isEmpty() || !entry)
-            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no saved login for that site"));
+        // The fill goes ONLY into a profile this (real) session holds.
+        if (sid.isEmpty() || !m_store.get(sid))
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("a live session is required"));
+        const QString profileId = m_profiles.heldBy(sid);
         if (profileId.isEmpty())
-            profileId = entry->profileId;
+            return Response::failure(req.id, QStringLiteral("forbidden"),
+                                     QStringLiteral("take a vault-bound browser profile first (browser_profile_use)"));
+        const auto entry = m_vault.forOrigin(origin, profileId);
+        if (origin.isEmpty() || !entry || (!entry->profileId.isEmpty() && entry->profileId != profileId))
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no saved login for that site in this profile"));
         const auto prof = m_profiles.get(profileId);
         if (!prof || !prof->vaultBound)
             return Response::failure(req.id, QStringLiteral("forbidden"),
@@ -16000,8 +16130,7 @@ Response ControlServer::dispatchVault(const Request &req)
             const QString k = sid + QLatin1Char('|') + origin;
             const QString prev = m_vaultApprovals.value(k);
             const auto row = prev.isEmpty() || !m_approvalStore.isOpen() ? std::optional<ApprovalRow>() : m_approvalStore.get(prev);
-            if (row && row->state == QStringLiteral("allow") && !row->consumed) {
-                m_approvalStore.consume(prev);
+            if (row && row->state == QStringLiteral("allow") && redeemBound(prev, a)) {
                 m_vaultApprovals.remove(k);
             } else if (row && row->state == QStringLiteral("pending")) {
                 return Response::failure(req.id, QStringLiteral("needs_approval"),
@@ -16100,9 +16229,9 @@ Response ControlServer::dispatchVault(const Request &req)
             || session.trimmed().isEmpty())
             return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("could not unlock the Cindro service account"));
         Redactor::registerSecret(session.trimmed());
+        env.insert(QStringLiteral("BW_SESSION"), session.trimmed()); // env, never argv (ps-visible)
         QString items;
-        if (!bw({QStringLiteral("list"), QStringLiteral("items"), QStringLiteral("--collectionid"), coll,
-                 QStringLiteral("--session"), session.trimmed()}, &items))
+        if (!bw({QStringLiteral("list"), QStringLiteral("items"), QStringLiteral("--collectionid"), coll}, &items))
             return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("could not list the Cindro collection"));
         QSet<QString> seen;
         int added = 0, updated = 0, removed = 0;
@@ -16191,7 +16320,10 @@ Response ControlServer::dispatchVault(const Request &req)
         return Response::success(req.id, QJsonObject{{QStringLiteral("dir"), m_profiles.profileDir(id)}});
     }
     if (m == QStringLiteral("browser.profile.release")) {
-        m_profiles.release(p.value(QStringLiteral("session_id")).toString());
+        const QString rsid = p.value(QStringLiteral("session_id")).toString();
+        if (rsid.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("session_id is required"));
+        m_profiles.release(rsid);
         return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
     }
     return Response::failure(req.id, QStringLiteral("unknown_method"), m);

@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QSaveFile>
 #include <QRandomGenerator>
 
 #include <algorithm>
@@ -12,27 +13,39 @@
 namespace jarvis {
 
 namespace {
-QJsonObject readObj(const QString &path)
+// A present-but-unreadable file is CORRUPT (never "empty = permissive").
+QJsonObject readObj(const QString &path, bool *corrupt = nullptr)
 {
+    bool scratch = false;
+    if (!corrupt)
+        corrupt = &scratch;
+    *corrupt = false;
     QFile f(path);
-    if (path.isEmpty() || !f.open(QIODevice::ReadOnly))
+    if (path.isEmpty() || !f.exists())
         return {};
-    return QJsonDocument::fromJson(f.readAll()).object();
+    if (!f.open(QIODevice::ReadOnly)) {
+        *corrupt = true;
+        return {};
+    }
+    QJsonParseError pe{};
+    const QJsonDocument d = QJsonDocument::fromJson(f.readAll(), &pe);
+    if (pe.error != QJsonParseError::NoError || !d.isObject()) {
+        *corrupt = true;
+        return {};
+    }
+    return d.object();
 }
 bool writePrivate(const QString &path, const QByteArray &data)
 {
     if (path.isEmpty())
         return false;
     QDir().mkpath(QFileInfo(path).absolutePath());
-    const QString tmp = path + QStringLiteral(".tmp");
-    QFile::remove(tmp);
-    QFile f(tmp);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::NewOnly, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+    QSaveFile f(path); // atomic replace: a crash never leaves a half-written store
+    if (!f.open(QIODevice::WriteOnly))
         return false;
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     f.write(data);
-    f.close();
-    QFile::remove(path);
-    return QFile::rename(tmp, path);
+    return f.commit();
 }
 } // namespace
 
@@ -49,12 +62,14 @@ TrustDomainStore::TrustDomainStore(QString path) : m_path(std::move(path)) { loa
 
 bool TrustDomainStore::load()
 {
-    m_tags = readObj(m_path).value(QStringLiteral("tags")).toObject();
-    return true;
+    m_tags = readObj(m_path, &m_corrupt).value(QStringLiteral("tags")).toObject();
+    return !m_corrupt;
 }
 
 bool TrustDomainStore::save() const
 {
+    if (m_corrupt)
+        return false; // never overwrite the evidence; the daemon is in policy-down
     return writePrivate(m_path, QJsonDocument(QJsonObject{{QStringLiteral("tags"), m_tags}})
                                     .toJson(QJsonDocument::Indented));
 }
@@ -109,12 +124,14 @@ KillSwitchStore::KillSwitchStore(QString path) : m_path(std::move(path)) { load(
 
 bool KillSwitchStore::load()
 {
-    m_doc = readObj(m_path);
-    return true;
+    m_doc = readObj(m_path, &m_corrupt);
+    return !m_corrupt;
 }
 
 bool KillSwitchStore::save() const
 {
+    if (m_corrupt)
+        return false;
     return writePrivate(m_path, QJsonDocument(m_doc).toJson(QJsonDocument::Indented));
 }
 

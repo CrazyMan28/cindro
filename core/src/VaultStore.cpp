@@ -470,6 +470,8 @@ bool BrowserProfileStore::acquire(const QString &id, const QString &sessionId, c
 
 void BrowserProfileStore::release(const QString &sessionId)
 {
+    if (sessionId.isEmpty())
+        return;
     bool changed = false;
     for (const BrowserProfile &p0 : list()) {
         if (p0.lockHolder != sessionId)
@@ -486,6 +488,8 @@ void BrowserProfileStore::release(const QString &sessionId)
 
 QString BrowserProfileStore::heldBy(const QString &sessionId) const
 {
+    if (sessionId.isEmpty())
+        return {}; // an unheld profile is never "held by nobody"
     for (const BrowserProfile &p : list())
         if (p.lockHolder == sessionId)
             return p.id;

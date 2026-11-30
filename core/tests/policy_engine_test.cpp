@@ -273,6 +273,47 @@ int main(int argc, char **argv)
         check(!ps.addRule(broad, &err), "a tool='*' allow (global bypass rule) is refused");
     }
 
+    // ---- review fixes: grant "a" asks, agent desktop, standing grant target, corrupt store
+    {
+        PolicyContext c;
+        c.grantedGroups.insert("github");
+        c.grants["bot"]["github"] = "a";
+        CanonicalAction a;
+        a.tool = "github.issue.create";
+        a.actor = "bot";
+        a.actorKind = "agent";
+        a.target = "repo:cindro";
+        const Decision d = PolicyEngine::decide(a, c);
+        check(d.decision == "ask" && d.ruleIds == QStringList{"GRANT-ASK"}, "grant 'a' asks for each change: " + d.ruleIds.join(','));
+
+        PolicyContext c2;
+        CanonicalAction ui;
+        ui.tool = "desktop.mouse_click";
+        ui.actor = "cindro";
+        ui.actorKind = "agent";
+        ui.target = "desktop:agent";
+        check(PolicyEngine::decide(ui, c2).decision == "allow", "UI work on the agent's own desktop is routine");
+        ui.tool = "shell.exec";
+        check(PolicyEngine::decide(ui, c2).decision != "allow", "shell on the agent desktop still is not routine");
+
+        PolicyContext c3;
+        c3.standing << StandingGrant{"G-empty", "github.issue.create", "", "", 0};
+        CanonicalAction any;
+        any.tool = "github.issue.create";
+        any.actor = "cindro";
+        any.actorKind = "agent";
+        check(PolicyEngine::decide(any, c3).ruleIds != QStringList{"G-empty"}, "a standing grant with no target never matches");
+
+        QTemporaryDir td;
+        QFile bad(td.filePath("policy_v2.json"));
+        bad.open(QIODevice::WriteOnly);
+        bad.write("{ not json");
+        bad.close();
+        PolicyStore ps(td.filePath("policy_v2.json"));
+        check(!ps.load(), "a corrupt policy file does not load");
+        check(ps.corrupt() && ps.mode() == "Read-only", "a corrupt policy file loads as Read-only, never permissive");
+    }
+
     if (g_failures == 0)
         std::fprintf(stderr, "policy_engine_test: all checks passed\n");
     return g_failures == 0 ? 0 : 1;

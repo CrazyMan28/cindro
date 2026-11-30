@@ -26,7 +26,14 @@ NATIVE = {
     "NotebookEdit": ("fs.write", lambda i: {"path": str(i.get("notebook_path", ""))}),
     "Task": ("agent.spawn", lambda i: {"description": str(i.get("description", ""))}),
     "WebFetch": ("web.fetch", lambda i: {"url": str(i.get("url", ""))}),
+    "WebSearch": ("web.search", lambda i: {"query": str(i.get("query", ""))}),
+    "Agent": ("agent.spawn", lambda i: {"description": str(i.get("description", ""))}),
 }
+# The whole hook (policy call + the user's answer) must finish well inside the
+# hook timeout the daemon sets (330 s): a timed-out hook is NON-blocking in
+# Claude Code, so the hook enforces its own deadline and exits 2 first.
+ASK_TIMEOUT_S = 240
+DEADLINE_S = 300
 MATCHER = "|".join(NATIVE)
 
 
@@ -97,6 +104,14 @@ def decide(payload: dict, call, approve) -> tuple[int, str]:
 
 
 def main() -> int:
+    import signal
+
+    def _expired(*_):
+        print("Blocked: no approval in time; native tool not run (fails closed).", file=sys.stderr)
+        os._exit(2)
+
+    signal.signal(signal.SIGALRM, _expired)
+    signal.alarm(DEADLINE_S)
     try:
         payload = json.loads(sys.stdin.read() or "{}")
         from . import ask_bus, daemon_client
@@ -105,7 +120,8 @@ def main() -> int:
             payload,
             lambda m, p: daemon_client.call(m, p, timeout=30),
             lambda q, a: ask_bus.request_approval(q, ["Allow", "Deny"], kind="tool", action=a,
-                                              timeout=float(os.environ.get("JARVIS_POLICY_ASK_TIMEOUT", "300"))))
+                                              timeout=min(float(os.environ.get("JARVIS_POLICY_ASK_TIMEOUT", ASK_TIMEOUT_S)),
+                                                          ASK_TIMEOUT_S)))
     except Exception as exc:  # noqa: BLE001 - fail closed
         code, msg = 2, f"Blocked: the policy hook failed ({exc})."
     if msg:

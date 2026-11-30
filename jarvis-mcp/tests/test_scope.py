@@ -72,3 +72,14 @@ def test_repo_a_token_cannot_read_repo_b(monkeypatch):
     assert [x["id"] for x in got["sessions"]] == ["sess_new"]
     got = text(asyncio.run(run("jarvis_session_history", {"session_id": "sess_other"})))
     assert got["error"] == "forbidden"
+    # deny by default: owner-only tools refuse a scoped token
+    for name, args in (("jarvis_session_events", {}), ("jarvis_skill_list", {}),
+                       ("jarvis_queue_task", {"text": "x"}),
+                       ("jarvis_approval_respond", {"session_id": "s", "approval_id": "a", "decision": "allow"})):
+        got = text(asyncio.run(run(name, args)))
+        assert got["error"] == "forbidden", name
+    # sessions are pinned: never the real screen, never a caller-chosen cwd
+    calls.clear()
+    asyncio.run(run("jarvis_start_session", {"target": "real", "cwd": "/etc"}))
+    create = [p for m, p in calls if m == "session.create"][0]
+    assert create["target"] == "agent" and "cwd" not in create

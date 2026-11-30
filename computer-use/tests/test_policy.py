@@ -22,10 +22,23 @@ def _default_plan_mode_unrestricted(monkeypatch):
 
     policy._PLAN_CACHE.clear()
     monkeypatch.setattr(daemon_client, "current_session_id", lambda default="": "autouse-session")
-    monkeypatch.setattr(daemon_client, "call",
-                         lambda method, params=None, timeout=15.0: {"restricted": False, "source": ""})
+    def _old_daemon(method, params=None, timeout=15.0):
+        if method == "policy.decide":  # a pre-E08 daemon: the legacy v1 gate decides
+            raise RuntimeError("unknown method: policy.decide")
+        return {"restricted": False, "source": ""}
+
+    monkeypatch.setattr(daemon_client, "call", _old_daemon)
     yield
     policy._PLAN_CACHE.clear()
+
+
+def _old_daemon_returning(reply):
+    """A fake pre-E08 daemon: no policy.decide, so the legacy gates decide."""
+    def call(method, params=None, timeout=15.0):
+        if method == "policy.decide":
+            raise RuntimeError("unknown method: policy.decide")
+        return reply
+    return call
 
 
 def write_rules(tmp_path, monkeypatch, rules, default="allow"):
@@ -125,6 +138,8 @@ def test_ask_flow_allow_and_deny(tmp_path, monkeypatch):
     state = {"decision": "allow", "requests": []}
 
     def fake_call(method, params=None, timeout=15.0):
+        if method == "policy.decide":  # pre-E08 daemon: the legacy gate decides
+            raise RuntimeError("unknown method: policy.decide")
         if method == "approval.request":
             state["requests"].append(params)
             return {"approval_id": "ask-" + "b" * 32}
@@ -264,6 +279,8 @@ def test_plan_status_session_scoped_and_cached(monkeypatch):
         return "sess-a"
 
     def fake_call(method, params=None, timeout=15.0):
+        if method == "policy.decide":  # pre-E08 daemon: the legacy gate decides
+            raise RuntimeError("unknown method: policy.decide")
         calls.append((method, params))
         return {"restricted": True, "source": "settings"}
 
@@ -365,9 +382,7 @@ def test_plan_mode_gate_denies_unsafe_allows_safe(tmp_path, monkeypatch):
     _reset_plan_cache()
     write_rules(tmp_path, monkeypatch, [])  # trust gate: allow all
     monkeypatch.setattr(daemon_client, "current_session_id", lambda default="": "sess-plan")
-    monkeypatch.setattr(daemon_client, "call",
-                         lambda method, params=None, timeout=15.0:
-                         {"restricted": True, "source": "settings"})
+    monkeypatch.setattr(daemon_client, "call", _old_daemon_returning({"restricted": True, "source": "settings"}))
 
     class Mgr:
         async def call_tool(self, name, arguments, *a, **kw):
@@ -408,9 +423,7 @@ def test_plan_mode_gate_noop_when_unrestricted(tmp_path, monkeypatch):
     _reset_plan_cache()
     write_rules(tmp_path, monkeypatch, [])  # isolate from this machine's real trust policy
     monkeypatch.setattr(daemon_client, "current_session_id", lambda default="": "sess-free")
-    monkeypatch.setattr(daemon_client, "call",
-                         lambda method, params=None, timeout=15.0:
-                         {"restricted": False, "source": ""})
+    monkeypatch.setattr(daemon_client, "call", _old_daemon_returning({"restricted": False, "source": ""}))
 
     class Mgr:
         async def call_tool(self, name, arguments, *a, **kw):
@@ -439,9 +452,7 @@ def test_plan_mode_gate_runs_before_trust_policy(tmp_path, monkeypatch):
     write_rules(tmp_path, monkeypatch, [
         {"id": "ask-first", "tool": "mouse_click", "app": "*", "action": "ask"}])
     monkeypatch.setattr(daemon_client, "current_session_id", lambda default="": "sess-priority")
-    monkeypatch.setattr(daemon_client, "call",
-                         lambda method, params=None, timeout=15.0:
-                         {"restricted": True, "source": "self"})
+    monkeypatch.setattr(daemon_client, "call", _old_daemon_returning({"restricted": True, "source": "self"}))
 
     def _boom(*a, **k):
         raise AssertionError("approval requested -- trust-policy gate ran before the plan gate")

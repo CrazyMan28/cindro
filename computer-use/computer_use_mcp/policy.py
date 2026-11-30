@@ -684,6 +684,10 @@ def _decide_gate(tool: str, arguments: Any) -> bool:
     doc = _load()
     if _needs_app(doc):
         action["args"]["app"] = _current_app()  # v1 app-scoped rules match on args./app
+    if os.environ.get("JARVIS_AGENT_SWAYSOCK"):
+        # This engine drives the agent's OWN isolated nested desktop, never the
+        # user's screen: the engine treats ordinary UI work there as routine.
+        action["target"] = "desktop:agent"
     sid = os.environ.get("JARVIS_AGENT_SESSION", "")
     try:
         d = daemon_client.call("policy.decide", {"action": action, "session_id": sid},
@@ -699,7 +703,9 @@ def _decide_gate(tool: str, arguments: Any) -> bool:
             "(only read-only tools run until it is back). Do not retry in a loop.")
     decision, layer = d.get("decision"), d.get("layer", "")
     if decision not in ("allow", "ask", "deny"):
-        return False  # not a PolicyEngine reply (old daemon / stub): legacy gate
+        if is_read_tool(tool) or tool in _ASK_EXEMPT:
+            return False
+        raise PermissionError(f"Blocked: the policy service gave no decision for '{tool}' (fails closed).")
     rule = {"id": ",".join(d.get("rule_ids") or []) or layer}
     if decision == "allow":
         return True
@@ -709,8 +715,8 @@ def _decide_gate(tool: str, arguments: Any) -> bool:
             f"Blocked by policy ({rule['id']}): {d.get('reason', '')}. "
             "Do not retry this tool; explain what you wanted to do.")
     # ask
-    if layer in ("fail_closed", "classifier") and d.get("by") != "classifier":
-        return False  # judge in shadow mode: the legacy gate (v1 default) decides (E09.08)
+    # An ask is always a real ask (also when the judge is off or in shadow):
+    # the engine never falls back to the permissive legacy default.
     if tool in _ASK_EXEMPT:
         return True
     q = (f"Cindro wants to run '{tool}' — {d.get('reason', 'needs your approval')} "

@@ -44,7 +44,7 @@ bool launchStdio(QProcess &proc, const McpServerRow &server, const QStringList &
             *err = QStringLiteral("no sandbox (bwrap / systemd-run) on this machine: refusing to run an unsandboxed MCP server");
         return false;
     }
-    const QString base = stdioSandboxDir().isEmpty() ? QDir::tempPath() + QStringLiteral("/cindro-mcp")
+    const QString base = stdioSandboxDir().isEmpty() ? QDir::tempPath() + QStringLiteral("/cindro-mcp-sandbox")
                                                       : stdioSandboxDir();
     const QString work = base + QLatin1Char('/') + (server.id.isEmpty() ? QStringLiteral("anon") : server.id);
     QDir().mkpath(work);
@@ -52,8 +52,16 @@ bool launchStdio(QProcess &proc, const McpServerRow &server, const QStringList &
     o.readWritePaths = {work};
     o.network = true; // MCP servers talk to their own APIs; secrets stay server-side
     o.workDir = work;
+    // The server sees NOTHING of the user's home (config, vault key, secrets,
+    // CLI logins, ssh keys): the whole $HOME is an empty tmpfs inside.
+    o.maskPaths = {QDir::homePath()};
     o.passEnv << QStringLiteral("NODE_OPTIONS") << QStringLiteral("NPM_CONFIG_CACHE");
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    // Its own resolved env (API keys the daemon injected for exactly this server).
+    for (auto it = server.env.begin(); it != server.env.end(); ++it) {
+        env.insert(it.key(), it.value().toString());
+        o.passEnv << it.key();
+    }
     env.insert(QStringLiteral("HOME"), work);
     env.insert(QStringLiteral("NPM_CONFIG_CACHE"), work + QStringLiteral("/.npm"));
     const SandboxPlan plan = PluginSandbox::commandPlan(parts.join(QLatin1Char(' ')), o, env);
@@ -201,6 +209,8 @@ McpTestResult testHttp(const McpServerRow &server, const QString &bearer, int ti
     auto post = [&](const QByteArray &body, int wantId,
                     std::optional<QJsonObject> *out) -> bool {
         QNetworkRequest req{QUrl(server.endpoint)};
+        // SSRF: never follow a redirect (it could point at a private address)
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setHeader(QNetworkRequest::ContentTypeHeader, QByteArray("application/json"));
         req.setRawHeader("Accept", "application/json, text/event-stream");
         if (!bearer.isEmpty())
@@ -357,6 +367,8 @@ McpCallResult callToolHttp(const McpServerRow &server, const QString &bearer,
     auto post = [&](const QByteArray &body, int wantId,
                     std::optional<QJsonObject> *out) -> bool {
         QNetworkRequest req{QUrl(server.endpoint)};
+        // SSRF: never follow a redirect (it could point at a private address)
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setHeader(QNetworkRequest::ContentTypeHeader, QByteArray("application/json"));
         req.setRawHeader("Accept", "application/json, text/event-stream");
         if (!bearer.isEmpty())
@@ -685,9 +697,14 @@ bool McpRegistry::endpointAllowed(const QString &urlStr, QString *why)
     if (!addr.isNull()) {
         if (addr.isLinkLocal() || addr.isSiteLocal() || addr.isUniqueLocalUnicast() || addr.isMulticast()
             || addr.isBroadcast() || addr.isPrivateUse() || host == QStringLiteral("169.254.169.254")
-            || addr.isEqual(QHostAddress(QStringLiteral("0.0.0.0"))))
+            || addr.isEqual(QHostAddress(QStringLiteral("0.0.0.0")))
+            || addr.isInSubnet(QHostAddress(QStringLiteral("100.64.0.0")), 10)   // CGNAT / tailnet
+            || addr.isInSubnet(QHostAddress(QStringLiteral("0.0.0.0")), 8)
+            || addr.isInSubnet(QHostAddress(QStringLiteral("198.18.0.0")), 15))
             return no(QStringLiteral("that address is private / link-local (SSRF guard)"));
     }
+    if (host.endsWith(QStringLiteral(".ts.net")) || !host.contains(QLatin1Char('.')))
+        return no(QStringLiteral("tailnet / single-label host names are not allowed (SSRF guard)"));
     if (host.endsWith(QStringLiteral(".internal")) || host.endsWith(QStringLiteral(".local"))
         || host == QStringLiteral("metadata.google.internal"))
         return no(QStringLiteral("internal host names are not allowed (SSRF guard)"));

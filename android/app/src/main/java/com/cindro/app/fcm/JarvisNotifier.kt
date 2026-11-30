@@ -159,7 +159,8 @@ object JarvisNotifier {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            // PRIVATE: the lock screen shows only the public version (no details).
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
             .setGroup("approval-" + c.approvalId)
             .setContentIntent(open)

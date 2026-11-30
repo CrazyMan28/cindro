@@ -15,6 +15,7 @@
 #include <QStandardPaths>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QRegularExpression>
 #include <QNetworkAccessManager>
@@ -4382,9 +4383,18 @@ void Bridge::onTextMessageReceived(const QString &message)
         const QString rid = d.value(QStringLiteral("request_id")).toString();
         auto *proc = new QProcess(this);
         proc->setProgram(QStringLiteral("claude"));
+        // Tool-less and context-free: no built-in tools (--tools ""), every tool
+        // also explicitly disallowed (belt and braces for older CLIs), no MCP
+        // servers, and an empty throw-away cwd so no project CLAUDE.md / files load.
         proc->setArguments({QStringLiteral("-p"), QStringLiteral("--output-format"), QStringLiteral("text"),
+                            QStringLiteral("--tools"), QString(),
                             QStringLiteral("--strict-mcp-config"), QStringLiteral("--disallowedTools"),
-                            QStringLiteral("Bash,Write,Edit,MultiEdit,NotebookEdit,Task,WebFetch,WebSearch")});
+                            QStringLiteral("Bash,Write,Edit,MultiEdit,NotebookEdit,Task,Agent,WebFetch,WebSearch,"
+                                           "Read,Glob,Grep,LS,TodoWrite")});
+        auto *cwd = new QTemporaryDir();
+        if (cwd->isValid())
+            proc->setWorkingDirectory(cwd->path());
+        connect(proc, &QObject::destroyed, proc, [cwd] { delete cwd; });
         auto *timer = new QTimer(proc);
         timer->setSingleShot(true);
         connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });

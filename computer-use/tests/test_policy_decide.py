@@ -60,10 +60,25 @@ def test_ask_routes_to_approval(monkeypatch):
     assert policy._decide_gate("outpost_service_restart", {}) is True
 
 
-def test_shadow_judge_ask_keeps_legacy_behaviour(monkeypatch):
+def test_judge_offline_ask_is_a_real_ask(monkeypatch):
     _daemon(monkeypatch, {"decision": "ask", "layer": "fail_closed", "by": "default"})
-    monkeypatch.setattr(policy, "_approve", lambda q, k, a=None: pytest.fail("must not ask"))
-    assert policy._decide_gate("type_text", {}) is False
+    monkeypatch.setattr(policy, "_approve", lambda q, k, a=None: {"approved": False, "decision": "timeout"})
+    with pytest.raises(PermissionError):
+        policy._decide_gate("type_text", {})
+
+
+def test_malformed_reply_denies_writes(monkeypatch):
+    _daemon(monkeypatch, {"restricted": False})
+    with pytest.raises(PermissionError):
+        policy._decide_gate("type_text", {})
+    assert policy._decide_gate("screenshot", {}) is False
+
+
+def test_nested_desktop_actions_are_tagged(monkeypatch):
+    seen = _daemon(monkeypatch, {"decision": "allow", "layer": "routine"})
+    monkeypatch.setenv("JARVIS_AGENT_SWAYSOCK", "/tmp/sway.sock")
+    policy._decide_gate("mouse_click", {"x": 1})
+    assert seen[0][1]["action"]["target"] == "desktop:agent"
 
 
 def test_old_daemon_falls_back(monkeypatch):

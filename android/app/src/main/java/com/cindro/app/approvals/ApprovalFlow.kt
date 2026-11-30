@@ -51,9 +51,17 @@ object ApprovalFlow {
         val ch = challengeFor(repo, approvalId, cachedChallenge) ?: return Outcome.Failed("this approval is no longer pending")
         var slot = ApprovalKeys.BIO
         var method = "biometric"
+        // A new fingerprint / removed screen lock permanently invalidates the
+        // keys: say so (re-enrol in Settings) instead of crashing.
+        val invalidated = Outcome.Failed("your fingerprints or screen lock changed — set up approvals again in Settings")
+        val bioSigner = try { ApprovalKeys.signer(slot) }
+            catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) { null }
+            catch (_: java.security.GeneralSecurityException) { null }
         var result: Biometric.SignResult =
-            if (Biometric.strongAvailable(activity) == BiometricManager.BIOMETRIC_SUCCESS) {
-                Biometric.sign(activity, ApprovalKeys.signer(slot), ApprovalMessage.message(ch, scope, method, deviceId),
+            if (bioSigner == null) {
+                Biometric.SignResult.Unavailable(-4, "fingerprint key invalidated")
+            } else if (Biometric.strongAvailable(activity) == BiometricManager.BIOMETRIC_SUCCESS) {
+                Biometric.sign(activity, bioSigner, ApprovalMessage.message(ch, scope, method, deviceId),
                                "Approve with your fingerprint", summary)
             } else {
                 Biometric.SignResult.Unavailable(-3, "no usable fingerprint")
@@ -62,11 +70,14 @@ object ApprovalFlow {
             // E10.15: the device-PIN key only after the fingerprint path failed.
             slot = ApprovalKeys.CRED
             method = "device_pin"
-            result = Biometric.sign(activity, ApprovalKeys.signer(slot),
+            val credSigner = try { ApprovalKeys.signer(slot) }
+                catch (_: java.security.GeneralSecurityException) { null } ?: return invalidated
+            result = Biometric.sign(activity, credSigner,
                                     ApprovalMessage.message(ch, scope, method, deviceId),
                                     "Fingerprint unavailable — use your phone PIN", summary,
                                     deviceCredential = true)
         }
+        if (bioSigner == null && result is Biometric.SignResult.Unavailable) return invalidated
         return when (result) {
             is Biometric.SignResult.Signed -> {
                 val proof = JsonObject().apply {

@@ -487,11 +487,16 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     for (const PolicyRule &r : ctx.rules)
         if (r.layer == QStringLiteral("ask") && ruleMatches(r, a, ctx.nowMs))
             return make(a, ctx, "ask", "mandatory_ask", r.note.isEmpty() ? QStringLiteral("You asked to approve this") : r.note, r.id);
+    if (ctx.unattended && !ctx.standingAuthorized && mutation && !isUser)
+        return make(a, ctx, "ask", "mandatory_ask",
+                    QStringLiteral("Unattended job without a standing authorization: changes need your OK"),
+                    QStringLiteral("UNATTENDED"));
     for (const AskRule &ar : kAskRules) {
         if (!has(ar.pattern, t))
             continue;
         for (const StandingGrant &sg : ctx.standing) {
-            if (sg.tool == t && sg.target == a.target && (sg.task.isEmpty() || sg.task == a.task)
+            // A standing grant is always for one exact target; an empty target never matches.
+            if (!sg.target.isEmpty() && sg.tool == t && sg.target == a.target && (sg.task.isEmpty() || sg.task == a.task)
                 && (sg.until == 0 || ctx.nowMs <= sg.until))
                 return make(a, ctx, "allow", "mandatory_ask",
                             sg.task.isEmpty() ? QStringLiteral("Matches a standing grant you created")
@@ -500,11 +505,11 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         }
         return make(a, ctx, "ask", "mandatory_ask", QString::fromUtf8(ar.text), QString::fromLatin1(ar.id));
     }
-
-    if (ctx.unattended && !ctx.standingAuthorized && mutation && !isUser)
+    // Grant "a" (ask): the bot may do this group's changes, but each one asks.
+    if (!g.isEmpty() && !isUser && mutation && ctx.grantedGroups.contains(g)
+        && ctx.grants.value(a.actor).value(g) == QStringLiteral("a"))
         return make(a, ctx, "ask", "mandatory_ask",
-                    QStringLiteral("Unattended job without a standing authorization: changes need your OK"),
-                    QStringLiteral("UNATTENDED"));
+                    QStringLiteral("You set this bot to ask before %1 changes").arg(g), QStringLiteral("GRANT-ASK"));
 
     // ---- 4. mode Ask -----------------------------------------------------------
     if (ctx.mode == QStringLiteral("Ask") && mutation)
@@ -524,6 +529,10 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     }
     if (isRoutine(t))
         return make(a, ctx, "allow", "routine", QStringLiteral("Routine and inside the task’s scope"), QStringLiteral("ALLOW-routine"));
+    // The agent's OWN isolated nested desktop (never the user's screen): UI work
+    // there is routine; shell / exec there still asks.
+    if (a.target == QStringLiteral("desktop:agent") && !has("shell|exec|bash|terminal|powershell|bg\\.start|run_command", t))
+        return make(a, ctx, "allow", "routine", QStringLiteral("Inside the agent’s own isolated desktop"), QStringLiteral("ALLOW-agent-desktop"));
     if (isUser && !mutation)
         return make(a, ctx, "allow", "routine", QStringLiteral("You did it yourself"), QStringLiteral("ALLOW-user"));
 
