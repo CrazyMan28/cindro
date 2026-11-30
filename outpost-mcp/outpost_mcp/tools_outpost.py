@@ -12,8 +12,8 @@ def register(mcp: FastMCP, registry: Any, pairing: Any, hub: Any) -> list[str]:
 
     @mcp.tool()
     async def outpost_list_machines() -> dict[str, Any]:
-        """List paired Outpost machines: {machines:[{id,name,os,transport,status,last_seen}]}."""
-        return {"machines": registry.list()}
+        """List enrolled Outpost machines and their approved fleet metadata."""
+        return {"machines": registry.fleet()}
 
     @mcp.tool()
     async def outpost_pair_start(name: str = "", os_hint: str = "") -> dict[str, Any]:
@@ -36,12 +36,16 @@ def register(mcp: FastMCP, registry: Any, pairing: Any, hub: Any) -> list[str]:
         {ok, exit_code, output, error}. Not full trust: agents reach this only
         through Cindro's policy gateway (E24.08), and the machine must lend
         "exec" (its allow_exec)."""
+        if not registry.is_enrolled(machine):
+            return {"ok": False, "error": "machine_not_enrolled"}
         return await hub.exec(machine, cmd, timeout, shell)
 
     @mcp.tool()
     async def outpost_screenshot(machine: str) -> dict[str, Any]:
         """Grab a screenshot from a paired machine (by name OR id). Returns
         {ok, image_base64, width, height, captured_at}."""
+        if not registry.is_enrolled(machine):
+            return {"ok": False, "error": "machine_not_enrolled"}
         return await hub.screenshot(machine)
 
     @mcp.tool()
@@ -49,7 +53,7 @@ def register(mcp: FastMCP, registry: Any, pairing: Any, hub: Any) -> list[str]:
         """Unpair a machine (by name OR id): drops its live socket and deletes its
         token. Returns {ok, revoked}."""
         m = registry.get(machine)
-        if not m:
+        if not m or not registry.is_enrolled(machine):
             return {"ok": False, "revoked": False}
         hub.unregister(m["id"])
         ok = registry.revoke(m["id"])

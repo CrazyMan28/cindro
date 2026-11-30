@@ -11221,8 +11221,8 @@ QJsonObject ControlServer::outpostHttp(const QString &httpMethod, const QString 
                                        const QJsonObject &body, bool *reachable,
                                        int localTimeoutMs)
 {
-    // outpost-mcp inbound bearer lives beside ours (~/.config/jarvis/outpost_mcp_token
-    // by default). OUTPOST_CONFIG_DIR / OUTPOST_MCP_PORT mirror outpost_mcp/config.py's
+    // The operator credential is separate from the model-facing MCP bearer.
+    // OUTPOST_CONFIG_DIR / OUTPOST_MCP_PORT mirror outpost_mcp/config.py's
     // own env overrides (used by its test suite) so a shared harness that sets them
     // before starting BOTH the daemon and outpost-mcp keeps this proxy in sync with
     // wherever outpost-mcp is actually listening / reading its token from.
@@ -11231,7 +11231,7 @@ QJsonObject ControlServer::outpostHttp(const QString &httpMethod, const QString 
         configDir = QDir::homePath() + QStringLiteral("/.config/jarvis");
     QString token;
     {
-        QFile f(configDir + QStringLiteral("/outpost_mcp_token"));
+        QFile f(configDir + QStringLiteral("/admin/outpost_operator_token"));
         if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
             token = QString::fromUtf8(f.readAll()).trimmed();
             f.close();
@@ -11328,7 +11328,7 @@ void ControlServer::outpostHttpAsync(const QString &httpMethod, const QString &p
         configDir = QDir::homePath() + QStringLiteral("/.config/jarvis");
     QString token;
     {
-        QFile f(configDir + QStringLiteral("/outpost_mcp_token"));
+        QFile f(configDir + QStringLiteral("/admin/outpost_operator_token"));
         if (f.open(QIODevice::ReadOnly | QIODevice::Text))
             token = QString::fromUtf8(f.readAll()).trimmed();
     }

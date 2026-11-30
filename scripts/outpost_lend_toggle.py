@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 import urllib.error
 import urllib.request
 
@@ -79,12 +80,13 @@ def main() -> int:
                 "OUTPOST_MCP_TOKEN": "smoke-bearer"})
     srv = subprocess.Popen(["uv", "run", "-q", "outpost-mcp"], cwd=os.path.join(REPO, "outpost-mcp"), env=env,
                            stdout=open(os.path.join(home, "relay.log"), "w"), stderr=subprocess.STDOUT)
-    base, tok = f"http://127.0.0.1:{port}", "smoke-bearer"
+    base = f"http://127.0.0.1:{port}"
     agent = None
     try:
         if not wait(lambda: _up(base), 60):
             print("relay did not start; see", os.path.join(home, "relay.log"), file=sys.stderr)
             return 2
+        tok = (Path(env["OUTPOST_CONFIG_DIR"]) / "admin" / "outpost_operator_token").read_text().strip()
         _, st = http("POST", f"{base}/api/pair/start", {"name": "victus"}, tok)
         bid, code = st["bootstrap_id"], st["pairing_code"]
         bad, _ = http("POST", f"{base}/pair/{bid}/complete", {"name": "victus", "os": "linux", "pairing_code": "x"})

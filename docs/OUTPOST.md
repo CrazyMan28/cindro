@@ -7,6 +7,26 @@ allow-list + exec console with a dial-out WebSocket relay, so there's no
 inbound firewall/NAT change needed on the target and pairing survives the
 target roaming networks.
 
+## Fleet enrollment
+
+Pairing registers the machine’s connection. Fleet enrollment gives it a purpose,
+trust domain, labels, fleet groups and approved directories. A paired-only
+machine is omitted from the agent’s fleet listing and refuses agent exec and
+screenshot calls. The host operator can still manage the paired connection.
+
+Outpost generates a separate operator bearer in
+`$OUTPOST_CONFIG_DIR/admin/outpost_operator_token`. The configuration directory
+defaults to `~/.config/jarvis`. Use the operator bearer in the `Authorization`
+header to `PUT /api/fleet/<machine-id>` with
+`purpose`, `domain`, `labels`, `groups` and `approved_dirs`. Obtain the exact
+machine ID from the operator’s paired-machine list. Eligible groups are `ci`,
+`dev`, `school`, `business`, `lab` and `production`. Each approved directory is
+an absolute path for the machine’s OS. The regular Outpost bearer can read the
+enrolled list at `GET /api/fleet`. `DELETE /api/fleet/<machine-id>` with the
+operator credential revokes enrollment while retaining the pairing. The operator
+also uses this bearer for the paired-machine REST API. Existing MCP clients keep
+their current bearer, which only grants the agent surface.
+
 ## Bringing up outpost-mcp
 
 Outpost is a standalone MCP service, `outpost-mcp` (port `8798`), that owns
@@ -108,9 +128,9 @@ front end kicks it off:
    web page, which polls automatically) — status moves
    `pending` → `paired` (or `expired` if the 10 minutes lapse first).
 
-Once paired, the machine appears in `outpost_list_machines`, and exec /
-screenshot can target it by name or id from any surface — web, TUI, or an
-MCP-calling agent session.
+Once paired, the machine appears in the native operator's paired-machine list.
+Enroll it before it appears in an agent's `outpost_list_machines` or accepts an
+agent exec or screenshot call.
 
 **Re-pairing an already-paired machine is supported and is the upgrade
 path** — just run a fresh one-liner on it. The install script stages the
@@ -120,7 +140,8 @@ installed path — the old in-place download failed with
 -xf`, never substring `-f`), and starts the new one in the foreground.
 Server-side, `/pair/complete` **replaces** any existing same-name registry
 row (and drops its live socket) instead of appending a duplicate that
-would shadow the new machine in by-name lookups forever. On Windows the
+would shadow the new machine in by-name lookups forever. The replacement has a
+new ID and starts without fleet enrollment. On Windows the
 download is staged *before* the old agent is touched, so a failed download
 leaves the old, working agent running rather than an agentless machine.
 

@@ -100,7 +100,10 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
     if path == "/health" or request.method == "OPTIONS":
         return await call_next(request)
-    if not auth.request_ok(request):
+    # The model-facing token has no route to operator primitives or enrollment.
+    operator_route = path.startswith("/api/") and not (path == "/api/fleet" and request.method == "GET")
+    authenticated = auth.operator_ok(request) if operator_route else auth.request_ok(request)
+    if not authenticated:
         return JSONResponse(status_code=401,
                             content={"error": "Unauthorized",
                                      "message": "Invalid or missing bearer token"})
@@ -205,6 +208,36 @@ async def api_machines():
     return {"machines": registry.list()}
 
 
+
+@app.get("/api/fleet")
+async def api_fleet():
+    return {"machines": registry.fleet()}
+
+
+@app.put("/api/fleet/{machine_id}")
+async def api_fleet_enroll(machine_id: str, request: Request):
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("enrollment metadata must be an object")
+        row = registry.enroll(machine_id, purpose=body.get("purpose"), domain=body.get("domain"),
+                              labels=body.get("labels", []), groups=body.get("groups", []),
+                              approved_dirs=body.get("approved_dirs", []))
+    except KeyError:
+        return JSONResponse({"error": "unknown_machine"}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": "invalid_enrollment", "message": str(exc)}, status_code=400)
+    except OSError:
+        return JSONResponse({"error": "enrollment_write_failed"}, status_code=500)
+    return {"machine": row}
+
+
+@app.delete("/api/fleet/{machine_id}")
+async def api_fleet_unenroll(machine_id: str):
+    if not registry.unenroll(machine_id):
+        return JSONResponse({"error": "unknown_machine"}, status_code=404)
+    return {"unenrolled": True}
+
 def _revoke_machine(machine: str) -> bool:
     """Shared by both revoke routes: look the machine up (by id OR name),
     drop its live socket via the hub, then delete it from the registry. A
@@ -306,6 +339,8 @@ app.mount("/", mcp_app)
 def main() -> None:
     h, p = config.host(), config.port()
     config.get_bearer_token()  # generate + print the token path on first start
+    if not config.get_operator_bearer_token():
+        raise SystemExit("Outpost operator credential must be private and non-empty")
     print(f"outpost-mcp v{__version__} starting on {h}:{p}/mcp "
           f"(advertise {config.advertise_base_url()})")
     uvicorn.run(app, host=h, port=p, log_level="info")

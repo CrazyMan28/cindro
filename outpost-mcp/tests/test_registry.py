@@ -40,3 +40,23 @@ def test_revoke_and_persist(tmp_path):
     assert reg.revoke("box") is False
     # a fresh registry reading the same file sees the deletion
     assert MachineRegistry(path).list() == []
+
+
+def test_fleet_enrollment_is_explicit_and_survives_restart(tmp_path):
+    path = tmp_path / "machines.json"
+    registry = MachineRegistry(path)
+    machine = registry.add("builder", "linux")["row"]
+    registry.set_meta(machine["id"], caps=["exec", "screenshot"], lend={"exec": True})
+    registry.set_labels(machine["id"], groups=["production"], approved_dirs=["/srv/runner"])
+    assert registry.fleet() == []
+
+    enrolled = registry.enroll(machine["id"], purpose="Build runner", domain="personal",
+                               labels=["runner"], groups=["ci"], approved_dirs=["/srv/runner"])
+    assert enrolled["enrolled"] is True
+    assert enrolled["purpose"] == "Build runner"
+    assert "token_sha256" not in enrolled
+    reopened = MachineRegistry(path)
+    assert reopened.fleet() == [enrolled]
+    assert reopened.unenroll(machine["id"])
+    assert reopened.fleet() == []
+    assert reopened.get(machine["id"]) is not None

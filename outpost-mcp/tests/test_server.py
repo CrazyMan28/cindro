@@ -20,11 +20,16 @@ def _free_port():
 @pytest.fixture
 async def server(tmp_path):
     port = _free_port()
-    token = "selftest-token"
+    token = "selftest-operator"
+    admin_dir = tmp_path / "admin"
+    admin_dir.mkdir(mode=0o700)
+    operator_credential = admin_dir / "outpost_operator_token"
+    operator_credential.write_text(token)
+    operator_credential.chmod(0o600)
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
     env.update({
-        "OUTPOST_MCP_TOKEN": token, "OUTPOST_MCP_PORT": str(port),
+        "OUTPOST_MCP_TOKEN": "selftest-mcp", "OUTPOST_MCP_PORT": str(port),
         "OUTPOST_MCP_HOST": "127.0.0.1", "OUTPOST_ADVERTISE_HOST": "127.0.0.1",
         "OUTPOST_CONFIG_DIR": str(tmp_path),
     })
@@ -156,7 +161,10 @@ def test_api_revoke_by_id_route_tears_down_hub_connection(tmp_path, monkeypatch)
     # sufficient without re-importing the module.
     monkeypatch.setattr(server_module, "registry", reg)
     monkeypatch.setattr(server_module, "hub", hub)
-    auth = {"Authorization": "Bearer test-inbound-token"}
+    operator_credential = tmp_path / "admin" / "outpost_operator_token"
+    monkeypatch.setattr(server_module.config, "OPERATOR_TOKEN_FILE", operator_credential)
+    operator = server_module.config.get_operator_bearer_token()
+    auth = {"Authorization": f"Bearer {operator}"}
 
     with TestClient(server_module.app) as client:
         resp = client.post(f"/api/machines/{row['id']}/revoke", headers=auth)
@@ -210,3 +218,32 @@ def test_pairing_routes_refuse_off_tailnet_plain_http():
     assert _pairing_peer_ok(req("203.0.113.9", "https"))      # TLS is fine
     # a spoofed X-Forwarded-Proto from a LAN peer is not trusted
     assert not _pairing_peer_ok(req("10.0.0.2", headers=[("x-forwarded-proto", "https")]))
+
+
+async def test_fleet_enrollment_requires_admin_credential(server):
+    base, _, token = server
+    auth = {"Authorization": "Bearer selftest-mcp"}
+    admin = {"Authorization": f"Bearer {token}"}
+    async with httpx.AsyncClient() as hc:
+        start = (await hc.post(f"{base}/api/pair/start", headers=admin, json={"name": "builder"})).json()
+        paired = (await hc.post(f"{base}/pair/{start['bootstrap_id']}/complete", json={
+            "pairing_code": start["pairing_code"], "os": "linux"})).json()
+        enrollment = f"{base}/api/fleet/{paired['machine_id']}"
+        payload = {"purpose": "CI runner", "domain": "personal", "groups": ["ci"],
+                   "labels": ["runner"], "approved_dirs": ["/srv/ci"]}
+        assert (await hc.get(f"{base}/api/fleet", headers=auth)).json() == {"machines": []}
+        assert (await hc.put(enrollment, headers=auth, json=payload)).status_code == 401
+        assert (await hc.get(f"{base}/api/machines", headers=auth)).status_code == 401
+        assert (await hc.post(f"{base}/api/exec", headers=auth, json={
+            "machine": paired["machine_id"], "cmd": "status"})).status_code == 401
+        assert (await hc.post(f"{base}/api/screenshot", headers=auth, json={
+            "machine": paired["machine_id"]})).status_code == 401
+        denied_path = (await hc.put(enrollment, headers=admin, json={**payload, "approved_dirs": ["/srv/../etc"]}))
+        assert denied_path.status_code == 400
+        accepted = await hc.put(enrollment, headers=admin, json=payload)
+        assert accepted.status_code == 200
+        assert accepted.json()["machine"]["groups"] == ["ci"]
+        assert (await hc.delete(enrollment, headers=auth)).status_code == 401
+        assert (await hc.delete(enrollment, headers=admin)).json() == {"unenrolled": True}
+        assert (await hc.get(f"{base}/api/fleet", headers=auth)).json() == {"machines": []}
+        assert len((await hc.get(f"{base}/api/machines", headers=admin)).json()["machines"]) == 1

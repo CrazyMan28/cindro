@@ -24,7 +24,8 @@ async def test_tools_registered(tmp_path):
 
 async def test_list_and_revoke(tmp_path):
     reg = MachineRegistry(tmp_path / "m.json")
-    reg.add("box", "linux")
+    box = reg.add("box", "linux")["row"]
+    reg.enroll(box["id"], purpose="Tests", domain="personal", labels=[], groups=["dev"], approved_dirs=[])
     mcp = FastMCP("outpost-test")
     tools_outpost.register(mcp, reg, PairingStore(), AgentHub(reg))
     listed = _payload(await mcp.call_tool("outpost_list_machines", {}))
@@ -44,8 +45,20 @@ async def test_pair_start_shape(tmp_path):
 
 async def test_exec_offline(tmp_path):
     reg = MachineRegistry(tmp_path / "m.json")
-    reg.add("box", "linux")
+    box = reg.add("box", "linux")["row"]
+    reg.enroll(box["id"], purpose="Tests", domain="personal", labels=[], groups=["dev"], approved_dirs=[])
     mcp = FastMCP("outpost-test")
     tools_outpost.register(mcp, reg, PairingStore(), AgentHub(reg))
     out = _payload(await mcp.call_tool("outpost_exec", {"machine": "box", "cmd": "x"}))
     assert out["ok"] is False and out["error"] == "machine_offline"
+
+
+async def test_unenrolled_machine_cannot_execute_or_capture(tmp_path):
+    reg = MachineRegistry(tmp_path / "m.json")
+    reg.add("paired-only", "linux")
+    mcp = FastMCP("outpost-test")
+    tools_outpost.register(mcp, reg, PairingStore(), AgentHub(reg))
+    assert _payload(await mcp.call_tool("outpost_list_machines", {})) == {"machines": []}
+    for tool, params in [("outpost_exec", {"cmd": "true"}), ("outpost_screenshot", {})]:
+        result = _payload(await mcp.call_tool(tool, {"machine": "paired-only", **params}))
+        assert result == {"ok": False, "error": "machine_not_enrolled"}
