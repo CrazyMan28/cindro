@@ -46,7 +46,9 @@
 #include <QCryptographicHash>
 
 #include <sodium.h>
-#include <unistd.h>
+#ifndef Q_OS_WIN
+#include <unistd.h> // getuid
+#endif
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSharedPointer>
@@ -64,6 +66,17 @@
 namespace jarvis {
 
 namespace {
+
+// Per-user suffix for the MCP stdio sandbox dir. getuid() is POSIX-only; on Windows
+// (MSVC has no <unistd.h>) the per-user temp path is already user-scoped, so use 0.
+inline qulonglong cindroSandboxUid()
+{
+#ifdef Q_OS_WIN
+    return 0;
+#else
+    return static_cast<qulonglong>(getuid());
+#endif
+}
 
 // A long-term memory is a concise FACT/preference, never a document. Writes above
 // this many chars are rejected so a co-work session can't dump a webpage or chat
@@ -250,7 +263,7 @@ bool ControlServer::start()
     loadIntents();
     // E24: user MCP servers are reached ONLY through the per-session gateway.
     // Outside $HOME on purpose: the sandbox masks the whole home directory.
-    McpRegistry::setStdioSandboxDir(QDir::tempPath() + QStringLiteral("/cindro-mcp-") + QString::number(getuid()));
+    McpRegistry::setStdioSandboxDir(QDir::tempPath() + QStringLiteral("/cindro-mcp-") + QString::number(cindroSandboxUid()));
     loadToolPins();
     startGateway();
     // E12: the vault (key via SecretCipher) and the browser profile store.
