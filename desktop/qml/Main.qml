@@ -44,6 +44,8 @@ Window {
     // ever answers settings.get) instantiates the wizard; a configured install
     // flips it true on the first settings load, hiding it.
     property bool setupComplete: typeof shotMode !== "undefined" && shotMode === true
+    // Settings › Appearance › First-run setup: show the wizard again
+    Connections { target: Theme; function onSetupReplaysChanged() { floatWin.setupComplete = false } }
 
     function applyLock(enabled) {
         // Only arm the gate ONCE per launch (never re-lock mid-session on a
@@ -193,6 +195,8 @@ Window {
             active: !done && wanted && WindowController.mode !== "dock"
                     && !(bridge.uiPrefs && bridge.uiPrefs.boot === false)
             sourceComponent: BootSequence { onFinished: bootLoader.done = true }
+            // Settings › Appearance › Replay start-up
+            Connections { target: Theme; function onBootReplaysChanged() { bootLoader.done = false } }
         }
 
         // ---- SetupWizard overlay (first-launch; below the LockGate) --------

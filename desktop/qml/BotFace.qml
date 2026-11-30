@@ -291,7 +291,7 @@ Item {
         }
     }
     function syncTracking() {
-        var want = track && live && Window.window && Window.window.contentItem
+        var want = track && Theme.trackPointer && live && Window.window && Window.window.contentItem
         if (want && !_trackHandler) {
             _trackHandler = trackHandlerComp.createObject(Window.window.contentItem)
         } else if (!want && _trackHandler) {

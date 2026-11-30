@@ -370,7 +370,8 @@ Item {
     }
     Component { id: phoneComp;    PhonePage {} }
     Component { id: faceGalleryComp; FaceGallery {} }
-    Component { id: settingsComp; SettingsPage {} }
+    // E18.11: Grok-style Settings (17 panels; the old SettingsPage is "Server setup")
+    Component { id: settingsComp; SettingsShell {} }
     // E18.16 honest state until the Inbox page lands (E18.13)
     Component {
         id: inboxComp

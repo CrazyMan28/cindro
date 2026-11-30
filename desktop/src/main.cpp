@@ -62,6 +62,11 @@ int main(int argc, char **argv)
     QCommandLineOption bigviewOpt(QStringLiteral("bigview"),
                                   QStringLiteral("Open the bot BigView (design preview)."));
     parser.addOption(bigviewOpt);
+    // Design QA: open Settings on a given panel (read via Qt.application.arguments).
+    QCommandLineOption settingsOpt(QStringLiteral("settings"),
+                                   QStringLiteral("Open Settings on a panel (design preview)."),
+                                   QStringLiteral("panel"));
+    parser.addOption(settingsOpt);
     // Start straight on the Voice Mode page (the plasmoid's "Voice Mode" button
     // launches `cindro-sidebar --voice`).
     QCommandLineOption voiceOpt(QStringLiteral("voice"),

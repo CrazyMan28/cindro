@@ -4,6 +4,7 @@
 //   screens  { "<screen>": "simple"|"detailed" } per-screen overrides
 //   motion   "full" | "reduced"
 //   boot     true | false                      (play the boot sequence)
+//   track    true | false                      (faces follow the pointer, desktop)
 //   pins     [ "<bot id>", ... ]               (pinned bots, in order)
 #include "ControlServer.h"
 #include "jarvis/DataPaths.h"
@@ -23,6 +24,7 @@ QJsonObject defaultUiPrefs()
                        {QStringLiteral("screens"), QJsonObject()},
                        {QStringLiteral("motion"), QStringLiteral("full")},
                        {QStringLiteral("boot"), true},
+                       {QStringLiteral("track"), true},
                        {QStringLiteral("pins"), QJsonArray()},
                        {QStringLiteral("rev"), 0}};
 }
@@ -90,6 +92,11 @@ Response ControlServer::dispatchUi(const Request &req)
         if (!patch.value(QStringLiteral("boot")).isBool())
             return bad(QStringLiteral("boot must be true | false"));
         cur.insert(QStringLiteral("boot"), patch.value(QStringLiteral("boot")));
+    }
+    if (patch.contains(QStringLiteral("track"))) {
+        if (!patch.value(QStringLiteral("track")).isBool())
+            return bad(QStringLiteral("track must be true | false"));
+        cur.insert(QStringLiteral("track"), patch.value(QStringLiteral("track")));
     }
     if (patch.contains(QStringLiteral("pins"))) {
         QJsonArray pins;
