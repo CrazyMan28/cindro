@@ -59,6 +59,13 @@ class Refused(ProvisionError):
 
 # --------------------------------------------------------------------------- API client
 
+def _is_loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 class PveApi:
     """Minimal PVE API client. ``transport`` is injectable for tests:
     ``transport(method, url, headers, body_bytes) -> (status, body_bytes)``."""
@@ -77,7 +84,14 @@ class PveApi:
         if transport is None:
             ctx = None
             if self.base.startswith("https://"):
-                ctx = ssl.create_default_context(cafile=ca_file if ca_file and os.path.exists(ca_file) else None)
+                has_ca = bool(ca_file and os.path.isfile(ca_file))
+                ctx = ssl.create_default_context(cafile=ca_file if has_ca else None)
+                host = urllib.parse.urlsplit(self.base).hostname
+                # Proxmox's local CA lacks keyUsage. Relax only this check for the
+                # loopback API when its CA is explicitly supplied; retain chain
+                # and hostname verification and normal strictness for remote APIs.
+                if has_ca and (host == "localhost" or (host and _is_loopback(host))):
+                    ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
             transport = _urllib_transport(ctx)
         self._transport = transport
 
@@ -497,7 +511,7 @@ def main(argv=None, transport=None, confirm=None, out=None, fetch=None) -> int:
                 print(f"error: VM {st['vmid']} exists but its CPU type is {st['cpu']!r}, not {CPU_TYPE!r}; "
                       f"set it in the Proxmox UI (Hardware > Processors > Type: host). "
                       f"This tool never modifies an existing VM.", file=sys.stderr)
-                return 1
+                return 2
             return 0
         if args.command == "ip":
             ip = prov.ip(spec)
@@ -511,9 +525,9 @@ def main(argv=None, transport=None, confirm=None, out=None, fetch=None) -> int:
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 3
-    except ProvisionError as exc:
+    except (ProvisionError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
-        return 1
+        return 2 if args.command in ("status", "image-status") else 1
     return 2
 
 

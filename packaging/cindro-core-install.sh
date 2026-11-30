@@ -302,11 +302,20 @@ apply_host-preflight() { return 1; }
 
 plan_hash() { printf '%s' "$VMID|$VM_NAME|$VCPUS|$MEMORY_MB|$DISK_GB|$STORAGE|$IMAGE_STORAGE|$BRIDGE|$TEMPLATE_VMID|$IMAGE_URL" | sha256sum | cut -c1-16; }
 
-host_changes_pending() { ! check_host-token || ! check_host-image || ! check_host-provision; }
+host_changes_pending() {
+  check_host-token || return 0
+  local rc
+  check_host-image || { rc=$?; [ "$rc" -eq 1 ] && return 0; return "$rc"; }
+  check_host-provision || { rc=$?; [ "$rc" -eq 1 ] && return 0; return "$rc"; }
+  return 1
+}
 
 desc_host-confirm() { echo "ask before ANY change to the Proxmox host (one y/N with the full list)"; }
 check_host-confirm() {
-  host_changes_pending || return 0               # nothing left to change on the host
+  local rc=0
+  host_changes_pending || rc=$?
+  [ "$rc" -eq 1 ] && return 0                  # nothing left to change
+  [ "$rc" -ne 0 ] && return "$rc"              # API verification failed
   [ "$(state_get confirm.host)" = "$(plan_hash)" ]  # you already said yes to this exact plan
 }
 print_host_plan() {
@@ -385,7 +394,7 @@ check_host-image() {
   [ -n "$TEMPLATE_VMID" ] && return 0
   [ -s "$(p "$PVE_TOKEN_FILE")" ] || return 1
   local args; mapfile -d '' args < <(vm_args)
-  provision image-status "${args[@]}" >/dev/null 2>&1
+  provision image-status "${args[@]}" >/dev/null
 }
 apply_host-image() {
   # Storage content types are host config the token may not change: one root call,
@@ -417,7 +426,7 @@ desc_host-provision() { echo "create the VM '$VM_NAME' (CPU type host, ${VCPUS} 
 check_host-provision() {
   [ -s "$(p "$PVE_TOKEN_FILE")" ] || return 1
   local args; mapfile -d '' args < <(vm_args)
-  provision status "${args[@]}" >/dev/null 2>&1
+  provision status "${args[@]}" >/dev/null
 }
 apply_host-provision() {
   if [ ! -f "$(p "$SSH_KEY")" ]; then
@@ -440,7 +449,7 @@ desc_host-wait() { echo "wait for the VM to boot and report its address (QEMU gu
 VM_IP=""
 check_host-wait() {
   local args; mapfile -d '' args < <(vm_args)
-  VM_IP="$(provision ip "${args[@]}" 2>/dev/null)" || return 1
+  VM_IP="$(provision ip "${args[@]}")" || return 1
   [ -n "$VM_IP" ]
 }
 apply_host-wait() {
@@ -864,7 +873,14 @@ run_steps() {
     case "$s" in claude-login|backup-key)
       in_list "$s" "${ONLY[@]:-}" && [ "$prev" = "skipped" ] && { state_set "step.$s" "pending"; prev=""; } ;;
     esac
-    if "check_$s"; then
+    local check_rc=0
+    "check_$s" || check_rc=$?
+    if [[ "$s" =~ ^host-(confirm|image|provision)$ ]] && [ "$check_rc" -gt 1 ]; then
+      FAILED="$s"
+      say "      FAILED: verification could not complete; no changes made by this step."
+      return 1
+    fi
+    if [ "$check_rc" -eq 0 ]; then
       [ "$prev" = "skipped" ] && { say "      skipped earlier (you chose later)"; continue; }
       say "      ok — already done, nothing changed"
       [ "$DRY_RUN" -eq 1 ] || mark_status "$s" "done"
