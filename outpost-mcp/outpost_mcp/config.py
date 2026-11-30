@@ -17,7 +17,7 @@ OUTPOST_CONFIG_DIR = Path(os.environ.get("OUTPOST_CONFIG_DIR")
                           or str(Path.home() / ".config" / "jarvis"))
 TOKEN_FILE = OUTPOST_CONFIG_DIR / "outpost_mcp_token"
 MACHINES_FILE = OUTPOST_CONFIG_DIR / "outpost_machines.json"
-FLEET_TOKEN_FILE = OUTPOST_CONFIG_DIR / "admin" / "outpost_fleet_token"
+OPERATOR_TOKEN_FILE = OUTPOST_CONFIG_DIR / "admin" / "outpost_operator_token"
 
 DEFAULT_HOST = "0.0.0.0"
 # 8797 jarvis-mcp is the last taken port; 8798 is the next free one.
@@ -71,17 +71,28 @@ def get_bearer_token() -> str:
 
 
 
-def get_fleet_admin_token() -> str:
-    """Enrollment grants require a dedicated administrator credential."""
-    try:
-        fd = os.open(FLEET_TOKEN_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, encoding="utf-8") as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_size > 4096:
-                return ""
-            return file.read(4096).strip()
-    except (AttributeError, OSError, UnicodeError):
+def get_operator_bearer_token() -> str:
+    """Local native apps get a separate credential from model-facing MCP."""
+    path = OPERATOR_TOKEN_FILE
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if path.is_symlink():
         return ""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | flags, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(secrets.token_urlsafe(32))
+    fd = os.open(path, os.O_RDONLY | flags)
+    with os.fdopen(fd, encoding="utf-8") as file:
+        info = os.fstat(file.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_size > 4096 or
+                (os.name != "nt" and info.st_mode & 0o077)):
+            return ""
+        return file.read(4096).strip()
+
 
 def resolve_advertise_host() -> str:
     """Tailscale IP > LAN IP > localhost (mirrors enrollmentService order)."""

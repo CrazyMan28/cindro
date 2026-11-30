@@ -100,7 +100,10 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
     if path == "/health" or request.method == "OPTIONS":
         return await call_next(request)
-    if not auth.request_ok(request):
+    # The model-facing token has no route to operator primitives or enrollment.
+    operator_route = path.startswith("/api/") and not (path == "/api/fleet" and request.method == "GET")
+    authenticated = auth.operator_ok(request) if operator_route else auth.request_ok(request)
+    if not authenticated:
         return JSONResponse(status_code=401,
                             content={"error": "Unauthorized",
                                      "message": "Invalid or missing bearer token"})
@@ -213,8 +216,6 @@ async def api_fleet():
 
 @app.put("/api/fleet/{machine_id}")
 async def api_fleet_enroll(machine_id: str, request: Request):
-    if not auth.fleet_admin_ok(request):
-        return JSONResponse({"error": "fleet_admin_required"}, status_code=403)
     try:
         body = await request.json()
         if not isinstance(body, dict):
@@ -232,9 +233,7 @@ async def api_fleet_enroll(machine_id: str, request: Request):
 
 
 @app.delete("/api/fleet/{machine_id}")
-async def api_fleet_unenroll(machine_id: str, request: Request):
-    if not auth.fleet_admin_ok(request):
-        return JSONResponse({"error": "fleet_admin_required"}, status_code=403)
+async def api_fleet_unenroll(machine_id: str):
     if not registry.unenroll(machine_id):
         return JSONResponse({"error": "unknown_machine"}, status_code=404)
     return {"unenrolled": True}
@@ -340,6 +339,8 @@ app.mount("/", mcp_app)
 def main() -> None:
     h, p = config.host(), config.port()
     config.get_bearer_token()  # generate + print the token path on first start
+    if not config.get_operator_bearer_token():
+        raise SystemExit("Outpost operator credential must be private and non-empty")
     print(f"outpost-mcp v{__version__} starting on {h}:{p}/mcp "
           f"(advertise {config.advertise_base_url()})")
     uvicorn.run(app, host=h, port=p, log_level="info")
