@@ -263,6 +263,7 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/ControlServerModes.cpp
     ${DAEMON_DIR}/src/ControlServerUi.cpp
     ${DAEMON_DIR}/src/ControlServerOnboarding.cpp
+    ${DAEMON_DIR}/src/ControlServerWorkspace.cpp
     ${DAEMON_DIR}/src/ControlServerMemory.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
     ${DAEMON_DIR}/src/ControlServer.h
@@ -302,6 +303,7 @@ qt_add_executable(cindro-sidebar
     ${SHELL_DIR}/WindowController.cpp
     ${SHELL_DIR}/WindowController.h
     ${DESKTOP_DIR}/src/Bridge.cpp
+    ${DESKTOP_DIR}/src/FolderSync.cpp
     ${CORE_DIR}/src/ClientOutbox.cpp   # E05.05 offline outbox (sidebar does not link jarvis-core)
     ${DESKTOP_DIR}/src/RemoteServer.cpp   # E43.03 remote client (device key)
     ${DESKTOP_DIR}/src/Bridge.h

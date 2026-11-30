@@ -77,6 +77,11 @@ int main(int argc, char **argv)
                                    QStringLiteral("Start the demo first-run chat at a stage (design preview)."),
                                    QStringLiteral("stage"));
     parser.addOption(onbStageOpt);
+    // Live smoke (E21.09): sync one bot's server workspace with a folder, print, exit.
+    QCommandLineOption syncOnceOpt(QStringLiteral("sync-once"),
+                                   QStringLiteral("Sync <bot>=<folder> once with the server, then exit."),
+                                   QStringLiteral("bot=folder"));
+    parser.addOption(syncOnceOpt);
     // Live smokes: pages print one "uistate:" line when their data lands.
     QCommandLineOption logUiOpt(QStringLiteral("log-ui"),
                                 QStringLiteral("Print uistate lines for live smokes."));
@@ -148,6 +153,19 @@ int main(int argc, char **argv)
     // Bridge (Contract A WS client) — context property + QML_ELEMENT registered.
     auto *bridge = new Bridge(&app);
     bridge->setFrameProvider(frameProvider);
+    if (parser.isSet(syncOnceOpt)) {
+        const QString spec = parser.value(syncOnceOpt);
+        const QString bot = spec.section(QLatin1Char('='), 0, 0), dir = spec.section(QLatin1Char('='), 1);
+        QObject::connect(bridge, &Bridge::connectedChanged, bridge, [bridge, bot, dir] {
+            if (!bridge->isConnected())
+                return;
+            bridge->syncFolderNow(bot, dir, [](bool ok, const QString &summary) {
+                qInfo("folder-sync: %s %s", ok ? "ok" : "failed", qPrintable(summary));
+                QCoreApplication::exit(ok ? 0 : 3);
+            });
+        });
+        QTimer::singleShot(45000, [] { qInfo("folder-sync: timeout"); QCoreApplication::exit(4); });
+    }
     engine.rootContext()->setContextProperty(QStringLiteral("bridge"), bridge);
 
     // --voice: AppShell reads this context property in Component.onCompleted to

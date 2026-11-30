@@ -14,6 +14,7 @@ class QTcpServer;
 
 #include "jarvis/ClientOutbox.h"
 #include "RemoteServer.h"
+#include "FolderSync.h"
 
 class QJsonObject;
 class QWebSocket;
@@ -527,6 +528,17 @@ public:
             || method == QStringLiteral("onboarding.reset"))
             request(method, params, QStringLiteral("__onb__"));
     }
+    // E21.09: each bot's folder on THIS laptop (per OS: the settings live in this
+    // OS's install), synced both ways with the bot's server workspace.
+    Q_PROPERTY(QVariantMap botFolders READ botFolders NOTIFY botFoldersChanged)
+    Q_PROPERTY(QVariantMap syncStatus READ syncStatus NOTIFY syncStatusChanged)
+    QVariantMap botFolders() const;
+    QVariantMap syncStatus() const { return m_syncStatus; }
+    Q_INVOKABLE void setBotFolder(const QString &bot, const QString &path);
+    Q_INVOKABLE void syncBotFolder(const QString &bot);
+    Q_INVOKABLE QString defaultBotFolder(const QString &botName) const;
+    // One sync of bot <-> dir, outside the saved folders (the --sync-once smoke).
+    void syncFolderNow(const QString &bot, const QString &dir, FolderSync::Done done);
     Q_INVOKABLE void bootStatus() { request(QStringLiteral("status.get"), QVariantMap{{QStringLiteral("boot"), true}}, QStringLiteral("__boot__")); }
     // E18.10: decide one ask from any card. choice: once | task | standing | deny.
     // An allow is forwarded to the phone (E10.06): the card then waits.
@@ -832,6 +844,8 @@ signals:
     void approvalsChanged();
     void bootStatusLoaded(const QVariantMap &boot);
     void uiManifestChanged();
+    void botFoldersChanged();
+    void syncStatusChanged();
     void onboardingState(const QVariantMap &state, const QString &error);
     void uiVerbResult(const QString &tag, const QString &verb, const QVariantMap &result, const QString &error);
     void intelChanged();
@@ -1304,6 +1318,13 @@ private:
 
     // Maps request id -> the method that originated it, so responses can be routed.
     QHash<int, QString> m_pending;
+    // E21.09: request -> callback (FolderSync's workspace.* calls)
+    QHash<int, FolderSync::Reply> m_callbacks;
+    int callWith(const QString &method, const QVariantMap &params, FolderSync::Reply reply);
+    FolderSync *m_folderSync = nullptr;
+    QVariantMap m_syncStatus;
+    QTimer *m_syncTimer = nullptr;
+    void syncAllFolders();
     // Optional per-request context (e.g. the mcp id for mcp.test, the session id
     // for session.history) so async results can be tagged on completion.
     QHash<int, QString> m_pendingCtx;

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 
 // M4 / E21.01: the first-run conversation, the prototype Onboarding() — no form
 // screens, just the main bot talking: look first (body + colour, live preview),
@@ -39,6 +40,11 @@ Rectangle {
     // E21.08 fact review (candidates from the server; you keep / edit / add) + voice
     property var factEdits: []      // [{text, keep}]
     property var voices: []
+    // E21.09: each bot's folder on this laptop, picked at the end of the chat
+    property var hired: []          // [{id, name}] hired from this chat
+    property var folderPick: ({})   // bot id -> path chosen here
+    property string folderFor: ""
+    function folderOf(id, name) { return folderPick[id] || bridge.botFolders[id] || bridge.defaultBotFolder(name) }
     property string pickVoice: ""
     function seedFacts() {
         factEdits = (st.fact_candidates || []).map(function (f) { return { text: f.text, source: f.source, keep: true } })
@@ -106,8 +112,10 @@ Rectangle {
             var seed = { look: {}, names: { bot_name: "Cindro", user_name: "Sam" }, personality: { vibe: "Calm & direct" },
                          life: { areas: ["College classes", "Coding projects"] }, connect: { grants: [] },
                          facts: { keep: [] }, pair: {}, voice: {} }
-            for (var i = 0; i < order.indexOf(at); ++i) ans[order[i]] = seed[order[i]]
-            st = { stage: at, answers: ans, executive: { name: "Cindro", face: { body: "blob", colour: "#f4f4f5" } },
+            seed.brief = { time: "06:58" }
+            var upto = at === "done" ? order.length : order.indexOf(at)
+            for (var i = 0; i < upto; ++i) ans[order[i]] = seed[order[i]]
+            st = { stage: at === "done" ? "brief" : at, done: at === "done", answers: ans, executive: { name: "Cindro", face: { body: "blob", colour: "#f4f4f5" } },
                    fact_candidates: [{ text: "The user's name is Sam.", source: "you" }, { text: "Sam is busy with: College classes.", source: "you" },
                                      { text: "Sam is busy with: Coding projects.", source: "you" }, { text: "GitHub account: sam.", source: "github" },
                                      { text: "Has \"Calc II lecture\" regularly.", source: "calendar" }] }
@@ -122,6 +130,10 @@ Rectangle {
         function onOnboardingState(s, e) { if (e) onb.err = e; else if (s && s.stage !== undefined) onb.st = s }
         function onPairingStarted(svg, code, payload, exp) { onb.qrSvg = svg }
         function onVoicesListed(rows) { onb.voices = rows.slice(0, 8) }
+        function onTeamResult(method, result, error) {
+            if (method === "bots.hire" && !error && result.bot && result.bot.id)
+                onb.hired = onb.hired.concat([{ id: result.bot.id, name: result.bot.name || (result.bot.identity || {}).name || "Bot" }])
+        }
         function onIntelResult(method, result, error) {
             if (method.indexOf("connector.") !== 0 || onb.stage !== "connect") return
             if (method === "connector.list") { if (!error) onb.conns = result.connections || []; return }
@@ -587,6 +599,37 @@ Rectangle {
     }
     Component {
         id: doneCard
-        Btn { variant: "pri"; small: true; text: "Start working"; onClicked: onb.finished() }
+        ColumnLayout {
+            spacing: 8
+            FolderDialog {
+                id: doneFolder
+                title: "Pick a folder on this laptop"
+                onAccepted: { var f = Object.assign({}, onb.folderPick); f[onb.folderFor] = selectedFolder.toString().replace("file://", ""); onb.folderPick = f }
+            }
+            Text { text: "Each of us gets a folder on this laptop. It syncs both ways with our workspace on the server."
+                   color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13; Layout.fillWidth: true; wrapMode: Text.Wrap }
+            Repeater {
+                model: [{ id: "exec", name: onb.ex.name || "Cindro" }].concat(onb.hired)
+                delegate: Rectangle {
+                    required property var modelData
+                    Layout.fillWidth: true; Layout.maximumWidth: 560; implicitHeight: 44; radius: 12
+                    color: Tokens.s1; border.width: 1; border.color: Tokens.line
+                    RowLayout {
+                        anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 8; spacing: 10
+                        Text { text: modelData.name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold; Layout.preferredWidth: 80; elide: Text.ElideRight }
+                        Text { Layout.fillWidth: true; elide: Text.ElideMiddle; color: Tokens.mut; font.family: Theme.fontMono; font.pixelSize: 12
+                               text: onb.folderOf(modelData.id, modelData.name) }
+                        Btn { small: true; variant: "ghost"; text: "Change"; onClicked: { onb.folderFor = modelData.id; doneFolder.open() } }
+                    }
+                }
+            }
+            Btn { variant: "pri"; small: true; text: "Start working"
+                  onClicked: {
+                      if (!onb.demo) [{ id: "exec", name: onb.ex.name || "Cindro" }].concat(onb.hired).forEach(function (b) {
+                          if (!bridge.botFolders[b.id] || onb.folderPick[b.id]) bridge.setBotFolder(b.id, onb.folderOf(b.id, b.name))
+                      })
+                      onb.finished()
+                  } }
+        }
     }
 }

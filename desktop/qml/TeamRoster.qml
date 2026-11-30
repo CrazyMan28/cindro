@@ -17,6 +17,7 @@ ColumnLayout {
     property var bots: []
     property var panel: ({})
     property string error: ""
+    property string pendingFolder: "" // E21.09: set while a hire from this laptop is in flight
 
     function refresh() { bridge.teamCall("bots.list", { "detailed": Theme.detailedChat }) }
     Component.onCompleted: if (bridge.connected) refresh()
@@ -31,6 +32,12 @@ ColumnLayout {
             if (method === "bots.list") roster.bots = result.bots || []
             else if (method === "bots.panel") { roster.panel = result; panelPop.open() }
             else if (method === "bots.standing") roster.openChat(result.session_id, roster.panel.bot ? roster.panel.bot.name : "")
+            else if (method === "bots.hire" && roster.pendingFolder.length && result.bot && result.bot.id) {
+                // E21.09: the new bot's folder on this laptop, synced with its workspace
+                bridge.setBotFolder(result.bot.id, roster.pendingFolder)
+                roster.pendingFolder = ""
+                roster.refresh()
+            }
             else if (method === "bots.stage.set" || method === "bots.archive" || method === "bots.restore"
                      || method === "bots.suggestion.hide" || method === "bots.hire") {
                 roster.refresh()
@@ -227,6 +234,11 @@ ColumnLayout {
             TextField { id: hPers; placeholderText: "Personality (one line)"; Layout.fillWidth: true }
             ComboBox { id: hBody; model: ["blob", "star", "flower", "drop", "circle", "cloud", "clover"]; Layout.fillWidth: true }
             CheckBox { id: hObserve; text: "Start in Observe (suggestions only)" }
+            // E21.09: pick the bot's folder on this laptop (two-way sync with its server workspace)
+            CheckBox { id: hSync; text: "Give it a folder on this laptop (syncs both ways)"; checked: true }
+            TextField { id: hFolder; visible: hSync.checked; Layout.fillWidth: true
+                        placeholderText: bridge.defaultBotFolder(hName.text.trim() || "Bot")
+                        text: "" }
             RowLayout {
                 Item { Layout.fillWidth: true }
                 Button { text: "CANCEL"; onClicked: hireDlg.close() }
@@ -238,7 +250,8 @@ ColumnLayout {
                                                                  "stage": hObserve.checked ? "observe" : "supervised",
                                                                  "identity": { "name": hName.text.trim(), "personality": hPers.text,
                                                                                "body": hBody.currentText } } })
-                        hName.text = ""; hPers.text = ""
+                        roster.pendingFolder = hSync.checked ? (hFolder.text.trim() || bridge.defaultBotFolder(hName.text.trim())) : ""
+                        hName.text = ""; hPers.text = ""; hFolder.text = ""
                         hireDlg.close()
                     }
                 }

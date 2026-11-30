@@ -14,6 +14,7 @@ qt_standard_project_setup(REQUIRES 6.5)
 qt_add_executable(cindro-sidebar
     src/main.cpp
     src/Bridge.cpp
+    src/FolderSync.cpp
     src/Bridge.h
     src/FrameProvider.h
     src/WindowController.cpp
@@ -108,6 +109,7 @@ qt_add_qml_module(cindro-sidebar
         qml/ManifestPage.qml
         qml/NotYet.qml
         qml/OnboardingChat.qml
+        qml/BotFolderRow.qml
         qml/Card.qml
         qml/ContextMeter.qml
         qml/CommandCenter.qml

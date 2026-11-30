@@ -11,6 +11,8 @@
 #include <QJsonValue>
 #include <QFile>
 #include <QDir>
+#include <QSettings>
+#include <QSysInfo>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QUrl>
@@ -619,6 +621,15 @@ void Bridge::onSessionReady()
     emit connectedChanged();
     request(QStringLiteral("ui.prefs.get"), {}); // E18.01
     loadUiManifest();                             // E18.15
+    if (!botFolders().isEmpty()) {                // E21.09: catch up both ways, then every 30 s
+        QTimer::singleShot(1500, this, &Bridge::syncAllFolders);
+        if (!m_syncTimer) {
+            m_syncTimer = new QTimer(this);
+            m_syncTimer->setInterval(30 * 1000);
+            connect(m_syncTimer, &QTimer::timeout, this, &Bridge::syncAllFolders);
+            m_syncTimer->start();
+        }
+    }
     request(QStringLiteral("approval.list"), {}); // E18.02: seeds pendingApprovals
     setStatus(QStringLiteral("connected"));
     // Liveness check per Contract A.
@@ -4672,6 +4683,13 @@ void Bridge::onTextMessageReceived(const QString &message)
             loadUiManifest();
             return;
         }
+        if (evn == QStringLiteral("workspace.changed")) {
+            // the server side changed: sync that bot's folder soon (debounced)
+            const QString bot = obj.value(QStringLiteral("data")).toObject().value(QStringLiteral("bot")).toString();
+            if (botFolders().contains(bot) && m_folderSync && !m_folderSync->busy(bot))
+                QTimer::singleShot(800, this, [this, bot] { syncBotFolder(bot); });
+            return;
+        }
         if (evn == QStringLiteral("ui.prefs.changed")) {
             applyUiPrefs(obj.value(QStringLiteral("data")).toObject().toVariantMap());
             return;
@@ -4838,6 +4856,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     if (const QString rid = m_inflightRequestIds.take(id); !rid.isEmpty()) {
         m_outbox.ack(rid);
         emit outboxChanged();
+    }
+    if (auto cb = m_callbacks.take(id)) {
+        cb(ok, result, ok ? QString() : (error.value(QStringLiteral("code")).toString() + QStringLiteral(": ")
+                                         + error.value(QStringLiteral("message")).toString()));
+        return;
     }
     if (ctx == QStringLiteral("__latency__")) {
         m_latencyMs = int(QDateTime::currentMSecsSinceEpoch() - m_pingSentMs);
@@ -5846,4 +5869,101 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit twilioVerifyResult(ctx, result);
     }
     // ping / session.send / session.cancel / approval.respond: ack only.
+}
+
+// ---- E21.09: bot folders on this laptop <-> the bot's server workspace -------
+
+int Bridge::callWith(const QString &method, const QVariantMap &params, FolderSync::Reply reply)
+{
+    const int id = request(method, params, QStringLiteral("__cb__"));
+    m_callbacks.insert(id, std::move(reply));
+    return id;
+}
+
+static FolderSync *ensureFolderSync(Bridge *b, FolderSync *&fs, QVariantMap &status,
+                                    std::function<int(const QString &, const QVariantMap &, FolderSync::Reply)> call)
+{
+    if (fs)
+        return fs;
+    fs = new FolderSync(b);
+    fs->setRpc([call](const QString &m, const QVariantMap &p, FolderSync::Reply r) { call(m, p, std::move(r)); });
+    QObject::connect(fs, &FolderSync::status, b, [b, &status](const QString &bot, const QString &text, bool ok) {
+        status.insert(bot, QVariantMap{{QStringLiteral("text"), text}, {QStringLiteral("ok"), ok},
+                                       {QStringLiteral("at"), QDateTime::currentMSecsSinceEpoch()}});
+        emit b->syncStatusChanged();
+    });
+    return fs;
+}
+
+QVariantMap Bridge::botFolders() const
+{
+    QSettings s;
+    s.beginGroup(QStringLiteral("botFolders"));
+    QVariantMap out;
+    for (const QString &k : s.childKeys())
+        out.insert(k, s.value(k));
+    return out;
+}
+
+QString Bridge::defaultBotFolder(const QString &botName) const
+{
+    QString n = botName.trimmed();
+    n.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]")), QStringLiteral("_"));
+    return QDir::homePath() + QStringLiteral("/Cindro/") + (n.isEmpty() ? QStringLiteral("Bot") : n);
+}
+
+void Bridge::setBotFolder(const QString &bot, const QString &path)
+{
+    if (bot.isEmpty())
+        return;
+    QString local = path;
+    if (local.startsWith(QStringLiteral("file://")))
+        local = QUrl(local).toLocalFile();
+    QSettings s;
+    s.beginGroup(QStringLiteral("botFolders"));
+    if (local.isEmpty())
+        s.remove(bot);
+    else
+        s.setValue(bot, QDir::cleanPath(local));
+    s.endGroup();
+    s.sync();
+    emit botFoldersChanged();
+    // Tell the server which folder on which machine (per OS) mirrors the bot.
+    request(QStringLiteral("workspace.folder.set"),
+            QVariantMap{{QStringLiteral("bot"), bot}, {QStringLiteral("host"), QSysInfo::machineHostName()},
+                        {QStringLiteral("os"), QSysInfo::productType()}, {QStringLiteral("path"), local}},
+            QStringLiteral("__heartbeat__"));
+    if (!local.isEmpty())
+        syncBotFolder(bot);
+    if (!m_syncTimer) {
+        m_syncTimer = new QTimer(this);
+        m_syncTimer->setInterval(30 * 1000);
+        connect(m_syncTimer, &QTimer::timeout, this, &Bridge::syncAllFolders);
+        m_syncTimer->start();
+    }
+}
+
+void Bridge::syncBotFolder(const QString &bot)
+{
+    const QString dir = botFolders().value(bot).toString();
+    if (dir.isEmpty() || !m_connected)
+        return;
+    syncFolderNow(bot, dir, {});
+}
+
+void Bridge::syncFolderNow(const QString &bot, const QString &dir, FolderSync::Done done)
+{
+    ensureFolderSync(this, m_folderSync, m_syncStatus,
+                     [this](const QString &m, const QVariantMap &p, FolderSync::Reply r) { return callWith(m, p, std::move(r)); })
+        ->sync(bot, dir, std::move(done));
+}
+
+void Bridge::syncAllFolders()
+{
+    if (!m_connected)
+        return;
+    const QVariantMap f = botFolders();
+    for (auto it = f.begin(); it != f.end(); ++it)
+        if (!m_folderSync || !m_folderSync->busy(it.key()))
+            syncBotFolder(it.key());
 }

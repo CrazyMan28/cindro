@@ -1624,6 +1624,10 @@ public:
     Response dispatchUi(const Request &req);
     // E21.02: the first-run conversation's resumable state (ControlServerOnboarding.cpp)
     static bool isOnboardingMethod(const QString &m);
+    // E21.09: a bot's server workspace, synced both ways with a laptop folder.
+    static bool isWorkspaceMethod(const QString &m);
+    Response dispatchWorkspace(const Request &req);
+    QString botWorkspaceRoot(const QString &botId);
     Response dispatchOnboarding(const Request &req);
     QJsonArray onboardingFactCandidates(); // E21.08
     QJsonObject onboardingState();
