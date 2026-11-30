@@ -113,3 +113,11 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
 
 - **The script.** Laptop Claude Code / Codex sessions get project memory from a stdlib-only hook, `packaging/claude-code/cindro_memory_hook.py`. It connects over the control WebSocket using the *restricted engine token*: it can read project context and capture, and nothing that changes authority.
 - **What it writes to project files.** Only the `cindro:memory` block in CLAUDE.md / AGENTS.md, which is regenerated from scoped project memory. Personal and private memories never appear there.
+
+### M4 desktop: BigView (E18.08)
+
+- **What it shows today.** BigView opens from the bot panel's Computer row and has two tabs:
+  - **Computer:** the live agent-desktop stream, through the same `mirrorStart` / `image://jarvisframe/agent` path as the chat peek. Per-bot slots arrive with E18.04.
+  - **App:** says that bot apps aren't available yet.
+- **Claude Code tab.** It appears once claude-sessions (E27) exists. No `claude_sessions.*` RPC exists yet, so the tab isn't faked.
+- **Closing.** Esc closes it, as does the Close button.

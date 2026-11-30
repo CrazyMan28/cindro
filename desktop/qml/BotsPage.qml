@@ -48,7 +48,14 @@ Item {
         if (i >= 0) p.splice(i, 1); else p.push(id)
         bridge.setUiPrefs({ "pins": p })
     }
-    Component.onCompleted: if (bridge.connected) bridge.teamCall("bots.list", {})
+    function openBig(kind) {
+        var b = botOf(botId)
+        bigView.show(b.id, b.name, b.body, b.colour, b.state, kind)
+    }
+    Component.onCompleted: {
+        if (bridge.connected) bridge.teamCall("bots.list", {})
+        if (Qt.application.arguments.indexOf("--bigview") >= 0) openBig("desk")
+    }
     Connections {
         target: bridge
         function onConnectedChanged() { if (bridge.connected) bridge.teamCall("bots.list", {}) }
@@ -205,8 +212,11 @@ Item {
                                   activity: { label: "Watching today. Two things need you." },
                                   voice_brain: { voice: "Default 1.0×", brain: "claude" } }) : ({})
             Behavior on Layout.preferredWidth { NumberAnimation { duration: Theme.reducedMotion ? 0 : 320; easing.type: Easing.OutCubic } }
-            onOpenComputer: function (sid) { page.requestComputerPage() }
+            onOpenComputer: function (sid) { page.openBig("desk") }
             onSay: function (text) { chatPanel.injectUser(text) }
         }
     }
+
+    // E18.08: the bot's computer / app, full size over the page; Esc closes.
+    BigView { id: bigView; anchors.fill: parent }
 }
