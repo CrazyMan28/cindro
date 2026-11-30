@@ -103,6 +103,9 @@ fun AgentsScreen(
                 Text(it, color = JarvisPalette.Success, style = MaterialTheme.typography.bodySmall)
             }
 
+            // E13: the team (executive + specialists; workers in Detailed).
+            com.cindro.app.ui.team.TeamSection(repo = viewModel.repo, onOpenChat = onOpenChat)
+
             Text(
                 "Custom subagents — you define what each does + when to call it. Cindro dispatches them; they report back in Chat.",
                 style = MaterialTheme.typography.bodyMedium,

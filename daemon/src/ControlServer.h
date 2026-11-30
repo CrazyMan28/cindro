@@ -32,6 +32,7 @@
 #include "jarvis/SecurityStores.h"
 #include "jarvis/Judge.h"
 #include "jarvis/VaultStore.h"
+#include "jarvis/TeamStore.h"
 #include <optional>
 #include <functional>
 #include <QPointer>
@@ -1500,6 +1501,37 @@ private:
         bool turnErrored = false; // an Error arrived this turn (no "done")
     };
     QHash<QString, FaceTrack> m_faceTrack;
+
+    // ---- E13 the team (ControlServerTeam.cpp) ---------------------------------
+    TeamStore m_team;
+    QString m_creatingStandingFor;                       // bot id while ensureStanding() creates its session
+    QHash<QString, QString> m_lastToolLabel;             // session -> current activity label
+    QHash<QString, QList<QJsonObject>> m_recentDecisions; // session -> recent policy decisions (detail record)
+    QHash<QString, QPair<qint64, QString>> m_toolCallStart; // session|call -> (start ms, tool)
+    QHash<QString, QJsonObject> m_sessionTokens;         // session -> token totals
+    QHash<QString, QString> m_routeReason;               // session -> why it runs where it runs
+    QSet<QString> m_heldSyncedTurns, m_heldSyncedWakes;
+    QHash<QString, QString> m_heldTurnText;
+    QHash<QString, QStringList> m_hiddenSuggestions;     // bot -> hidden suggestion ids
+    void initTeam();
+    static bool isTeamMethod(const QString &m);
+    Response dispatchTeam(const Request &req);
+    void bindSessionBot(const QString &sid, const QString &agentName, const QString &parentSid);
+    QString botOf(const QString &sid);
+    std::optional<BotRow> botRowOf(const QString &sid);
+    QString ensureStanding(const QString &botId, QString *err = nullptr);
+    void deliverInbox();
+    QString inboxRefusal(const QString &from, const QString &to);
+    QJsonObject botPanel(const BotRow &b);
+    QJsonObject botFaceJson(const BotRow &b);
+    void syncHeldQueues();
+    void restoreHeldQueues();
+    void applyTeamApproval(const QJsonObject &action, const QString &approvalId);
+    QString askTeamApproval(const QString &sid, const QString &question, const QJsonObject &action, const QString &tool);
+    QJsonArray proposeSpecialists(const QString &answers);
+    void annotateToolEvent(const QString &sid, NormalizedBrainEvent &ev);
+    void noteDecisionForDetail(const QString &sid, const CanonicalAction &a, const Decision &d);
+    QString callerBot(const QJsonObject &p);
     void noteFaceEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
     QString faceStateFor(const QString &sessionId, qint64 nowMs) const;
 

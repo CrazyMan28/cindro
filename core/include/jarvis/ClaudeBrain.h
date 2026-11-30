@@ -16,6 +16,7 @@
 
 #include <QByteArray>
 #include <QProcess>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 
@@ -29,6 +30,11 @@ public:
         QString model;   // --model <model>
         QString profile = QStringLiteral("coder"); // "coder" | "coworker"
         QString program = QStringLiteral("claude"); // executable name/path
+        // E14.01: --effort from the bot's model profile (default = the old hardcoded xhigh).
+        QString effort = QStringLiteral("xhigh");
+        // E14.11 ServerClaudeBrain: extra env for the pinned server CLI
+        // (CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`, DISABLE_AUTOUPDATER=1).
+        QMap<QString, QString> extraEnv;
         // Extra MCP servers to expose to claude as a JSON config (--mcp-config).
         // Empty => no extra servers.
         QString mcpConfigJson;

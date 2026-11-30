@@ -174,7 +174,8 @@ QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &ima
     // appears to be a Claude Code default for that model, not something this flag
     // controls), but it's still the correct default: it raises actual reasoning
     // depth/tool-use rigor for every model that does respect it.
-    args << QStringLiteral("--effort") << QStringLiteral("xhigh");
+    if (!m_opts.effort.isEmpty())
+        args << QStringLiteral("--effort") << m_opts.effort;
     // NOTE: `--add-dir` is VARIADIC in the claude CLI (it accepts one or more
     // directories), so the separate-token form `--add-dir <dir> "<prompt>"`
     // greedily swallows the trailing positional prompt as a second "directory"
@@ -334,6 +335,8 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
         // E44.01: a brain never inherits an admin control credential.
         ControlTokens::scrubChildEnvironment(env);
         env.insert(QStringLiteral("CLAUDE_CONFIG_DIR"), m_opts.configDir);
+        for (auto it = m_opts.extraEnv.cbegin(); it != m_opts.extraEnv.cend(); ++it)
+            env.insert(it.key(), it.value());
         m_proc->setProcessEnvironment(env);
     }
     m_proc->setProcessChannelMode(QProcess::SeparateChannels);

@@ -248,6 +248,7 @@ bool ControlServer::start()
     m_constitution.setPath(Config::configDir() + QStringLiteral("/constitution.json"));
     loadJudgeState();
     loadIntents();
+    initTeam();
     // E24: user MCP servers are reached ONLY through the per-session gateway.
     // Outside $HOME on purpose: the sandbox masks the whole home directory.
     McpRegistry::setStdioSandboxDir(QDir::tempPath() + QStringLiteral("/cindro-mcp-") + QString::number(getuid()));
@@ -793,6 +794,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = dispatchGateway(req);
     else if (isVaultMethod(m))
         resp = dispatchVault(req);
+    else if (isTeamMethod(m))
+        resp = dispatchTeam(req);
     else if (m.startsWith(QStringLiteral("recovery_pin.")) || m == QStringLiteral("auth.pin"))
         resp = handleRecoveryPin(req);
     else if (m == QStringLiteral("approval.request"))
@@ -994,6 +997,8 @@ bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, Q
         QStringLiteral("memory."), QStringLiteral("skills."), QStringLiteral("agents."),
         QStringLiteral("schedule."), QStringLiteral("command."), QStringLiteral("queue."),
         QStringLiteral("tui.layout."),
+        // E13: the team (dispatchTeam applies its own agent allowlist + ACLs).
+        QStringLiteral("bots."), QStringLiteral("inbox."), QStringLiteral("ledger."), QStringLiteral("team."),
     };
     if (exact.contains(m))
         return true;
@@ -3773,6 +3778,9 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
         return QString();
     }
 
+    // E13: every session belongs to a bot (executive chat, a specialist, a worker).
+    bindSessionBot(row.id, agentName, parentSessionId);
+
     // Stash the agent's system prompt so sendToSession injects it on turn 1.
     if (!agentPrompt.trimmed().isEmpty())
         m_sessionAgentPrompt.insert(row.id, agentPrompt.trimmed());
@@ -3998,6 +4006,9 @@ void ControlServer::wakeParentForSubagent(const QString &childSid)
     if (m_pendingTurns.contains(childSid))
         return;
     const QString parentSid = m_subagentPendingWake.take(childSid);
+    // E13.02: a worker lives for its task; done = archived (memory stays).
+    if (const auto w = botRowOf(childSid); w && w->kind == QStringLiteral("worker"))
+        m_team.setArchived(w->id, true);
     const bool parentOk = m_store.get(parentSid).has_value();
     qInfo("jarvisd: subagent %s done -> waking parent %s (parentOk=%d)",
           qPrintable(childSid), qPrintable(parentSid), int(parentOk));
@@ -5212,6 +5223,8 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                 onPolicyChanged(QStringLiteral("constitution"));
             }
         }
+        if (allow && pa.payload.contains(QStringLiteral("team_action")))
+            applyTeamApproval(pa.payload.value(QStringLiteral("team_action")).toObject(), approvalId);
         if (pa.kind == QStringLiteral("install") && allow) {
             // Replay the held mcp.add / plugins.install with this approval.
             Request replay;
@@ -8572,8 +8585,29 @@ Response ControlServer::handleAgentsCreate(const Request &req)
         p.value(QStringLiteral("color")).toString());
     if (path.isEmpty())
         return Response::failure(req.id, QStringLiteral("write_error"), m_agents.lastError());
+    // E13.02: an agent definition the MODEL writes is a worker template (it can
+    // only ever run as a temporary worker). One the USER writes is a new
+    // permanent specialist, and it starts supervised.
+    const QString slug = AgentStore::slug(name);
+    const QString actor = currentActor();
+    const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
+    if (m_team.isOpen()) {
+        if (!human) {
+            m_team.putHeld(QStringLiteral("worker_template"), slug, QJsonObject{{QStringLiteral("name"), name}});
+        } else if (!m_team.bot(slug)) {
+            BotRow b;
+            b.slug = slug;
+            b.name = name;
+            b.parentId = QStringLiteral("exec");
+            b.colour = p.value(QStringLiteral("color")).toString(QStringLiteral("#9AA0A6"));
+            b.personality = p.value(QStringLiteral("description")).toString().left(160);
+            b.stage = QStringLiteral("supervised");
+            m_team.upsertBot(b);
+        }
+    }
     QJsonObject result;
     result.insert(QStringLiteral("ok"), true);
+    result.insert(QStringLiteral("kind"), human ? QStringLiteral("specialist") : QStringLiteral("worker-template"));
     result.insert(QStringLiteral("path"), path);
     return Response::success(req.id, result);
 }
@@ -8632,6 +8666,15 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
                        QStringLiteral("refused: ") + why, parent);
         return Response::failure(req.id, QStringLiteral("delegation_refused"), why);
     }
+    // E13.02: a per-parent cap on live workers (no runaway fan-out).
+    if (const auto pb = botRowOf(parent)) {
+        if (pb->kind == QStringLiteral("worker"))
+            return Response::failure(req.id, QStringLiteral("delegation_refused"),
+                                     QStringLiteral("a worker can't spawn workers (depth 1)"));
+        if (m_team.activeWorkers(pb->id) >= 3)
+            return Response::failure(req.id, QStringLiteral("delegation_refused"),
+                                     QStringLiteral("%1 already has 3 workers running; wait for one to finish").arg(pb->name));
+    }
     // An agent NAME is optional — with none we spawn a generic ad-hoc subagent.
     const QString label = agent.isEmpty() ? QStringLiteral("subagent") : agent;
     // Spawn a CHILD session that runs AS the agent. A stored def supplies brain/
@@ -8656,6 +8699,7 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
         inheritSelfPlanMode);
     if (sid.isEmpty())
         return Response::failure(req.id, QStringLiteral("dispatch_failed"), err);
+    m_routeReason.insert(sid, QStringLiteral("dispatched as a worker by its parent"));
     // E08.06: the subagent's grant = the parent's grant ∩ this task scope (tool
     // groups). A nested worker can only narrow further (∩ its parent's scope).
     if (p.contains(QStringLiteral("scope"))) {
@@ -13553,6 +13597,7 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
         m_turnAnnounced.remove(sessionId);
 
     noteFaceEvent(sessionId, ev);
+    annotateToolEvent(sessionId, ev); // E13.07 activity label + E13.10 detail record
 
     // Persist first so history is durable even if no client is connected. The
     // assigned seq is stamped onto the live frame (E05.01).
@@ -14189,9 +14234,17 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
             }
         }
     }
+    // E13.12: the bot's stage comes from its row, never from the caller.
+    if (a.actorKind != QStringLiteral("user") && a.actor != QStringLiteral("you")) {
+        if (const auto bot = botRowOf(sessionId))
+            a.stage = bot->stage == QStringLiteral("trusted") ? QString() : bot->stage;
+        else
+            a.stage.clear();
+    }
     const Decision d = PolicyEngine::decide(a, ctx);
     if (dryRun)
         return d; // no judge call, no counters (used for rechecks)
+    noteDecisionForDetail(sessionId, a, d);
     // E09.08: whenever the rules leave it to the judge, ask it (async). In
     // shadow mode its verdict is only logged; promoted, the cached verdict
     // decides the next identical decide (policy.decide waits for it).

@@ -85,6 +85,7 @@ qt_add_qml_module(cindro-sidebar
         qml/ActivityPage.qml
         qml/TasksPage.qml
         qml/PolicyPage.qml
+        qml/TeamRoster.qml
         qml/DevicesCard.qml
         qml/BrowserPage.qml
         qml/SubAgentTree.qml

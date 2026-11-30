@@ -192,6 +192,11 @@ fun ChatScreen(
                         }
                     },
                     actions = {
+                        androidx.compose.material3.TextButton(onClick = viewModel::toggleDetailed) {
+                            Text(if (state.detailed) "DETAILED" else "SIMPLE",
+                                color = if (state.detailed) JarvisPalette.Accent else JarvisPalette.TextSecondary,
+                                style = MaterialTheme.typography.labelSmall)
+                        }
                         if (state.busy) {
                             HapticIconButton(onClick = viewModel::cancel) {
                                 Icon(Icons.Filled.Stop, contentDescription = "Cancel turn", tint = JarvisPalette.Error)
@@ -233,6 +238,7 @@ fun ChatScreen(
                             placementSpec = if (streaming) null else DefaultBubblePlacementSpec,
                         ),
                     ) {
+                        androidx.compose.runtime.CompositionLocalProvider(LocalDetailedChat provides state.detailed) {
                         ChatBubble(
                             item = item,
                             onApprove = { approval, decision ->
@@ -266,6 +272,7 @@ fun ChatScreen(
                                 }
                             },
                         )
+                        }
                     }
                 }
                 // Pulsing "typing" indicator while the brain works (no streamed text yet).

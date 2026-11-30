@@ -317,6 +317,8 @@ QString AgentStore::create(const QString &name, const QString &description,
 
 void AgentStore::mirrorToCli(const QString &name, const QString &md)
 {
+    if (!m_mirror)
+        return;
     const QString cliRoot = claudeAgentsRoot();
     // Only mirror if ~/.claude already exists (i.e. the CLI is installed/used) —
     // never create ~/.claude ourselves.

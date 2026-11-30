@@ -45,6 +45,9 @@ sealed interface ChatItem {
         val ok: Boolean? = null,
         val images: List<String> = emptyList(),
         val server: String? = null,
+        /** E13.07 human label; E13.10 detail rows (shown in Detailed). */
+        val label: String? = null,
+        val detail: List<Pair<String, String>> = emptyList(),
     ) : ChatItem
 
     /** A code diff the brain produced. */
@@ -121,3 +124,7 @@ object PendingFirstMessage {
         return result
     }
 }
+
+
+/** E13.10 Simple / Detailed chat (Detailed shows tool names + the detail record). */
+val LocalDetailedChat = androidx.compose.runtime.compositionLocalOf { false }

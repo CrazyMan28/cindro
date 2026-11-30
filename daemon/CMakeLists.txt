@@ -26,6 +26,7 @@ endif()
 add_executable(jarvisd
     src/main.cpp
     src/ControlServer.cpp
+    src/ControlServerTeam.cpp
     src/DeviceServer.cpp
 )
 
