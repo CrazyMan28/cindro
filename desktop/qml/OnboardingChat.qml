@@ -226,10 +226,8 @@ Rectangle {
             Btn {
                 text: qsTr("Finish later")
                 small: true
-                onClicked: {
-                    if (bridge.connected) setup.call("suspend")
-                    else setup.finished()
-                }
+                enabled: bridge.connected
+                onClicked: setup.call("suspend")
             }
         }
 
@@ -425,10 +423,10 @@ Rectangle {
                                     id: fieldRow
                                     required property string modelData
                                     Layout.fillWidth: true
-                                    Copy { text: fieldRow.modelData.replaceAll("_", " "); color: Tokens.mut; font.pixelSize: 12 }
+                                    Copy { text: fieldRow.modelData.replace(/_/g, " "); color: Tokens.mut; font.pixelSize: 12 }
                                     SetupField {
                                         Layout.fillWidth: true
-                                        Accessible.name: fieldRow.modelData.replaceAll("_", " ")
+                                        Accessible.name: fieldRow.modelData.replace(/_/g, " ")
                                         text: proposal.changes[fieldRow.modelData] ?? proposal.modelData[fieldRow.modelData] ?? ""
                                         onTextEdited: {
                                             const edits = Object.assign({}, setup.cardEdits)

@@ -748,6 +748,12 @@ Response ControlServer::dispatchTeam(const Request &req)
             b->colour = str(id, "colour");
         if (id.contains(QStringLiteral("personality")))
             b->personality = str(id, "personality").left(240);
+        if (p.contains(QStringLiteral("voice_id"))) {
+            const QString voice = str(p, "voice_id");
+            if (!isConfiguredVoice(voice))
+                return fail(QStringLiteral("bad_request"), QStringLiteral("choose an available voice"));
+            b->voiceId = voice;
+        }
         if (p.contains(QStringLiteral("workspace_root")) && str(p, "workspace_root") != b->workspaceRoot)
             return fail(QStringLiteral("approval_required"),
                         QStringLiteral("use workspace.request_root to add an approved folder"));

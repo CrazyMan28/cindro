@@ -3402,6 +3402,8 @@ void ControlServer::provisionAutoComputerDesktop(const SessionRow &row)
     const AgentDesktopInfo desk = ensureAgentDesktop(row.id, &deskErr);
     if (desk.up) {
         m_autoComputerSessions.insert(row.id);
+        if (m_store.standingBot(row.id) == QStringLiteral("exec"))
+            qInfo("jarvisd: private executive desktop ready for %s", qPrintable(row.id));
         return;
     }
     if (!AgentDesktop::nestedDesktopSupported()) {
@@ -4433,6 +4435,31 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     m_userStopped.remove(sessionId);
     if (canonical && !onboarding && !syncStandingModel(sessionId, err))
         return false;
+    const auto phaseChanged = [&] {
+        if (!setupRow || setupRow->standingBotId != QStringLiteral("exec") ||
+            onboarding == isActiveOnboarding(sessionId))
+            return false;
+        if (err)
+            *err = QStringLiteral("Setup mode changed while the desktop was starting. Send the message again.");
+        return true;
+    };
+    // The permanent executive can already have a live adapter when the user
+    // enables its desktop or changes setup phase. Provision from the current
+    // session and policy before that adapter negotiates its next catalog.
+    const bool executive = setupRow && setupRow->standingBotId == QStringLiteral("exec");
+    if (executive && m_settings.letJarvisUseComputer() && !m_agentDesktops.has(sessionId) &&
+        !m_autoComputerSessions.contains(sessionId) && !m_autoGlobalEngineSessions.contains(sessionId)) {
+        const auto current = m_store.get(sessionId);
+        const Brain *live = m_brains.value(sessionId);
+        const auto builtin = m_mcp ? m_mcp->get(McpRegistry::builtinId()) : std::nullopt;
+        if (current && builtin && builtin->enabled && (!live || !live->isBusy()) && brainCanUseDesktop(*current)) {
+            provisionAutoComputerDesktop(*current);
+            if (live && m_agentDesktops.has(sessionId))
+                m_pendingComputerUseRebind.insert(sessionId);
+        }
+    }
+    if (phaseChanged())
+        return false;
     Brain *brain = m_brains.value(sessionId, nullptr);
     if (!brain) {
         // No LIVE brain (the daemon restarted, or this is an OLD session the user
@@ -4451,8 +4478,11 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             const bool wantsComputerUseResume = isCoworkerResume ||
                 (m_settings.letJarvisUseComputer() && brainCanUseDesktop(*row) &&
                  (row->targetRef.isEmpty() || isExecutiveConversation(*row)));
-            if (wantsComputerUseResume)
+            if (wantsComputerUseResume && !m_agentDesktops.has(sessionId) &&
+                !m_autoComputerSessions.contains(sessionId) && !m_autoGlobalEngineSessions.contains(sessionId))
                 provisionAutoComputerDesktop(*row);
+            if (phaseChanged())
+                return false;
             QString cwd = m_sessionCwd.value(sessionId);
             if (!row->standingBotId.isEmpty()) {
                 if (const auto bot = m_team.bot(row->standingBotId)) {
@@ -4496,8 +4526,16 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     if ((m_autoComputerSessions.contains(sessionId) || m_explicitServerDesktops.contains(sessionId)) &&
         !m_agentDesktops.has(sessionId)) {
         const bool suspended = m_agentDesktops.info(sessionId).suspended;
+        const QPointer<Brain> preparing(brain);
         QString deskErr;
         const auto desk = ensureAgentDesktop(sessionId, &deskErr);
+        if (phaseChanged())
+            return false;
+        if (!preparing || m_brains.value(sessionId) != preparing.data()) {
+            if (err)
+                *err = QStringLiteral("The conversation changed while the desktop was starting.");
+            return false;
+        }
         if (desk.up)
             m_pendingComputerUseRebind.insert(sessionId);
         if (suspended && !desk.up) {
@@ -5245,6 +5283,8 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     m_autoComputerSessions.remove(sessionId);
     m_autoGlobalEngineSessions.remove(sessionId);
     m_pendingComputerUseRebind.remove(sessionId);
+    m_sessionDiagnostics.remove(sessionId);
+    m_cardPresentedThisTurn.remove(sessionId);
     m_realScreenWanted.remove(sessionId);
     m_realScreenInjected.remove(sessionId);
     m_realScreenAsked.remove(sessionId);

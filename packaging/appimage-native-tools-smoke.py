@@ -3,6 +3,7 @@
 
 import argparse
 import asyncio
+import base64
 import json
 import os
 import shlex
@@ -126,12 +127,22 @@ async def running(daemon):
             await ctl.close()
     finally:
         # Match the service's process-group cleanup on a test restart.
-        group = daemon.proc.pid
-        with suppress(ProcessLookupError):
-            os.killpg(group, signal.SIGTERM)
+        groups = {daemon.proc.pid}
+        config = b"JARVIS_CONFIG_DIR=" + os.fsencode(daemon.cfg)
+        for process in Path("/proc").iterdir():
+            if not process.name.isdigit():
+                continue
+            with suppress(OSError):
+                entries = (process / "environ").read_bytes().split(b"\0")
+                if config in entries and any(entry.startswith(b"CINDRO_DESKTOP_SCOPE=") for entry in entries):
+                    groups.add(os.getpgid(int(process.name)))
+        for group in groups - {os.getpgrp()}:
+            with suppress(ProcessLookupError):
+                os.killpg(group, signal.SIGTERM)
         daemon.stop()
-        with suppress(ProcessLookupError):
-            os.killpg(group, signal.SIGKILL)
+        for group in groups - {os.getpgrp()}:
+            with suppress(ProcessLookupError):
+                os.killpg(group, signal.SIGKILL)
 
 
 async def main(args, model):
@@ -140,7 +151,7 @@ async def main(args, model):
                     fake_codex=model.command(args.codex.resolve()),
                     extra_config="let_jarvis_use_computer = true\n",
                     extra_env={"JARVIS_ROLE": "server", "SHELL": "/bin/bash",
-                               "OPENAI_API_KEY": "cindro-test-key"})
+                               "OPENAI_API_KEY": "cindro-test-key", "QT_FORCE_STDERR_LOGGING": "1"})
     if not args.system_libraries:
         daemon.extra_env["LD_LIBRARY_PATH"] = str(app / "usr/lib")
     home = Path(daemon.home)
@@ -264,7 +275,13 @@ async def main(args, model):
             geometry = str(model.results["call_computer_use__session_info"])
             assert "HEADLESS-1" in geometry, geometry[:1000]
             pixels = model.results["call_computer_use__desktop_screenshot"]
-            assert isinstance(pixels, list) and any(i.get("type") == "input_image" for i in pixels), str(pixels)[:400]
+            assert isinstance(pixels, list), str(pixels)[:400]
+            urls = [item["image_url"] for item in pixels if item.get("type") == "input_image"]
+            assert urls and urls[0].startswith("data:image/png;base64,")
+            png = base64.b64decode(urls[0].split(",", 1)[1], validate=True)
+            assert png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) > 100
+            if args.screenshot_out:
+                args.screenshot_out.write_bytes(png)
             proposal = tool_json(model.results["call_team__propose_specialist"])
             assert proposal["state"] == "needs_approval", proposal
             approval_id = proposal["approval_id"]
@@ -354,6 +371,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path)
     parser.add_argument("codex", type=Path)
+    parser.add_argument("--screenshot-out", type=Path, help="save the private test desktop screenshot")
     parser.add_argument("--system-libraries", action="store_true", help="use only for a locally rebuilt daemon")
     args = parser.parse_args()
     model = Model()

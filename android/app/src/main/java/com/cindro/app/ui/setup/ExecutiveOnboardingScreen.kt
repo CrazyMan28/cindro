@@ -232,8 +232,8 @@ fun ExecutiveOnboardingScreen(
                 Text(executive.text("name").ifEmpty { "Executive setup" }, color = DesignTokens.fg)
                 Text(selection.text("model").ifEmpty { "cindro-core" }, color = DesignTokens.mut)
             }
-            TextButton(onClick = {
-                if (!online || setup.text("phase") == "completed") onDone()
+            TextButton(enabled = online, onClick = {
+                if (setup.text("phase") == "completed") onDone()
                 else run { repo.rpc("onboarding.suspend"); onDone() }
             }) { Text("Finish later") }
         }

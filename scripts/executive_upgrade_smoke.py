@@ -3,6 +3,7 @@
 
 import argparse
 import asyncio
+import json
 from pathlib import Path
 import shutil
 import sqlite3
@@ -95,10 +96,47 @@ async def run(args, daemon):
         with sqlite3.connect(Path(daemon.extra_env["JARVIS_DATA_DIR"], "jarvis.db")) as db:
             stored = db.execute("SELECT seq FROM events WHERE session_id=? AND message_id=?", (sid, message_id)).fetchall()
         assert stored == [(rows[0]["seq"],)], stored
+        if args.live_model:
+            await run_live_model(admin, sid, args.live_model)
     finally:
         await phone.close()
         await admin.close()
     print("PASS released-state upgrade retained both transcripts, used one standing ID through all phases, and stored one Android message")
+
+
+async def run_live_model(admin, sid, model):
+    settings = await admin.call("settings.set", {"patch": {"let_jarvis_use_computer": True}})
+    assert "__error__" not in settings, settings
+    switched = await admin.call("session.switch_brain", {"session_id": sid, "brain": "api", "model": model})
+    assert switched.get("ok"), switched
+    before = (await history(admin, sid))["events"][-1]["seq"]
+    sent = await admin.call("session.send", {"session_id": sid, "text":
+        "Call computer_use__desktop_screenshot now to take an actual screenshot of your own private desktop. "
+        "Use max_width 240. /no_think"}, timeout=110)
+    assert sent.get("accepted"), sent
+
+    async def screenshot():
+        return await admin.call("session.history", {"session_id": sid, "since_seq": before})
+
+    def successful(r):
+        for row in r.get("events", []):
+            event = row["ev"]
+            if event.get("kind") != "tool_result" or not event.get("ok"):
+                continue
+            if event.get("name") != "computer_use__desktop_screenshot":
+                continue
+            try:
+                size = json.loads(event["output"])["image_size"]
+                if 0 < size["w"] <= 240 and size["h"] > 0:
+                    return True
+            except (KeyError, ValueError, TypeError):
+                pass
+        return False
+
+    await until(screenshot, successful, timeout=600)
+    diagnostics = await admin.call("session.diagnostics", {"session_id": sid})
+    assert diagnostics["provider"] == "api:ollama" and diagnostics["mcp"] == "tools_listed", diagnostics
+    print("PASS a live local model received the native catalog and took a screenshot through the upgraded executive conversation")
 
 
 if __name__ == "__main__":
@@ -106,13 +144,16 @@ if __name__ == "__main__":
     parser.add_argument("--legacy", type=Path, required=True, help="v0.12.141 AppImage's usr/bin/jarvisd")
     parser.add_argument("--regressed", type=Path, help="v0.12.147 AppImage's usr/bin/jarvisd")
     parser.add_argument("--jarvisd", type=Path, required=True, help="rebuilt jarvisd")
+    parser.add_argument("--live-model", help="optional running local Ollama model with native tool calling")
     args = parser.parse_args()
     d = Daemon(str(args.legacy), "cindro-executive-upgrade-", fake_codex=fixture())
     Path(d.home, "bin", "codex_app_server.py").write_text(FIXTURE.replace(
         '        assert any("mcp_servers.cindro_gateway.url" in arg for arg in sys.argv)\n', ""
     ))
+    runtime = Path(d.home, "run")
+    runtime.mkdir(mode=0o700)
     d.extra_env.update(JARVIS_CONFIG_DIR=d.cfg, JARVIS_DATA_DIR=str(Path(d.home, "data")),
-                       LD_LIBRARY_PATH=str(args.legacy.parent.parent / "lib"), JARVIS_ROLE="server")
+                       XDG_RUNTIME_DIR=str(runtime), LD_LIBRARY_PATH=str(args.legacy.parent.parent / "lib"), JARVIS_ROLE="server")
     try:
         asyncio.run(run(args, d))
     except Exception:

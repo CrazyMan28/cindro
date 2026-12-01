@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QUuid>
 
@@ -754,40 +755,63 @@ Response ControlServer::applyOnboardingCard(const Request &req, const QJsonObjec
         if (changingDuties && (!oldAgent || duties.isEmpty()))
             return fail(QStringLiteral("Choose a specialist with saved instructions and enter its responsibilities."));
         QJsonObject patch{{QStringLiteral("id"), bot->id}, {QStringLiteral("identity"), changes}};
+        if (card.contains(QStringLiteral("voice_id")))
+            patch.insert(QStringLiteral("voice_id"), str(card, "voice_id"));
+
+        const QString standing = m_store.standingSession(bot->id);
+        const QString role = QStringLiteral("agent:") + bot->id;
+        std::optional<ModelProfile> profile;
+        QString error;
         if (card.contains(QStringLiteral("provider"))) {
-            QString error;
-            auto profile = onboardingProfile(card, &error);
+            profile = onboardingProfile(card, &error);
             if (!profile)
                 return fail(error);
-            profile->roleKey = QStringLiteral("agent:") + bot->id;
-            const QString standing = m_store.standingSession(bot->id);
+            profile->roleKey = role;
             if (const auto *brain = m_brains.value(standing); brain && brain->isBusy())
                 return Response::failure(req.id, QStringLiteral("busy"), QStringLiteral("Wait for the specialist's turn to finish."));
-            const auto previous = m_modelProfiles.get(profile->roleKey);
-            if (!m_modelProfiles.set(*profile, &error))
-                return fail(error);
-            if (!standing.isEmpty() && !syncStandingModel(standing, &error)) {
-                if (previous)
-                    m_modelProfiles.set(*previous);
-                else
-                    m_modelProfiles.remove(profile->roleKey);
-                return fail(error);
-            }
-            broadcastAdminEvent(QStringLiteral("profile.changed"), {{QStringLiteral("role_key"), profile->roleKey}});
-            patch.insert(QStringLiteral("profile_ref"), profile->roleKey);
+            patch.insert(QStringLiteral("profile_ref"), role);
         }
+
+        const auto oldProfile = m_modelProfiles.get(role);
+        bool changedDuties = false;
+        bool changedProfile = false;
+        bool changedIdentity = false;
+        auto rollback = qScopeGuard([&] {
+            if (changedIdentity) {
+                m_team.upsertBot(*bot);
+                broadcastAdminEvent(QStringLiteral("bots.changed"), {{QStringLiteral("id"), bot->id}});
+            }
+            if (changedProfile) {
+                if (oldProfile)
+                    m_modelProfiles.set(*oldProfile);
+                else
+                    m_modelProfiles.remove(role);
+            }
+            if (changedDuties)
+                m_agents.updatePrompt(bot->slug, oldAgent->systemPrompt);
+        });
         if (changingDuties) {
             if (!m_agents.updatePrompt(bot->slug, duties))
                 return fail(QStringLiteral("Could not save the specialist's responsibilities."));
-            m_sessionAgentPrompt.remove(m_store.standingSession(bot->id));
+            changedDuties = true;
         }
-        if (card.contains(QStringLiteral("voice_id"))) {
-            const auto voice = dispatchTeam(call(QStringLiteral("bots.voice.set"),
-                {{QStringLiteral("id"), bot->id}, {QStringLiteral("voice_id"), str(card, "voice_id")}}));
-            if (!voice.ok)
-                return voice;
+        if (profile) {
+            if (!m_modelProfiles.set(*profile, &error))
+                return fail(error);
+            changedProfile = true;
         }
-        return dispatchTeam(call(QStringLiteral("bots.identity.set"), patch));
+        const auto result = dispatchTeam(call(QStringLiteral("bots.identity.set"), patch));
+        if (!result.ok)
+            return result;
+        changedIdentity = true;
+        if (profile && !standing.isEmpty() && !syncStandingModel(standing, &error))
+            return fail(error);
+        rollback.dismiss();
+        if (changedDuties)
+            m_sessionAgentPrompt.remove(standing);
+        if (profile)
+            broadcastAdminEvent(QStringLiteral("profile.changed"), {{QStringLiteral("role_key"), role}});
+        return result;
     }
     if (kind == QStringLiteral("memory")) {
         const QString text = str(card, "text");
