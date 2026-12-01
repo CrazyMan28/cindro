@@ -4118,8 +4118,8 @@ void Bridge::surfaceDaemonAsk(const QJsonObject &data, bool announce)
     }
     m_daemonAsks.insert(id, ask);
     emit approvalsChanged();
-    if (!announce)
-        return; // seeded from approval.list: the chat already got it on (re)connect
+    if (!announce || data.value(QStringLiteral("chat_transcript")).toBool())
+        return; // transcript-backed asks arrive through session.event / history
     // "plan" keeps the plan card (Markdown + Request Changes note); every other
     // registry ask is an "approval" card (tap Allow/Deny; no free-text approve).
     emit agentQuestion(id, data.value(QStringLiteral("question")).toString(), options,

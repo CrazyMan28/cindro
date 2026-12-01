@@ -118,6 +118,8 @@ fun ChatScreen(
     onOpenPanel: (() -> Unit)? = null,
     readOnly: Boolean = false,
     autoStartVoice: Boolean = false,
+    onOpenConnectors: (() -> Unit)? = null,
+    onOpenSetup: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val voicePhase by viewModel.voicePhase.collectAsStateWithLifecycle()
@@ -308,6 +310,8 @@ fun ChatScreen(
                         androidx.compose.runtime.CompositionLocalProvider(LocalDetailedChat provides state.detailed) {
                         ChatBubble(
                             item = item,
+                            onOpenConnectors = onOpenConnectors?.takeUnless { readOnly },
+                            onOpenSetup = onOpenSetup?.takeUnless { readOnly },
                             onApprove = { approval, decision ->
                                 // E10: Deny is immediate; any allow is signed with the
                                 // approval key behind the fingerprint (no fallbacks).
@@ -577,6 +581,8 @@ private fun selectedText(state: ChatUiState): String =
                 is ChatItem.Diff -> item.patch
                 is ChatItem.ToolCall -> listOfNotNull(item.argsJson, item.output).joinToString("\n")
                 is ChatItem.Approval -> item.summary
+                is ChatItem.ConnectorSettings -> "Connector settings"
+                is ChatItem.SetupReview -> item.name ?: "Setup card"
                 is ChatItem.FileOffer -> item.name
                 is ChatItem.Widget -> item.title
             }

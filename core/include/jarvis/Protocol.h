@@ -66,6 +66,7 @@ struct NormalizedBrainEvent {
         ToolCall,      // {call_id,name,args}
         ToolResult,    // {call_id,ok,output}
         Approval,      // {approval_id,summary,risk}
+        ChatCard,      // {card_id,card_type,card}
         Diff,          // {path,patch}
         Usage,         // {input_tokens,output_tokens,...}
         Final,         // {}

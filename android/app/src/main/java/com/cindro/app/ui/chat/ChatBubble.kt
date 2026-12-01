@@ -82,6 +82,8 @@ fun ChatBubble(
     onLongClick: () -> Unit = {},
     onStreamReveal: () -> Unit = {},
     onWidgetAction: (com.google.gson.JsonObject) -> Unit = {},
+    onOpenConnectors: (() -> Unit)? = null,
+    onOpenSetup: (() -> Unit)? = null,
 ) {
     // Long-press anywhere on a bubble enters / toggles selection; in selecting
     // mode a plain tap toggles too. The selected bubble dims slightly.
@@ -96,6 +98,23 @@ fun ChatBubble(
             is ChatItem.ToolCall -> ToolCallBubble(item)
             is ChatItem.Diff -> DiffBubble(item)
             is ChatItem.Approval -> ApprovalCard(item, onApprove)
+            is ChatItem.ConnectorSettings -> GlowCard(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    Text("Connect accounts", style = MaterialTheme.typography.titleMedium)
+                    if (onOpenConnectors != null) {
+                        HapticOutlinedButton(onClick = onOpenConnectors) { Text("Open connector settings") }
+                    }
+                }
+            }
+            is ChatItem.SetupReview -> GlowCard(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    Text(item.name?.let { "Setup proposal for $it" } ?: "Setup card",
+                        style = MaterialTheme.typography.titleMedium)
+                    if (onOpenSetup != null) {
+                        HapticOutlinedButton(onClick = onOpenSetup) { Text("Review in setup") }
+                    }
+                }
+            }
             is ChatItem.Error -> ErrorBubble(item)
             is ChatItem.FileOffer -> FileOfferBubble(item)
             is ChatItem.Widget -> WidgetBubble(item, onWidgetAction)
@@ -696,8 +715,10 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                     Text("Safer: ${card.safer.joinToString(" · ")}", color = JarvisPalette.TextSecondary,
                         style = MaterialTheme.typography.labelSmall)
                 }
-                Text("action ${card.actionHash.take(12)} · policy rev ${card.policyRev}",
-                    color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                if (card.actionHash.isNotBlank()) {
+                    Text("action ${card.actionHash.take(12)} · policy rev ${card.policyRev}",
+                        color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                }
             } else {
                 Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
             }
@@ -724,7 +745,7 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                 }
             } else if (item.resolved != null) {
                 Text(
-                    "Responded: ${item.resolved.uppercase()}",
+                    if (item.resolved == "closed") "No longer pending" else "Responded: ${item.resolved.uppercase()}",
                     color = JarvisPalette.TextSecondary,
                     style = MaterialTheme.typography.labelLarge,
                 )

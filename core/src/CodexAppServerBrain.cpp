@@ -391,6 +391,8 @@ void CodexAppServerBrain::handle(const QJsonObject &msg)
                 m_threadId = tid;
                 emit event(sessionId(), NormalizedBrainEvent::threadStarted(tid));
             }
+            if (!tid.isEmpty())
+                emit providerThreadOpened(method == QStringLiteral("thread/resume"));
             if (m_busy && !m_queuedText.isEmpty())
                 startTurn();
         } else if (method == QStringLiteral("turn/start")) {

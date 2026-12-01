@@ -383,15 +383,17 @@ Rectangle {
                             memory_review: qsTr("Review memories"), objective: qsTr("Setup objective"),
                             memory_edit: qsTr("Correct a memory"), memory_remove: qsTr("Remove a memory"),
                             bot_update: qsTr("Update specialist"), connector_access: qsTr("Connector access"),
+                            bot_permission: qsTr("Specialist tool permission"),
                             progress: qsTr("Setup progress")
                         })
                         readonly property var editable: ({
                             identity: ["name", "user_name", "personality", "body", "colour"],
                             memory: ["text"], memory_edit: ["text"], memory_remove: ["reason"],
                             briefing: ["time", "days", "tz"],
-                            bot_update: ["name", "body", "colour", "personality"],
+                            bot_update: ["name", "body", "colour", "personality", "responsibilities"],
                             connector_access: ["bot_id", "scope", "decision"],
-                            bot: ["name", "personality", "body", "colour", "reason", "responsibilities", "tools", "permissions", "workspace", "automations"],
+                            bot_permission: ["bot_id", "tool", "decision"],
+                            bot: ["name", "personality", "body", "colour", "reason", "responsibilities"],
                             objective: ["objective", "status"]
                         })[kind] || []
                         Layout.fillWidth: true
@@ -442,6 +444,21 @@ Rectangle {
                                 visible: proposal.kind === "bot" || (proposal.kind === "bot_update" && !!proposal.modelData.provider)
                                 Layout.fillWidth: true
                                 initial: proposal.modelData
+                            }
+                            SetupChoice {
+                                visible: proposal.kind === "bot" || (proposal.kind === "bot_update" && proposal.modelData.voice_id !== undefined)
+                                Layout.fillWidth: true
+                                Accessible.name: qsTr("Specialist voice")
+                                model: [{id: "", label: qsTr("Default voice")}].concat(setup.voices)
+                                textRole: "label"
+                                currentIndex: model.findIndex(v => v.id === (proposal.changes.voice_id ?? proposal.modelData.voice_id ?? ""))
+                                displayText: currentIndex >= 0 ? currentText : qsTr("Choose a specialist voice")
+                                Component.onCompleted: if (visible && !setup.voices.length) bridge.listVoices()
+                                onActivated: function(i) {
+                                    const edits = Object.assign({}, setup.cardEdits)
+                                    edits[proposal.modelData.id] = Object.assign({}, proposal.changes, {voice_id: model[i].id})
+                                    setup.cardEdits = edits
+                                }
                             }
                             Loader {
                                 active: ["connections", "device", "workspace"].includes(proposal.kind)

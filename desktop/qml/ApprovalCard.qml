@@ -14,6 +14,7 @@ Item {
     property var bot: ({})          // {id, name, body, colour} — face of who asks
     property bool compact: true
     property bool open: false
+    property bool actionable: true
     readonly property var c: ask.card || ({})
     readonly property string risk: c.risk || ask.risk || "medium"
     readonly property var choices: c.choices || ["once", "deny"]
@@ -147,7 +148,7 @@ Item {
         // waiting for the phone (E10.06)
         RowLayout {
             Layout.fillWidth: true
-            visible: card.waiting
+            visible: card.actionable && card.waiting
             spacing: 8
             Icon {
                 name: "phone"; size: 16; color: Tokens.amber
@@ -162,9 +163,21 @@ Item {
             Btn { small: true; text: "Deny"; onClicked: bridge.decideApproval(card.ask.id, "deny") }
         }
 
+        Text {
+            visible: !card.actionable
+            text: qsTr("No longer pending")
+            color: Tokens.mut
+        }
+        Btn {
+            visible: !card.actionable && !!card.c.detail
+            small: true
+            variant: "ghost"
+            text: card.open ? qsTr("Less") : qsTr("Show details")
+            onClicked: card.open = !card.open
+        }
         Flow {
             Layout.fillWidth: true
-            visible: !card.waiting
+            visible: card.actionable && !card.waiting
             spacing: 8
             Btn { small: true; variant: "amber"; icon: "fingerprint"; text: "Approve on phone"
                   onClicked: bridge.decideApproval(card.ask.id, "once") }

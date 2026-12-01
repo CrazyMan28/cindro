@@ -90,6 +90,7 @@ public:
                    const QString &profile = QString(),
                    const QStringList &tools = {}, const QString &color = QString());
 
+    bool updatePrompt(const QString &name, const QString &prompt);
     bool remove(const QString &name);
 
     // Pure helpers (also unit-tested):

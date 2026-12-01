@@ -438,6 +438,14 @@ Item {
             }
             break
         }
+        case "chat_card":
+            panel.freezeThinkingRow()
+            chatModel.append({
+                "kind": "chat_card", "role": "system", "text": JSON.stringify(ev),
+                "callId": "" + ev.card_id, "toolName": "", "approvalId": "" + ev.card_id,
+                "risk": "", "ok": true, "streaming": false
+            })
+            break
         case "approval":
             panel.freezeThinkingRow()
             panel.thinking = false
@@ -571,6 +579,11 @@ Item {
                 }
                 break
             }
+            case "chat_card":
+                closeThink(ts)
+                rows.push(mk("chat_card", "system", JSON.stringify(ev),
+                             { "callId": "" + ev.card_id, "approvalId": "" + ev.card_id }))
+                break
             case "approval":
                 closeThink(ts)
                 rows.push(mk("approval", "system",

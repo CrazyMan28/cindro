@@ -11,6 +11,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -104,6 +106,7 @@ private object Routes {
     const val BRAINS = "brains"
     const val PROACTIVE = "proactive"
     const val SETTINGS = "settings"
+    const val CONNECTORS = "connectors"
     const val QUEUE = "queue"
     const val MCP = "mcp"
     const val PLUGINS = "plugins"
@@ -514,6 +517,16 @@ fun AppNav(
                     }
                 }
             }
+            composable(Routes.CONNECTORS) {
+                Gated(appUnlocked, activity, { appUnlocked = true }) {
+                    Column(Modifier.fillMaxSize().background(com.cindro.app.ui.design.DesignTokens.bg)
+                        .verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        TextButton(onClick = ::goBack) { Text("Back") }
+                        Text("Connect accounts")
+                        com.cindro.app.ui.setup.OnboardingConnections(app.repository, activity, enabled = true)
+                    }
+                }
+            }
             composable(Routes.BOT_CHAT) { entry ->
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
                     val id = entry.arguments?.getString("botId").orEmpty()
@@ -544,6 +557,8 @@ fun AppNav(
                             },
                             onOpenPanel = { showPanel = true },
                             autoStartVoice = wake,
+                            onOpenConnectors = { nav.navigate(Routes.CONNECTORS) },
+                            onOpenSetup = { nav.navigate(Routes.executiveSetup()) },
                         )
                         if (showPanel) {
                             BotPanelDialog(
@@ -563,7 +578,9 @@ fun AppNav(
                     val id = entry.arguments?.getString("sessionId").orEmpty()
                     val vm: ChatViewModel = viewModel(key = "chat-$id", factory = ChatViewModel.factory(app, id))
                     ChatScreen(viewModel = vm, activity = activity, onBack = ::goBack,
-                        readOnly = entry.arguments?.getString("archive") == "true")
+                        readOnly = entry.arguments?.getString("archive") == "true",
+                        onOpenConnectors = { nav.navigate(Routes.CONNECTORS) },
+                        onOpenSetup = { nav.navigate(Routes.executiveSetup()) })
                 }
             }
         }

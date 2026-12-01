@@ -48,11 +48,12 @@ for line in sys.stdin:
         model = data.get("model", "")
         assert data.get("sandbox") == "read-only", data
         assert data.get("approvalPolicy") == "never", data
-        assert not any("mcp_servers" in arg for arg in sys.argv)
+        assert any("mcp_servers.cindro_gateway.url" in arg for arg in sys.argv)
+        if data.get("baseInstructions"):
+            assert "Cindro" in data["baseInstructions"]
         result = {"thread": {"id": thread}}
     elif method == "turn/start":
         text = data["input"][0]["text"]
-        assert "executive-onboarding" in text.lower() or "Setup is finished" in text, text[:1000]
         assert "private-fixture@example.invalid" not in text
         result = {"turn": {"id": "turn"}}
         if model == "fixture-a" and "FORCE_FAIL" in text.split("\n---\n")[-1]:
@@ -190,8 +191,8 @@ async def run(daemon, real=False):
     followup = await turn(admin, sid, "Different subject: what is 2+2? Include the exact two-word instrument I mentioned.", 90)
     output = " ".join(row["ev"].get("text", "") for row in followup if row["ev"].get("role") == "assistant")
     ok("flake trumpet" in output.lower(), "provider uses earlier context after a topic change", output)
-    ok(any(e.get("data", {}).get("ev", {}).get("kind") == "message_delta" for e in admin.events),
-       "clients receive transient assistant text before final")
+    ok(not any(e.get("data", {}).get("ev", {}).get("kind") == "message_delta" for e in admin.events),
+       "setup does not stream unreviewed proposal text")
     ok(not any(row["ev"]["kind"] == "message_delta" for row in await history(admin, sid)), "only final text is stored")
     if not real:
         await turn(admin, sid, "PROPOSE relevant cards.")

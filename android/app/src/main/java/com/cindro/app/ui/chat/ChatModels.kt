@@ -66,6 +66,12 @@ sealed interface ChatItem {
         val card: com.cindro.app.protocol.ApprovalCardEvent? = null,
     ) : ChatItem
 
+    @Immutable
+    data class ConnectorSettings(override val id: String) : ChatItem
+
+    @Immutable
+    data class SetupReview(override val id: String, val name: String?) : ChatItem
+
     /** A turn-level error. */
     @Immutable
     data class Error(override val id: String, val message: String) : ChatItem

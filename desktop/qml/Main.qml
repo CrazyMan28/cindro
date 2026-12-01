@@ -43,6 +43,10 @@ Window {
     Connections {
         target: Theme
         function onOnboardingReplaysChanged() { floatWin.reopenOnboarding() }
+        function onOnboardingReviewRequested() {
+            floatWin.onboardingDismissed = false
+            floatWin.onboardingOpen = true
+        }
     }
     function reopenOnboarding() {
         onboardingDismissed = false

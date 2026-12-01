@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -17,8 +18,10 @@ async def run(d, sidebar):
     state = await start(admin, False)
     sid = state["session_id"]
     await until(lambda: admin.call("onboarding.get"), lambda s: not s.get("busy"))
+    await turn(admin, sid, "PROPOSE a specialist card.")
     await turn(admin, sid, "PAIR_CARD")
     pending = await admin.call("onboarding.get")
+    ok(any(c["kind"] == "bot" for c in pending["cards"].values()), "the desktop receives the editable specialist card")
     ok(any(c["kind"] == "pair" for c in pending["cards"].values()), "the model requested a typed pairing card")
     pair = await admin.call("devices.pair_start")
     ok("<svg" in pair.get("qr_svg", "") and bool(pair.get("code")), "the native pairing API creates a real QR")
@@ -62,6 +65,15 @@ async def main():
         parser.error("pass --jarvisd PATH")
     sidebar = Path(args.sidebar) if args.sidebar else Path(binary).parent.parent / "desktop" / "cindro-sidebar"
     d = Daemon(binary, "cindro-pair-card-", fake_codex=FIXTURE)
+    if sys.platform == "win32":
+        fixture = Path(d.home, "bin", "codex_fixture.py")
+        fixture.write_text(FIXTURE, encoding="utf-8")
+        Path(d.home, "bin", "codex.cmd").write_text(f'@"{sys.executable}" "{fixture}" %*\n', encoding="utf-8")
+        names = ("SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA")
+        d.extra_env.update({name: os.environ[name] for name in names if name in os.environ})
+        d.extra_env.update(PATH=os.pathsep.join((str(fixture.parent), os.environ["PATH"])),
+                           USERPROFILE=d.home, JARVIS_CONFIG_DIR=d.cfg,
+                           JARVIS_DATA_DIR=str(Path(d.home, "data")))
     try:
         d.start()
         await d.wait_ready()

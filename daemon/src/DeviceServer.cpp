@@ -17,6 +17,7 @@
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkInterface>
@@ -786,7 +787,7 @@ void DeviceServer::closeDeviceSockets(const QString &deviceId, const QString &wh
 QString DeviceServer::tierFor(const QString &method)
 {
     if (method == QStringLiteral("session.list") ||
-        method == QStringLiteral("session.history") ||
+        method == QStringLiteral("session.history") || method == QStringLiteral("session.diagnostics") ||
         method == QStringLiteral("session.subscribe") ||
         method == QStringLiteral("events.since") ||
         method == QStringLiteral("phone.event.subscribe") ||
@@ -1031,7 +1032,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("session.list"),    QStringLiteral("session.create"),
         QStringLiteral("session.send"),    QStringLiteral("session.cancel"),
         QStringLiteral("session.delete"),
-        QStringLiteral("session.history"), QStringLiteral("session.search"),
+        QStringLiteral("session.history"), QStringLiteral("session.search"), QStringLiteral("session.diagnostics"),
         QStringLiteral("session.subscribe"), QStringLiteral("events.since"),
         QStringLiteral("phone.event.subscribe"),
         QStringLiteral("device.heartbeat"), QStringLiteral("device.capabilities"),
@@ -1274,6 +1275,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devSessionDelete(req);
     } else if (m == QStringLiteral("session.history")) {
         resp = devSessionHistory(req);
+    } else if (m == QStringLiteral("session.diagnostics")) {
+        resp = m_control->dispatchRequest(nullptr, req);
     } else if (m == QStringLiteral("session.subscribe")) {
         resp = devSessionSubscribe(client, c, req);
     } else if (m == QStringLiteral("events.since")) {
@@ -1570,6 +1573,18 @@ Response DeviceServer::devSessionSend(Conn &c, const Request &req)
     if (sessionId.isEmpty() || !m_control->store().get(sessionId))
         return Response::failure(req.id, QStringLiteral("no_session"), QStringLiteral("unknown session"));
 
+    const QString requestedId = req.params.value(QStringLiteral("client_message_id")).toString();
+    static const QRegularExpression uuid(QStringLiteral("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"));
+    const QString messageId = requestedId == req.params.value(QStringLiteral("request_id")).toString() &&
+        uuid.match(requestedId).hasMatch() ? requestedId : QString();
+    QJsonObject result{{QStringLiteral("accepted"), true}};
+    if (!messageId.isEmpty())
+        result.insert(QStringLiteral("message_id"), messageId);
+    // The transcript may have committed before the separate ACK cache, for
+    // example when the daemon restarted while replying to an Android outbox send.
+    if (m_control->store().hasUserMessage(sessionId, messageId))
+        return Response::success(req.id, result);
+
     // images: [{mime,b64}] -> store + forward as on-disk paths.
     const QStringList images =
         storeImages(sessionId, req.params.value(QStringLiteral("images")).toArray());
@@ -1582,11 +1597,9 @@ Response DeviceServer::devSessionSend(Conn &c, const Request &req)
     // Subscribe before sending because canonical user messages are broadcast
     // synchronously. Do not use the connection reference after dispatch.
     c.subscribedSessions.insert(sessionId);
-    if (!m_control->sendToSession(sessionId, text, images, &err, QStringLiteral("user")))
+    if (!m_control->sendToSession(sessionId, text, images, &err, QStringLiteral("user"), {}, false, messageId))
         return Response::failure(req.id, QStringLiteral("no_session"), err);
 
-    QJsonObject result;
-    result.insert(QStringLiteral("accepted"), true);
     return Response::success(req.id, result);
 }
 
