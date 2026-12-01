@@ -65,7 +65,9 @@ Rectangle {
                 Layout.fillWidth: true
                 Text { Layout.fillWidth: true; text: setting.modelData.title; color: Tokens.mut; font.pixelSize: 13; wrapMode: Text.WordWrap }
                 ScheduleTime {
-                    Layout.preferredWidth: 196
+                    Layout.preferredWidth: 155
+                    label: setting.modelData.title
+                    showTimeLabel: false
                     showDays: false
                     showZone: false
                     time: pc.cfg[setting.modelData.key] || setting.modelData.time
@@ -76,13 +78,13 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             Text { Layout.fillWidth: true; text: qsTr("Digest interval (minutes)"); color: Tokens.mut; font.pixelSize: 13 }
-            CindroSpinBox { from: 15; to: 720; stepSize: 15; value: pc.cfg.digest_every_min || 120; onValueModified: pc.set("digest_every_min", value) }
+            CindroSpinBox { Layout.preferredWidth: 155; from: 15; to: 720; stepSize: 15; value: pc.cfg.digest_every_min || 120; onValueModified: pc.set("digest_every_min", value) }
         }
         RowLayout {
             visible: pc.advanced
             Layout.fillWidth: true
             Text { Layout.fillWidth: true; text: qsTr("Background budget (tokens per day)"); color: Tokens.mut; font.pixelSize: 13 }
-            CindroSpinBox { from: 0; to: 5000000; stepSize: 50000; editable: true; value: pc.cfg.background_budget_tokens || 0; onValueModified: pc.set("background_budget_tokens", value) }
+            CindroSpinBox { Layout.preferredWidth: 155; from: 0; to: 5000000; stepSize: 50000; editable: true; value: pc.cfg.background_budget_tokens || 0; onValueModified: pc.set("background_budget_tokens", value) }
         }
         CindroSwitch { text: qsTr("Alert my phone for urgent items"); checked: pc.cfg.wake_signal === true; onToggled: pc.set("wake_signal", checked) }
         Text { text: qsTr("Active routines"); color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }

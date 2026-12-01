@@ -3,12 +3,17 @@
     <string name="app_name">Cindro</string>
 
     <string name="pair_title">Pair with Cindro</string>
-    <string name="pair_subtitle">Open the Cindro sidebar on your laptop, choose “Pair a device”, then scan the QR or type the host and 6-digit code shown.</string>
-    <string name="pair_host_label">Host : Port</string>
-    <string name="pair_host_hint">127.0.0.1:8796</string>
+    <string name="pair_subtitle">On your computer, open Cindro and choose “Pair a device.” Scan the code it shows.</string>
+    <string name="pair_host_label">Server address</string>
+    <string name="pair_manual_hint">Copy the address and six-digit code from the pairing screen on your computer.</string>
+    <string name="pair_show_manual">Enter pairing details manually</string>
+    <string name="pair_hide_manual">Hide manual pairing</string>
+    <string name="pair_show_name">Name this phone</string>
+    <string name="pair_hide_name">Hide phone name</string>
+    <string name="pair_connecting">Pairing with Cindro…</string>
     <string name="pair_code_label">Pairing code</string>
     <string name="pair_name_label">This device’s name</string>
-    <string name="pair_scan_qr">Scan QR</string>
+    <string name="pair_scan_qr">Scan pairing code</string>
     <string name="pair_connect">Pair</string>
     <string name="pair_cancel">Cancel</string>
     <string name="pair_camera_denied">Camera permission denied — enter the host and code by hand instead.</string>

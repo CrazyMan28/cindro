@@ -626,7 +626,7 @@ private fun ProposalCard(
         "memory", "memory_edit" -> listOf("text")
         "memory_remove" -> listOf("reason")
         "bot_update" -> listOf("name", "responsibilities").filter { card.has(it) }
-        "bot" -> listOf("name", "reason", "responsibilities")
+        "bot" -> listOf("name", "responsibilities")
         else -> emptyList()
     }
     val initialEdits = if (kind == "bot") mapOf(
@@ -682,6 +682,19 @@ private fun ProposalCard(
                 value = current(field), onValueChange = { edits[field] = it },
                 label = { Text(label) },
                 modifier = Modifier.fillMaxWidth().testTag("proposal-${kind}-${field}"), maxLines = 4,
+            )
+        }
+        if (kind == "bot") {
+            var showReason by remember(card.text("id")) { mutableStateOf(false) }
+            val reason = current("reason")
+            if (reason.isNotBlank() && !showReason) {
+                Text(reason, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            }
+            TextButton(onClick = { showReason = !showReason }) {
+                Text(if (showReason) "Hide reason" else if (reason.isBlank()) "Add a reason" else "Edit reason")
+            }
+            if (showReason) OutlinedTextField(
+                reason, { edits["reason"] = it.take(500) }, label = { Text("Reason") }, modifier = Modifier.fillMaxWidth(), maxLines = 3,
             )
         }
         if (showAppearance) {

@@ -15,8 +15,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -542,12 +540,7 @@ fun AppNav(
             }
             composable(Routes.CONNECTORS) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
-                    Column(Modifier.fillMaxSize().background(JarvisPalette.Background)
-                        .verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        TextButton(onClick = ::goBack) { Text("Back") }
-                        Text("Connect accounts")
-                        com.cindro.app.ui.setup.OnboardingConnections(app.repository, activity, enabled = true)
-                    }
+                    com.cindro.app.ui.setup.ConnectAccountsScreen(app.repository, activity, ::goBack)
                 }
             }
             composable(Routes.BOT_CHAT) { entry ->

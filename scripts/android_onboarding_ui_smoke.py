@@ -101,8 +101,10 @@ async def test(d, device, apk):
     await device.run("reverse", "tcp:8796", f"tcp:{d.dport}")
     activity = await device.run("shell", "am", "start", "-W", "-n", f"{APP}/com.cindro.app.MainActivity")
     assert b"Status: ok" in activity, activity.decode(errors="replace")
-    await device.wait("pairing-code", resource=True)
+    await device.wait("Scan pairing code")
     await device.capture("01-pairing")
+    await device.tap("Enter pairing details manually")
+    await device.wait("pairing-code", resource=True)
     await device.type("pairing-code", pair["code"])
     await device.tap("Pair")
     for _ in range(5):

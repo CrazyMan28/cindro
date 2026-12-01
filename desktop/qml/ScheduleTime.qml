@@ -7,6 +7,8 @@ ColumnLayout {
     property string time: "09:00"
     property string days: "daily"
     property string zone: ""
+    property string label: qsTr("Time")
+    property bool showTimeLabel: true
     property bool showDays: true
     property bool showZone: true
     signal changed(string key, string value)
@@ -68,18 +70,18 @@ ColumnLayout {
             onPicked: choice => timing.changed("days", choice)
         }
         RowLayout {
-            Text { text: qsTr("Time"); color: Tokens.mut; font.family: Theme.fontSans }
+            Text { visible: timing.showTimeLabel; text: timing.label; color: Tokens.mut; font.family: Theme.fontSans }
             TimePart {
                 from: 0; to: 23
                 value: timing.hour || 0
-                Accessible.name: qsTr("Hour, 24-hour clock")
+                Accessible.name: qsTr("%1 hour, 24-hour clock").arg(timing.label)
                 onValueModified: timing.setTime(value, timing.minute)
             }
             Text { text: ":"; color: Tokens.mut }
             TimePart {
                 from: 0; to: 59
                 value: timing.minute || 0
-                Accessible.name: qsTr("Minute")
+                Accessible.name: qsTr("%1 minute").arg(timing.label)
                 onValueModified: timing.setTime(timing.hour, value)
             }
         }

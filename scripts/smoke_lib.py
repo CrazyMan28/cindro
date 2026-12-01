@@ -75,9 +75,10 @@ def find_jarvisd(explicit: str | None) -> str | None:
 
 class Daemon:
     def __init__(self, binary: str, prefix: str, fake_codex: str = FAKE_CODEX_ECHO,
-                 extra_config: str = "", extra_env: dict | None = None):
+                 extra_config: str = "", extra_env: dict | None = None,
+                 home_parent: str | os.PathLike | None = None):
         self.binary = binary
-        self.home = tempfile.mkdtemp(prefix=prefix)
+        self.home = tempfile.mkdtemp(prefix=prefix, dir=home_parent)
         os.makedirs(os.path.join(self.home, "bin"))
         self.cfg = os.path.join(self.home, ".config", "jarvis")
         os.makedirs(self.cfg)

@@ -6,6 +6,7 @@
 #include "jarvis/CliResolve.h"
 #include "jarvis/CodexParser.h"
 #include "jarvis/ControlTokens.h"
+#include "jarvis/Redactor.h"
 
 #include <QProcessEnvironment>
 #include <QStringList>
@@ -278,7 +279,8 @@ void CodexBrain::send(const QString &text, const QStringList &images)
     }
 
     m_stdoutBuf.clear();
-    m_sawUsage = false;
+    m_stderrTail.clear();
+    m_protocolFailed = false;
     m_busy = true;
 
     m_proc = new QProcess(this);
@@ -361,27 +363,18 @@ void CodexBrain::onReadyReadStderr()
     if (!m_proc)
         return;
     const QByteArray chunk = m_proc->readAllStandardError();
-    // codex writes diagnostics line-by-line on stderr. Surface them as error
-    // events, but filter benign/noisy lines that are not real turn failures:
-    //   - "Reading additional input from stdin..." (informational; emitted
-    //     even though we close stdin — never a failure),
-    //   - rmcp transport worker errors for the user's GLOBAL ~/.codex MCP
-    //     servers being unreachable (orthogonal to this turn).
-    for (const QByteArray &rawLine : chunk.split('\n')) {
-        const QByteArray line = rawLine.trimmed();
-        if (line.isEmpty())
-            continue;
-        if (line.contains("Reading additional input from stdin") ||
-            line.startsWith("WARNING: proceeding, even though we could not update PATH:"))
-            continue;
-        if (line.contains("rmcp::transport") || line.contains("worker quit with fatal"))
-            continue;
-        emitEvent(NormalizedBrainEvent::error(QString::fromUtf8(line)));
-    }
+    constexpr qsizetype maxBytes = 8192;
+    // Codex also writes routine logs here, including after turn.completed.
+    // Keep a bounded tail to explain a failed process exit.
+    m_stderrTail += chunk.right(maxBytes);
+    if (m_stderrTail.size() > maxBytes)
+        m_stderrTail = m_stderrTail.right(maxBytes);
 }
 
 void CodexBrain::drainBuffer(bool flushIncomplete)
 {
+    if (flushIncomplete && !m_stdoutBuf.isEmpty() && !m_stdoutBuf.endsWith('\n'))
+        m_stdoutBuf.append('\n');
     int nl;
     while ((nl = m_stdoutBuf.indexOf('\n')) >= 0) {
         const QByteArray line = m_stdoutBuf.left(nl);
@@ -393,42 +386,41 @@ void CodexBrain::drainBuffer(bool flushIncomplete)
                 if (!tid.isEmpty())
                     m_threadId = tid;
             }
+            if (ev->kind == NormalizedBrainEvent::Kind::Error)
+                m_protocolFailed = true;
+            else if (ev->kind == NormalizedBrainEvent::Kind::Usage)
+                m_protocolFailed = false;
             emitEvent(*ev);
-            if (ev->kind == NormalizedBrainEvent::Kind::Usage && !m_sawUsage) {
-                m_sawUsage = true;
-                emitEvent(NormalizedBrainEvent::final_());
-            }
         }
-    }
-    if (flushIncomplete && !m_stdoutBuf.trimmed().isEmpty()) {
-        if (auto ev = parseCodexLine(m_stdoutBuf)) {
-            emitEvent(*ev);
-            if (ev->kind == NormalizedBrainEvent::Kind::Usage && !m_sawUsage) {
-                m_sawUsage = true;
-                emitEvent(NormalizedBrainEvent::final_());
-            }
-        }
-        m_stdoutBuf.clear();
     }
 }
 
 void CodexBrain::onFinished(int exitCode, QProcess::ExitStatus status)
 {
-    // Flush any trailing partial line.
+    // Wait for process completion before publishing a successful turn.
+    if (m_proc)
+        m_stdoutBuf += m_proc->readAllStandardOutput();
+    onReadyReadStderr();
     drainBuffer(/*flushIncomplete=*/true);
 
-    if (status == QProcess::CrashExit) {
-        emitEvent(NormalizedBrainEvent::error(
-            QStringLiteral("codex crashed (exit ") + QString::number(exitCode) +
-            QStringLiteral(")")));
-    } else if (exitCode != 0 && !m_sawUsage) {
-        emitEvent(NormalizedBrainEvent::error(
-            QStringLiteral("codex exited with code ") + QString::number(exitCode)));
-    }
-
-    // Guarantee a terminal `final` if codex ended without a usage/final.
-    if (!m_sawUsage)
+    if (status == QProcess::CrashExit || exitCode != 0) {
+        QString message = (status == QProcess::CrashExit ? QStringLiteral("codex crashed (exit %1)")
+                                                         : QStringLiteral("codex exited with code %1")).arg(exitCode);
+        QStringList diagnostics;
+        for (const QByteArray &rawLine : m_stderrTail.split('\n')) {
+            const QByteArray line = rawLine.trimmed();
+            if (line.isEmpty() || line.contains("Reading additional input from stdin") ||
+                line.startsWith("WARNING: proceeding, even though we could not update PATH:") ||
+                line.contains("rmcp::transport") || line.contains("worker quit with fatal"))
+                continue;
+            diagnostics.append(Redactor::redact(QString::fromUtf8(line)));
+        }
+        if (!diagnostics.isEmpty())
+            message += QLatin1Char('\n') + diagnostics.join(QLatin1Char('\n')).right(4000);
+        emitEvent(NormalizedBrainEvent::error(message));
+    } else if (!m_protocolFailed) {
         emitEvent(NormalizedBrainEvent::final_());
+    }
 
     m_busy = false;
     emit turnFinished(m_sessionId);

@@ -15,17 +15,10 @@ import CindroSidebar
 Item {
     id: page
 
-    // Themed dropdown (the Basic style's default is a white box).
     component PolicyCombo: CindroComboBox {
-        id: pc
-        implicitWidth: 90; implicitHeight: 28
+        implicitWidth: 110
+        implicitHeight: Math.round(32 * Theme.density)
         font.pixelSize: 12
-        background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput
-                                border.width: 1; border.color: Theme.hairlineSoft }
-        contentItem: Text { leftPadding: 10; text: pc.displayText; color: Theme.text
-                            font: pc.font; verticalAlignment: Text.AlignVCenter }
-        indicator: Text { x: pc.width - width - 8; anchors.verticalCenter: parent.verticalCenter
-                          text: "▾"; color: Theme.textMuted; font.pixelSize: 11 }
     }
 
     property var doc: ({})          // policy.rules.list result
@@ -162,6 +155,15 @@ Item {
                 color: Theme.amber; font.family: Theme.fontSans; font.pixelSize: 12
                 Layout.fillWidth: true; wrapMode: Text.Wrap
             }
+            Text {
+                visible: !bridge.connected
+                text: qsTr("Connect to Cindro Core to view or change permissions.")
+                color: Theme.textMuted
+                font.family: Theme.fontSans
+                font.pixelSize: 13
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+            }
 
             // ---- mode -------------------------------------------------------------
             Text { text: "MODE"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
@@ -210,6 +212,8 @@ Item {
                     required property string modelData
                     Layout.fillWidth: true
                     readonly property string accessMode: page.grantOf(page.selectedAgent, modelData)
+                    readonly property var accessChoices: (accessMode === "-" ? [{key: "-", label: qsTr("Use default")}] : [])
+                        .concat([{key: "y", label: qsTr("Allow")}, {key: "a", label: qsTr("Ask first")}, {key: "n", label: qsTr("Block")}])
                     Text {
                         Layout.fillWidth: true
                         text: page.category(capability.modelData)
@@ -221,11 +225,11 @@ Item {
                     PolicyCombo {
                         Layout.preferredWidth: 126
                         Accessible.name: page.category(capability.modelData)
-                        model: (capability.accessMode === "-" ? [{key: "-", label: qsTr("Use default")}] : [])
-                            .concat([{key: "y", label: qsTr("Allow")}, {key: "a", label: qsTr("Ask first")}, {key: "n", label: qsTr("Block")}])
+                        model: capability.accessChoices
                         valueRole: "key"
                         textRole: "label"
-                        currentIndex: indexOfValue(capability.accessMode)
+                        currentIndex: capability.accessChoices.findIndex(option => option.key === capability.accessMode)
+                        displayText: bridge.connected ? currentText : qsTr("Unavailable")
                         enabled: bridge.connected
                         onActivated: if (currentValue !== "-")
                             bridge.policyCall("grants.set_agent", {agent: page.selectedAgent, group: capability.modelData, mode: currentValue})

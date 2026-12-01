@@ -8,6 +8,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +63,27 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val googleServices = mapOf("calendar" to "Google Calendar", "gmail" to "Gmail", "drive" to "Google Drive")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ConnectAccountsScreen(repo: JarvisRepository, activity: FragmentActivity, onBack: () -> Unit) {
+    Scaffold(
+        containerColor = JarvisPalette.Background,
+        topBar = {
+            TopAppBar(
+                title = { Text("Connect accounts") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = JarvisPalette.Background),
+            )
+        },
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp)) {
+            OnboardingConnections(repo, activity, enabled = true)
+        }
+    }
+}
 
 @Composable
 internal fun OnboardingConnections(

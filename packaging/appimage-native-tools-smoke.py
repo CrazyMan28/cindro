@@ -147,30 +147,31 @@ async def running(daemon):
 
 async def main(args, model):
     app = args.app.resolve()
-    daemon = Daemon(str(app / "usr/bin/jarvisd"), "cindro-native-tools-",
+    # Codex's exec sandbox refuses to create session helpers in the system temp directory.
+    daemon = Daemon(str(app / "usr/bin/jarvisd"), ".cindro-native-tools-", home_parent=Path.home(),
                     fake_codex=model.command(args.codex.resolve()),
                     extra_config="let_jarvis_use_computer = true\n",
                     extra_env={"JARVIS_ROLE": "server", "SHELL": "/bin/bash",
                                "OPENAI_API_KEY": "cindro-test-key", "QT_FORCE_STDERR_LOGGING": "1"})
     if not args.system_libraries:
         daemon.extra_env["LD_LIBRARY_PATH"] = str(app / "usr/lib")
-    home = Path(daemon.home)
-    runtime = home / "run"
-    runtime.mkdir(mode=0o700)
-    codex_home = home / ".codex"
-    codex_home.mkdir()
-    login_env = daemon.env() | {"CODEX_HOME": str(codex_home)}
-    # This fixture setup runs directly on the host, before jarvisd can strip
-    # its bundle directory from the environment it passes to host Node.
-    login_env.pop("LD_LIBRARY_PATH", None)
-    subprocess.run([args.codex.resolve(), "login", "--with-api-key"], input="cindro-test-key\n",
-                   text=True, env=login_env, check=True, capture_output=True, timeout=15)
-    started = home / "foreign-mcp-started"
-    (codex_home / "config.toml").write_text(
-        '[mcp_servers.provider_fixture]\ncommand = "touch"\nargs = [' + json.dumps(str(started)) + ']\n')
-    daemon.extra_env.update(JARVIS_CONFIG_DIR=daemon.cfg, JARVIS_DATA_DIR=str(home / "data"),
-                            XDG_RUNTIME_DIR=str(runtime))
     try:
+        home = Path(daemon.home)
+        runtime = home / "run"
+        runtime.mkdir(mode=0o700)
+        codex_home = home / ".codex"
+        codex_home.mkdir()
+        login_env = daemon.env() | {"CODEX_HOME": str(codex_home)}
+        # This fixture setup runs directly on the host, before jarvisd can strip
+        # its bundle directory from the environment it passes to host Node.
+        login_env.pop("LD_LIBRARY_PATH", None)
+        subprocess.run([args.codex.resolve(), "login", "--with-api-key"], input="cindro-test-key\n",
+                       text=True, env=login_env, check=True, capture_output=True, timeout=15)
+        started = home / "foreign-mcp-started"
+        (codex_home / "config.toml").write_text(
+            '[mcp_servers.provider_fixture]\ncommand = "touch"\nargs = [' + json.dumps(str(started)) + ']\n')
+        daemon.extra_env.update(JARVIS_CONFIG_DIR=daemon.cfg, JARVIS_DATA_DIR=str(home / "data"),
+                                XDG_RUNTIME_DIR=str(runtime))
         async with running(daemon) as ctl:
             mcp = await ctl.call("mcp.test", {"id": "computer-use"}, timeout=60)
             assert mcp.get("ok") and mcp["tools_count"] > 0, mcp
@@ -298,6 +299,9 @@ async def main(args, model):
                 "action": "apply", "changes": {}})
             approval_id = review.get("approval_id")
             assert approval_id, review
+            pending = await ctl.call("approval.pending")
+            approval_card = next(item["card"] for item in pending["approvals"] if item["approval_id"] == approval_id)
+            assert approval_card["title"] == "Hire Packaged Specialist?", approval_card
             assert "__error__" in await ctl.call("bots.get", {"id": "Packaged Specialist"})
             unsigned = await ctl.call("approval.respond", {"session_id": sid, "approval_id": approval_id, "decision": "allow"})
             assert "__error__" in unsigned, unsigned
