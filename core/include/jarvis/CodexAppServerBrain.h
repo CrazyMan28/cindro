@@ -46,6 +46,7 @@ public:
         QString codexHome;
         bool forceChatGptLogin = true;
         bool requireResume = false;
+        bool useLocalEnvironment = false;
         int turnTimeoutMs = 0;
     };
     explicit CodexAppServerBrain(Options opts, QObject *parent = nullptr);
@@ -54,6 +55,7 @@ public:
     void send(const QString &text, const QStringList &images = {}) override;
     void cancel() override;
     void setSystemPromptAppend(const QString &text) override;
+    void setBotInstructions(const QString &text) override;
     bool isBusy() const override { return m_busy; }
     QString threadId() const { return m_threadId; }
     QStringList buildArgs() const;

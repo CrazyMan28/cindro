@@ -169,10 +169,11 @@ void CodexAppServerBrain::ensureStarted()
     m_proc->start(program, args);
     if (!m_proc)
         return;
-    request(QStringLiteral("initialize"),
-            QJsonObject{{QStringLiteral("clientInfo"), QJsonObject{{QStringLiteral("name"), QStringLiteral("cindro")},
-                                                                   {QStringLiteral("title"), QStringLiteral("Cindro")},
-                                                                   {QStringLiteral("version"), QStringLiteral("1")}}}});
+    QJsonObject params{{QStringLiteral("clientInfo"), QJsonObject{{QStringLiteral("name"), QStringLiteral("cindro")},
+        {QStringLiteral("title"), QStringLiteral("Cindro")}, {QStringLiteral("version"), QStringLiteral("1")}}}};
+    if (!m_accountOnly && !m_opts.useLocalEnvironment)
+        params.insert(QStringLiteral("capabilities"), QJsonObject{{QStringLiteral("experimentalApi"), true}});
+    request(QStringLiteral("initialize"), params);
 }
 
 void CodexAppServerBrain::processStopped(const QString &error)
@@ -223,8 +224,10 @@ QJsonObject CodexAppServerBrain::threadParams() const
         tp.insert(QStringLiteral("cwd"), m_opts.cwd);
     if (!m_opts.model.isEmpty())
         tp.insert(QStringLiteral("model"), m_opts.model);
-    if (!m_devInstructions.isEmpty())
-        tp.insert(QStringLiteral("developerInstructions"), m_devInstructions);
+    if (!m_botInstructions.isEmpty())
+        tp.insert(QStringLiteral("baseInstructions"), m_botInstructions);
+    if (!m_devInstructions.trimmed().isEmpty())
+        tp.insert(QStringLiteral("developerInstructions"), m_devInstructions.trimmed());
     return tp;
 }
 
@@ -264,6 +267,10 @@ void CodexAppServerBrain::startTurn()
                          ? QJsonObject{{QStringLiteral("type"), QStringLiteral("image")}, {QStringLiteral("url"), img}}
                          : QJsonObject{{QStringLiteral("type"), QStringLiteral("localImage")}, {QStringLiteral("path"), img}});
     QJsonObject p{{QStringLiteral("threadId"), m_threadId}, {QStringLiteral("input"), input}};
+    // An empty environment list leaves the sandbox in place while removing
+    // provider-native filesystem tools. Cindro MCP runs outside this environment.
+    if (!m_opts.useLocalEnvironment)
+        p.insert(QStringLiteral("environments"), QJsonArray{});
     if (!m_opts.effort.isEmpty())
         p.insert(QStringLiteral("effort"), m_opts.effort);
     if (!m_opts.model.isEmpty())
@@ -293,6 +300,21 @@ void CodexAppServerBrain::setSystemPromptAppend(const QString &text)
     if (text.isEmpty())
         return;
     m_devInstructions += (m_devInstructions.isEmpty() ? QString() : QStringLiteral("\n\n")) + text;
+}
+
+void CodexAppServerBrain::setBotInstructions(const QString &text)
+{
+    if (m_botInstructions == text)
+        return;
+    Brain::setBotInstructions(text);
+    if (m_proc && !m_busy) {
+        // Thread instructions are set at start/resume, not turn/start.
+        // Reopen the existing provider thread with the changed bot identity.
+        m_proc->disconnect(this);
+        m_proc->kill();
+        m_proc->waitForFinished(2000);
+        processStopped(QStringLiteral("Cindro bot instructions changed"));
+    }
 }
 
 void CodexAppServerBrain::onStdout()

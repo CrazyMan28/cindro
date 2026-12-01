@@ -180,12 +180,14 @@ async def smoke(d):
     ok(proposed.get("state") == "needs_approval", "an executive proposal needs user approval", proposed)
 
     # ---- 3) unsupported combinations ----------------------------------------------
-    r = await adm.call("profile.set", {"profile": {"role_key": "review", "provider": "api:anthropic"}})
+    r = await adm.call("profile.set", {"profile": {"role_key": "review", "provider": "api:gemini"}})
     ok(err(r) == "unsupported" and "chat-only" in (r["__error__"]["message"]), "a tool-less provider must be marked chat-only", r)
     r = await adm.call("profile.set", {"profile": {"role_key": "review", "provider": "codex", "model": "no-such-model"}})
     ok(err(r) == "unsupported", "a model outside the catalog is flagged", r)
-    r = await adm.call("profile.set", {"profile": {"role_key": "review", "provider": "api:anthropic", "chat_only": True}})
+    r = await adm.call("profile.set", {"profile": {"role_key": "review", "provider": "api:gemini", "chat_only": True}})
     ok(r.get("ok"), "explicitly chat-only is accepted", r)
+    r = await adm.call("profile.set", {"profile": {"role_key": "review", "provider": "api:anthropic"}})
+    ok(r.get("ok"), "Anthropic Messages profiles can use Cindro tools", r)
     caps = await adm.call("models.capabilities", {"provider": "server_claude"})
     ok({"sonnet", "opus", "haiku"} <= {m["id"] for m in caps.get("models", [])},
        "server Claude offers the pinned CLI's own aliases", caps)

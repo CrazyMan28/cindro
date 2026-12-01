@@ -876,7 +876,6 @@ bool ControlServer::switchSessionModel(const SessionRow &row, const QString &to,
     }
     m_policyGuided.remove(sid); // the new brain gets the rules again
     m_coworkGuided.remove(sid);
-    m_agentGuided.remove(sid);
     QJsonObject epochs = m_memSettings.value(QStringLiteral("epochs")).toObject();
     epochs.insert(sid, epochs.value(sid).toInt() + 1);
     m_memSettings.insert(QStringLiteral("epochs"), epochs);

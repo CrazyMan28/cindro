@@ -148,8 +148,9 @@ void fillCallResult(const QJsonObject &rpc, McpCallResult *res)
         return;
     }
     const QJsonObject result = rpc.value(QStringLiteral("result")).toObject();
+    res->items = result.value(QStringLiteral("content")).toArray();
     QStringList parts;
-    for (const QJsonValue &v : result.value(QStringLiteral("content")).toArray()) {
+    for (const QJsonValue &v : res->items) {
         const QJsonObject item = v.toObject();
         if (item.value(QStringLiteral("type")).toString() == QStringLiteral("text"))
             parts << item.value(QStringLiteral("text")).toString();

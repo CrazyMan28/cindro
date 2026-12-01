@@ -12,14 +12,9 @@
 // -> usage -> final, mapping streamed deltas into NormalizedBrainEvents. Memory
 // is injected by the daemon as a system block before send().
 //
-// FUNCTION-CALLING (agentic tool) loop: when `Options::mcpEndpoint` is set AND
-// the provider is OpenAI-compatible (openai / mistral / ollama — NOT anthropic),
-// the brain advertises the computer-use MCP tool catalog to the model and runs a
-// tool loop: it accumulates streamed `tool_calls`, and when a turn finishes with
-// `finish_reason == "tool_calls"` it executes each call against the MCP endpoint
-// (a synchronous initialize / tools-call client, mirroring McpRegistry::testHttp),
-// appends the tool results to the running history, and re-issues the chat request
-// (capped at 12 iterations). Anthropic stays chat-only (different tool format).
+// When Options::mcpEndpoint is set, the brain advertises its MCP tool catalog.
+// Both streaming protocols share the MCP execution and approval loop, which
+// returns tool results to the model and caps each turn at 12 rounds.
 //
 // TOOL IMAGES: OpenAI-style `tool` messages carry text only, so an MCP tool's
 // image result (a screenshot from desktop_screenshot / browser_visual_inspect)
@@ -81,10 +76,7 @@ public:
         QString baseUrl;     // override; else a sensible per-provider default
         QString systemPrompt; // base system prompt (memory is appended by daemon)
         int maxTokens = 2048;
-        // Computer-use MCP endpoint + bearer. When mcpEndpoint is non-empty AND
-        // the provider is OpenAI-compatible (not anthropic), the brain advertises
-        // that server's tool catalog to the model and runs the function-calling
-        // loop. Empty => pure chat (today's behavior).
+        // MCP endpoint + bearer. An empty endpoint leaves the brain in chat mode.
         QString mcpEndpoint; // e.g. http://127.0.0.1:8794/mcp (or a nested engine)
         QString mcpBearer;   // Bearer for the MCP endpoint (may be empty)
         // Optional per-tool permission gate (daemon-owned). Consulted
@@ -207,7 +199,7 @@ public:
     // One OpenAI user message carrying `images` ({data,mimeType}) returned by
     // `toolNames` in the round that just ran.
     static QJsonObject toolImagesMessage(const QStringList &toolNames,
-                                         const QJsonArray &images);
+                                         const QJsonArray &images, bool anthropic = false);
     // Keep pixels only in the newest `keepLatest` tool-image messages; older
     // ones become a short text note. removeAll drops every tool-image message
     // outright (the fallback when the backend rejects them). Returns the number
@@ -230,8 +222,11 @@ private:
     // Message == one complete chat bubble). Called at end of stream, before the
     // tool loop attaches tool_calls, and on cancel (so partial text still shows).
     void flushPendingText();
-    void startOpenAi(const QString &text);
-    void startAnthropic(const QString &text);
+    void startRequest();
+    void startOpenAi();
+    void startAnthropic();
+    QJsonArray anthropicMessages() const;
+    void handleAnthropicEvent(const QJsonObject &event);
     // Build the user-message `content`: a plain string when there are no images,
     // else a vision content array (text + base64 image parts) in the provider's
     // format (OpenAI image_url / Anthropic image source). `images` are file paths.
@@ -268,7 +263,7 @@ private:
 
     Options m_opts;
     QString m_provider;          // resolved
-    bool m_toolsEnabled = false; // mcpEndpoint set && provider != anthropic
+    bool m_toolsEnabled = false;
     int m_keyIndex = 0;          // credential-pool cursor (sticky across turns)
     int m_keyRotations = 0;      // 429 rotations this turn (reset per send())
     int m_backoffRetries = 0;    // 429 backoff attempts this turn (reset per send())
@@ -285,6 +280,8 @@ private:
 
     // Per-request stream accumulation (reset before each chat request).
     QMap<int, StreamedToolCall> m_toolAccum;
+    QMap<int, QJsonObject> m_anthropicBlocks;
+    bool m_anthropicMessageStopped = false;
     QString m_finishReason;
     int m_toolIterations = 0;    // tool-loop iterations this turn (cap 12)
     bool m_toolImages = false;   // forward tool-result images (off after a rejection)

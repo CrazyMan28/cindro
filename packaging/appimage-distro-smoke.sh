@@ -29,6 +29,7 @@ else
     libX11 libX11-xcb libxcb xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms \
     xcb-util-renderutil libxkbcommon-x11 systemd-libs alsa-lib pulseaudio-libs pipewire-libs \
     libdrm mesa-libgbm harfbuzz procps-ng nodejs22 npm python3-websockets python3-pynacl \
+    python3-cryptography shadow-utils util-linux sway grim wl-clipboard \
     >/dev/null || { echo "dnf install failed" >&2; exit 2; }
 fi
 
@@ -36,3 +37,16 @@ W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
 npm install --prefix "$W/cli" --no-audit --no-fund @openai/codex@0.133.0
 env -u PYTHONPATH python3 "$HERE/appimage-server-smoke.py" "$IMG" "$W/cli/node_modules/.bin/codex"
+
+if [[ "${ID}" == "fedora" ]]; then
+  useradd --create-home cindro-smoke
+  chmod o+x "$W"
+  install -d -o cindro-smoke -g cindro-smoke "$W/native"
+  # Sway refuses root; use the same unprivileged launch mode as the system unit.
+  (
+    cd "$W/native"
+    runuser -u cindro-smoke -- "$IMG" --appimage-extract >/dev/null
+  )
+  runuser -u cindro-smoke -- env -u PYTHONPATH python3 "$HERE/appimage-native-tools-smoke.py" \
+    "$W/native/squashfs-root" "$W/cli/node_modules/.bin/codex"
+fi

@@ -235,6 +235,19 @@ int main()
         std::fprintf(stderr, "assembled command line: %d chars\n", cmdLen);
         check(cmdLen < 8191,
               "assembled command line fits cmd.exe's 8191-char limit");
+
+        const QString identity = QStringLiteral("You are the user's research specialist.");
+        brain.setBotInstructions(identity);
+        const QStringList scopedArgs = brain.buildArgs(prompt);
+        const int scopedFileIndex = scopedArgs.indexOf(QStringLiteral("--append-system-prompt-file"));
+        check(scopedFileIndex >= 0 && scopedFileIndex + 1 < scopedArgs.size(),
+              "bot identity and appended policy are passed in the system-prompt file");
+        if (scopedFileIndex >= 0 && scopedFileIndex + 1 < scopedArgs.size()) {
+            QFile spf(scopedArgs[scopedFileIndex + 1]);
+            check(spf.open(QIODevice::ReadOnly), "combined system-prompt file can be read");
+            check(QString::fromUtf8(spf.readAll()) == identity + QStringLiteral("\n\n") + sys,
+                  "bot identity and appended policy bytes are preserved");
+        }
     }
 
     // Case 7: NO system prompt -> neither system-prompt flag, and no stray temp file.

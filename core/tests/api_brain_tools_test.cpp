@@ -1,5 +1,4 @@
-// ctest: PURE LOGIC of the ApiBrain function-calling (agentic tool) loop, with
-// NO live engine / network. Covers the three pieces the OpenAI-compatible
+// Covers the pure helpers used by the OpenAI-compatible
 // (openai/mistral/ollama) tool loop is built on:
 //   (a) MCP `tools/list` -> OpenAI `tools[]` conversion,
 //   (b) streamed `tool_calls` accumulation across FRAGMENTED SSE deltas, then
@@ -7,20 +6,23 @@
 //   (c) `finish_reason` detection from a streamed chunk,
 // plus forwarding/pruning of MCP tool-result images (screenshots).
 //
-// These are the static helpers ApiBrain uses in startOpenAi / handleSseData /
-// onFinished; exercising them directly proves the wire shapes are right without
-// standing up a model or an MCP server.
+// An Anthropic Messages API round also exercises the real adapter and approval
+// loop with local HTTP fixtures for the model and MCP server.
 
 #include "jarvis/ApiBrain.h"
 #include "jarvis/Protocol.h"
 
 #include <QCoreApplication>
+#include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QList>
 #include <QMap>
 #include <QString>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTimer>
 
 #include <cstdio>
 
@@ -62,6 +64,127 @@ QJsonObject toolCallDelta(int index, const QString &id, const QString &name,
     }
     tc.insert(QStringLiteral("function"), fn);
     return tc;
+}
+
+void testAnthropicToolRound()
+{
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost)) {
+        check(false, "Anthropic test HTTP fixture listens");
+        return;
+    }
+    int modelRequests = 0;
+    int mcpCalls = 0;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+        auto *socket = server.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        QByteArray request;
+        QObject::connect(socket, &QTcpSocket::readyRead, socket,
+                         [&, socket, request]() mutable {
+            request += socket->readAll();
+            const qsizetype headerEnd = request.indexOf("\r\n\r\n");
+            if (headerEnd < 0)
+                return;
+            const QByteArray headers = request.left(headerEnd);
+            int length = 0;
+            for (const QByteArray &line : headers.split('\n')) {
+                if (line.toLower().startsWith("content-length:"))
+                    length = line.mid(15).trimmed().toInt();
+            }
+            if (request.size() < headerEnd + 4 + length)
+                return;
+            const QJsonObject body = QJsonDocument::fromJson(request.mid(headerEnd + 4, length)).object();
+            QByteArray mime = "application/json";
+            QByteArray response;
+            if (headers.startsWith("POST /messages ")) {
+                mime = "text/event-stream";
+                check(!headers.contains("gateway-test-token"), "provider never receives the MCP bearer");
+                check(body.value(QStringLiteral("system")).toString() == QStringLiteral("Cindro specialist"),
+                      "Anthropic receives daemon-supplied bot identity in its system channel");
+                const auto tools = body.value(QStringLiteral("tools")).toArray();
+                check(tools.size() == 2 && tools[0].toObject().contains(QStringLiteral("input_schema")),
+                      "Anthropic discovers MCP tools in its own protocol");
+                if (++modelRequests == 1) {
+                    response =
+                        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
+                        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Need a screenshot\"}}\n\n"
+                        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"fixture-signature\"}}\n\n"
+                        "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_one\",\"name\":\"desktop_screenshot\",\"input\":{}}}\n\n"
+                        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"width\\\":\"}}\n\n"
+                        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"320}\"}}\n\n"
+                        "data: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_two\",\"name\":\"blocked\",\"input\":{}}}\n\n"
+                        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n"
+                        "data: {\"type\":\"message_stop\"}\n\n";
+                } else {
+                    const auto messages = body.value(QStringLiteral("messages")).toArray();
+                    const auto blocks = messages[1].toObject().value(QStringLiteral("content")).toArray();
+                    check(blocks.size() == 3 && blocks[0].toObject().value(QStringLiteral("signature"))
+                              == QStringLiteral("fixture-signature"), "signed thinking round-trips to Anthropic");
+                    const auto results = messages[2].toObject().value(QStringLiteral("content")).toArray();
+                    check(results.size() == 4 && results[0].toObject().value(QStringLiteral("tool_use_id"))
+                              == QStringLiteral("toolu_one") && !results[0].toObject().value(QStringLiteral("is_error")).toBool(),
+                          "Anthropic receives the successful tool result");
+                    check(results[1].toObject().value(QStringLiteral("tool_use_id")) == QStringLiteral("toolu_two") &&
+                              results[1].toObject().value(QStringLiteral("is_error")).toBool(),
+                          "Anthropic receives the denied tool result");
+                    check(results[3].toObject().value(QStringLiteral("source")).toObject()
+                              .value(QStringLiteral("data")) == QStringLiteral("QUJD"),
+                          "Anthropic receives screenshot pixels as an image block");
+                    response =
+                        "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Tool round complete\"}}\n\n"
+                        "data: {\"type\":\"message_stop\"}\n\n";
+                }
+            } else {
+                check(headers.startsWith("POST /mcp ") && headers.contains("Bearer gateway-test-token"),
+                      "MCP requests use the scoped bearer");
+                const QString method = body.value(QStringLiteral("method")).toString();
+                QJsonObject result;
+                if (method == QStringLiteral("tools/list"))
+                    result = parseObj(R"({"tools":[{"name":"desktop_screenshot"},{"name":"blocked"}]})");
+                else if (method == QStringLiteral("tools/call")) {
+                    ++mcpCalls;
+                    check(body.value(QStringLiteral("params")).toObject() ==
+                              parseObj(R"({"name":"desktop_screenshot","arguments":{"width":320}})"),
+                          "only the approved tool executes with reassembled arguments");
+                    result = parseObj(R"({"content":[{"type":"image","mimeType":"image/png","data":"QUJD"}]})");
+                }
+                response = QJsonDocument(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), body.value(QStringLiteral("id"))}, {QStringLiteral("result"), result}})
+                    .toJson(QJsonDocument::Compact);
+            }
+            socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: " + mime +
+                          "\r\nContent-Length: " + QByteArray::number(response.size()) + "\r\n\r\n" + response);
+            socket->disconnectFromHost();
+        });
+    });
+
+    ApiBrain::Options options;
+    options.provider = QStringLiteral("anthropic");
+    options.model = QStringLiteral("claude-sonnet-4-6");
+    options.baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+    options.mcpEndpoint = options.baseUrl + QStringLiteral("/mcp");
+    options.mcpBearer = QStringLiteral("gateway-test-token");
+    options.approveTool = [](const QString &name, const QJsonObject &) {
+        return name == QStringLiteral("desktop_screenshot") ? 0 : 1;
+    };
+    ApiBrain brain(options);
+    brain.setBotInstructions(QStringLiteral("Cindro specialist"));
+    QEventLoop loop;
+    QString reply;
+    QObject::connect(&brain, &ApiBrain::event, &loop,
+                     [&](const QString &, const NormalizedBrainEvent &event) {
+        if (event.kind == NormalizedBrainEvent::Kind::Message)
+            reply += event.fields.value(QStringLiteral("text")).toString();
+    });
+    QObject::connect(&brain, &ApiBrain::turnFinished, &loop, &QEventLoop::quit);
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+    timeout.start(5000);
+    brain.send(QStringLiteral("Inspect your desktop."));
+    loop.exec();
+    check(modelRequests == 2 && mcpCalls == 1 && reply == QStringLiteral("Tool round complete"),
+          "the real Anthropic adapter completes a model-to-MCP tool round");
 }
 
 } // namespace
@@ -503,6 +626,8 @@ int main(int argc, char **argv)
                   QStringLiteral("tool"),
               "tool results themselves survive the fallback");
     }
+
+    testAnthropicToolRound();
 
     if (g_failures) {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);

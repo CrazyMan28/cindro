@@ -933,38 +933,14 @@ private:
     // `agentMcpOverrides` (args non-empty for coworker+agent) replaces the
     // global computer-use override with the per-session nested-desktop engine,
     // and carries the bearer env vars for the codex child.
-    Brain *makeBrain(const SessionRow &row, const QString &cwdOverride,
-                     const CodexMcpOverrides &agentMcpOverrides);
+    Brain *makeBrain(const SessionRow &row, const QString &cwdOverride);
 
-    // Codex MCP overrides that point the built-in computer-use at the nested
-    // per-session engine (url + bearer-via-env-var) and keep any other enabled
-    // servers. Bearers are emitted as `bearer_token_env_var=<NAME>` with the
-    // value in CodexMcpOverrides::env (codex 0.135 rejects inline bearers).
-    CodexMcpOverrides agentMcpOverridesFor(const AgentDesktopInfo &desk) const;
-
-    // Codex review (PR #130): m_autoComputerSessions/m_autoGlobalEngineSessions/
-    // m_pendingComputerUseRebind are ALL in-memory only, never persisted, so
-    // resuming a session (daemon restart, or reopening an old chat whose brain
-    // was never live) used to call makeBrain() with EMPTY overrides regardless
-    // of whether the session originally had a nested desktop — computer-use
-    // silently vanished from every resumed auto-computer/coworker chat until
-    // the user deleted and recreated it. Shared by createSession()'s
-    // autoComputer branch and sendToSession()'s resume path: ensures a nested
-    // desktop for `sessionId`, tracks it in the right set for BATTERY
-    // re-provision / rebind, and returns the overrides to feed makeBrain().
-    // Returns empty overrides if `row` doesn't want computer-use at all.
     AgentDesktopInfo ensureAgentDesktop(const QString &sessionId, QString *err);
     QString agentDesktopDomain(const QString &sessionId);
     QString persistentDesktopBot(const QString &sessionId, const QString &domain);
     void revalidateAgentDesktopBindings();
     QSet<QString> m_explicitServerDesktops;
-    CodexMcpOverrides provisionAutoComputerDesktop(const SessionRow &row);
-
-    // Claude `--mcp-config` JSON ({"mcpServers":{...}}) for a coworker session:
-    //   - FromRegistry: every enabled MCP server (incl. built-in computer-use).
-    //   - ForAgent(desk): computer-use pointed at the nested per-session engine.
-    QString claudeMcpConfigFromRegistry() const;
-    QString claudeMcpConfigForAgent(const AgentDesktopInfo &desk) const;
+    void provisionAutoComputerDesktop(const SessionRow &row);
 
     // Memory injection (HERMES_FEATURES §1), applied for ALL brains:
     //   - prefetchMemoryBlock: top-k relevant memories rendered as a prompt
@@ -979,7 +955,6 @@ private:
     // brains (claude/codex) have no other system-prompt-level identity
     // establishment — see the doc comment at the definition for why this was
     // added (2026-07-17 live-tested regression).
-    QString identityClause() const;
     // Soft permission policy injected into the co-work preamble. Auto-ranks
     // tools high/medium/low by capability and tells the model to call ask_user
     // before acting at/above the user's configured permission_level. Returns a
@@ -1197,6 +1172,10 @@ private:
     void startGateway();
     void onGatewayConnection();
     QJsonObject gatewayHandle(const QString &sessionId, const QJsonObject &rpc);
+    McpServerRow resolveMcpUpstream(McpServerRow server) const;
+    std::optional<McpServerRow> gatewayDesktop(const QString &sessionId, const QString &key);
+    bool gatewayTeamAllowed(const SessionRow &row);
+    Response dispatchBrainTeam(const QString &sessionId, const QString &tool, const QJsonObject &args);
     QJsonArray gatewayTools(const QString &sessionId);
     void loadToolPins();
     void saveToolPins();
@@ -1347,7 +1326,6 @@ private:
     // Per-session custom-agent system prompt (set when a session runs AS an agent)
     // and the set of sessions that have already had it injected (turn 1 only).
     QHash<QString, QString> m_sessionAgentPrompt;
-    QSet<QString> m_agentGuided;
     // Dispatched subagents awaiting completion: child session id -> parent session
     // id. When the child's turn finishes we WAKE the parent with the child's summary
     // + status (so the main agent reviews the result instead of redoing the work).
@@ -1360,7 +1338,7 @@ private:
     void wakeParentForSubagent(const QString &childSid);
 
     // Wave 5: per-coworker(agent) nested desktops + their bound engines.
-    AgentDesktop m_agentDesktops{AgentDesktop::Options{}};
+    AgentDesktop m_agentDesktops{AgentDesktop::Options{.daemonControlPort = m_config.controlPort}};
     // sessionId set: real-session take-over currently active (overlay shown).
     QSet<QString> m_takeOverActive;
     // Pending daemon-side gated approvals (real-screen take-over + injection gate),
@@ -1688,7 +1666,9 @@ public:
     void filterOnboardingEvent(const QString &id, NormalizedBrainEvent &event);
     void commitOnboardingCards(const QString &id);
     Response applyOnboardingCard(const Request &req, const QJsonObject &card);
-    static bool isExecutiveSetup(const SessionRow &row);
+    static bool isExecutiveConversation(const SessionRow &row);
+    bool isExecutiveSetup(const SessionRow &row) const;
+    void refreshExecutiveConversation();
     QJsonObject m_onboarding;
     QHash<QString, QJsonArray> m_onboardingCards;
     QString m_onboardingPartial;

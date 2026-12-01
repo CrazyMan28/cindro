@@ -706,6 +706,10 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
         ControlTokens::scrubChildEnvironment(env); // E44.01: engine gets the ENGINE token only
         env.remove(QStringLiteral("PYTHONPATH")); // host 3.14 PYTHONPATH breaks the venv
+        if (m_opts.daemonControlPort > 0) {
+            env.insert(QStringLiteral("JARVIS_CONTROL_HOST"), QStringLiteral("127.0.0.1"));
+            env.insert(QStringLiteral("JARVIS_CONTROL_PORT"), QString::number(m_opts.daemonControlPort));
+        }
         // Bind the engine at the nested compositor (engine session.py reads
         // these to target the agent desktop instead of the host seat).
         env.insert(QStringLiteral("JARVIS_AGENT_WAYLAND_DISPLAY"), d.info.waylandDisplay);

@@ -129,7 +129,7 @@ private:
     // command line at 8191 chars, so the turn died with "The command line is too long."
     // + "claude exited with code 1" before ever reaching the model. Replaces the
     // previous turn's file, so only one exists per brain at a time.
-    QString writeSystemPromptFile();
+    QString writeSystemPromptFile(const QString &text);
     // Remove the current system-prompt temp file, if any.
     void clearSystemPromptFile();
 

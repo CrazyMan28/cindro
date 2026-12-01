@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""Run the packaged daemon, desktop engine, and real Codex against a local model endpoint."""
+
+import argparse
+import asyncio
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+from contextlib import asynccontextmanager, suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from smoke_lib import Daemon, approval_phone, control
+
+
+class Model:
+    def __init__(self):
+        self.expected = []
+        self.results = {}
+        self.errors = []
+        self.requests = []
+        self.exec_mode = False
+        model = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_error(404)
+
+            def do_POST(self):
+                try:
+                    request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    assert self.path == "/v1/responses", self.path
+                    item = model.next_item(request)
+                    response = {"id": f"resp_{len(model.requests)}", "status": "completed",
+                                "model": request["model"], "output": [item],
+                                "usage": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}}
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    for event, data in (
+                        ("response.created", {"response": response}),
+                        ("response.output_item.added", {"item": item, "output_index": 0}),
+                        ("response.output_item.done", {"item": item, "output_index": 0}),
+                        ("response.completed", {"response": response}),
+                    ):
+                        self.wfile.write(f"data: {json.dumps(dict(type=event, **data))}\n\n".encode())
+                except Exception as error:
+                    model.errors.append(repr(error))
+                    self.send_error(400)
+
+            def log_message(self, *_):
+                pass
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
+
+    def command(self, codex):
+        flags = ["model_provider=\"fixture\"", "model_providers.fixture.name=\"Cindro smoke model\"",
+                 f'model_providers.fixture.base_url="http://127.0.0.1:{self.http.server_port}/v1"',
+                 'model_providers.fixture.env_key="OPENAI_API_KEY"',
+                 'model_providers.fixture.wire_api="responses"',
+                 'model_providers.fixture.supports_websockets=false']
+        command = shlex.quote(str(codex))
+        overrides = shlex.join(item for flag in flags for item in ("-c", flag))
+        # Account discovery uses Codex's real auth store. Only session brains
+        # (with a daemon-created CODEX_HOME) use the local model endpoint.
+        return (f'#!/bin/sh\nif [ -z "${{CODEX_HOME:-}}" ]; then exec {command} "$@"; fi\n'
+                f'if [ "$1" = exec ]; then shift; exec {command} exec {overrides} "$@"; fi\n'
+                f'exec {command} {overrides} "$@"\n')
+
+    def next_item(self, request):
+        self.requests.append(request)
+        tools = {}
+        for tool in request.get("tools", []):
+            name = tool.get("name", tool["type"])
+            if tool["type"] == "namespace":
+                assert name == "mcp__cindro_gateway__", name
+                tools.update({entry["name"]: (name, entry["name"]) for entry in tool["tools"]})
+            elif name.startswith("mcp__cindro_gateway__"):
+                tools[name.removeprefix("mcp__cindro_gateway__")] = ("", name)
+            else:
+                # These helpers only target Cindro's configured MCP server.
+                builtin = {"request_user_input", "update_plan", "list_mcp_resources",
+                           "list_mcp_resource_templates", "read_mcp_resource"}
+                if self.exec_mode:
+                    builtin.update({"apply_patch", "view_image"})  # CLI sandbox stays read-only
+                assert name in builtin, name
+        self.catalog = set(tools)
+        if self.expected:
+            name, args = self.expected.pop(0)
+            self.read_outputs(request)
+            assert "Cindro" in request["instructions"], request["instructions"][-500:]
+            assert name in tools, (name, sorted(tools))
+            namespace, function = tools[name]
+            item = {"type": "function_call", "id": "fc_" + name, "call_id": "call_" + name,
+                    "name": function, "arguments": json.dumps(args), "status": "completed"}
+            if namespace:
+                item["namespace"] = namespace
+            return item
+        self.read_outputs(request)
+        return {"type": "message", "id": f"msg_{len(self.requests)}", "role": "assistant", "status": "completed",
+                "content": [{"type": "output_text", "text": "Native tools probe finished.", "annotations": []}]}
+
+    def read_outputs(self, request):
+        for item in request.get("input", []):
+            if item.get("type") == "function_call_output":
+                self.results[item["call_id"]] = item["output"]
+
+
+@asynccontextmanager
+async def running(daemon):
+    daemon.start()
+    try:
+        await daemon.wait_ready()
+        ctl = await control(daemon)
+        try:
+            yield ctl
+        finally:
+            await ctl.close()
+    finally:
+        # Match the service's process-group cleanup on a test restart.
+        group = daemon.proc.pid
+        with suppress(ProcessLookupError):
+            os.killpg(group, signal.SIGTERM)
+        daemon.stop()
+        with suppress(ProcessLookupError):
+            os.killpg(group, signal.SIGKILL)
+
+
+async def main(args, model):
+    app = args.app.resolve()
+    daemon = Daemon(str(app / "usr/bin/jarvisd"), "cindro-native-tools-",
+                    fake_codex=model.command(args.codex.resolve()),
+                    extra_config="let_jarvis_use_computer = true\n",
+                    extra_env={"JARVIS_ROLE": "server", "SHELL": "/bin/bash",
+                               "OPENAI_API_KEY": "cindro-test-key"})
+    if not args.system_libraries:
+        daemon.extra_env["LD_LIBRARY_PATH"] = str(app / "usr/lib")
+    home = Path(daemon.home)
+    runtime = home / "run"
+    runtime.mkdir(mode=0o700)
+    codex_home = home / ".codex"
+    codex_home.mkdir()
+    login_env = daemon.env() | {"CODEX_HOME": str(codex_home)}
+    # This fixture setup runs directly on the host, before jarvisd can strip
+    # its bundle directory from the environment it passes to host Node.
+    login_env.pop("LD_LIBRARY_PATH", None)
+    subprocess.run([args.codex.resolve(), "login", "--with-api-key"], input="cindro-test-key\n",
+                   text=True, env=login_env, check=True, capture_output=True, timeout=15)
+    started = home / "foreign-mcp-started"
+    (codex_home / "config.toml").write_text(
+        '[mcp_servers.provider_fixture]\ncommand = "touch"\nargs = [' + json.dumps(str(started)) + ']\n')
+    daemon.extra_env.update(JARVIS_CONFIG_DIR=daemon.cfg, JARVIS_DATA_DIR=str(home / "data"),
+                            XDG_RUNTIME_DIR=str(runtime))
+    try:
+        async with running(daemon) as ctl:
+            mcp = await ctl.call("mcp.test", {"id": "computer-use"}, timeout=60)
+            assert mcp.get("ok") and mcp["tools_count"] > 0, mcp
+            print("PASS Settings starts an isolated packaged desktop and completes MCP discovery", flush=True)
+
+            state = await ctl.call("onboarding.get")
+            for _ in range(80):
+                provider = next((p for p in state["providers"] if p["id"] == "codex" and p["available"]), None)
+                if provider:
+                    break
+                await asyncio.sleep(0.25)
+                state = await ctl.call("onboarding.get")
+            assert provider, state
+            chosen = next(m for m in provider["models"] if m["id"] == "gpt-5.3-codex")
+            state = await ctl.call("onboarding.start", {"provider": "codex", "model": chosen["id"],
+                "effort": "low", "body": "flower", "colour": "#a185ff"}, timeout=60)
+            sid = state["session_id"]
+            await completed_turn(ctl, sid, model)
+            assert not model.catalog, model.catalog
+            initial_thread = (await ctl.call("session.history", {"session_id": sid}))["session"]["thread_id"]
+            assert initial_thread
+            done = await ctl.call("onboarding.finish")
+            assert done.get("done") and done["session_id"] == sid, done
+            assert (await ctl.call("bots.standing", {"id": "exec"}))["session_id"] == sid
+            request_count = len(model.requests)
+            sent = await ctl.call("session.send", {"session_id": sid, "text": "Resume routine work."}, timeout=90)
+            assert sent.get("accepted"), sent
+            await completed_turn(ctl, sid, model, request_count)
+            assert "team__list_bots" in model.catalog, model.catalog
+            assert (await ctl.call("session.history", {"session_id": sid}))["session"]["thread_id"] == initial_thread
+            assert not started.exists()
+
+        async with running(daemon) as ctl:
+            await ctl.call("session.subscribe", {"session_ids": [sid], "mode": "replace"})
+            model.expected = [
+                ("team__list_bots", {}),
+                ("computer_use__session_info", {}),
+                ("computer_use__desktop_screenshot", {"max_width": 320}),
+                ("team__propose_specialist", {"name": "Packaged Specialist",
+                    "personality": "Methodical", "responsibilities": "Maintain the project release schedule."}),
+            ]
+            request_count = len(model.requests)
+            sent = await ctl.call("session.send", {"session_id": sid, "text": "Run the native tools probe."}, timeout=60)
+            assert sent.get("accepted"), sent
+            await completed_turn(ctl, sid, model, request_count)
+            history = (await ctl.call("session.history", {"session_id": sid}))["session"]
+            assert history["thread_id"] == initial_thread, history
+            assert "executive" in model.requests[-1]["instructions"].lower()
+            assert not model.expected and set(model.results) == {
+                "call_team__list_bots", "call_computer_use__session_info",
+                "call_computer_use__desktop_screenshot", "call_team__propose_specialist"}, model.results.keys()
+            geometry = str(model.results["call_computer_use__session_info"])
+            assert "HEADLESS-1" in geometry, geometry[:1000]
+            pixels = model.results["call_computer_use__desktop_screenshot"]
+            assert isinstance(pixels, list) and any(i.get("type") == "input_image" for i in pixels), str(pixels)[:400]
+            proposal = tool_json(model.results["call_team__propose_specialist"])
+            assert proposal["state"] == "needs_approval", proposal
+            approval_id = proposal["approval_id"]
+            assert "__error__" in await ctl.call("bots.get", {"id": "Packaged Specialist"})
+            unsigned = await ctl.call("approval.respond", {"session_id": sid, "approval_id": approval_id, "decision": "allow"})
+            assert "__error__" in unsigned, unsigned
+            phone = await approval_phone(daemon, ctl)
+            try:
+                approved = await phone.approve(approval_id, session_id=sid)
+                assert "__error__" not in approved, approved
+                hire = await ctl.call("bots.get", {"id": "Packaged Specialist"})
+                assert hire.get("kind") == "specialist" and hire["identity"]["personality"] == "Methodical", hire
+
+                model.expected = [("team__configure_specialist", {"id": hire["id"], "personality": "Concise and methodical"})]
+                request_count = len(model.requests)
+                sent = await ctl.call("session.send", {"session_id": sid, "text": "Update the specialist's personality."})
+                assert sent.get("accepted"), sent
+                await completed_turn(ctl, sid, model, request_count)
+                change = tool_json(model.results["call_team__configure_specialist"])
+                assert change["state"] == "needs_approval", change
+                unchanged = await ctl.call("bots.get", {"id": hire["id"]})
+                assert unchanged["identity"]["personality"] == "Methodical", unchanged
+                approved = await phone.approve(change["approval_id"], session_id=sid)
+                assert "__error__" not in approved, approved
+                configured = await ctl.call("bots.get", {"id": hire["id"]})
+                assert configured["identity"]["personality"] == "Concise and methodical", configured
+            finally:
+                await phone.rpc.close()
+            assert not started.exists()
+            print("PASS real Codex resumed the executive, received screenshot pixels, and hired and configured a specialist with signed approvals", flush=True)
+
+            specialist = await ctl.call("bots.standing", {"id": hire["id"]}, timeout=130)
+            specialist_sid = specialist["session_id"]
+            model.exec_mode = True
+            model.results.clear()
+            model.expected = [("computer_use__session_info", {})]
+            request_count = len(model.requests)
+            sent = await ctl.call("session.send", {"session_id": specialist_sid,
+                "text": "Inspect your own Cindro desktop."}, timeout=90)
+            assert sent.get("accepted"), sent
+            await completed_turn(ctl, specialist_sid, model, request_count)
+            instructions = model.requests[request_count]["instructions"]
+            assert "Packaged Specialist" in instructions and "Maintain the project release schedule." in instructions
+            assert "Concise and methodical" in instructions
+            assert "team__list_bots" not in model.catalog
+            geometry = str(model.results["call_computer_use__session_info"])
+            assert "HEADLESS-1" in geometry, geometry[:1000]
+            print("PASS real Codex CLI received the specialist identity and called its desktop with no executive tools", flush=True)
+    except Exception:
+        print(Path(daemon.home, "jarvisd.log").read_text(), file=sys.stderr)
+        print("Model endpoint errors:", model.errors, file=sys.stderr)
+        raise
+    finally:
+        daemon.log.close()
+        shutil.rmtree(daemon.home)
+
+
+def tool_json(output):
+    if isinstance(output, str):
+        _, separator, body = output.partition("\nOutput:\n")
+        output = json.loads(body if separator else output)
+    if isinstance(output, list):
+        output = json.loads("".join(item.get("text", "") for item in output))
+    return output
+
+
+async def completed_turn(ctl, sid, model, previous_requests=0):
+    async def idle():
+        session = (await ctl.call("session.history", {"session_id": sid, "limit": 1}))["session"]
+        state = await ctl.call("onboarding.get")
+        return (session["state"] != "running" and len(model.requests) > previous_requests
+                and (state.get("session_id") != sid or not state.get("busy")))
+
+    for _ in range(200):
+        if await idle():
+            break
+        if model.errors:
+            break
+        await asyncio.sleep(0.2)
+    history = await ctl.call("session.history", {"session_id": sid, "limit": 20})
+    errors = [row["ev"] for row in history.get("events", []) if row["ev"]["kind"] == "error"]
+    assert len(model.requests) > previous_requests and not model.errors, (model.errors, errors)
+    assert history["session"]["state"] == "idle", (history["session"], errors)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("app", type=Path)
+    parser.add_argument("codex", type=Path)
+    parser.add_argument("--system-libraries", action="store_true", help="use only for a locally rebuilt daemon")
+    args = parser.parse_args()
+    model = Model()
+    model.thread.start()
+    try:
+        asyncio.run(main(args, model))
+    finally:
+        model.http.shutdown()
+        model.http.server_close()
