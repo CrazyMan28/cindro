@@ -37,7 +37,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.withResumed
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.navigation
@@ -47,12 +49,14 @@ import com.cindro.app.ui.shell.PhoneTab
 import com.cindro.app.ui.shell.PhoneTabBar
 import com.cindro.app.ui.shell.SearchTab
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.cindro.app.JarvisApp
 import com.cindro.app.net.BotConversation
+import com.cindro.app.net.JarvisConnectionService
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.ui.shell.BotPanelDialog
 import com.cindro.app.ui.shell.BotSwitcher
@@ -282,6 +286,10 @@ fun AppNav(
                 PairScreen(
                     viewModel = vm,
                     onPaired = {
+                        // The launch was unpaired, so MainActivity could not start the listener.
+                        activity.lifecycleScope.launch {
+                            activity.lifecycle.withResumed { JarvisConnectionService.start(activity) }
+                        }
                         nav.navigate(Routes.SETUP) {
                             popUpTo(Routes.PAIR) { inclusive = true }
                         }

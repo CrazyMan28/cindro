@@ -145,23 +145,31 @@ object JarvisNotifier {
      * E19.09: a routed notification (notify.event over the device socket, or the
      * same one over FCM when the app was asleep). Shown ONCE per server id —
      * the live frame, the FCM push and the reconnect replay all carry the id, and
-     * a small persisted "seen" set drops the repeats. Returns true if it was new
-     * (the caller acks it with notify.ack).
+     * a small persisted "seen" set drops the repeats. Returns true once the
+     * notification has been posted and can be acknowledged to Core.
      */
     const val EXTRA_BOT_ID = "cindro.bot_id"
 
+    @Synchronized
     fun notifyRouted(
         context: Context, id: Long, urgency: String, title: String, body: String,
         sessionId: String?, faceBody: String?, faceColour: String?, botId: String? = null,
     ): Boolean {
         if (id <= 0 || title.isBlank()) return false
-        if (!markSeen(context, id)) return false
+        val prefs = context.getSharedPreferences("cindro_notify_seen", Context.MODE_PRIVATE)
+        val seen = prefs.getString("ids", "").orEmpty().split(',').filter(String::isNotBlank).toMutableList()
+        val key = id.toString()
+        if (key in seen) return true
+        val nm = NotificationManagerCompat.from(context)
+        if (!nm.areNotificationsEnabled()) return false
         ensureChannels(context)
         val channel = when (urgency) {
             "critical", "high", "urgent" -> CHANNEL_URGENT
             "low", "digest" -> CHANNEL_DIGEST
             else -> CHANNEL_UPDATES
         }
+        if (nm.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE)
+            return false
         val tapIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             sessionId?.takeIf { it.isNotBlank() }?.let { putExtra(EXTRA_SESSION_ID, it) }
@@ -185,6 +193,7 @@ object JarvisNotifier {
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(pending)
             .setPriority(when (channel) {
                 CHANNEL_URGENT -> NotificationCompat.PRIORITY_HIGH
@@ -192,8 +201,6 @@ object JarvisNotifier {
                 else -> NotificationCompat.PRIORITY_DEFAULT
             })
         if (channel == CHANNEL_DIGEST) b.setGroup(DIGEST_GROUP)
-        val nm = NotificationManagerCompat.from(context)
-        if (!nm.areNotificationsEnabled()) return true
         try {
             nm.notify(("n" + id).hashCode(), b.build())
             if (channel == CHANNEL_DIGEST) {
@@ -207,17 +214,9 @@ object JarvisNotifier {
                     .setAutoCancel(true)
                     .build())
             }
-        } catch (_: SecurityException) { /* POST_NOTIFICATIONS not granted */ }
-        return true
-    }
-
-    /** Remember a shown notification id (bounded); false if already shown. */
-    @Synchronized
-    internal fun markSeen(context: Context, id: Long): Boolean {
-        val prefs = context.getSharedPreferences("cindro_notify_seen", Context.MODE_PRIVATE)
-        val seen = (prefs.getString("ids", "") ?: "").split(',').filter { it.isNotBlank() }.toMutableList()
-        val key = id.toString()
-        if (key in seen) return false
+        } catch (_: SecurityException) {
+            return false
+        }
         seen.add(key)
         while (seen.size > 300) seen.removeAt(0)
         prefs.edit().putString("ids", seen.joinToString(",")).apply()

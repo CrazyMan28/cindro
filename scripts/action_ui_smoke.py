@@ -23,7 +23,7 @@ async def native_result(admin, session_id, name, arguments):
 async def request_reminder(admin, session_id):
     # Run reliably on CI at any hour and exercise a genuine signed escalation.
     policy = await admin.call("policy.mode.set", {"mode": "Ask"})
-    prefs = await admin.call("proactive.set", {"quiet_start": "", "quiet_end": ""})
+    prefs = await admin.call("proactive.set", {"tz": "UTC", "quiet_start": "", "quiet_end": ""})
     assert "__error__" not in policy and "__error__" not in prefs, (policy, prefs)
     action = await native_result(admin, session_id, "schedule_create", {
         "name": REMINDER_TITLE,

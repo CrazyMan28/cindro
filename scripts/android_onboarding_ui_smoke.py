@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 from action_ui_smoke import REMINDER_BODY, REMINDER_TITLE, native_result, request_reminder, sign_reminder
 from chat_widgets_smoke import mcp
 from onboarding_smoke import NATIVE_CARD_FIXTURE, history, start, until
-from smoke_lib import Daemon, approval_phone, control
+from smoke_lib import Daemon, approval_phone, control, wait_for
 
 APP = "com.cindro.app.debug"
 PROMPT = "Please create a calendar specialist"
@@ -219,6 +219,13 @@ async def verify_launcher_preview(admin, device, session_id):
 async def verify_approved_reminder(admin, device, signer, session_id):
     # The disposable emulator skipped the optional notification permission step.
     await device.run("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
+
+    async def listener_started():
+        services = await device.run("shell", "dumpsys", "activity", "services", APP)
+        return any(b"com.cindro.app.net.JarvisConnectionService" in entry and b"isForeground=true" in entry
+                   for entry in services.split(b"ServiceRecord{"))
+
+    assert await wait_for(listener_started, 12, step=0.5), "The Cindro notification listener did not start after pairing."
     await device.tap("Inbox")
     await device.tap("Action history")
     action = await request_reminder(admin, session_id)
@@ -229,7 +236,7 @@ async def verify_approved_reminder(admin, device, signer, session_id):
     await device.wait("Approve with fingerprint", scroll=True)
     await device.capture("13-reminder-native-approval")
 
-    await sign_reminder(admin, signer, session_id, action)
+    completed = await sign_reminder(admin, signer, session_id, action)
     await device.wait("Completed", scroll=True)
     assert not any(device.label(node) == "Approve with fingerprint" for node in await device.screen())
     await device.run("shell", "input", "keyevent", "4")
@@ -237,6 +244,16 @@ async def verify_approved_reminder(admin, device, signer, session_id):
     await device.wait("Completed")
     await device.capture("14-reminder-completed")
 
+    def reminder_reached_device_channel():
+        for frame in signer.rpc.events:
+            data = frame.get("data", {})
+            if (frame.get("event") == "notify.event" and data.get("kind") == "reminder"
+                    and data.get("payload", {}).get("schedule_id") == completed["result"]["id"]
+                    and data.get("title") == REMINDER_TITLE and data.get("body") == REMINDER_BODY):
+                return True
+        return False
+
+    assert await wait_for(reminder_reached_device_channel, 40), "Core did not deliver the scheduled reminder to paired devices."
     await device.run("shell", "cmd", "statusbar", "expand-notifications")
     try:
         await device.wait_matching("reminder title in the Android notification shade",
@@ -244,6 +261,9 @@ async def verify_approved_reminder(admin, device, signer, session_id):
         await device.wait_matching("reminder body in the Android notification shade",
                                    lambda node: REMINDER_BODY in device.label(node), timeout=10)
         await device.capture("15-reminder-notification")
+    except AssertionError:
+        await device.capture("15-reminder-notification-missing")
+        raise
     finally:
         await device.run("shell", "cmd", "statusbar", "collapse")
     print("Android showed signed approval, live action completion, and the delivered Android notification.")

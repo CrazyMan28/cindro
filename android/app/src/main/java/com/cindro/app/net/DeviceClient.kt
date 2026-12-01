@@ -19,12 +19,14 @@ import com.cindro.app.protocol.SessionOpenedEvent
 import com.cindro.app.protocol.WsResponse
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -144,8 +146,22 @@ class DeviceClient(
 
     // E19.09: routed notifications (briefings, check-ins, done…), live or replayed
     // on reconnect ("replay": true). The service posts them and acks.
-    private val _notifyEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 64)
-    val notifyEvents: SharedFlow<JsonObject> = _notifyEvents.asSharedFlow()
+    // Core can replay up to 100 rows immediately on authentication, even while
+    // Android is bringing up the notification service. It is the sole consumer.
+    private val notificationFrames = Channel<JsonObject>(capacity = 128)
+    val notifyEvents = notificationFrames.receiveAsFlow()
+
+    @Synchronized
+    private fun queueNotification(listener: Listener, frame: JsonObject) {
+        if (activeListener === listener && notificationFrames.trySend(frame).isFailure)
+            Log.w(TAG, "Notification queue full; Core can replay unacknowledged frames on reconnect")
+    }
+
+    private fun clearNotificationFrames() {
+        while (notificationFrames.tryReceive().isSuccess) {
+            // Discard frames belonging to the old pairing.
+        }
+    }
 
     private val _modelEvents = MutableSharedFlow<Pair<String, JsonObject>>(extraBufferCapacity = 24)
     val modelEvents = _modelEvents.asSharedFlow()
@@ -197,6 +213,7 @@ class DeviceClient(
     @Synchronized
     fun connect(url: String, name: String) {
         if (wsUrl != url) {
+            clearNotificationFrames()
             _actions.value = emptyList()
             _approvalOutcomes.value = emptyMap()
             publishApprovals(emptyMap())
@@ -220,6 +237,7 @@ class DeviceClient(
         shouldRun = false
         authed = false
         activeListener = null
+        clearNotificationFrames()
         socket?.close(1000, "client shutdown")
         socket = null
         authReady?.complete(false)
@@ -450,7 +468,7 @@ class DeviceClient(
                 return
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "notify.event") {
-                obj.getAsJsonObject("data")?.let { _notifyEvents.tryEmit(it) }
+                obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject?.let { queueNotification(this, it) }
                 return
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "phone.event") {
@@ -546,6 +564,7 @@ class DeviceClient(
         if (activeListener !== listener) return
         listener.onAuthFailure()
         activeListener = null
+        clearNotificationFrames()
         _lastError.value = msg
         authed = false
         publishApprovals(emptyMap())
