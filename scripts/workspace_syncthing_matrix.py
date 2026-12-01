@@ -95,11 +95,20 @@ class Peer:
 
     def stop(self):
         if self.process and self.process.poll() is None:
-            self.process.terminate()
+            try:
+                self.api("/rest/system/shutdown", "POST")
+            except (OSError, urllib.error.URLError):
+                pass
             try:
                 self.process.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                self.process.kill()
+                # Syncthing starts a monitor and an index-owning child. Stop
+                # this fixture's process tree if the REST shutdown is stalled.
+                if os.name == "nt":
+                    subprocess.run(["taskkill.exe", "/PID", str(self.process.pid), "/T", "/F"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+                else:
+                    self.process.kill()
                 self.process.wait(timeout=5)
 
     def share(self, other, limits=None):
