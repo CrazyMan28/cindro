@@ -2,6 +2,7 @@
 #include <algorithm>
 #include "FrameProvider.h"
 #include "jarvis/DataPaths.h"
+#include "jarvis/DesktopFrame.h"
 
 #include <QWebSocket>
 #include <QSet>
@@ -245,6 +246,7 @@ Bridge::Bridge(QObject *parent)
     connect(m_socket, &QWebSocket::connected, this, &Bridge::onConnected);
     connect(m_socket, &QWebSocket::disconnected, this, &Bridge::onDisconnected);
     connect(m_socket, &QWebSocket::textMessageReceived, this, &Bridge::onTextMessageReceived);
+    connect(m_socket, &QWebSocket::binaryMessageReceived, this, &Bridge::handleDesktopFrame);
     connect(m_socket, QOverload<QAbstractSocket::SocketError>::of(&QWebSocket::errorOccurred),
             this, &Bridge::onSocketError);
 
@@ -922,6 +924,23 @@ void Bridge::onDisconnected()
     m_chatAttachmentPreviews.clear();
     setCoworkerBrowserEndpoint(0, {});
     m_remoteAuthed = false;
+    m_mirrorRelayWatch.clear();
+    m_mirrorRelaySession.clear();
+    m_mirrorRelayPending = 0;
+    m_mirrorRetryAfter = 0;
+    if (m_remoteMode)
+        clearMirrorFrame();
+    for (auto desk = m_botDesks.begin(); desk != m_botDesks.end(); ++desk) {
+        desk->relayWatch.clear();
+        desk->relayPending = 0;
+        desk->relayLastFrame = 0;
+        if (m_frameProvider)
+            m_frameProvider->clearSlot(QStringLiteral("bot/") + desk.key());
+        if (desk->up) {
+            desk->up = false;
+            emit botDesktopChanged(desk.key(), false);
+        }
+    }
     m_voiceOpening = false;
     if (!m_voiceSessionId.isEmpty()) {
         m_voiceSessionId.clear();
@@ -1208,6 +1227,7 @@ void Bridge::openSession(const QString &sessionId)
     if (sessionId.isEmpty())
         return;
     m_sessionId = sessionId;
+    refreshRemoteMirror();
     emit sessionIdChanged();
     syncSubscriptions();   // start receiving THIS session's events (and only it)
     setStatus(QStringLiteral("session ready"));
@@ -3814,9 +3834,11 @@ void Bridge::refreshAgentDesktop()
         setHasAgentDesktop(false);
         return;
     }
+    if (m_remoteMode && m_mirroring)
+        refreshRemoteMirror();
     QVariantMap params;
     params.insert(QStringLiteral("session_id"), m_sessionId);
-    if (m_pageScope == m_sessionId)
+    if (!m_remoteMode && m_pageScope == m_sessionId)
         params.insert(QStringLiteral("viewing"), true);
     // Tag the request with the session it's for, so a late/out-of-order reply
     // that lands AFTER the user switched sessions can be dropped instead of
@@ -3989,18 +4011,54 @@ QString Bridge::videoFrameUrl() const
     return base + QStringLiteral("/video/frame?which=agent");
 }
 
+void Bridge::stopDesktopRelay(const QString &watch)
+{
+    if (m_connected && !watch.isEmpty())
+        request(QStringLiteral("desktop.unwatch"), {{QStringLiteral("watch_id"), watch}}, QStringLiteral("__heartbeat__"));
+}
+
+QString Bridge::remoteMirrorSession() const
+{
+    return m_pageScope == m_coworkerSessionId && !m_coworkerSessionId.isEmpty() ? m_coworkerSessionId : m_sessionId;
+}
+
+void Bridge::clearMirrorFrame()
+{
+    if (m_frameProvider)
+        m_frameProvider->clear();
+    m_mirrorLastFrame = 0;
+    if (std::exchange(m_frameSeq, 0) != 0)
+        emit frameReady(0);
+}
+
+void Bridge::refreshRemoteMirror()
+{
+    if (!m_remoteMode || !m_mirroring || !m_connected)
+        return;
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    const QString session = remoteMirrorSession();
+    if (session != m_mirrorRelaySession) {
+        stopDesktopRelay(m_mirrorRelayWatch);
+        m_mirrorRelayWatch.clear();
+        m_mirrorRelaySession = session;
+        m_mirrorRelayPending = 0;
+        m_mirrorRetryAfter = 0;
+        clearMirrorFrame();
+    }
+    if (m_mirrorLastFrame > 0 && now - m_mirrorLastFrame > 3500)
+        clearMirrorFrame();
+    if (session.isEmpty() || !m_mirrorRelayWatch.isEmpty() || m_mirrorRelayPending || now < m_mirrorRetryAfter)
+        return;
+    m_mirrorRelayPending = request(QStringLiteral("desktop.watch"), {{QStringLiteral("session_id"), session},
+                                                                      {QStringLiteral("mode"), QStringLiteral("live")}},
+                                   QStringLiteral("__deskmirror__"));
+}
+
 void Bridge::mirrorStart()
 {
     if (m_mirroring)
         return;
     setMirroring(true);
-    // Ask the daemon to begin mirroring on the device channel too (biometric
-    // gated there); locally we just poll the engine for the preview.
-    if (!m_coworkerSessionId.isEmpty()) {
-        QVariantMap params;
-        params.insert(QStringLiteral("session_id"), m_coworkerSessionId);
-        request(QStringLiteral("mirror.start"), params);
-    }
     m_frameTimer->start();
     pollFrame();
 }
@@ -4014,18 +4072,21 @@ void Bridge::mirrorStop()
         m_frameReply->abort();
         m_frameReply = nullptr;
     }
-    if (!m_coworkerSessionId.isEmpty()) {
-        QVariantMap params;
-        params.insert(QStringLiteral("session_id"), m_coworkerSessionId);
-        request(QStringLiteral("mirror.stop"), params);
-    }
-    if (m_frameProvider)
-        m_frameProvider->clear();
+    stopDesktopRelay(m_mirrorRelayWatch);
+    m_mirrorRelayWatch.clear();
+    m_mirrorRelaySession.clear();
+    m_mirrorRelayPending = 0;
+    m_mirrorRetryAfter = 0;
+    clearMirrorFrame();
     setMirroring(false);
 }
 
 void Bridge::pollFrame()
 {
+    if (m_remoteMode) {
+        refreshRemoteMirror();
+        return;
+    }
     // Skip if a request is already in flight (avoid pile-up on a slow engine).
     if (m_frameReply)
         return;
@@ -4055,9 +4116,11 @@ void Bridge::watchBotDesktop(const QString &botId, bool on, bool wake)
             --it->wakeRefs;
         if (--it->refs > 0)
             return;
-        removeWidgetViewer(scope);
+        if (!m_remoteMode)
+            removeWidgetViewer(scope);
         if (it->timer) it->timer->deleteLater();
         if (it->reply) it->reply->abort();
+        stopDesktopRelay(it->relayWatch);
         if (m_frameProvider) m_frameProvider->clearSlot(QStringLiteral("bot/") + botId);
         const bool wasUp = it->up;
         m_botDesks.erase(it);
@@ -4072,7 +4135,8 @@ void Bridge::watchBotDesktop(const QString &botId, bool on, bool wake)
         }
         return;
     }
-    addWidgetViewer(scope, QStringLiteral("desktop"));
+    if (!m_remoteMode)
+        addWidgetViewer(scope, QStringLiteral("desktop"));
     BotDesk d;
     d.refs = 1;
     d.wakeRefs = wake ? 1 : 0;
@@ -4106,6 +4170,30 @@ void Bridge::botDeskTick(const QString &botId)
     auto it = m_botDesks.find(botId);
     if (it == m_botDesks.end())
         return;
+    if (m_remoteMode) {
+        if (!m_connected || it->relayPending)
+            return;
+        const bool stale = it->relayLastFrame > 0 &&
+            QDateTime::currentMSecsSinceEpoch() - it->relayLastFrame > 3500;
+        if (it->up && stale) {
+            it->up = false;
+            if (m_frameProvider)
+                m_frameProvider->clearSlot(QStringLiteral("bot/") + botId);
+            emit botDesktopChanged(botId, false);
+        }
+        const bool live = it->wakeRefs > 0;
+        if (!it->relayWatch.isEmpty() && it->relayLive == live && !(live && stale))
+            return;
+        stopDesktopRelay(it->relayWatch);
+        it->relayWatch.clear();
+        if (it->idleTicks++ % 12 != 0)
+            return;
+        it->relayPending = request(QStringLiteral("desktop.watch"),
+                                   {{QStringLiteral("bot_id"), botId},
+                                    {QStringLiteral("mode"), live ? QStringLiteral("live") : QStringLiteral("thumb")}},
+                                   QStringLiteral("__deskbot__:") + botId);
+        return;
+    }
     if (it->url.isEmpty()) {
         // Not streaming yet: ask the daemon where this bot's desktop is, every ~5s.
         if (it->idleTicks++ % 20 != 0 || !m_connected)
@@ -4144,6 +4232,35 @@ void Bridge::botDeskTick(const QString &botId)
             && m_frameProvider->setSlotFrame(QStringLiteral("bot/") + botId, body))
             emit botFrameReady(botId, ++it2->seq);
     });
+}
+
+void Bridge::handleDesktopFrame(const QByteArray &payload)
+{
+    if (!m_connected || !m_frameProvider)
+        return;
+    const auto frame = jarvis::DesktopFrame::decode(payload);
+    if (frame.image.isEmpty())
+        return;
+    if (frame.watchId == m_mirrorRelayWatch && m_mirroring && remoteMirrorSession() == m_mirrorRelaySession) {
+        if (m_frameProvider->setFrame(frame.image)) {
+            m_mirrorLastFrame = QDateTime::currentMSecsSinceEpoch();
+            emit frameReady(++m_frameSeq);
+        }
+        return;
+    }
+    for (auto desk = m_botDesks.begin(); desk != m_botDesks.end(); ++desk) {
+        if (desk->relayWatch != frame.watchId)
+            continue;
+        if (m_frameProvider->setSlotFrame(QStringLiteral("bot/") + desk.key(), frame.image)) {
+            desk->relayLastFrame = QDateTime::currentMSecsSinceEpoch();
+            if (!desk->up) {
+                desk->up = true;
+                emit botDesktopChanged(desk.key(), true);
+            }
+            emit botFrameReady(desk.key(), ++desk->seq);
+        }
+        return;
+    }
 }
 
 void Bridge::onFrameReplyFinished(QNetworkReply *reply)
@@ -4448,6 +4565,7 @@ void Bridge::setPageViewing(const QString &scope, const QString &kind)
         m_widgetViewers.remove(m_pageScope);
     }
     m_pageScope = scope;
+    refreshRemoteMirror();
     if (!scope.isEmpty()) {
         m_widgetViewers.insert(scope, kind);
         sendWidgetViewing(scope, true, kind);
@@ -5247,6 +5365,45 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         cb(ok, result, ok ? QString() : (error.value(QStringLiteral("code")).toString() + QStringLiteral(": ")
                                          + error.value(QStringLiteral("message")).toString()));
         return;
+    }
+    if (method == QStringLiteral("desktop.watch")) {
+        const QString watch = result.value(QStringLiteral("watch_id")).toString();
+        if (ctx.startsWith(QStringLiteral("__deskbot__:"))) {
+            const QString botId = ctx.mid(QStringLiteral("__deskbot__:").size());
+            auto desk = m_botDesks.find(botId);
+            if (desk == m_botDesks.end() || desk->relayPending != id) {
+                stopDesktopRelay(watch);
+            } else {
+                desk->relayPending = 0;
+                if (ok) {
+                    const bool live = result.value(QStringLiteral("mode")).toString() == QStringLiteral("live");
+                    if ((desk->wakeRefs > 0) == live) {
+                        stopDesktopRelay(desk->relayWatch);
+                        desk->relayWatch = watch;
+                        desk->relayLive = live;
+                        desk->relayLastFrame = QDateTime::currentMSecsSinceEpoch();
+                    } else {
+                        stopDesktopRelay(watch);
+                        desk->idleTicks = 0;
+                    }
+                }
+            }
+            return;
+        }
+        if (ctx == QStringLiteral("__deskmirror__")) {
+            if (!m_mirroring || id != m_mirrorRelayPending || remoteMirrorSession() != m_mirrorRelaySession) {
+                stopDesktopRelay(watch);
+            } else {
+                m_mirrorRelayPending = 0;
+                if (ok) {
+                    stopDesktopRelay(m_mirrorRelayWatch);
+                    m_mirrorRelayWatch = watch;
+                } else {
+                    m_mirrorRetryAfter = QDateTime::currentMSecsSinceEpoch() + 4000;
+                }
+            }
+            return;
+        }
     }
     if (ctx == QStringLiteral("__lendget__")) {
         if (ok)

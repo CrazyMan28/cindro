@@ -73,10 +73,10 @@ public:
         // id is "agent" (the current session's desktop) or a slot name; strip ?seq.
         const QString slot = id.section(QLatin1Char('?'), 0, 0);
         QImage out;
-        if (slot != QLatin1String("agent") && m_slots.contains(slot))
-            out = m_slots.value(slot);
-        else
+        if (slot == QLatin1String("agent"))
             out = m_hasFrame ? m_frame : placeholder();
+        else
+            out = m_slots.value(slot, placeholder());
         if (size)
             *size = out.size();
         if (requestedSize.isValid() && !requestedSize.isEmpty()

@@ -96,7 +96,7 @@ Rectangle {
         Connections {
             target: bridge
             function onFrameReady() {
-                frame.source = "image://jarvisframe/agent?" + bridge.frameSeq
+                frame.source = bridge.frameSeq > 0 ? "image://jarvisframe/agent?" + bridge.frameSeq : ""
             }
         }
     }

@@ -4,8 +4,7 @@ import QtQuick.Controls.Basic
 
 // M4 / E18.08: the prototype BigView: a bot's computer (or its app) full size
 // over the page. Head: face, name, Computer / App switch, where it streams
-// from, Close. Esc closes. The computer is the live agent-desktop stream
-// (bridge.mirrorStart -> image://jarvisframe/agent); the app view says plainly
+// from, Close. Esc closes. A bot view uses its own desktop slot. The app view says
 // that per-bot apps are not available yet instead of inventing one.
 Rectangle {
     id: bv
@@ -16,7 +15,7 @@ Rectangle {
     property string faceState: "idle"
     property string kind: "desk"       // desk | app
     property bool open: false
-    property bool wasMirroring: false
+    property bool ownsMirror: false
     signal closed()
 
     color: "#000000"
@@ -27,8 +26,6 @@ Rectangle {
     function show(id, name, b, c, st, k) {
         botId = id; botName = name || "Cindro"; body = b || "blob"; colour = c || "#f4f4f5"
         faceState = st || "idle"; kind = k || "desk"
-        wasMirroring = bridge.mirroring
-        if (!wasMirroring) bridge.mirrorStart()
         open = true
         t = 0; inAnim.restart()
         forceActiveFocus()
@@ -36,10 +33,24 @@ Rectangle {
     function close() {
         if (!open) return
         open = false
-        if (!wasMirroring) bridge.mirrorStop()
         fade.restart()
         closed()
     }
+    function syncMirror() {
+        if (open && kind === "desk" && !botId.length) {
+            if (!bridge.mirroring) {
+                ownsMirror = true
+                bridge.mirrorStart()
+            }
+        } else if (ownsMirror) {
+            ownsMirror = false
+            bridge.mirrorStop()
+        }
+    }
+    onOpenChanged: syncMirror()
+    onKindChanged: syncMirror()
+    onBotIdChanged: syncMirror()
+    Component.onDestruction: if (ownsMirror) bridge.mirrorStop()
     Keys.onEscapePressed: close()
 
     // bigin: opacity 0 -> 1, scale .97 -> 1, .32s ease
@@ -110,15 +121,10 @@ Rectangle {
                     cache: false
                     asynchronous: false
                     smooth: true
-                    visible: bv.open && bridge.frameSeq > 0 && !botStream.live
-                    source: ""
-                    Connections {
-                        target: bridge
-                        enabled: bv.open
-                        function onFrameReady(seq) { frame.source = "image://jarvisframe/agent?" + seq }
-                    }
+                    visible: bv.open && !bv.botId.length && bridge.frameSeq > 0 && status === Image.Ready
+                    source: bv.open && bv.kind === "desk" && !bv.botId.length && bridge.frameSeq > 0
+                            ? "image://jarvisframe/agent?" + bridge.frameSeq : ""
                 }
-                // this bot's own slot (E18.04); the session stream is the fallback
                 BotDeskThumb {
                     id: botStream
                     anchors.fill: parent

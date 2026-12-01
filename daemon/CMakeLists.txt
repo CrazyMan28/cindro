@@ -12,7 +12,7 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Network Sql WebSockets)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Sql WebSockets)
 
 # libsodium via pkg-config (no CMake config package shipped on Fedora).
 find_package(PkgConfig REQUIRED)
@@ -38,6 +38,7 @@ add_executable(jarvisd
     skills.qrc
     src/ControlServerPhoneIdentity.cpp
     src/ControlServerWorkspace.cpp
+    src/DesktopRelay.cpp
     src/ControlServerMemory.cpp
     src/ControlServerNativeTools.cpp
     src/DeviceServer.cpp
@@ -47,6 +48,7 @@ target_link_libraries(jarvisd
     PRIVATE
         jarvis-core
         Qt6::Core
+        Qt6::Gui
         Qt6::Network
         Qt6::Sql
         Qt6::WebSockets

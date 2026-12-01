@@ -1400,7 +1400,10 @@ private:
     bool m_hasAgentDesktop = false;
     int m_frameSeq = 0;
     struct BotDesk {
-        QString url, bearer;
+        QString url, bearer, relayWatch;
+        qint64 relayLastFrame = 0;
+        int relayPending = 0;
+        bool relayLive = false;
         QTimer *timer = nullptr;
         QPointer<QNetworkReply> reply;
         int seq = 0, refs = 0, wakeRefs = 0, idleTicks = 0;
@@ -1410,6 +1413,16 @@ private:
     QVariantMap m_uiManifest;
     QSet<QString> m_uiVerbs;   // verbs the manifest declares (uiVerb allowlist)
     void botDeskTick(const QString &botId);
+    void stopDesktopRelay(const QString &watch);
+    QString remoteMirrorSession() const;
+    void clearMirrorFrame();
+    void refreshRemoteMirror();
+    void handleDesktopFrame(const QByteArray &frame);
+    QString m_mirrorRelayWatch;
+    QString m_mirrorRelaySession;
+    int m_mirrorRelayPending = 0;
+    qint64 m_mirrorRetryAfter = 0;
+    qint64 m_mirrorLastFrame = 0;
 
     // Live-video poller (per-session computer-use engine GET /video/frame).
     FrameProvider *m_frameProvider = nullptr;
