@@ -177,6 +177,7 @@ ControlServer::~ControlServer()
         m_wsServer->close();
     qDeleteAll(m_brains);
     m_brains.clear();
+    m_desktopRelay.clear();
     // Kill every nested agent desktop + its bound engine.
     m_agentDesktops.teardownAll();
 }
@@ -632,6 +633,7 @@ void ControlServer::onSocketDisconnected()
 // the shared dispatcher (review fix: dangling QWebSocket* after disconnect).
 void ControlServer::forgetSocket(QWebSocket *client)
 {
+    m_desktopRelay.forget(client);
     m_clients.remove(client);
     m_adminClients.remove(client);
     m_scopedClients.remove(client);
@@ -926,6 +928,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handleDevicesList(req);
     else if (m == QStringLiteral("devices.revoke"))
         resp = handleDevicesRevoke(req);
+    else if (m == QStringLiteral("desktop.watch") || m == QStringLiteral("desktop.unwatch"))
+        resp = dispatchDesktopRelay(client, req);
     else if (m == QStringLiteral("agent_desktop.info"))
         resp = handleAgentDesktopInfo(req);
     else if (m == QStringLiteral("take_over.request"))
@@ -3566,7 +3570,7 @@ void ControlServer::sweepIdleDesktops()
             continue;                         // already down
         if (Brain *b = m_brains.value(sid, nullptr); b && b->isBusy())
             continue;                         // mid-turn — never tear down
-        if (viewed.contains(sid))
+        if (viewed.contains(sid) || m_deviceDesktopViewers.contains(sid))
             continue;                         // being watched (chat/peek/canvas)
         const qint64 last = m_deskLastActive.value(sid, 0);
         if (last > 0 && now - last < kIdleMs)
@@ -6649,6 +6653,9 @@ static QString requestIdOf(const Request &req)
 
 std::optional<Response> ControlServer::idempotentReplay(const QString &actor, const Request &req)
 {
+    if (req.method == QStringLiteral("desktop.watch") || req.method == QStringLiteral("desktop.unwatch") ||
+        req.method == QStringLiteral("mirror.start") || req.method == QStringLiteral("mirror.stop"))
+        return std::nullopt;
     const QString rid = requestIdOf(req);
     if (rid.isEmpty() || !m_eventLog.isOpen())
         return std::nullopt;
@@ -6670,6 +6677,9 @@ std::optional<Response> ControlServer::idempotentReplay(const QString &actor, co
 
 void ControlServer::idempotentStore(const QString &actor, const Request &req, const Response &resp)
 {
+    if (req.method == QStringLiteral("desktop.watch") || req.method == QStringLiteral("desktop.unwatch") ||
+        req.method == QStringLiteral("mirror.start") || req.method == QStringLiteral("mirror.stop"))
+        return;
     const QString rid = requestIdOf(req);
     if (rid.isEmpty() || resp.deferred)
         return;
@@ -7986,17 +7996,19 @@ void ControlServer::setDeviceDesktopViewing(const QString &sessionId, bool activ
     }
 }
 
-QString ControlServer::botViewingSession(const QString &botId)
+QString ControlServer::botViewingSession(const QString &botId, const QString &deskId)
 {
     QString suspended;
     for (const QString &sessionId : m_team.sessionsForBot(botId)) {
         const auto desktop = m_agentDesktops.info(sessionId);
+        if (!deskId.isEmpty() && desktop.ownerKey != deskId)
+            continue;
         if (desktop.up)
             return sessionId;
         if (desktop.suspended && suspended.isEmpty())
             suspended = sessionId;
     }
-    return suspended.isEmpty() ? m_store.standingSession(botId) : suspended;
+    return suspended.isEmpty() && deskId.isEmpty() ? m_store.standingSession(botId) : suspended;
 }
 
 Response ControlServer::handleDesktopBudget(const Request &req)
@@ -8038,6 +8050,94 @@ Response ControlServer::handleDesktopBudget(const Request &req)
 #endif
 }
 
+Response ControlServer::dispatchDesktopRelay(QWebSocket *client, const Request &req)
+{
+    const auto fail = [&](const QString &code, const QString &message) {
+        return Response::failure(req.id, code, message);
+    };
+    const QString actor = currentActor();
+    if (!client || (actor != QStringLiteral("admin") && !actor.startsWith(QStringLiteral("device:"))))
+        return fail(QStringLiteral("forbidden"), QStringLiteral("Desktop viewing needs an authenticated app"));
+    const bool legacyMirror = req.method == QStringLiteral("mirror.start");
+    if (actor != QStringLiteral("admin")) {
+        const auto device = devices().get(actor.mid(7));
+        if (!device || (device->role != QStringLiteral("phone") && device->role != QStringLiteral("client")))
+            return fail(QStringLiteral("forbidden"), QStringLiteral("Desktop viewing is available on your paired apps"));
+        if (device->role == QStringLiteral("phone") && !legacyMirror &&
+            req.params.value(QStringLiteral("mode")) == QStringLiteral("live"))
+            return fail(QStringLiteral("forbidden"), QStringLiteral("Live phone viewing uses the biometric mirror"));
+    }
+    const auto p = req.params;
+    if (req.method == QStringLiteral("desktop.unwatch")) {
+        const bool removed = m_desktopRelay.unwatch(client, p.value(QStringLiteral("watch_id")).toString());
+        return Response::success(req.id, {{QStringLiteral("removed"), removed}});
+    }
+    const QString mode = legacyMirror ? QStringLiteral("live") : p.value(QStringLiteral("mode")).toString(QStringLiteral("thumb"));
+    if (mode != QStringLiteral("thumb") && mode != QStringLiteral("live"))
+        return fail(QStringLiteral("bad_request"), QStringLiteral("Choose thumbnail or live viewing"));
+    const QString deskId = legacyMirror ? QString() : p.value(QStringLiteral("desk_id")).toString();
+    QString botId = legacyMirror ? QString() : p.value(QStringLiteral("bot_id")).toString();
+    QString sessionId = p.value(QStringLiteral("session_id")).toString();
+    if ((!botId.isEmpty() && !sessionId.isEmpty()) ||
+        (!deskId.isEmpty() && (!botId.isEmpty() || !sessionId.isEmpty())))
+        return fail(QStringLiteral("bad_request"), QStringLiteral("Choose one desktop target"));
+    if (deskId.contains(QLatin1Char(':')))
+        botId = deskId.section(QLatin1Char(':'), 0, 0);
+    else if (!deskId.isEmpty())
+        sessionId = deskId;
+    if (!botId.isEmpty()) {
+        const auto bot = m_team.bot(botId);
+        if (!bot || bot->archived || bot->id != botId)
+            return fail(QStringLiteral("no_agent_desktop"), QStringLiteral("Unknown or inactive desktop bot"));
+        sessionId = botViewingSession(botId, deskId);
+    }
+    if (sessionId.isEmpty() || !m_store.get(sessionId) ||
+        (!deskId.isEmpty() && agentDesktopFor(sessionId).ownerKey != deskId))
+        return fail(QStringLiteral("no_agent_desktop"), QStringLiteral("No session has that desktop"));
+    const auto binding = botRowOf(sessionId);
+    if ((binding && binding->archived) || m_emergency.isEngaged())
+        return fail(QStringLiteral("no_agent_desktop"), QStringLiteral("The desktop is unavailable"));
+    const auto policy = DesktopRelay::limit(mode == QStringLiteral("live"), p.value(QStringLiteral("width")).toInt(),
+                                           p.value(QStringLiteral("fps")).toInt());
+    QPointer<QWebSocket> guard(client);
+    QString error;
+    const auto info = policy.live ? wakeDesktopForViewer(sessionId, &error) : agentDesktopFor(sessionId);
+    if (!guard)
+        return fail(QStringLiteral("closed"), QStringLiteral("The viewing connection closed"));
+    if (policy.live && !info.up)
+        return fail(error.startsWith(QStringLiteral("desktop_busy:")) ? QStringLiteral("desktop_busy")
+                                                                       : QStringLiteral("no_agent_desktop"),
+                    error.isEmpty() ? QStringLiteral("This desktop is asleep") : error);
+    const QString id = m_desktopRelay.watch(guard, policy,
+        [this, sessionId, botId, deskId, policy] {
+            const QString target = !botId.isEmpty() && !policy.live ? botViewingSession(botId, deskId) : sessionId;
+            const auto bot = botRowOf(target);
+            if ((bot && bot->archived) || (!botId.isEmpty() && (!bot || bot->id != botId)) || m_emergency.isEngaged())
+                return AgentDesktopInfo{};
+            const auto desktop = agentDesktopFor(target);
+            return deskId.isEmpty() || deskId == desktop.ownerKey ? desktop : AgentDesktopInfo{};
+        },
+        [this, sessionId, policy] {
+            if (policy.live)
+                setDeviceDesktopViewing(sessionId, false);
+        }, legacyMirror ? sessionId : QString());
+    if (id.isEmpty())
+        return fail(QStringLiteral("desktop_busy"), QStringLiteral("Too many desktops are being watched"));
+    if (policy.live)
+        setDeviceDesktopViewing(sessionId, true);
+    if (legacyMirror)
+        return Response::success(req.id, {{QStringLiteral("watch_id"), id}, {QStringLiteral("ok"), true},
+                                         {QStringLiteral("session_id"), sessionId}, {QStringLiteral("width"), info.width},
+                                         {QStringLiteral("height"), info.height}, {QStringLiteral("frame_format"), QStringLiteral("jpeg")},
+                                         {QStringLiteral("transport"), QStringLiteral("binary")}});
+    return Response::success(req.id, {{QStringLiteral("watch_id"), id},
+                                     {QStringLiteral("desk_id"), info.ownerKey},
+                                     {QStringLiteral("up"), info.up}, {QStringLiteral("mode"), mode},
+                                     {QStringLiteral("width"), policy.width}, {QStringLiteral("fps"), policy.fps},
+                                     {QStringLiteral("frame_format"), QStringLiteral("jpeg")},
+                                     {QStringLiteral("transport"), QStringLiteral("binary")}});
+}
+
 Response ControlServer::handleAgentDesktopInfo(const Request &req)
 {
     QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
@@ -8045,9 +8145,7 @@ Response ControlServer::handleAgentDesktopInfo(const Request &req)
     if (sessionId.isEmpty() && !botId.isEmpty())
         sessionId = botViewingSession(botId);
 
-    const bool viewing = req.params.value(QStringLiteral("viewing")).toBool() &&
-                         (currentActor() == QStringLiteral("admin") ||
-                          currentActor().startsWith(QStringLiteral("device:")));
+    const bool viewing = req.params.value(QStringLiteral("viewing")).toBool() && currentActor() == QStringLiteral("admin");
     QString error;
     const auto desk = viewing ? wakeDesktopForViewer(sessionId, &error) : m_agentDesktops.info(sessionId);
     if (error.startsWith(QStringLiteral("desktop_busy:")))
@@ -8056,6 +8154,11 @@ Response ControlServer::handleAgentDesktopInfo(const Request &req)
         return Response::failure(req.id, QStringLiteral("no_agent_desktop"),
                                  QStringLiteral("no nested agent desktop for session: ") +
                                      sessionId);
+    if (currentActor() != QStringLiteral("admin"))
+        return Response::success(req.id, {{QStringLiteral("up"), true}, {QStringLiteral("session_id"), sessionId},
+                                          {QStringLiteral("bot_id"), botId}, {QStringLiteral("desk_id"), desk.ownerKey},
+                                          {QStringLiteral("width"), desk.width},
+                                          {QStringLiteral("height"), desk.height}});
     QJsonObject result = desk.toJson();
     // Convenience: the local single-JPEG + MJPEG endpoints for the desktop
     // "Computer" preview. The per-session engine authenticates with its OWN

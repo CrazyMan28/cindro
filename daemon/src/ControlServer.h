@@ -9,6 +9,7 @@
 // the v1 request methods, and fans NormalizedBrainEvents out to subscribed
 // sockets as session.event frames.
 
+#include "DesktopRelay.h"
 #include "jarvis/AgentDesktop.h"
 #include "jarvis/AuditLog.h"
 #include "jarvis/AuthChallengeStore.h"
@@ -270,11 +271,11 @@ public:
     QString buildTodayDigest();
 
     // The per-session nested-agent-desktop info (up=false default if the session
-    // is not a coworker+agent session). Used by the device channel's video pump
-    // (mirror.start) to find the engine's /video/mjpeg endpoint + bearer.
+    // is not a coworker+agent session). The relay keeps engine credentials local.
     AgentDesktopInfo agentDesktopFor(const QString &sessionId) const;
     AgentDesktopInfo wakeDesktopForViewer(const QString &sessionId, QString *error = nullptr);
     void setDeviceDesktopViewing(const QString &sessionId, bool active);
+    Response dispatchDesktopRelay(QWebSocket *client, const Request &req);
 
     // Create a session row + live brain (shared with handleSessionCreate). On
     // success returns the new session id; on failure returns empty and sets
@@ -1369,6 +1370,7 @@ private:
 
     // Wave 5: per-coworker(agent) nested desktops + their bound engines.
     AgentDesktop m_agentDesktops{AgentDesktop::Options{.daemonControlPort = m_config.controlPort}};
+    DesktopRelay m_desktopRelay{this};
     // sessionId set: real-session take-over currently active (overlay shown).
     QSet<QString> m_takeOverActive;
     // Pending daemon-side gated approvals (real-screen take-over + injection gate),
@@ -1512,7 +1514,7 @@ private:
     void sweepIdleDesktops();
     QStringList desktopViewerScopes() const;
     void updateDesktopProtection();
-    QString botViewingSession(const QString &botId);
+    QString botViewingSession(const QString &botId, const QString &deskId = {});
     QHash<QString, int> m_deviceDesktopViewers;
     // Skill lifecycle curation (jarvis#76 item 2): hourly stale-skill archive.
     QTimer *m_skillSweepTimer = nullptr;

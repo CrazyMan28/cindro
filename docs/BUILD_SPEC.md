@@ -75,6 +75,16 @@ WebSocket `:8796`, P-256 device-signed handshake + QR pairing + capability tiers
 `~/projects/infrastructure/jarvice_log/src/ws.rs` (mirror.start/mirror.frame/input caps,
 binary frames for video). Devices store: `~/.config/jarvis/devices.json`. Not in Workflow #1.
 
+Paired desktop clients can call `desktop.watch` with one of `desk_id`, `bot_id`, or `session_id`,
+plus `mode` (`thumb` or `live`), optional `width` and optional `fps`. The response gives a socket-owned
+`watch_id` and the applied limits. The same socket receives binary frames with a four-byte
+big-endian JSON length, a `desktop.frame` header (`t`, `watch_id`, `desk_id`, `len`), and the JPEG.
+`desktop.unwatch{watch_id}` releases the subscription. Disconnect also releases subscriptions.
+Thumbnails never wake a sleeping desk and are capped at 320 px and 1 fps. Live views are capped at
+960 px and 4 fps. Phone live views still use the biometric `mirror.start` and `mirror.stop` methods
+and `mirror.frame` envelope. Phone and desktop viewers share a capture budget per desk, and engine
+credentials stay on Core for both streams.
+
 ## Config & state
 `~/.config/jarvis/config.toml` (brains, default_brain=codex, default_model, ports{control:8795,device:8796},
 cwd defaults). `~/.local/share/jarvis/jarvis.db` (SQLite: sessions, threads, events, queue, schedules,

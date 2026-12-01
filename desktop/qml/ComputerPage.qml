@@ -547,7 +547,7 @@ Item {
     Connections {
         target: bridge
         function onFrameReady(seq) {
-            liveFrame.source = "image://jarvisframe/agent?" + seq
+            liveFrame.source = seq > 0 ? "image://jarvisframe/agent?" + seq : ""
         }
         function onMirroringChanged() {
             if (!bridge.mirroring)

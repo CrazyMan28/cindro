@@ -272,6 +272,7 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/skills.qrc
     ${DAEMON_DIR}/src/ControlServerPhoneIdentity.cpp
     ${DAEMON_DIR}/src/ControlServerWorkspace.cpp
+    ${DAEMON_DIR}/src/DesktopRelay.cpp
     ${DAEMON_DIR}/src/ControlServerMemory.cpp
     ${DAEMON_DIR}/src/ControlServerNativeTools.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
@@ -280,7 +281,7 @@ qt_add_executable(jarvisd
 )
 target_include_directories(jarvisd PRIVATE ${DAEMON_DIR}/src)
 target_link_libraries(jarvisd PRIVATE
-    jarvis-core Qt6::Core Qt6::Network Qt6::Sql Qt6::WebSockets ${SODIUM_TARGET})
+    jarvis-core Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql Qt6::WebSockets ${SODIUM_TARGET})
 target_compile_features(jarvisd PRIVATE cxx_std_20)
 target_compile_options(jarvisd PRIVATE ${FORCE_INCLUDE_FLAGS})
 
