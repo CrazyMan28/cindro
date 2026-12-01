@@ -17570,7 +17570,7 @@ Response ControlServer::dispatchJudge(const Request &req)
         return Response::success(req.id, {{QStringLiteral("intents"), scopes}});
     } else if (m == QStringLiteral("intent.get")) {
         const QString sid = p.value(QStringLiteral("session_id")).toString();
-        if (!human && m_config.isServer() && !m_store.standingBot(sid).isEmpty())
+        if (!human && !m_store.standingBot(sid).isEmpty())
             return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Standing conversations have private task scopes."));
         const auto it = m_intents.constFind(sid);
         if (it == m_intents.constEnd())

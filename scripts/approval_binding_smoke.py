@@ -10,8 +10,8 @@ Against a REAL jarvisd (isolated HOME):
   3. a pending ask is WITHDRAWN when the user adds a rule that now denies it
   4. an allowed-but-not-yet-redeemed ask is refused at execution after a policy
      change (re-decide at execution, TOCTOU)
-  5. "standing" from the card creates a grant: the same action then decides allow;
-     a choice the card did not offer is refused
+  5. a request with no verified bot or task cannot create a lasting grant;
+     the user can still approve the exact action once
   6. a denied action cannot even be asked for
 
     env -u PYTHONPATH uv run --with 'websockets,pynacl,cryptography' python scripts/approval_binding_smoke.py
@@ -85,18 +85,20 @@ async def smoke(d):
     c3 = await eng.call("policy.consume", {"approval_id": a3, "action": mail("carol")})
     ok(err(c3) == "policy_denied", "re-decided at execution: a policy change after approval wins", c3)
 
-    # 5) standing grant from the card
+    # 5) A generic engine request has no trusted bot or task to scope a grant to.
+    # action_continuation_smoke.py covers signed standing authorization for a bot.
     r4 = await ask(eng, mail("dave"))
     a4 = r4["approval_id"]
     bad = await admin_allow(adm, {"approval_id": a4, "scope": "task"})
     ok(err(bad) == "bad_request", "a choice the card did not offer (task, no task id) is refused", bad)
     st4 = await admin_allow(adm, {"approval_id": a4, "scope": "standing"})
-    ok("__error__" not in st4, "admin allows with a standing grant", st4)
+    ok(err(st4) == "bad_request", "an unbound engine request cannot create a standing grant", st4)
+    once4 = await admin_allow(adm, {"approval_id": a4})
+    ok("__error__" not in once4, "the exact action can still be authorized once", once4)
     dec4 = await eng.call("policy.decide", {"action": mail("dave", "next")})
-    ok(dec4.get("decision") == "allow" and dec4.get("rule_ids") == ["G-" + a4],
-       "the same tool+target now decides allow by that grant", dec4)
+    ok(dec4.get("decision") == "ask", "changed content still requires its own review", dec4)
     grants = (await adm.call("grants.list", {})).get("standing", [])
-    ok(any(g.get("id") == "G-" + a4 for g in grants), "grant visible in grants.list", grants)
+    ok(not grants, "no standing grant was created", grants)
 
     # 6) a denied action is not askable
     r5 = await ask(eng, mail("bob"))

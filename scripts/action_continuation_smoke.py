@@ -133,7 +133,8 @@ async def run(daemon):
         reply = await engine.call(method, {"session_id": sid, **params})
         ok(reply.get("__error__", {}).get("code") == "forbidden",
            f"the shared engine token cannot call {method} on a standing conversation")
-    ok("__error__" in await engine.call("intent.active") and "__error__" in await engine.call("grants.list"),
+    ok("__error__" in await engine.call("intent.active") and "__error__" in await engine.call("grants.list")
+       and "__error__" in await engine.call("intent.get", {"session_id": sid}),
        "the shared engine cannot inspect task scopes or standing grants across bots")
     clock = await call(auth, "current_time")
     local = datetime.fromisoformat(clock["local"])
