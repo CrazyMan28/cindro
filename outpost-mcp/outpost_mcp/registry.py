@@ -21,7 +21,7 @@ from outpost_mcp import audit, config
 _PUBLIC_KEYS = ("id", "name", "os", "transport", "status", "last_seen", "paired_at",
                 # E04.01/E04.02: advertised capabilities, lend settings, heartbeat.
                 "caps", "lend", "version", "labels", "groups", "approved_dirs",
-                "last_heartbeat", "enrolled", "purpose", "domain", "enrolled_at")
+                "last_heartbeat", "enrolled", "purpose", "domain", "enrolled_at", "headroom", "workload_state")
 FLEET_GROUPS = frozenset({"ci", "dev", "school", "business", "lab", "production"})
 TRUST_DOMAINS = frozenset({"personal", "school", "business", "lab", "production"})
 
@@ -89,11 +89,28 @@ class MachineRegistry:
         self._persist()
         return {"row": row, "token": raw}
 
+    def repair(self, machine_id: str, os_name: str) -> Optional[dict[str, Any]]:
+        row = next((item for item in self._machines if item["id"] == machine_id), None)
+        if row is None or (os_name and os_name != row["os"]):
+            return None
+        raw = secrets.token_urlsafe(32)
+        updated = {**row, "token_sha256": _hash_token(raw), "status": "offline", "last_seen": 0,
+                   "last_heartbeat": 0}
+        for key in ("caps", "lend", "headroom", "last_heartbeat"):
+            updated.pop(key, None)
+        self._commit_row(row, updated)
+        return {"row": updated, "token": raw}
+
     def list(self) -> list[dict[str, Any]]:
         return [self._public(m) for m in self._machines]
 
-    def fleet(self) -> list[dict[str, Any]]:
-        return [self._public(row) for row in self._machines if row.get("enrolled") is True]
+    def fleet(self, *, include_production: bool = True) -> list[dict[str, Any]]:
+        return [self._public(row) for row in self._machines
+                if row.get("enrolled") is True and (include_production or not self.is_production(row))]
+
+    @staticmethod
+    def is_production(row: dict[str, Any]) -> bool:
+        return row.get("domain") == "production" or "production" in (row.get("groups") or [])
 
     def is_enrolled(self, machine: str) -> bool:
         row = self.get(machine)
@@ -144,10 +161,10 @@ class MachineRegistry:
             raise
 
     def get(self, machine: str) -> Optional[dict[str, Any]]:
-        for m in self._machines:
-            if m["id"] == machine or m["name"] == machine:
-                return m
-        return None
+        by_id = next((row for row in self._machines if row["id"] == machine), None)
+        if by_id is not None:
+            return by_id
+        return next((row for row in self._machines if row["name"] == machine), None)
 
     def by_token(self, token: str) -> Optional[dict[str, Any]]:
         h = _hash_token(token)
@@ -184,11 +201,16 @@ class MachineRegistry:
                 self._persist()
                 return
 
-    def heartbeat(self, machine_id: str, now_ms: Optional[int] = None, pinged: bool = False) -> None:
+    def heartbeat(self, machine_id: str, now_ms: Optional[int] = None, pinged: bool = False,
+                  headroom: object = None) -> None:
         now = now_ms if now_ms is not None else int(time.time() * 1000)
         for m in self._machines:
             if m["id"] == machine_id:
                 m["last_heartbeat"] = now
+                if type(headroom) in (int, float) and 0 <= headroom <= 1:
+                    m["headroom"] = float(headroom)
+                else:
+                    m.pop("headroom", None)
                 if pinged:
                     m["pings"] = True  # only agents that ping are ever swept
                 m["last_seen"] = now

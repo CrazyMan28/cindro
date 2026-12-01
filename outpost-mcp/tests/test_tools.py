@@ -22,7 +22,7 @@ async def test_tools_registered(tmp_path):
     assert required.issubset(listed)
 
 
-async def test_list_and_revoke(tmp_path):
+async def test_shared_token_cannot_revoke(tmp_path):
     reg = MachineRegistry(tmp_path / "m.json")
     box = reg.add("box", "linux")["row"]
     reg.enroll(box["id"], purpose="Tests", domain="personal", labels=[], groups=["dev"], approved_dirs=[])
@@ -31,8 +31,8 @@ async def test_list_and_revoke(tmp_path):
     listed = _payload(await mcp.call_tool("outpost_list_machines", {}))
     assert listed["machines"][0]["name"] == "box"
     revoked = _payload(await mcp.call_tool("outpost_revoke", {"machine": "box"}))
-    assert revoked == {"ok": True, "revoked": True}
-    assert _payload(await mcp.call_tool("outpost_list_machines", {}))["machines"] == []
+    assert revoked == {"ok": False, "revoked": False, "error": "operator_required"}
+    assert _payload(await mcp.call_tool("outpost_list_machines", {}))["machines"][0]["id"] == box["id"]
 
 
 async def test_pair_start_shape(tmp_path):
@@ -43,14 +43,14 @@ async def test_pair_start_shape(tmp_path):
     assert out["bootstrap_id"] and out["install_cmd_linux"] and out["install_cmd_windows"]
 
 
-async def test_exec_offline(tmp_path):
+async def test_shared_token_cannot_execute_on_enrolled_machine(tmp_path):
     reg = MachineRegistry(tmp_path / "m.json")
     box = reg.add("box", "linux")["row"]
     reg.enroll(box["id"], purpose="Tests", domain="personal", labels=[], groups=["dev"], approved_dirs=[])
     mcp = FastMCP("outpost-test")
     tools_outpost.register(mcp, reg, PairingStore(), AgentHub(reg))
     out = _payload(await mcp.call_tool("outpost_exec", {"machine": "box", "cmd": "x"}))
-    assert out["ok"] is False and out["error"] == "machine_offline"
+    assert out["ok"] is False and out["error"] == "fleet_grant_required"
 
 
 async def test_unenrolled_machine_cannot_execute_or_capture(tmp_path):
@@ -61,4 +61,4 @@ async def test_unenrolled_machine_cannot_execute_or_capture(tmp_path):
     assert _payload(await mcp.call_tool("outpost_list_machines", {})) == {"machines": []}
     for tool, params in [("outpost_exec", {"cmd": "true"}), ("outpost_screenshot", {})]:
         result = _payload(await mcp.call_tool(tool, {"machine": "paired-only", **params}))
-        assert result == {"ok": False, "error": "machine_not_enrolled"}
+        assert result == {"ok": False, "error": "fleet_grant_required"}

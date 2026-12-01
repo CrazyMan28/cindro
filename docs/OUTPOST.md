@@ -255,3 +255,20 @@ If pairing or exec isn't working:
    holding a WebSocket to outpost-mcp — check the agent's systemd unit
    (`systemctl --user status outpost-agent`) or Scheduled Task on that
    machine.
+
+### Fleet routing
+
+A bot needs an explicit grant for an enrolled fleet group. Set the grant with
+the existing `grants.set_agent` control method, using the bot's stable ID as
+`agent` and a group such as `fleet:dev`, `fleet:ci` or `fleet:production`.
+The existing grant modes are `y` (allow), `a` (requires approval for operations),
+and `n` (deny). A production machine requires the production grant even when
+it also has a development label or group. Trust-domain rules still apply.
+
+The session tool `fleet__route` selects a compatible machine using the requested
+capability, an optional required machine ID or affinity, and recent Outpost
+health and headroom. It only returns a destination. A required machine never
+falls back to another device. An awake machine that sends load and memory
+measurements is ranked ahead of an otherwise equivalent machine with unknown
+headroom. Operators can test a bot's grants with `fleet.route`, supplying its
+`bot_id`.

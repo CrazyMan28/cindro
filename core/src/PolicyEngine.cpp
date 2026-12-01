@@ -310,7 +310,7 @@ bool PolicyEngine::isRoutine(const QString &t)
                "^github\\.actions\\.rerun|^github\\.review\\.request|^worktree\\.edit|^skill\\.draft|"
                "^browser\\.(open|read)|^claude_session_(start|send)|^memory\\.(add|search)|"
                "^file\\.write$|^vault\\.autofill$|^memory\\.(timeline|expand)$|^context\\.budget$|"
-               "^inbox\\.thread$|^workspace\\.sync_status$|^calendar\\.event\\.suggest$|^widget\\.render$",
+               "^inbox\\.thread$|^workspace\\.sync_status$|^calendar\\.event\\.suggest$|^widget\\.render$|^fleet\\.route$",
                t);
 }
 

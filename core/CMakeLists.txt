@@ -86,6 +86,7 @@ add_library(jarvis-core STATIC
     src/FcmSender.cpp
     src/AgentDesktop.cpp
     src/WorkspaceRegistry.cpp
+    src/FleetRouter.cpp
     src/DesktopPool.cpp
     src/FileBroker.cpp
     src/WorkspaceProcess.cpp
@@ -664,3 +665,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME workspace_process_test COMMAND workspace_process_test)
     set_tests_properties(workspace_process_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
+
+
+add_executable(fleet_router_test tests/fleet_router_test.cpp)
+target_link_libraries(fleet_router_test PRIVATE jarvis-core)
+add_test(NAME fleet_router_test COMMAND fleet_router_test)

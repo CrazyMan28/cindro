@@ -60,3 +60,13 @@ def test_fleet_enrollment_is_explicit_and_survives_restart(tmp_path):
     assert reopened.unenroll(machine["id"])
     assert reopened.fleet() == []
     assert reopened.get(machine["id"]) is not None
+
+
+def test_heartbeat_exposes_only_valid_headroom(tmp_path):
+    registry = MachineRegistry(tmp_path / "machines.json")
+    machine = registry.add("runner", "linux")["row"]["id"]
+    registry.heartbeat(machine, headroom=0.75)
+    assert registry.list()[0]["headroom"] == 0.75
+    for invalid in (True, -1, 2, "0.75", float("nan"), None):
+        registry.heartbeat(machine, headroom=invalid)
+        assert registry.list()[0]["headroom"] is None

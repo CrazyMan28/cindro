@@ -101,8 +101,11 @@ async def auth_middleware(request: Request, call_next):
     if path == "/health" or request.method == "OPTIONS":
         return await call_next(request)
     # The model-facing token has no route to operator primitives or enrollment.
-    operator_route = path.startswith("/api/") and not (path == "/api/fleet" and request.method == "GET")
-    authenticated = auth.operator_ok(request) if operator_route else auth.request_ok(request)
+    if path == "/api/fleet" and request.method == "GET":
+        authenticated = auth.operator_ok(request) or auth.request_ok(request)
+    else:
+        authenticated = auth.operator_ok(request) if path.startswith("/api/") else (
+            auth.request_ok(request) or auth.operator_ok(request))
     if not authenticated:
         return JSONResponse(status_code=401,
                             content={"error": "Unauthorized",
@@ -124,7 +127,9 @@ async def api_pair_start(request: Request):
         body = await request.json()
     except Exception:
         body = {}
-    return pairing.start(body.get("name", ""), body.get("os_hint", ""))
+    name = body.get("name", "")
+    previous = registry.get(name) if name else None
+    return pairing.start(name, body.get("os_hint", ""), replacement_id=previous["id"] if previous else "")
 
 
 @app.get("/api/pair/status/{bootstrap_id}")
@@ -189,12 +194,21 @@ async def pair_complete(bootstrap_id: str, request: Request):
     if b is None:
         return JSONResponse({"error": "invalid_or_used"}, status_code=403)
     name = body.get("name") or b.get("name") or ""
-    # Re-pairing replaces: drop any existing same-name row (and its live
-    # socket) first, or the old dead row would shadow the new one forever in
-    # get()-by-name lookups (get() returns the FIRST id-or-name match).
-    while name and registry.get(name):
-        _revoke_machine(name)
-    created = registry.add(name=name, os_name=body.get("os", ""))
+    previous = registry.get(name) if name else None
+    replacement_id = b.get("replacement_id")
+    if previous and previous.get("enrolled") and replacement_id != previous["id"]:
+        return JSONResponse({"error": "operator_repair_required"}, status_code=409)
+    if replacement_id and (not previous or previous["id"] != replacement_id):
+        return JSONResponse({"error": "replacement_target_changed"}, status_code=409)
+    if previous and previous.get("enrolled"):
+        created = registry.repair(previous["id"], body.get("os", ""))
+        if created is None:
+            return JSONResponse({"error": "replacement_target_changed"}, status_code=409)
+        await hub.drop(previous["id"])
+    else:
+        if previous:
+            _revoke_machine(previous["id"])
+        created = registry.add(name=name, os_name=body.get("os", ""))
     row = created["row"]
     pairing.mark_paired(bootstrap_id, row["id"])
     return {"machine_id": row["id"], "token": created["token"],
@@ -210,8 +224,13 @@ async def api_machines():
 
 
 @app.get("/api/fleet")
-async def api_fleet():
-    return {"machines": registry.fleet()}
+async def api_fleet(request: Request):
+    machines = registry.fleet(include_production=auth.operator_ok(request))
+    for machine in machines:
+        if not hub.online(machine["id"]):
+            machine["status"] = "offline"
+            machine["headroom"] = None
+    return {"machines": machines}
 
 
 @app.put("/api/fleet/{machine_id}")
@@ -256,6 +275,16 @@ async def api_revoke_id(machine_id: str):
     return {"ok": ok, "revoked": ok}
 
 
+def _fleet_target_changed(body):
+    scope = body.get("fleet_scope")
+    if scope is None:  # The native operator console has its own authorization.
+        return False
+    row = registry.get(body.get("machine", ""))
+    return (not isinstance(scope, dict) or row is None or not row.get("enrolled") or
+            body.get("machine") != row["id"] or scope.get("domain") != row.get("domain") or
+            scope.get("groups") != row.get("groups"))
+
+
 @app.post("/api/exec")
 async def api_exec(request: Request):
     try:
@@ -268,6 +297,8 @@ async def api_exec(request: Request):
     if not body.get("cmd"):
         return JSONResponse({"error": "bad_request", "message": "missing 'cmd'"},
                              status_code=400)
+    if _fleet_target_changed(body):
+        return JSONResponse({"error": "fleet_target_changed"}, status_code=409)
     return await hub.exec(body["machine"], body["cmd"],
                           float(body.get("timeout", 30.0)), body.get("shell", "auto"))
 
@@ -281,6 +312,8 @@ async def api_screenshot(request: Request):
     if not body.get("machine"):
         return JSONResponse({"error": "bad_request", "message": "missing 'machine'"},
                              status_code=400)
+    if _fleet_target_changed(body):
+        return JSONResponse({"error": "fleet_target_changed"}, status_code=409)
     return await hub.screenshot(body["machine"])
 
 
@@ -318,11 +351,11 @@ async def agent_ws(ws: WebSocket):
                 # E04.02: the agent advertises what it can do and what it lends.
                 registry.set_meta(m["id"], caps=msg.get("caps"), version=msg.get("version"),
                                   lend=msg.get("lend"), os_name=msg.get("os"))
-                registry.heartbeat(m["id"])
+                registry.heartbeat(m["id"], headroom=msg.get("headroom"))
             elif kind == "ping":
                 if not hub.online(m["id"]):
                     hub.register(conn)  # e.g. swept while the socket survived a sleep
-                registry.heartbeat(m["id"], pinged=True)
+                registry.heartbeat(m["id"], pinged=True, headroom=msg.get("headroom"))
                 await ws.send_text(json.dumps({"type": "pong", "ts": msg.get("ts")}))
     except WebSocketDisconnect:
         pass

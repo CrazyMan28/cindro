@@ -124,6 +124,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/WorkspaceRegistry.cpp
     ${CORE_DIR}/src/WorkspaceProcess.cpp
     ${CORE_DIR}/src/SyncManager.cpp
+    ${CORE_DIR}/src/FleetRouter.cpp
     ${RELAY_DIR}/ReverseTunnel.cpp           # v2 gap #2 reverse tunnel (host side)
     ${RELAY_DIR}/ReverseTunnel.h
     ${CORE_DIR}/src/VoiceService.cpp

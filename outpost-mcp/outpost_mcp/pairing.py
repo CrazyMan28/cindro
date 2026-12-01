@@ -155,13 +155,13 @@ class PairingStore:
         self._ttl = ttl_seconds
         self._bootstraps: dict[str, dict[str, Any]] = {}
 
-    def start(self, name: str = "", os_hint: str = "") -> dict[str, Any]:
+    def start(self, name: str = "", os_hint: str = "", *, replacement_id: str = "") -> dict[str, Any]:
         bid = secrets.token_urlsafe(24)
         now = time.time()
         code = f"{secrets.randbelow(1000000):06d}"
         self._bootstraps[bid] = {
             "bootstrap_id": bid, "pairing_code": code,
-            "name": name, "os_hint": os_hint,
+            "name": name, "os_hint": os_hint, "replacement_id": replacement_id,
             "created_at": now, "expires_at": now + self._ttl,
             "redeemed": False, "machine_id": "",
         }
