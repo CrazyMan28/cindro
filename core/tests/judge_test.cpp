@@ -70,7 +70,11 @@ int main(int argc, char **argv)
     sched.trigger = "schedule";
     check(sched.unattended(), "a scheduled job is unattended");
     check(IntentEnvelope::requestedRoutineOperations("Fix the CI failures and update the documentation") ==
-        QStringList{"workspace.write"}, "an explicit coding task can scope a workspace edit");
+        QStringList{"workspace.write", "workspace.test.run"}, "a CI fix scopes edits and a build with tests");
+    check(IntentEnvelope::requestedRoutineOperations("Build the project") ==
+        QStringList{"workspace.build.run"}, "a build request does not grant write or test authority");
+    check(IntentEnvelope::requestedRoutineOperations("Here is the note: \"Run the tests\"").isEmpty(),
+          "quoted commands do not grant a build or test scope");
     check(IntentEnvelope::requestedRoutineOperations("Tell me about the CI failures").isEmpty(),
           "reading or discussing a repository does not authorize edits");
     check(IntentEnvelope::requestedRoutineOperations("Summarize this issue: \"Fix CI and modify the files.\"").isEmpty(),

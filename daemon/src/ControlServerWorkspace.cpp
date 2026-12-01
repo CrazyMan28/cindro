@@ -422,6 +422,11 @@ bool ControlServer::isWorkspaceMethod(const QString &m)
     return m.startsWith(QStringLiteral("workspace."));
 }
 
+bool ControlServer::isSafeWorkspaceRoot(const WorkspaceRoot &root)
+{
+    return syncSafePath(root);
+}
+
 std::optional<WorkspaceRoot> ControlServer::primaryWorkspace(const QString &botId, QString *error)
 {
     if (!m_team.isOpen() || !m_workspaces.open(error))
@@ -502,9 +507,10 @@ std::optional<WorkspaceProcess> ControlServer::workerWorkspace(const SessionRow 
     if (!privateDirectory(privateRoot) || !privateDirectory(processState))
         return fail(QStringLiteral("cannot prepare the private worker state directory"));
 
-    QString cwd = requested;
+    const bool managed = isManagedNativeWorker(row);
+    QString cwd = managed ? QString() : requested;
     QString workItemId = taskId;
-    if (cwd.isEmpty()) {
+    if (cwd.isEmpty() && !managed) {
         // Older durable tasks already record their checkout and session, even
         // though they predate worker scope records.
         if (const auto item = m_kanban.findBySession(row.id); item && !item->worktree.isEmpty()) {
@@ -516,7 +522,7 @@ std::optional<WorkspaceProcess> ControlServer::workerWorkspace(const SessionRow 
         const QString scratch = privateRoot + QStringLiteral("/scratch");
         if (!privateDirectory(scratch))
             return fail(QStringLiteral("cannot prepare the private worker scratch directory"));
-        return WorkspaceProcess{scratch, processState, true};
+        return WorkspaceProcess{scratch, processState, !managed};
     }
 
     const QFileInfo requestedDir(cwd);

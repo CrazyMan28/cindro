@@ -55,10 +55,12 @@ def call(method: str, params: dict | None = None, timeout: float = 15.0) -> dict
         _counter += 1
         rid = _counter
     params = dict(params or {})
-    if method in {"agents.dispatch", "session.create"}:
+    scoped_dispatch = method in {"agents.dispatch", "session.create"}
+    scoped_worker = method in {"agents.result", "session.send", "session.cancel"}
+    if scoped_dispatch or scoped_worker:
         parent = os.environ.get("JARVIS_AGENT_SESSION", "")
         secret = os.environ.get("COMPUTER_USE_BEARER", "")
-        if parent and secret and params.get("parent_session_id") == parent:
+        if parent and secret and (scoped_worker or params.get("parent_session_id") == parent):
             binding = f"cindro-worker-v1:{method}:{parent}".encode()
             params["worker_session_proof"] = hmac.new(secret.encode(), binding, hashlib.sha256).hexdigest()
     try:

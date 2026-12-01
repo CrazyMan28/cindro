@@ -146,17 +146,23 @@ QStringList IntentEnvelope::requestedRoutineOperations(const QString &request)
     const auto options = QRegularExpression::CaseInsensitiveOption;
     // Keep quoted documents and fenced examples out of the scope negotiation.
     static const QRegularExpression attachedText(QStringLiteral("\\n\\s*\\n|\\n\\s*```"));
-    const QString text = request.trimmed().left(3000).section(attachedText, 0, 0).simplified();
+    QString text = request.trimmed().left(3000).section(attachedText, 0, 0).simplified();
     static const QRegularExpression readOnlyLead(QStringLiteral(
-        R"(^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:summari[sz]e|describe|explain|inspect|review|read|show|list|tell me about)\b)"), options);
+        R"(^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:summari[sz]e|describe|explain|inspect|review|read|show|list|evaluate|classify|translate|analy[sz]e|quote|compare|tell me about)\b)"), options);
     if (readOnlyLead.match(text).hasMatch())
         return {};
+    static const QRegularExpression quoted(QStringLiteral(R"quote("[^"\n]*"|`[^`\n]*`)quote"));
+    text.replace(quoted, QStringLiteral(" [quoted text] "));
     static const QRegularExpression negation(QStringLiteral(
-        R"(\b(?:do not|don't|never|without)\b.{0,35}\b(?:edit|write|update|change|modify|fix|alter|touch|remember|remind|schedule)\b)"), options);
+        R"(\b(?:do not|don't|never|without)\b.{0,35}\b(?:edit|write|update|change|modify|fix|alter|touch|remember|remind|schedule|build|test|compile)\b)"), options);
     if (negation.match(text).hasMatch())
         return {};
     static const QRegularExpression coding(QStringLiteral(
         R"(\b(?:fix|repair|resolve|debug|implement|refactor|patch|edit|write|modify|update|format|rename|add|create)\b.{0,110}\b(?:CI|code|tests?|documentation|docs|files?|workspace|repository|repo|build|automation|pipeline)\b)"), options);
+    static const QRegularExpression build(QStringLiteral(
+        R"(\b(?:run|verify) (?:the )?build\b|\b(?:build|compile) (?:the )?(?:project|workspace|repository|repo|code|application)\b)"), options);
+    static const QRegularExpression test(QStringLiteral(
+        R"(\b(?:run|execute|verify) (?:the )?(?:unit |integration |automated )?tests?\b|\b(?:test|build and test) (?:the )?(?:project|workspace|repository|repo|code|application)\b|\b(?:fix|repair|resolve|debug) (?:the )?(?:failing )?(?:CI|build|tests?)\b)"), options);
     static const QRegularExpression reminder(QStringLiteral(
         R"(\b(?:remind me|ping me (?:in|at|on)|(?:set|schedule|create|add) (?:me )?(?:a |an |the )?reminder)\b)"), options);
     static const QRegularExpression memory(QStringLiteral(
@@ -165,6 +171,8 @@ QStringList IntentEnvelope::requestedRoutineOperations(const QString &request)
         R"(\b(?:correct|update|change|edit)\b.{0,60}\b(?:what you remember|your memory|the memory|the saved note)\b)"), options);
     QStringList operations;
     if (coding.match(text).hasMatch()) operations << QStringLiteral("workspace.write");
+    if (build.match(text).hasMatch()) operations << QStringLiteral("workspace.build.run");
+    if (test.match(text).hasMatch()) operations << QStringLiteral("workspace.test.run");
     if (reminder.match(text).hasMatch()) operations << QStringLiteral("checkin.create");
     if (memory.match(text).hasMatch()) operations << QStringLiteral("memory.add");
     if (memoryEdit.match(text).hasMatch()) operations << QStringLiteral("memory.edit");

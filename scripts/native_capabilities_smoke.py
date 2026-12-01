@@ -39,7 +39,7 @@ FIXTURE_CALL = r'''
                     result = mcp("tools/call", {"name": "native__" + name, "arguments": args})
                     assert not result.get("isError", True), result
                     payload = json.loads(result["content"][0]["text"])
-                    assert payload.get("state") != "needs_approval", payload
+                    assert not payload.get("approval_required") and payload.get("state") != "needs_approval", payload
                     return payload
 
                 if "NATIVE_CONTEXT" in actual:
@@ -49,13 +49,14 @@ FIXTURE_CALL = r'''
                     assert native("inbox_send", {"to": "exec", "body": "TEAM_SMOKE_REQUEST. Send me the chord plan."})["id"]
                     response = "Team request sent."
                 else:
-                    import re
-                    message_id = int(re.search(r" · message (\d+)\]", actual)[1])
-                    assert native("inbox_ack", {"id": message_id})["ok"]
+                    events = json.loads(next(line for line in actual.splitlines() if line.startswith("[{")))
+                    event = next(item for item in events if item.get("type") == "teammate.message.received"
+                                 and item.get("body", "").startswith(("TEAM_SMOKE_REQUEST", "TEAM_SMOKE_REPLY")))
+                    assert native("inbox_ack", {"id": event["message_id"]})["ok"]
                     if "TEAM_SMOKE_REQUEST" in actual:
-                        sender, thread = re.search(r"Reply with native__inbox_send to (\S+) in thread (\S+) only", actual).groups()
-                        assert native("inbox_send", {"to": sender, "thread": thread, "body": "TEAM_SMOKE_REPLY. Practise C and G chords."})["id"]
-                        assert native("inbox_send", {"to": sender, "thread": thread, "body": "Duplicate attempt."})["duplicate"]
+                        reply = {"to": event["from"], "thread": event["thread"]}
+                        assert native("inbox_send", {**reply, "body": "TEAM_SMOKE_REPLY. Practise C and G chords."})["id"]
+                        assert native("inbox_send", {**reply, "body": "Duplicate attempt."})["duplicate"]
                     response = "Teammate turn finished."
             except Exception as error:
                 response = f"Native fixture failure: {type(error).__name__}: {error}"

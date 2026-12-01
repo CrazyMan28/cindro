@@ -47,6 +47,7 @@ int main(int argc, char **argv)
                                                 {QStringLiteral("policy_rev"), 7}}}};
     CHECK(actions.insert(a, &approval));
     CHECK(actions.hasWaiting(a.sessionId, a.taskId));
+    CHECK(actions.hasContinuationWork(a.sessionId));
     CHECK(actions.recent(a.sessionId, a.taskId, a.requestHash, 1)->id == a.id);
     CHECK(!actions.insert(a, &approval));
     CHECK(actions.byApproval(a.approvalId)->status == QStringLiteral("awaiting_approval"));
@@ -74,6 +75,7 @@ int main(int argc, char **argv)
     CHECK(recovered->status == QStringLiteral("uncertain"));
     CHECK(recovered->arguments.isEmpty());
     CHECK(!actions.hasWaiting(a.sessionId, a.taskId));
+    CHECK(actions.hasContinuationWork(a.sessionId));
     CHECK(actions.runnable(10).isEmpty());
     CHECK(actions.deliverable(26, 10).size() == 1);
     CHECK(actions.startDelivery(*recovered, 27));
@@ -82,12 +84,14 @@ int main(int argc, char **argv)
     CHECK(actions.deliverable(30028, 10).size() == 1);
     actions.acknowledge(a.id);
     CHECK(actions.deliverable(31000, 10).isEmpty());
+    CHECK(!actions.hasContinuationWork(a.sessionId));
 
     a.id = QStringLiteral("act_two");
     a.approvalId.clear();
     a.status = QStringLiteral("authorized");
     a.continuation = QStringLiteral("silent");
     CHECK(actions.insert(a));
+    CHECK(actions.hasContinuationWork(a.sessionId));
     CHECK(actions.queue(a, 30));
     CHECK(actions.claim(*actions.get(a.id), 31));
     CHECK(actions.finish(*actions.get(a.id), QStringLiteral("completed"),
@@ -95,6 +99,7 @@ int main(int argc, char **argv)
     CHECK(actions.get(a.id)->publicJson().value(QStringLiteral("result")).toObject()
               .value(QStringLiteral("actual")).toBool());
     CHECK(actions.deliverable(31000, 10).isEmpty());
+    CHECK(!actions.hasContinuationWork(a.sessionId));
 
     a.id = QStringLiteral("act_three");
     a.approvalId = QStringLiteral("ask-three");
@@ -104,5 +109,17 @@ int main(int argc, char **argv)
     CHECK(approvals.expire(1001).contains(approval.id));
     CHECK(actions.get(a.id)->status == QStringLiteral("expired"));
     CHECK(actions.get(a.id)->arguments.isEmpty());
+
+    a.id = QStringLiteral("act_worker_delivery");
+    a.sessionId = QStringLiteral("worker");
+    a.approvalId.clear();
+    a.status = QStringLiteral("failed");
+    a.continuation = QStringLiteral("notify");
+    CHECK(actions.insert(a));
+    CHECK(actions.hasContinuationWork(a.sessionId));
+    for (const qint64 now : {10000LL, 40001LL, 100002LL})
+        CHECK(actions.startDelivery(*actions.get(a.id), now));
+    CHECK(!actions.hasContinuationWork(a.sessionId));
+    CHECK(!actions.get(a.id)->acknowledged);
     return 0;
 }

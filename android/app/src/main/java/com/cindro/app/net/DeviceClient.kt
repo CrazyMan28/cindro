@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -168,6 +169,8 @@ class DeviceClient(
 
     private val _devicesChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val devicesChanged: SharedFlow<Unit> = _devicesChanged.asSharedFlow()
+    private val _policyGeneration = MutableStateFlow(0L)
+    val policyGeneration: StateFlow<Long> = _policyGeneration.asStateFlow()
 
     /** `auth.challenge` events: a desktop/Chrome unlock request (the no-Firebase path). */
     private val _authChallenges = MutableSharedFlow<AuthChallenge>(extraBufferCapacity = 8)
@@ -484,6 +487,10 @@ class DeviceClient(
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "devices.changed") {
                 _devicesChanged.tryEmit(Unit)
+                return
+            }
+            if (obj.stringField("event") == "policy.changed") {
+                _policyGeneration.update { it + 1 }
                 return
             }
             AuthChallenge.from(obj)?.let {

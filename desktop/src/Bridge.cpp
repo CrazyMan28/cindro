@@ -5275,6 +5275,10 @@ void Bridge::onTextMessageReceived(const QString &message)
             applyUiPrefs(obj.value(QStringLiteral("data")).toObject().toVariantMap());
             return;
         }
+        if (evn == QStringLiteral("policy.changed")) {
+            emit policyChanged();
+            return;
+        }
         if (evn == QStringLiteral("bots.changed") || evn == QStringLiteral("inbox.message")
             || evn == QStringLiteral("inbox.delivered")) {
             emit teamChanged();

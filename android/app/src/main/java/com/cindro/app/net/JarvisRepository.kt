@@ -131,6 +131,7 @@ class JarvisRepository(
     }
 
     val connectionState: StateFlow<DeviceClient.State> get() = client.state
+    val policyGeneration: StateFlow<Long> get() = client.policyGeneration
     val lastError: StateFlow<String?> get() = client.lastError
     val events: SharedFlow<SessionEvent> get() = client.events
 

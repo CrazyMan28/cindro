@@ -25,7 +25,7 @@ QJsonObject workerAction(const ActionRow &action)
     QJsonObject result = action.publicJson();
     result.remove(QStringLiteral("changes"));
     result.remove(QStringLiteral("bot_name"));
-    if (action.status == QStringLiteral("completed"))
+    if (!action.result.isEmpty())
         result.insert(QStringLiteral("result"), action.result);
     if (!action.terminal()) {
         const QString status = action.status == QStringLiteral("awaiting_approval")
@@ -77,7 +77,9 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
 
     ActionRow a;
     a.id = actionId();
-    a.botId = row.standingBotId;
+    a.botId = nativeCompanionId(row);
+    if (a.botId.isEmpty() || a.botId != canonical.verifiedBotId)
+        return fail("authorization_changed", QStringLiteral("Action ownership changed."));
     a.sessionId = row.id;
     a.taskId = task;
     a.requestHash = requestHash;
@@ -112,6 +114,19 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
             ? m_actionIntent.value(row.id, m_intents.value(row.id)).toJson() : QJsonObject()},
         {QStringLiteral("private_policy_action"), privateResult ? canonical.toJson() : QJsonObject()},
         {QStringLiteral("objective"), m_actionObjectives.value(row.id)}};
+    if (const auto parent = nativeWorkerParent(row)) {
+        const auto displayName = [](QString name) {
+            name.remove(QLatin1Char('<'));
+            name.remove(QLatin1Char('>'));
+            return Redactor::redact(name.simplified()).left(80);
+        };
+        const QString workerName = displayName(bot ? bot->name : row.agent);
+        const QString parentName = displayName(parent->name);
+        a.details.insert(QStringLiteral("worker_name"), workerName);
+        a.details.insert(QStringLiteral("parent_bot_id"), parent->id);
+        a.details.insert(QStringLiteral("parent_bot_name"), parentName);
+        a.details.insert(QStringLiteral("bot_name"), QStringLiteral("Worker %1 for %2").arg(workerName, parentName));
+    }
 
     QString targetLabel;
     if (canonical.target.startsWith(QStringLiteral("bot:"))) {
@@ -225,7 +240,8 @@ Response ControlServer::dispatchActions(const Request &req, const QString &nativ
         m_challenges.remove(a->approvalId);
         announceApprovalResolved({{QStringLiteral("approval_id"), a->approvalId},
             {QStringLiteral("session_id"), a->sessionId}, {QStringLiteral("decision"), QStringLiteral("cancelled")}});
-    } else if (a->status == QStringLiteral("queued") || a->status == QStringLiteral("authorized")) {
+    } else if (a->status == QStringLiteral("queued") || a->status == QStringLiteral("authorized") ||
+               (a->status == QStringLiteral("executing") && a->id == m_runningWorkspaceRecipe)) {
         if (!m_actions.finish(*a, QStringLiteral("canceled"), {}, QStringLiteral("Canceled by request."),
                              QDateTime::currentMSecsSinceEpoch()))
             return fail("stale", QStringLiteral("The action can no longer be canceled."));
@@ -245,8 +261,10 @@ void ControlServer::cancelActionTask(const QString &sid)
     if (!m_actions.isOpen())
         return;
     const QString taskId = m_actionTasks.value(sid, m_intents.value(sid).intentId);
+    const auto row = m_store.get(sid);
+    const bool managedWorker = row && isManagedNativeWorker(*row);
     for (const auto &action : m_actions.list(sid, 100)) {
-        if (action.taskId != taskId)
+        if (!managedWorker && action.taskId != taskId)
             continue;
         m_actions.acknowledge(action.id);
         if (action.publicJson().value(QStringLiteral("can_cancel")).toBool())
@@ -268,22 +286,40 @@ void ControlServer::scheduleActionPump()
 QJsonObject ControlServer::actionForWorker(const ActionRow &a)
 {
     QJsonObject result = workerAction(a);
-    if (a.status != QStringLiteral("completed") || !a.details.value(QStringLiteral("private_result")).toBool())
+    if (a.result.isEmpty() || !a.details.value(QStringLiteral("private_result")).toBool())
         return result;
     const QString target = a.details.value(QStringLiteral("resource")).toString();
     const auto canonicalObject = a.details.value(QStringLiteral("private_policy_action")).toObject();
     bool accessible = false;
+    QString dataDomain;
     if (target.startsWith(QStringLiteral("workspace:"))) {
 #ifdef Q_OS_UNIX
         const QString rootId = target.mid(10);
-        const auto root = m_workspaces.root(rootId);
-        const auto owner = root ? m_team.bot(root->owner) : std::nullopt;
-        const auto bot = m_team.bot(a.botId);
+        const bool recipe = a.operation == QStringLiteral("workspace.build.run") ||
+            a.operation == QStringLiteral("workspace.test.run");
+        const auto access = recipe ? WorkspaceAccess::Write : WorkspaceAccess::Read;
         const QString priorRoot = a.details.value(QStringLiteral("private_root")).toString();
-        accessible = owner && !owner->archived && bot && !bot->archived &&
-            (priorRoot.isEmpty() || root->serverPath == priorRoot) &&
-            (bot->kind == QStringLiteral("executive") || bot->trustDomain == owner->trustDomain) &&
-            m_workspaces.canAccess(rootId, a.botId, WorkspaceAccess::Read);
+        const auto row = m_store.get(a.sessionId);
+        if (row && row->standingBotId.isEmpty()) {
+            const auto root = nativeWorkerWorkspace(*row, WorkspaceAccess::Read);
+            accessible = root && root->id == rootId && root->serverPath == priorRoot &&
+                nativeCompanionId(*row) == a.botId;
+        } else {
+            const auto root = m_workspaces.root(rootId);
+            const auto owner = root ? m_team.bot(root->owner) : std::nullopt;
+            const auto bot = m_team.bot(a.botId);
+            if (owner) {
+                dataDomain = m_domains.domainOf(QStringLiteral("agent"), owner->id);
+                if (dataDomain.isEmpty())
+                    dataDomain = owner->trustDomain;
+            }
+            accessible = row && owner && !owner->archived && bot && !bot->archived &&
+                (priorRoot.isEmpty() || root->serverPath == priorRoot) &&
+                (bot->kind == QStringLiteral("executive") || bot->trustDomain == owner->trustDomain) &&
+                m_workspaces.canAccess(rootId, a.botId, access) && (!recipe ||
+                    canonicalObject.value(QStringLiteral("args")).toObject().value(QStringLiteral("read_policy_binding")).toString() ==
+                        workspaceRecipeReadPolicyHash());
+        }
 #endif
     } else if (target.startsWith(QStringLiteral("connector:")) || target.startsWith(QStringLiteral("repo:"))) {
         const QString scope = target.startsWith(QStringLiteral("repo:")) ? QStringLiteral("github.read") : target.mid(10);
@@ -300,12 +336,21 @@ QJsonObject ControlServer::actionForWorker(const ActionRow &a)
     if (accessible) {
         auto canonical = CanonicalAction::fromJson(canonicalObject);
         canonical.verifiedBotId = a.botId;
+        canonical.verifiedNativeScope = a.details.value(QStringLiteral("verified_routine")).toBool();
+        canonical.dataDomain = dataDomain;
         canonical.root = a.details.value(QStringLiteral("private_root")).toString();
         canonical.path = a.details.value(QStringLiteral("private_path")).toString();
         canonical.source = a.details.value(QStringLiteral("origin")).toString();
         const auto d = decideAction(canonical, a.sessionId, true);
         accessible = d.decision == QStringLiteral("allow") ||
             (d.decision != QStringLiteral("deny") && d.policyRev == a.policyRev && !a.approvalId.isEmpty());
+        if (accessible) {
+            const auto row = m_store.get(a.sessionId);
+            if (row && isManagedNativeWorker(*row)) {
+                const auto parent = nativeWorkerParent(*row);
+                accessible = parent && nativeWorkerParentPolicy(*row, *parent, canonical).decision != QStringLiteral("deny");
+            }
+        }
     }
     if (!accessible) {
         result.remove(QStringLiteral("result"));
@@ -331,6 +376,11 @@ void ControlServer::finishAction(const QString &id, const Response &response, in
         return;
     }
     QString status = response.ok ? QStringLiteral("completed") : QStringLiteral("failed");
+    const bool unsuccessfulRecipe = response.ok && response.result.value(QStringLiteral("passed")).isBool() &&
+        !response.result.value(QStringLiteral("passed")).toBool() &&
+        (a->operation == QStringLiteral("workspace.build.run") || a->operation == QStringLiteral("workspace.test.run"));
+    if (unsuccessfulRecipe)
+        status = QStringLiteral("failed");
     if (response.errorCode == QStringLiteral("uncertain"))
         status = QStringLiteral("uncertain");
     const QString error = Redactor::redact(response.errorMessage).left(800);
@@ -462,6 +512,23 @@ void ControlServer::pumpActions()
                 if (root && root->owner == uncertain.botId)
                     confirmed = {{QStringLiteral("root_id"), root->id}, {QStringLiteral("name"), root->name},
                                  {QStringLiteral("access"), WorkspaceRegistry::accessName(root->ownerAccess)}};
+            } else if (uncertain.operation == QStringLiteral("permissions.request")) {
+                const auto approval = m_approvalStore.get(uncertain.approvalId);
+                if (approval && approval->consumed && approval->state == QStringLiteral("allow") &&
+                    approval->sessionId == uncertain.sessionId &&
+                    approval->payload.value(QStringLiteral("managed_action_id")).toString() == uncertain.id) {
+                    const auto binding = approval->payload.value(QStringLiteral("binding")).toObject();
+                    const auto action = CanonicalAction::fromJson(binding.value(QStringLiteral("action")).toObject());
+                    auto grant = StandingGrant::fromJson(action.args.value(QStringLiteral("scope")).toObject());
+                    grant.id = QStringLiteral("G-") + uncertain.id.mid(4);
+                    if (action.tool == uncertain.operation && action.hash() == uncertain.hash && grant.actor == uncertain.botId)
+                        for (const auto &known : m_policy.standing())
+                            if (known.toJson() == grant.toJson()) {
+                                confirmed = grant.toJson();
+                                confirmed.remove(QStringLiteral("arguments"));
+                                break;
+                            }
+                }
             }
             if (!confirmed.isEmpty() && m_actions.finish(uncertain, QStringLiteral("completed"),
                 redactNativeToolResult(confirmed), {}, now)) {
@@ -479,9 +546,12 @@ void ControlServer::pumpActions()
     }
     if (m_emergency.isEngaged())
         return;
-    for (const auto &runnable : m_actions.runnable(8)) {
+    for (const auto &runnable : m_actions.runnable(m_runningWorkspaceRecipe.isEmpty() ? 8 : 128)) {
         if (m_runningActions.size() >= 4)
             break;
+        if (!m_runningWorkspaceRecipe.isEmpty() && (runnable.operation == QStringLiteral("workspace.build.run") ||
+            runnable.operation == QStringLiteral("workspace.test.run")))
+            continue;
         auto a = runnable;
         if (now > a.expiresAt) {
             if (m_actions.finish(a, QStringLiteral("expired"), {}, QStringLiteral("Action authorization expired."), now))
@@ -497,7 +567,7 @@ void ControlServer::pumpActions()
                 publishAction(*updated);
         }
         const auto row = m_store.get(a.sessionId);
-        if (!row || row->standingBotId != a.botId) {
+        if (!row || nativeCompanionId(*row) != a.botId) {
             finishAction(a.id, Response::failure(0, QStringLiteral("authorization_changed"),
                 QStringLiteral("Action ownership changed.")));
             continue;
@@ -517,9 +587,9 @@ void ControlServer::pumpActions()
     const qint64 deliveryNow = QDateTime::currentMSecsSinceEpoch();
     QHash<QString, QList<ActionRow>> batches;
     for (const auto &a : m_actions.deliverable(deliveryNow, 128)) {
-        const auto bot = m_team.bot(a.botId);
+        const auto row = m_store.get(a.sessionId);
         const qint64 deadline = isInternalEvent(a) ? a.result.value(QStringLiteral("deadline")).toInteger() : 0;
-        if ((deadline > 0 && deliveryNow > deadline) || !bot || bot->archived || m_store.standingSession(a.botId) != a.sessionId) {
+        if ((deadline > 0 && deliveryNow > deadline) || !row || nativeCompanionId(*row) != a.botId) {
             m_actions.acknowledge(a.id);
             continue;
         }
@@ -540,8 +610,10 @@ void ControlServer::pumpActions()
         const bool resumesTask = first.continuation == QStringLiteral("wait");
         if (!resumesTask && ProactiveStore::quietUntil(deliveryPolicy(), deliveryNow) > deliveryNow)
             continue;
-        if (!admitWork(resumesTask ? QStringLiteral("interactive") : QStringLiteral("background"),
-                       first.botId, QStringLiteral("Action continuation")).admit)
+        const auto row = m_store.get(first.sessionId);
+        const auto parent = row ? nativeWorkerParent(*row) : std::nullopt;
+        if (!admitWork(resumesTask && !parent ? QStringLiteral("interactive") : QStringLiteral("background"),
+                       parent ? parent->id : first.botId, QStringLiteral("Action continuation")).admit)
             continue;
         QJsonArray events;
         for (const auto &a : it.value()) {
@@ -568,6 +640,19 @@ void ControlServer::pumpActions()
                 sent ? QStringLiteral("Delivered %1 event(s).").arg(events.size())
                      : Redactor::redact(error).left(160),
                 it.key());
+        }
+    }
+    const auto workers = m_activeNativeWorkers;
+    for (const QString &sid : workers) {
+        const auto row = m_store.get(sid);
+        if (!row) {
+            m_activeNativeWorkers.remove(sid);
+        } else if (!nativeWorkerParent(*row)) {
+            if (!cancelSession(sid, nullptr))
+                m_activeNativeWorkers.remove(sid);
+        } else if ((row->state == QStringLiteral("waiting_action") || row->state == QStringLiteral("worker_complete") ||
+                    row->state == QStringLiteral("worker_failed")) && structuredTurnReady(sid)) {
+            wakeParentForSubagent(sid);
         }
     }
 }

@@ -743,6 +743,9 @@ void ControlServer::annotateToolEvent(const QString &sid, NormalizedBrainEvent &
         // reason, duration, model/provider, evidence refs (tokens ride on usage).
         const auto start = m_toolCallStart.take(sid + QLatin1Char('|') + cid);
         const QString name = ev.fields.value(QStringLiteral("name")).toString(start.second);
+        if (name == QStringLiteral("native__action_get") || name.endsWith(QStringLiteral("__native__action_get")))
+            ev.fields.insert(QStringLiteral("output"), ev.fields.value(QStringLiteral("ok")).toBool()
+                ? QStringLiteral("Read the action status and result.") : QStringLiteral("Could not read the action."));
         QJsonObject detail;
         if (start.first > 0)
             detail.insert(QStringLiteral("duration_ms"), now - start.first);

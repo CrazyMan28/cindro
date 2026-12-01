@@ -108,6 +108,31 @@ async def verify_standing_permissions(admin, phone, auth):
     ok(new.get("status") == "awaiting_approval", "new actions ask for approval after the scoped grant is revoked")
     await admin.call("action.cancel", {"action_id": new["action_id"]})
 
+    proposal = {"operation": "checkin.create", "target": "schedule:exec", "valid_days": 1, "continuation": "silent"}
+    ok(isinstance(await call(auth, "permissions_request", {**proposal, "actor": "another-bot"}), str)
+       and isinstance(await call(auth, "permissions_request", {**proposal, "target": "schedule:another-bot"}), str),
+       "native standing permission requests cannot choose or target another bot")
+    pending = await call(auth, "permissions_request", proposal)
+    grant_id = "G-" + pending["action_id"].removeprefix("act_")
+    repeated = await call(auth, "permissions_request", proposal)
+    preview = (await get_action(admin, pending["action_id"]))["changes"]["text"].splitlines()
+    ok(pending["status"] == "awaiting_approval" and repeated["action_id"] == pending["action_id"] and
+       any(line.startswith("Expires ") and line.endswith(" UTC") for line in preview[:4]) and
+       not any(item["id"] == grant_id for item in (await call(auth, "permissions_list"))["standing"]),
+       "a bot permission request previews the expiry, deduplicates, and cannot authorize itself")
+    approved = await phone.approve(pending["approval_id"], session_id=pending["session_id"])
+    assert "__error__" not in approved, approved
+    applied = await action_outcome(admin, pending["action_id"])
+    ok(applied["status"] == "completed" and applied["result"]["id"] == grant_id and
+       applied["result"]["target"] == proposal["target"] and applied["result"]["actor"] == "exec" and
+       "was granted through" in applied.get("result_summary", "") and
+       applied["result"]["until"] > round(time.time() * 1000),
+       "signed managed approval creates the exact time-limited permission and returns its result", applied)
+    created = await call(auth, "schedule_create", {**plan, "name": "Check-in using the bot-requested grant"})
+    ok(not created["approval_required"] and (await action_outcome(admin, created["action_id"]))["status"] == "completed",
+       "the bot-requested permission authorizes the approved operation")
+    assert "__error__" not in await admin.call("grants.revoke", {"id": grant_id})
+
 
 async def run(daemon):
     admin = await control(daemon)

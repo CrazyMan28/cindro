@@ -41,6 +41,7 @@ add_executable(jarvisd
     src/DesktopRelay.cpp
     src/ControlServerMemory.cpp
     src/ControlServerNativeTools.cpp
+    src/ControlServerCoding.cpp
     src/ControlServerActions.cpp
     src/DeviceServer.cpp
 )

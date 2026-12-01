@@ -134,6 +134,13 @@ delivery attempts and acknowledgement. Older provider transports receive a
 source-marked wake payload, which is kept out of the user transcript.
 Teammate messages retain their sender and thread provenance.
 
+On Linux Core, a temporary CLI worker dispatched by an authenticated standing
+conversation has its own gateway identity and action history. Its provider runs
+in private scratch space. If the dispatch assigns a registered workspace, typed
+file tools enforce that root and the parent's current access. Worker file writes
+require a signed review. A worker can resume after a managed action, then Core
+delivers a structured completion and action status summary to its verified parent.
+
 Trusted clients use `action.list {session_id?, limit?}`,
 `action.get {action_id}` and `action.cancel {action_id}`. The server broadcasts
 `action.updated` over the authenticated desktop and phone transports. Each

@@ -175,6 +175,7 @@ Item {
                 judgeEffort.currentIndex = 1
             }
         }
+        function onPolicyChanged() { page.refresh() }
         function onTeamResult(method, result, error) {
             if (method === "bots.list" && !error) page.bots = result.bots || []
         }

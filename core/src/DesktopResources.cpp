@@ -143,26 +143,13 @@ bool DesktopResources::setBudget(const DesktopBudget &budget, QString *error)
 
 bool DesktopResources::attach(QProcess &process, QString *error) const
 {
-    if (!active())
-        return fail(error, QStringLiteral("the desktop resource scope is unavailable"));
     const QString sandbox = QStandardPaths::findExecutable(QStringLiteral("bwrap"));
     if (sandbox.isEmpty())
         return fail(error, QStringLiteral("bubblewrap is required to protect the desktop resource scope"));
-    const int fd = ::open(QFile::encodeName(m_path + QStringLiteral("/cgroup.procs")).constData(),
-                          O_WRONLY | O_CLOEXEC);
-    if (fd < 0)
-        return fail(error, QStringLiteral("could not open the desktop resource scope"));
-    const auto control = std::shared_ptr<int>(new int(fd), [](int *file) {
-        ::close(*file);
-        delete file;
-    });
-    process.setChildProcessModifier([control, &process] {
-        if (::write(*control, "0", 1) != 1)
-            process.failChildProcessModifier("join desktop resource scope", errno);
-    });
-    // The cgroup-procs descriptor is CLOEXEC. The desktop receives a readonly
-    // cgroup mount in a new user namespace, so its children cannot alter the
-    // quotas or use another process's proc-root to move out of the scope.
+    if (!attachIsolated(process, error))
+        return false;
+    // The desktop receives a readonly cgroup mount in a new user namespace,
+    // so children cannot alter the quotas or escape through another proc-root.
     QStringList args{QStringLiteral("--unshare-user"), QStringLiteral("--die-with-parent"),
                      QStringLiteral("--cap-drop"), QStringLiteral("ALL"), QStringLiteral("--bind"),
                      QStringLiteral("/"), QStringLiteral("/"), QStringLiteral("--ro-bind"),
@@ -171,6 +158,27 @@ bool DesktopResources::attach(QProcess &process, QString *error) const
     args += process.arguments();
     process.setArguments(args);
     process.setProgram(sandbox);
+    return true;
+}
+
+bool DesktopResources::attachIsolated(QProcess &process, QString *error) const
+{
+    if (!active())
+        return fail(error, QStringLiteral("the resource scope is unavailable"));
+    const int fd = ::open(QFile::encodeName(m_path + QStringLiteral("/cgroup.procs")).constData(),
+                          O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return fail(error, QStringLiteral("could not open the desktop resource scope"));
+    const auto control = std::shared_ptr<int>(new int(fd), [](int *file) {
+        ::close(*file);
+        delete file;
+    });
+    process.setChildProcessModifier([control, previous = process.childProcessModifier(), &process] {
+        if (::write(*control, "0", 1) != 1)
+            process.failChildProcessModifier("join resource scope", errno);
+        if (previous)
+            previous();
+    });
     return true;
 }
 

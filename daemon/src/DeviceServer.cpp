@@ -158,15 +158,15 @@ bool DeviceServer::start()
                 if (!it.value().authed)
                     continue;
                 const auto row = m_control->devices().get(it.value().deviceId);
-                // E08.09: phones get the approval cards too (same card
-                // everywhere); every other admin event stays client-only.
-                const bool card = event == QStringLiteral("approval.requested") || event == QStringLiteral("action.updated")
+                // Paired phones receive only the admin events their UI consumes.
+                const bool phoneEvent = event == QStringLiteral("approval.requested") || event == QStringLiteral("action.updated")
+                    || event == QStringLiteral("policy.changed")
                     || event == QStringLiteral("profile.changed") || event == QStringLiteral("profile.test.result")
                     || event == QStringLiteral("models.changed") || event == QStringLiteral("bots.changed")
                     || event == QStringLiteral("auth.health") || event == QStringLiteral("auth.chatgpt.login")
                     || event == QStringLiteral("usage.chatgpt.limits");
                 if (row && (row->role == QStringLiteral("client")
-                            || (card && row->role == QStringLiteral("phone"))))
+                            || (phoneEvent && row->role == QStringLiteral("phone"))))
                     it.key()->sendTextMessage(payload);
             }
         });

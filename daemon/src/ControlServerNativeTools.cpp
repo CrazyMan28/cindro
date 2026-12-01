@@ -6,6 +6,7 @@
 #include "jarvis/DataPaths.h"
 #include "jarvis/FileBroker.h"
 #include "jarvis/WorkspaceExcludes.h"
+#include "jarvis/WorkspaceRecipe.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -14,6 +15,7 @@
 #include <QRegularExpression>
 #include <QScopedValueRollback>
 #include <QStringDecoder>
+#include <QTemporaryDir>
 #include <QTimeZone>
 
 #include <algorithm>
@@ -22,7 +24,7 @@
 namespace jarvis {
 namespace {
 
-enum class Family { Memory, History, Team, Schedule, Briefing, Skill, Workspace, Connector, Desktop, Tasks, Actions, Clock, Permissions };
+enum class Family { Memory, History, Team, Schedule, Briefing, Skill, Workspace, Connector, Desktop, Tasks, Actions, Clock, Permissions, Coding };
 enum class Kind { String, Integer, Boolean };
 
 struct NativeField {
@@ -68,6 +70,8 @@ const QList<NativeTool> &registry()
     static const auto scheduleId = word("id", "Schedule ID from your schedule list.", 80, true);
     static const auto prompt = word("prompt", "What your companion should do at that time.", 2000, true);
     static const auto root = word("root_id", "ID from List workspaces.", 96, true);
+    static const auto recipe = word("recipe", "Project build system (make or cmake).", 8, true,
+                                    {QStringLiteral("make"), QStringLiteral("cmake")});
     static const auto path = word("path", "Path relative to that workspace.", 1024, true);
     static const auto kinds = word("kind", "Filter by an optional memory category.", 32);
     static const auto repo = word("repo", "An authorized repository in owner/name form.", 180, true);
@@ -107,6 +111,14 @@ const QList<NativeTool> &registry()
         {"permissions_list", "Inspect your standing permissions",
          "List the standing authorizations assigned to this bot. Core checks the resource and current policy again when an action runs.",
          "permissions.list", Family::Permissions, {limit}},
+        {"permissions_request", "Authorize a recurring operation",
+         "Ask the user for a time-limited authorization for one operation on an exact resource you can already access. Core requires signed approval and reports the actual grant outcome. Prefer an existing grant if one covers the work.",
+         "permissions.request", Family::Permissions,
+         {word("operation", "The exact native operation to authorize.", 70, true,
+               {QStringLiteral("workspace.write"), QStringLiteral("calendar.event.create"),
+                QStringLiteral("checkin.create"), QStringLiteral("checkin.update"), QStringLiteral("checkin.remove")}),
+          word("target", "Exact resource: workspace:<root ID>, calendar:primary, or schedule:<bot ID for creation, schedule ID for edits>.", 120, true),
+          number("valid_days", "How many days the permission lasts from this request (1–90).", 90, true)}},
         {"task_list", "Find assigned work", "List recent tasks assigned to this bot, including status and completed summaries.", "task.list", Family::Tasks, {limit}},
         {"task_get", "Read an assigned task", "Look up a task assigned to this bot.", "task.get", Family::Tasks,
          {word("id", "Task ID from your task list.", 80, true)}},
@@ -146,6 +158,10 @@ const QList<NativeTool> &registry()
         {"workspace_request", "Request a workspace", "Ask the user to create a new managed workspace for this bot. The user chooses whether to grant access.",
          "workspace.request_root", Family::Workspace, {name}},
         {"workspace_sync_status", "Check workspace sync", "Check synchronization for a granted workspace.", "workspace.sync_status", Family::Workspace, {root}},
+        {"workspace_build", "Build a workspace", "Build an authorized project snapshot offline using Make or CMake. The source workspace is never changed.",
+         "workspace.build.run", Family::Coding, {root, recipe}},
+        {"workspace_test", "Build and test a workspace", "Build an authorized project snapshot offline and run make test or CTest. Check passed and output in the completed action.",
+         "workspace.test.run", Family::Coding, {root, recipe}},
         {"connector_access", "Check account access", "See which connected services this bot can use and what access is missing.", "connector.access.list", Family::Connector, {}},
         {"calendar_suggest", "Suggest a calendar event", "Prepare an event for review on the user's primary calendar. Only the user can authorize the actual calendar write.",
          "calendar.event.suggest", Family::Connector,
@@ -178,6 +194,15 @@ const QList<NativeTool> &registry()
 
 QString nameOf(const NativeTool &tool) { return QStringLiteral("native__") + QLatin1String(tool.name); }
 
+bool workerToolAllowed(const NativeTool &tool)
+{
+    const QLatin1String method(tool.method);
+    return tool.family == Family::Actions || tool.family == Family::Clock ||
+        (tool.family == Family::Workspace &&
+         (method == QLatin1String("workspace.list") || method == QLatin1String("workspace.files.list") ||
+          method == QLatin1String("workspace.read") || method == QLatin1String("workspace.write")));
+}
+
 QString category(Family family)
 {
     switch (family) {
@@ -194,6 +219,7 @@ QString category(Family family)
     case Family::Actions: return QStringLiteral("Actions");
     case Family::Clock: return QStringLiteral("Time");
     case Family::Permissions: return QStringLiteral("Permissions");
+    case Family::Coding: return QStringLiteral("Coding");
     }
     return {};
 }
@@ -223,7 +249,8 @@ QJsonObject schemaFor(const NativeTool &tool)
         if (field.required)
             required.append(QString::fromLatin1(field.key));
     }
-    if (tool.family != Family::Actions && tool.family != Family::Clock && tool.family != Family::Permissions)
+    if (tool.family != Family::Actions && tool.family != Family::Clock &&
+        QLatin1String(tool.name) != QLatin1String("permissions_list"))
         properties.insert(QStringLiteral("continuation"), QJsonObject{
             {QStringLiteral("type"), QStringLiteral("string")},
             {QStringLiteral("enum"), QJsonArray{QStringLiteral("wait"), QStringLiteral("notify"), QStringLiteral("silent")}},
@@ -465,21 +492,96 @@ QJsonObject ControlServer::redactNativeToolResult(const QJsonObject &result)
     return redactValue(result).toObject();
 }
 
+bool ControlServer::isManagedNativeWorker(const SessionRow &row) const
+{
+    if (row.parentSessionId.isEmpty() || !row.standingBotId.isEmpty())
+        return false;
+    return m_memSettings.value(QStringLiteral("worker_workspaces")).toObject()
+        .value(row.id).toObject().value(QStringLiteral("native_actions")).toBool();
+}
+
+std::optional<BotRow> ControlServer::nativeWorkerParent(const SessionRow &row)
+{
+    if (!isManagedNativeWorker(row) || !serverWorkerNeedsWorkspace(row) ||
+        m_team.roleForSession(row.id) != QStringLiteral("worker"))
+        return std::nullopt;
+    const auto worker = botRowOf(row.id);
+    const auto parent = botRowOf(row.parentSessionId);
+    if (!worker || worker->archived || worker->kind != QStringLiteral("worker") ||
+        !parent || parent->archived || parent->kind == QStringLiteral("worker") ||
+        worker->parentId != parent->id || m_store.standingSession(parent->id) != row.parentSessionId ||
+        m_kills.isKilled(QStringLiteral("agent"), worker->id) || m_kills.isKilled(QStringLiteral("agent"), parent->id) ||
+        m_kills.isKilled(QStringLiteral("agent"), sessionBot(row.parentSessionId)) ||
+        m_kills.isKilled(QStringLiteral("domain"), agentDesktopDomain(row.id)) ||
+        agentDesktopDomain(row.id) != agentDesktopDomain(row.parentSessionId))
+        return std::nullopt;
+    return parent;
+}
+
+Decision ControlServer::nativeWorkerParentPolicy(const SessionRow &row, const BotRow &parent, CanonicalAction action)
+{
+    action.actor = sessionBot(row.parentSessionId);
+    action.verifiedBotId = parent.id;
+    action.actorDomain.clear();
+    action.worker.clear();
+    action.verifiedNativeScope = false;
+    return decideAction(action, row.parentSessionId, true);
+}
+
+QString ControlServer::nativeCompanionId(const SessionRow &row)
+{
+    if (row.standingBotId.isEmpty())
+        return nativeWorkerParent(row) ? botOf(row.id) : QString();
+    const auto companion = m_team.bot(row.standingBotId);
+    return companion && !companion->archived && companion->kind != QStringLiteral("worker") &&
+        m_store.standingSession(companion->id) == row.id ? companion->id : QString();
+}
+
+std::optional<WorkspaceRoot> ControlServer::nativeWorkerWorkspace(const SessionRow &row, WorkspaceAccess access)
+{
+#ifdef Q_OS_LINUX
+    const auto parent = nativeWorkerParent(row);
+    if (!parent || !m_workspaces.open())
+        return std::nullopt;
+    const auto scope = m_memSettings.value(QStringLiteral("worker_workspaces")).toObject()
+        .value(row.id).toObject();
+    const QString directory = scope.value(QStringLiteral("directory")).toString();
+    if (!scope.value(QStringLiteral("native_files")).toBool() || directory.isEmpty() ||
+        QFileInfo(directory).canonicalFilePath() != directory)
+        return std::nullopt;
+    if (access == WorkspaceAccess::Write &&
+        (m_selfPlanModeSessions.contains(row.id) || m_selfPlanModeSessions.contains(row.parentSessionId) ||
+         m_settings.agentMode() == QStringLiteral("plan")))
+        return std::nullopt;
+    for (const auto &root : m_workspaces.rootsFor(parent->id)) {
+        if (root.serverPath != directory || !m_workspaces.canAccess(root.id, parent->id, access))
+            continue;
+        const auto owner = m_team.bot(root.owner);
+        if (owner && !owner->archived &&
+            (parent->kind == QStringLiteral("executive") || parent->trustDomain == owner->trustDomain))
+            return root;
+    }
+#else
+    Q_UNUSED(row)
+    Q_UNUSED(access)
+#endif
+    return std::nullopt;
+}
+
 QString ControlServer::nativeToolPrerequisite(const SessionRow &row, const QString &family,
                                                bool executive, const QString &scope)
 {
     if (m_emergency.isEngaged())
         return QStringLiteral("Emergency stop is active.");
-    const auto companion = m_team.bot(row.standingBotId);
-    if (!companion || companion->archived || companion->kind == QStringLiteral("worker")
-        || m_store.standingSession(companion->id) != row.id)
-        return QStringLiteral("Available in active standing conversations.");
+    const QString companion = nativeCompanionId(row);
+    if (companion.isEmpty())
+        return QStringLiteral("Available in active standing conversations and authorized worker sessions.");
     if (executive && !gatewayTeamAllowed(row))
         return QStringLiteral("Available to the executive.");
     if (m_sessionProfile.value(row.id).chatOnly)
         return QStringLiteral("This conversation's model is configured for chat only.");
     if (!scope.isEmpty())
-        return m_broker.refusal(companion->id, scope);
+        return m_broker.refusal(companion, scope);
     if (family == QStringLiteral("Memory") && !m_memory.isOpen())
         return QStringLiteral("The memory store is unavailable.");
     if (family == QStringLiteral("Tasks") && !m_kanban.isOpen())
@@ -488,6 +590,8 @@ QString ControlServer::nativeToolPrerequisite(const SessionRow &row, const QStri
         return QStringLiteral("The scheduler is unavailable.");
     if (family == QStringLiteral("Workspaces")) {
 #ifdef Q_OS_UNIX
+        if (row.standingBotId.isEmpty() && !nativeWorkerWorkspace(row, WorkspaceAccess::Read))
+            return QStringLiteral("No registered workspace was assigned to this worker.");
         if (!m_workspaces.open())
             return QStringLiteral("The workspace registry is unavailable.");
 #else
@@ -496,6 +600,19 @@ QString ControlServer::nativeToolPrerequisite(const SessionRow &row, const QStri
     }
     if (family == QStringLiteral("Briefings") && !m_proactive.isOpen())
         return QStringLiteral("The briefing store is unavailable.");
+    if (family == QStringLiteral("Coding")) {
+        if (!m_workspaces.open() || !WorkspaceRecipe::available())
+            return QStringLiteral("Offline workspace builds require a Linux Core with bubblewrap and prlimit.");
+        const auto bot = m_team.bot(companion);
+        const auto roots = m_workspaces.rootsFor(companion);
+        const bool writable = bot && std::any_of(roots.cbegin(), roots.cend(), [&](const auto &root) {
+            const auto owner = m_team.bot(root.owner);
+            return owner && !owner->archived && (bot->kind == QStringLiteral("executive") || bot->trustDomain == owner->trustDomain) &&
+                m_workspaces.canAccess(root.id, companion, WorkspaceAccess::Write);
+        });
+        if (!writable)
+            return QStringLiteral("This companion needs an authorized writable workspace.");
+    }
     return {};
 }
 
@@ -505,8 +622,8 @@ CanonicalAction ControlServer::nativeToolAction(const SessionRow &row, const QSt
     CanonicalAction action;
     action.tool = name;
     action.args = args;
-    action.actor = sessionBot(row.id);
-    action.verifiedBotId = row.standingBotId;
+    action.verifiedBotId = nativeCompanionId(row);
+    action.actor = row.standingBotId.isEmpty() ? action.verifiedBotId : sessionBot(row.id);
     const auto intent = m_intents.value(row.id);
     action.source = intent.intentId.isEmpty() || intent.expiresAt <= QDateTime::currentMSecsSinceEpoch()
         ? QStringLiteral("unknown") : m_actionOrigins.value(row.id, intent.trigger);
@@ -519,13 +636,15 @@ QJsonArray ControlServer::nativeToolsForSession(const SessionRow &row)
 {
     QJsonArray tools;
     for (const auto &tool : registry()) {
+        if (row.standingBotId.isEmpty() && !workerToolAllowed(tool))
+            continue;
         if (!nativeToolPrerequisite(row, category(tool.family), tool.executive, QLatin1String(tool.scope)).isEmpty())
             continue;
         const auto decision = decideAction(nativeToolAction(row, QLatin1String(tool.method), {}), row.id, true);
         if (decision.decision == QStringLiteral("deny"))
             continue;
         QString instructions = QString::fromUtf8(tool.description);
-        if (tool.family != Family::Actions && tool.family != Family::Permissions)
+        if (tool.family != Family::Actions && QLatin1String(tool.name) != QLatin1String("permissions_list"))
             instructions += QStringLiteral(" Core executes pending actions automatically after authorization. "
                 "Keep the action ID to inspect the result. End the turn if you chose wait and cannot make independent progress.");
         tools.append(QJsonObject{{QStringLiteral("name"), nameOf(tool)},
@@ -549,6 +668,7 @@ QJsonArray ControlServer::nativeToolMatrix()
             if (row && reason.isEmpty()) {
                 const auto decision = decideAction(nativeToolAction(*row, QLatin1String(tool.method), {}), row->id, true);
                 const bool alwaysReview = QLatin1String(tool.name) == QLatin1String("skill_create")
+                    || QLatin1String(tool.name) == QLatin1String("permissions_request")
                     || (tool.family == Family::Schedule && QLatin1String(tool.name) != QLatin1String("schedule_list"));
                 status = decision.decision == QStringLiteral("deny") ? QStringLiteral("blocked")
                        : decision.decision == QStringLiteral("ask") || alwaysReview ? QStringLiteral("approval") : QStringLiteral("available");
@@ -574,7 +694,8 @@ QJsonArray ControlServer::nativeToolMatrix()
 
 Response ControlServer::callNativeTool(const SessionRow &row, const QString &name, QJsonObject args,
                                        const std::function<void(const Response &)> &complete, const ActionRow *execution,
-                                       bool judgeRetried, qint64 receivedAtMs)
+                                       bool judgeRetried, qint64 receivedAtMs,
+                                       const std::shared_ptr<WorkspaceRecipeCapture> &capture)
 {
     if (receivedAtMs <= 0)
         receivedAtMs = QDateTime::currentMSecsSinceEpoch();
@@ -587,12 +708,15 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     if (found == tools.cend())
         return fail("unknown_tool", QStringLiteral("Unknown native tool."));
     const auto &tool = *found;
+    const auto workerParent = nativeWorkerParent(row);
+    if (row.standingBotId.isEmpty() && (!workerParent || !workerToolAllowed(tool)))
+        return fail("forbidden", QStringLiteral("This tool is outside the worker's assigned capabilities."));
     if (QLatin1String(tool.name) == QLatin1String("schedule_reminder")) {
         if (args.contains(QStringLiteral("kind")))
             return fail("bad_arguments", QStringLiteral("This tool creates reminders. Omit the kind field."));
         args.insert(QStringLiteral("kind"), QStringLiteral("reminder"));
         return callNativeTool(row, QStringLiteral("native__schedule_create"), args, complete, execution,
-                              judgeRetried, receivedAtMs);
+                              judgeRetried, receivedAtMs, capture);
     }
     const QString family = category(tool.family);
     const QString scope = QLatin1String(tool.scope);
@@ -601,7 +725,10 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     const QJsonObject originalArgs = args;
     const auto recordedReply = execution && QLatin1String(tool.name) == QLatin1String("inbox_send")
         ? args.take(QStringLiteral("reply_id")) : QJsonValue();
-    const bool controlTool = tool.family == Family::Actions || tool.family == Family::Clock || tool.family == Family::Permissions;
+    const bool permissionRequest = QLatin1String(tool.name) == QLatin1String("permissions_request");
+    const auto recordedExpiry = execution && permissionRequest ? args.take(QStringLiteral("resolved_until")) : QJsonValue();
+    const bool controlTool = tool.family == Family::Actions || tool.family == Family::Clock ||
+        QLatin1String(tool.name) == QLatin1String("permissions_list");
     const auto mode = controlTool ? QJsonValue(QJsonValue::Undefined) : args.take(QStringLiteral("continuation"));
     if (!mode.isUndefined() && (!mode.isString() ||
         !QStringList{QStringLiteral("wait"), QStringLiteral("notify"), QStringLiteral("silent")}.contains(mode.toString())))
@@ -649,12 +776,12 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             return fail("bad_schedule", QStringLiteral("Choose a future, unambiguous time. Recurring work must be at least 15 minutes apart."));
         args.insert(QStringLiteral("when"), when);
     }
-    const QString botId = row.standingBotId;
+    const QString botId = nativeCompanionId(row);
     const QString method = QLatin1String(tool.method);
     const QLatin1String toolName(tool.name);
     if (tool.family == Family::Actions)
         return dispatchActions({0, method, args}, row.id);
-    if (tool.family == Family::Permissions) {
+    if (toolName == QLatin1String("permissions_list")) {
         auto action = nativeToolAction(row, method, args);
         action.target = QStringLiteral("bot:") + botId;
         const auto decision = decideAction(action, row.id, true);
@@ -675,13 +802,14 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         return ok({{QStringLiteral("standing"), grants}});
     }
     const bool workspaceRequest = toolName == QLatin1String("workspace_request");
+    const bool coding = tool.family == Family::Coding;
     const bool externalMutation = toolName == QLatin1String("calendar_create") || toolName == QLatin1String("github_merge");
     const bool scheduleMutation = tool.family == Family::Schedule && toolName != QLatin1String("schedule_list");
     const bool routineCompletion = scheduleMutation || toolName == QLatin1String("inbox_ack") ||
         toolName == QLatin1String("inbox_send") || toolName == QLatin1String("calendar_create") ||
         toolName == QLatin1String("memory_add") || toolName == QLatin1String("memory_correct");
     const QString defaultContinuation = routineCompletion ? QStringLiteral("silent")
-        : toolName == QLatin1String("github_merge") ? QStringLiteral("notify") : QStringLiteral("wait");
+        : toolName == QLatin1String("github_merge") || permissionRequest ? QStringLiteral("notify") : QStringLiteral("wait");
     const QString continuation = mode.toString(defaultContinuation);
     const QString id = args.value(QStringLiteral("id")).toString();
     const int limit = args.value(QStringLiteral("limit")).toInt(20);
@@ -689,6 +817,20 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     params.insert(QStringLiteral("session_id"), row.id);
 
     CanonicalAction action = nativeToolAction(row, method, args);
+    StandingGrant permissionGrant;
+    if (permissionRequest) {
+        permissionGrant.actor = botId;
+        permissionGrant.tool = args.value(QStringLiteral("operation")).toString();
+        permissionGrant.target = args.value(QStringLiteral("target")).toString();
+        permissionGrant.until = execution ? recordedExpiry.toInteger() :
+            receivedAtMs + args.value(QStringLiteral("valid_days")).toInteger() * 86400000LL;
+        QString why;
+        if (permissionGrant.until <= 0 || !validateStandingGrant(permissionGrant, &why))
+            return fail("permission_unavailable", why.isEmpty() ? QStringLiteral("This permission request has no valid expiry.") : why);
+        args.insert(QStringLiteral("resolved_until"), permissionGrant.until);
+        action.target = permissionGrant.target;
+        action.args.insert(QStringLiteral("scope"), permissionGrant.toJson());
+    }
     if (execution)
         action.source = execution->details.value(QStringLiteral("origin")).toString();
     action.task = execution ? execution->taskId : m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
@@ -735,16 +877,16 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
                 return fail("bad_revision", QStringLiteral("Use the full head commit SHA of the pull request you reviewed."));
         }
     }
-    if (tool.family == Family::Workspace && args.contains(QStringLiteral("root_id"))) {
+    if ((tool.family == Family::Workspace || coding) && args.contains(QStringLiteral("root_id"))) {
         const QString root = args.value(QStringLiteral("root_id")).toString();
-        const auto record = m_workspaces.root(root);
-        const auto owner = record ? m_team.bot(record->owner) : std::nullopt;
         const bool write = toolName == QLatin1String("workspace_write");
-        const WorkspaceAccess need = write ? WorkspaceAccess::Write : WorkspaceAccess::Read;
-        const auto requester = m_team.bot(botId);
-        if (!owner || owner->archived || !requester ||
+        const WorkspaceAccess need = write || coding ? WorkspaceAccess::Write : WorkspaceAccess::Read;
+        const auto record = workerParent ? nativeWorkerWorkspace(row, need) : m_workspaces.root(root);
+        const auto owner = record ? m_team.bot(record->owner) : std::nullopt;
+        const auto requester = workerParent ? workerParent : m_team.bot(botId);
+        if (!record || record->id != root || !owner || owner->archived || !requester ||
             (requester->kind != QStringLiteral("executive") && requester->trustDomain != owner->trustDomain) ||
-            !m_workspaces.canAccess(root, botId, need))
+            !m_workspaces.canAccess(root, requester->id, need))
             return fail("forbidden", QStringLiteral("Your bot does not have access to this workspace."));
         action.dataDomain = m_domains.domainOf(QStringLiteral("agent"), owner->id);
         if (action.dataDomain.isEmpty())
@@ -765,6 +907,53 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             action.args.insert(QStringLiteral("content_sha256"), QString::fromLatin1(
                 QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()));
             action.args.insert(QStringLiteral("bytes"), static_cast<qint64>(bytes.size()));
+        }
+        if (coding) {
+            if (!isSafeWorkspaceRoot(*record))
+                return fail("snapshot_unavailable", QStringLiteral("This workspace cannot be used for a build or test."));
+            if (!execution && (m_actions.outstanding(row.id) >= 12 || m_actions.outstanding({}) >= 128))
+                return fail("too_many_pending", QStringLiteral("The action queue is full. Check your existing actions."));
+            const auto preflight = decideAction(action, row.id, true);
+            if (preflight.decision == QStringLiteral("deny"))
+                return fail("policy_denied", preflight.reason);
+            if (!capture) {
+                if (!complete || (!execution && m_workspaceRecipeCaptures >= 2))
+                    return fail("recipe_busy", QStringLiteral("Core is preparing other workspace snapshots. Try again shortly."));
+                const auto saved = execution ? std::optional<ActionRow>(*execution) : std::nullopt;
+                if (saved)
+                    m_runningWorkspaceRecipe = saved->id;
+                const auto intent = m_intents.value(row.id).intentId;
+                captureWorkspaceRecipe(*record, action, row.id, saved.has_value(),
+                    [this, sid = row.id, name, originalArgs, complete, saved, intent, judgeRetried, receivedAtMs]
+                    (const std::shared_ptr<WorkspaceRecipeCapture> &prepared) {
+                        ActorScope actor(this, QStringLiteral("engine"));
+                        const auto current = m_store.get(sid);
+                        const auto result = current && !m_emergency.isEngaged() && !m_userStopped.contains(sid) &&
+                            (saved || m_intents.value(sid).intentId == intent)
+                            ? callNativeTool(*current, name, originalArgs, complete, saved ? &*saved : nullptr,
+                                             judgeRetried, receivedAtMs, prepared)
+                            : Response::failure(0, QStringLiteral("authorization_changed"),
+                                QStringLiteral("The task changed while Core prepared the workspace snapshot."));
+                        if (!result.deferred) {
+                            if (saved && m_runningWorkspaceRecipe == saved->id) {
+                                m_runningWorkspaceRecipe.clear();
+                                scheduleActionPump();
+                            }
+                            complete(result);
+                        }
+                    });
+                return Response::deferredReply(0);
+            }
+            if (capture->rootId != root || capture->rootPath != record->serverPath || capture->owner != record->owner ||
+                capture->policyHash != workspaceRecipeReadPolicyHash())
+                return fail("authorization_changed", QStringLiteral("Access changed while Core prepared the workspace snapshot."));
+            if (capture->digest.isEmpty())
+                return fail("snapshot_unavailable", capture->error);
+            action.args.insert(QStringLiteral("snapshot_sha256"), capture->digest);
+            action.args.insert(QStringLiteral("workspace_binding"), ActionCanon::hash(QJsonArray{record->owner, record->serverPath}));
+            action.args.insert(QStringLiteral("read_policy_binding"), capture->policyHash);
+            if (!execution)
+                requestHash = ActionCanon::hash(QJsonArray{name, action.args});
         }
     }
     if (toolName == QLatin1String("inbox_send")) {
@@ -842,7 +1031,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         ? execution->details.value(QStringLiteral("verified_routine")).toBool()
         : m_actionIntent.value(row.id, m_intents.value(row.id)).permitsRoutine(method, action.target);
     if (userOrigin && explicitRoutine && (method == QStringLiteral("memory.add") || method == QStringLiteral("memory.edit") ||
-                                          toolName == QLatin1String("workspace_write")))
+                                          toolName == QLatin1String("workspace_write") || coding))
         action.verifiedNativeScope = true;
     const bool simpleReminder = toolName == QLatin1String("schedule_create")
         && args.value(QStringLiteral("kind")).toString() == QStringLiteral("reminder")
@@ -855,6 +1044,14 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         (!scope.isEmpty() && scope.endsWith(QStringLiteral(".read"))) ||
         (tool.family == Family::Workspace && args.contains(QStringLiteral("root_id")) &&
          !PolicyEngine::isMutation(method));
+    bool parentNeedsApproval = false;
+    if (workerParent && tool.family == Family::Workspace) {
+        const auto parentDecision = nativeWorkerParentPolicy(row, *workerParent, action);
+        if (parentDecision.decision == QStringLiteral("deny"))
+            return fail("policy_denied", parentDecision.reason);
+        parentNeedsApproval = parentDecision.decision == QStringLiteral("ask") &&
+            parentDecision.layer != QStringLiteral("classifier");
+    }
     Decision decision = decideAction(action, row.id);
     const QString reviewKey = judgeKey(action.hash(), decision.policyRev, row.id);
     if (!execution && m_judgeProfile && !m_policy.judgeShadow() && m_judgeInflight.contains(reviewKey)) {
@@ -863,7 +1060,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         const QString intent = m_intents.value(row.id).intentId;
         const auto generation = m_judgeGeneration;
         m_judgeReplies[reviewKey].append([this, sid = row.id, name, originalArgs, complete,
-                                        intent, generation, receivedAtMs, revision = decision.policyRev] {
+                                        intent, generation, receivedAtMs, revision = decision.policyRev, capture] {
             ActorScope actor(this, QStringLiteral("engine"));
             const auto latest = m_store.get(sid);
             if (!latest || m_emergency.isEngaged() || m_userStopped.contains(sid) ||
@@ -873,7 +1070,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
                     QStringLiteral("The task or security configuration changed during review.")));
                 return;
             }
-            const auto result = callNativeTool(*latest, name, originalArgs, complete, nullptr, true, receivedAtMs);
+            const auto result = callNativeTool(*latest, name, originalArgs, complete, nullptr, true, receivedAtMs, capture);
             if (!result.deferred)
                 complete(result);
         });
@@ -882,8 +1079,9 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     const bool scopeGranted = decision.layer == QStringLiteral("standing_grant");
     const bool deterministicReminder = simpleReminder
         && decision.ruleIds.contains(QStringLiteral("ALLOW-scoped-native"));
-    const bool forceReview = toolName == QLatin1String("github_merge") ||
+    const bool forceReview = parentNeedsApproval || permissionRequest || toolName == QLatin1String("github_merge") ||
         (toolName == QLatin1String("calendar_create") && !scopeGranted) || workspaceRequest || toolName == QLatin1String("skill_create")
+        || (workerParent && toolName == QLatin1String("workspace_write"))
         || (scheduleMutation && !scopeGranted && !deterministicReminder);
     const bool needsApproval = decision.decision == QStringLiteral("ask") || forceReview;
     if (decision.decision == QStringLiteral("deny"))
@@ -894,12 +1092,14 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             return fail("authorization_changed", QStringLiteral("The action, policy or authorization changed before execution."));
         if (!claimNativeAction(*execution))
             return fail("authorization_changed", QStringLiteral("The action could not be claimed."));
-    } else if (needsApproval || scheduleMutation || externalMutation || mode.isString()
+    } else if (needsApproval || scheduleMutation || externalMutation || coding || mode.isString()
                || action.verifiedNativeScope || action.scopedTeamOperation) {
         if (decision.decision == QStringLiteral("allow") && forceReview) {
             decision.decision = QStringLiteral("ask");
             decision.reason = QStringLiteral("This change needs your approval.");
         }
+        if (permissionRequest)
+            decision.reason = QStringLiteral("Creating a standing authorization needs your signed approval.");
         QStringList details;
         for (const auto &field : tool.fields) {
             const QLatin1String key(field.key);
@@ -910,14 +1110,25 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         }
         if (toolName == QLatin1String("workspace_write"))
             details << QStringLiteral("Content length is %1 bytes.").arg(action.args.value(QStringLiteral("bytes")).toInt());
+        if (coding)
+            details << QStringLiteral("Offline snapshot SHA-256: %1").arg(action.args.value(QStringLiteral("snapshot_sha256")).toString());
+        if (permissionRequest) {
+            const auto operation = std::find_if(tools.cbegin(), tools.cend(), [&](const NativeTool &candidate) {
+                return QLatin1String(candidate.method) == permissionGrant.tool;
+            });
+            const QString title = operation == tools.cend() ? permissionGrant.tool : QString::fromUtf8(operation->label);
+            const auto expires = QDateTime::fromMSecsSinceEpoch(permissionGrant.until, QTimeZone::UTC);
+            details = {title, QStringLiteral("Resource %1").arg(permissionGrant.target),
+                       QStringLiteral("Expires %1 UTC").arg(expires.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")))};
+        }
         const QJsonObject changes = details.isEmpty() ? QJsonObject() : QJsonObject{
             {QStringLiteral("kind"), QStringLiteral("text")},
-            {QStringLiteral("text"), details.join(QStringLiteral("\n\n")).left(3200)}};
-        const bool immediate = !needsApproval && !externalMutation && !scheduleMutation && !mode.isString() &&
+            {QStringLiteral("text"), details.join(permissionRequest ? QStringLiteral("\n") : QStringLiteral("\n\n")).left(3200)}};
+        const bool immediate = !needsApproval && !externalMutation && !scheduleMutation && !coding && !mode.isString() &&
             (action.verifiedNativeScope || action.scopedTeamOperation);
         auto requested = requestNativeAction(row, name, QString::fromUtf8(tool.label), args, action,
             decision, immediate ? QStringLiteral("silent") : continuation, needsApproval, changes,
-            !PolicyEngine::isMutation(method), requestHash);
+            coding || !PolicyEngine::isMutation(method), requestHash);
         if (!immediate || !requested.ok)
             return requested;
         auto record = m_actions.get(requested.result.value(QStringLiteral("action_id")).toString());
@@ -936,7 +1147,21 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         return result;
     }
     switch (tool.family) {
-    case Family::Actions: case Family::Permissions: break;
+    case Family::Coding:
+        return runWorkspaceRecipe(*execution, args, action.root, capture->snapshot, complete);
+    case Family::Actions: break;
+    case Family::Permissions: {
+        const auto approval = execution ? m_approvalStore.get(execution->approvalId) : std::nullopt;
+        if (!approval || !approval->consumed || approval->state != QStringLiteral("allow"))
+            return fail("approval_required", QStringLiteral("This permission needs a signed user approval."));
+        permissionGrant.id = QStringLiteral("G-") + execution->id.mid(4);
+        QString why;
+        if (!saveStandingGrant(permissionGrant, approval->resolvedBy, &why))
+            return fail("grant_apply_failed", why);
+        auto visible = permissionGrant.toJson();
+        visible.remove(QStringLiteral("arguments"));
+        return ok(visible);
+    }
     case Family::Memory: {
         params.insert(QStringLiteral("limit"), limit);
         params.insert(QStringLiteral("session"), row.id);
@@ -1169,6 +1394,16 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         return result;
     }
     case Family::Workspace: {
+        if (workerParent && method == QStringLiteral("workspace.list")) {
+            const auto root = nativeWorkerWorkspace(row, WorkspaceAccess::Read);
+            if (!root)
+                return fail("forbidden", QStringLiteral("The assigned workspace is no longer available."));
+            const bool writable = nativeWorkerWorkspace(row, WorkspaceAccess::Write).has_value();
+            return ok({{QStringLiteral("roots"), QJsonArray{QJsonObject{
+                {QStringLiteral("id"), root->id}, {QStringLiteral("name"), root->name},
+                {QStringLiteral("access"), WorkspaceRegistry::accessName(writable ? WorkspaceAccess::Write
+                                                                                  : WorkspaceAccess::Read)}}}}});
+        }
         if (workspaceRequest) {
             if (!execution)
                 return fail("authorization_required", QStringLiteral("Workspace access requires authorization."));
@@ -1197,13 +1432,19 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             params.insert(QStringLiteral("data_b64"),
                 QString::fromLatin1(params.take(QStringLiteral("text")).toString().toUtf8().toBase64()));
         }
-        Response result = dispatchWorkspace({0, method, params}, botId);
+        Response result = dispatchWorkspace({0, method, params}, workerParent ? workerParent->id : botId);
         if (result.ok && toolName == QLatin1String("workspace_files")) {
             QJsonArray entries;
             for (const auto &entry : result.result.value(QStringLiteral("entries")).toArray()) {
                 auto child = action;
                 const QString name = entry.toObject().value(QStringLiteral("name")).toString();
                 child.path = (action.path.isEmpty() ? QString() : action.path + QLatin1Char('/')) + name;
+                if (workerParent) {
+                    const auto parentDecision = nativeWorkerParentPolicy(row, *workerParent, child);
+                    if (parentDecision.decision == QStringLiteral("deny") ||
+                        (parentDecision.decision == QStringLiteral("ask") && parentDecision.layer != QStringLiteral("classifier")))
+                        continue;
+                }
                 if (decideAction(child, row.id, true).decision == QStringLiteral("allow"))
                     entries.append(entry);
             }

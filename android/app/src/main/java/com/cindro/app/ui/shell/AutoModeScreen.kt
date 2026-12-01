@@ -37,6 +37,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private fun JsonObject.value(key: String): String =
     get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
@@ -95,9 +97,11 @@ private data class AutoModeState(
 @Composable
 fun AutoModeScreen(repo: JarvisRepository, onBack: () -> Unit) {
     val connection by repo.connectionState.collectAsState()
+    val policyGeneration by repo.policyGeneration.collectAsState()
     val connected = connection == DeviceClient.State.CONNECTED
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val refreshLock = remember { Mutex() }
     var state by remember { mutableStateOf<AutoModeState?>(null) }
     var error by remember { mutableStateOf("") }
     var judgeTesting by remember { mutableStateOf(false) }
@@ -109,7 +113,7 @@ fun AutoModeScreen(repo: JarvisRepository, onBack: () -> Unit) {
         return "Expires ${DateFormat.getMediumDateFormat(context).format(date)} ${DateFormat.getTimeFormat(context).format(date)}"
     }
 
-    suspend fun refresh() {
+    suspend fun refresh() = refreshLock.withLock {
         try {
             state = AutoModeState.read(repo)
             error = ""
@@ -120,7 +124,7 @@ fun AutoModeScreen(repo: JarvisRepository, onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(connected) { if (connected) refresh() }
+    LaunchedEffect(repo, connected, policyGeneration) { if (connected) refresh() }
 
     Column(Modifier.fillMaxSize().background(JarvisPalette.Background)) {
         PhoneHead("Auto mode")

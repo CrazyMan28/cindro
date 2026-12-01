@@ -13,7 +13,7 @@ namespace {
 const QRegularExpression &re(const char *pattern)
 {
     // Patterns are literals; cache one compiled regex per call site.
-    static QHash<const char *, QRegularExpression> cache;
+    thread_local QHash<const char *, QRegularExpression> cache;
     auto it = cache.find(pattern);
     if (it == cache.end())
         it = cache.insert(pattern, QRegularExpression(QString::fromLatin1(pattern)));
@@ -32,6 +32,7 @@ const AskRule kAskRules[] = {
     {"github\\.merge|deploy|release\\.publish", "R-ask-merge", "Merging, deploying or publishing asks you first"},
     {"calendar\\.(event\\.)?(create|update|delete|move)", "R-ask-calendar", "Calendar changes ask you first"},
     {"workspace\\.request_root", "R-ask-root", "A new shared folder asks you first"},
+    {"^permissions\\.request$", "R-ask-standing", "Creating a standing authorization needs your signed approval"},
     {"desktop\\.real", "R-ask-realdesk", "Using your real screen asks you first"},
     // E20.02: the browser_* tools drive YOUR real Chrome through the extension
     // (the laptop's lent tool) — every one but the connection check asks you,
@@ -341,7 +342,8 @@ bool PolicyEngine::isMutation(const QString &tool)
     const QString t = tool.contains(QLatin1Char('.')) ? tool.section(QLatin1Char('.'), 1) : tool;
     // E08.11: anything that changes state or speaks for the user counts; an
     // unknown verb errs toward "mutation" (more asks), never the other way.
-    return tool == QStringLiteral("inbox.ack") || has("restart|stop|start|send|merge|deploy|write|edit|delete|move|create|install|submit|"
+    return tool == QStringLiteral("inbox.ack") || tool == QStringLiteral("permissions.request") ||
+        has("restart|stop|start|send|merge|deploy|write|edit|delete|move|create|install|submit|"
                "post|promote|request_root|real|exec|switch|autofill|shell|kill|upload|apply|set|"
                "comment|reply|push|commit|update|remove|rename|drop|wipe|destroy|click|type|press|"
                "fill|pay|transfer|purchase|buy|reboot|shutdown|close|archive|revoke|add|invite|"
@@ -467,7 +469,8 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         (t == QStringLiteral("inbox.send") || t == QStringLiteral("inbox.ack"));
     const bool scopedNative = a.verifiedNativeScope &&
         (t == QStringLiteral("memory.add") || t == QStringLiteral("memory.edit") ||
-         t == QStringLiteral("workspace.write") || t == QStringLiteral("checkin.create") ||
+         t == QStringLiteral("workspace.write") || t == QStringLiteral("workspace.build.run") ||
+         t == QStringLiteral("workspace.test.run") || t == QStringLiteral("checkin.create") ||
          t == QStringLiteral("reminder.create"));
 
     // ---- 1. platform -----------------------------------------------------
@@ -502,7 +505,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         return make(a, ctx, "deny", "hard_deny", QStringLiteral("Agents cannot change policy, grants or the security judge"), QStringLiteral("H-4"));
     if (a.source == QStringLiteral("untrusted") && mutation)
         return make(a, ctx, "deny", "hard_deny", QStringLiteral("That came from untrusted content (web, PR, email or file), not from you"), QStringLiteral("INJECTION"));
-    const bool isRequest = has("request_root|agent\\.promote", t);
+    const bool isRequest = t == QStringLiteral("permissions.request") || has("request_root|agent\\.promote", t);
     if (!isRequest && mutation && a.stage == QStringLiteral("observe"))
         return make(a, ctx, "deny", "hard_deny", QStringLiteral("Observe stage: suggestions only, no actions"), QStringLiteral("STAGE"));
     if (!a.intentTargets.isEmpty() && !a.target.isEmpty()) {
@@ -698,6 +701,8 @@ QJsonObject PolicyEngine::approvalCard(const CanonicalAction &a, const Decision 
     QString risk = riskIn;
     if (risk.isEmpty() && a.scopedTeamOperation)
         risk = QStringLiteral("low");
+    if (risk.isEmpty() && a.tool == QStringLiteral("permissions.request"))
+        risk = QStringLiteral("high");
     if (risk.isEmpty())
         risk = has("delete|destroy|drop|wipe|force|restart|merge|send|post|install|exec|shell|payment|transfer", a.tool)
                    ? QStringLiteral("high")

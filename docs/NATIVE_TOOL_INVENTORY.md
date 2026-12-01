@@ -29,13 +29,21 @@ request, and a cached tool name gives no rights after revocation.
 | Tasks | List and inspect work and summaries | Existing tasks owned by the calling bot. |
 | Schedule | Current time, list, create, edit and cancel reminders and check-ins | Core resolves relative delays and time zones. Signed actions run in Core. Simple reminders need no model turn to deliver. |
 | Actions | List action history and suspended dependencies, inspect an outcome, cancel a pending action | Restricted to the originating standing conversation. |
-| Permissions | Inspect standing authorizations assigned to the calling bot | Current bot identity and policy. Provider binding details are kept in Core. |
+| Permissions | Inspect your standing authorizations or request a time-limited authorization for one operation on an exact resource | Current bot identity and policy. A request uses signed approval and the managed action lifecycle. Provider binding details are kept in Core. |
 | Briefings | Generate, list and read scoped briefings | Executive only. Generated briefings use the executive's own tasks and approvals. |
 | Skills | Discover, read and create Markdown procedures | Cindro library only. New skills require executive role and bound approval. |
 | Workspaces | List roots, list and filter files, read, write, request root, inspect sync status | Current registry share, trust domain, excluded paths and descriptor-based broker. Existing-file writes use revision checks. New managed roots use signed approval. |
+| Coding | Build and test with Make or CMake | Existing writable workspace access and task or signed approval scope. Linux Core runs an exact, size-limited source snapshot offline. Temporary files and build outputs stay in the sandbox. |
 | Connections | Discover account access, Calendar event reads, proposals and creation, Gmail message references, recent Drive files, GitHub pulls and reviewed-head merges, Canvas courses and assignments | Connected account, current per-companion grant and matching tool policy. Calendar writes require exact authorization. Merging requires a signed review bound to the head commit. |
 | Computer | Desktop status, Core resource usage | Desktop status is tied to this conversation. Core resource usage is executive-only. |
 | Widgets | Render and update an inline widget | The separate built-in widget capability checks conversation scope and validated data bindings. |
+
+Workspace builds and tests run one at a time on Linux Core. Install bubblewrap,
+prlimit and the project's Make or CMake toolchain. Core captures at most 4,096
+workspace entries and 64 MiB of source, applies current file policies, and
+binds the request to the captured bytes. Build logs are available to the calling
+companion. Action History shows the outcome. To run the offline capability smoke,
+use `scripts/workspace_recipe_smoke.py --jarvisd build/daemon/jarvisd`.
 
 The Linux protocol smoke passed 61 assertions against the standalone daemon. It
 exercised the Codex app-server adapter during onboarding, the paired-device Tool

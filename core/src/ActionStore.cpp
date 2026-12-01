@@ -2,8 +2,10 @@
 #include "jarvis/ActionCanon.h"
 #include "jarvis/SchemaMigrator.h"
 
+#include <QDateTime>
 #include <QJsonDocument>
 #include <QSqlQuery>
+#include <QTimeZone>
 #include <QVariant>
 #include <QUuid>
 
@@ -46,6 +48,8 @@ bool ActionRow::terminal() const
 
 QJsonObject ActionRow::publicJson() const
 {
+    const bool recipe = operation == QStringLiteral("workspace.build.run") ||
+        operation == QStringLiteral("workspace.test.run");
     QJsonObject out{
         {QStringLiteral("action_id"), id}, {QStringLiteral("approval_id"), approvalId},
         {QStringLiteral("session_id"), sessionId}, {QStringLiteral("bot_id"), botId},
@@ -59,15 +63,23 @@ QJsonObject ActionRow::publicJson() const
         {QStringLiteral("continuation_acknowledged"), acknowledged},
         {QStringLiteral("approval_required"), !approvalId.isEmpty()},
         {QStringLiteral("can_cancel"), status == QStringLiteral("awaiting_approval") ||
-                                      status == QStringLiteral("authorized") || status == QStringLiteral("queued")},
+                                      status == QStringLiteral("authorized") || status == QStringLiteral("queued") ||
+                                      (recipe && status == QStringLiteral("executing"))},
         {QStringLiteral("error"), error}
     };
     for (const auto &key : {QStringLiteral("label"), QStringLiteral("reason"), QStringLiteral("risk"),
                             QStringLiteral("target"), QStringLiteral("target_label"), QStringLiteral("changes"), QStringLiteral("bot_name"),
+                            QStringLiteral("worker_name"), QStringLiteral("parent_bot_id"), QStringLiteral("parent_bot_name"),
                             QStringLiteral("decision_source"), QStringLiteral("authorization_scope")})
         if (details.contains(key))
             out.insert(key, details.value(key));
-    if (status == QStringLiteral("completed") && !details.value(QStringLiteral("private_result")).toBool()) {
+    if (recipe && result.value(QStringLiteral("passed")).isBool()) {
+        const bool passed = result.value(QStringLiteral("passed")).toBool();
+        const bool test = operation == QStringLiteral("workspace.test.run");
+        out.insert(QStringLiteral("result_summary"), test
+            ? (passed ? QStringLiteral("The build and tests passed.") : QStringLiteral("The build or tests failed."))
+            : (passed ? QStringLiteral("The build passed.") : QStringLiteral("The build failed.")));
+    } else if (status == QStringLiteral("completed") && !details.value(QStringLiteral("private_result")).toBool()) {
         out.insert(QStringLiteral("result"), result);
         QString summary;
         if (operation == QStringLiteral("checkin.create") || operation == QStringLiteral("checkin.update")) {
@@ -80,6 +92,11 @@ QJsonObject ActionRow::publicJson() const
             summary = QStringLiteral("The event was added to your calendar.");
         } else if (operation == QStringLiteral("github.pr.merge")) {
             summary = QStringLiteral("The approved pull request was merged.");
+        } else if (operation == QStringLiteral("permissions.request")) {
+            const auto expiry = QDateTime::fromMSecsSinceEpoch(result.value(QStringLiteral("until")).toInteger(), QTimeZone::UTC);
+            const QString target = details.value(QStringLiteral("target_label")).toString(result.value(QStringLiteral("target")).toString());
+            summary = QStringLiteral("Permission for %1 on %2 was granted through %3 UTC.")
+                .arg(result.value(QStringLiteral("tool")).toString(), target, expiry.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
         } else if (operation == QStringLiteral("checkin.remove")) {
             summary = QStringLiteral("The schedule was canceled.");
         }
@@ -262,6 +279,17 @@ bool ActionStore::hasWaiting(const QString &session, const QString &task)
     QSqlQuery q(m_approvals.m_db);
     return (task.isEmpty() ? execute(q, condition + QStringLiteral(" LIMIT 1"), {session})
                            : execute(q, condition + QStringLiteral(" AND task_id=? LIMIT 1"), {session, task})) && q.next();
+}
+
+bool ActionStore::hasContinuationWork(const QString &session)
+{
+    if (!isOpen())
+        return false;
+    QSqlQuery q(m_approvals.m_db);
+    const QString condition = QStringLiteral("SELECT 1 FROM actions WHERE session_id=? AND (status IN ")
+        + QLatin1String(active)
+        + QStringLiteral(" OR (continuation<>'silent' AND acknowledged=0 AND deliveries<3)) LIMIT 1");
+    return execute(q, condition, {session}) && q.next();
 }
 
 bool ActionStore::queue(const ActionRow &a, qint64 now)

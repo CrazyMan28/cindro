@@ -89,6 +89,8 @@ class QTcpServer;
 class QEventLoop;
 QT_END_NAMESPACE
 
+class QTemporaryDir;
+
 namespace jarvis {
 
 class Brain;
@@ -304,7 +306,8 @@ public:
                           const QString &scheduleTargetRef = QString(),
                           bool inheritSelfPlanMode = false,
                           const QString &standingBotId = {}, bool executiveSetup = false,
-                          const QString &workerTaskId = {});
+                          const QString &workerTaskId = {}, bool managedWorker = false,
+                          bool workerFiles = false);
 
     // target="real" take-over: after a biometric approval the agent drives the
     // user's ACTIVE real session via the global :8794 engine. requestTakeOver
@@ -1217,6 +1220,11 @@ private:
     McpServerRow resolveMcpUpstream(McpServerRow server) const;
     std::optional<McpServerRow> gatewayDesktop(const QString &sessionId, const QString &key);
     bool gatewayTeamAllowed(const SessionRow &row);
+    bool isManagedNativeWorker(const SessionRow &row) const;
+    QString nativeCompanionId(const SessionRow &row);
+    std::optional<BotRow> nativeWorkerParent(const SessionRow &row);
+    Decision nativeWorkerParentPolicy(const SessionRow &row, const BotRow &parent, CanonicalAction action);
+    std::optional<WorkspaceRoot> nativeWorkerWorkspace(const SessionRow &row, WorkspaceAccess access);
     Response dispatchBrainTeam(const QString &sessionId, const QString &tool, const QJsonObject &args);
     QJsonArray gatewayTools(const QString &sessionId);
     QJsonArray nativeToolsForSession(const SessionRow &row);
@@ -1225,9 +1233,26 @@ private:
     QString nativeToolPrerequisite(const SessionRow &row, const QString &family,
                                    bool executive, const QString &scope);
     CanonicalAction nativeToolAction(const SessionRow &row, const QString &name, const QJsonObject &args);
+    struct WorkspaceRecipeCapture {
+        QString rootId;
+        QString rootPath;
+        QString owner;
+        QString policyHash;
+        QString digest;
+        QString error;
+        std::shared_ptr<QTemporaryDir> snapshot;
+    };
     Response callNativeTool(const SessionRow &row, const QString &name, QJsonObject args,
                             const std::function<void(const Response &)> &complete,
-                            const ActionRow *execution = nullptr, bool judgeRetried = false, qint64 receivedAtMs = 0);
+                            const ActionRow *execution = nullptr, bool judgeRetried = false, qint64 receivedAtMs = 0,
+                            const std::shared_ptr<WorkspaceRecipeCapture> &capture = {});
+    void captureWorkspaceRecipe(const WorkspaceRoot &workspace, const CanonicalAction &action, const QString &sid,
+                                bool materialize,
+                                const std::function<void(const std::shared_ptr<WorkspaceRecipeCapture> &)> &ready);
+    Response runWorkspaceRecipe(const ActionRow &action, const QJsonObject &args, const QString &root,
+                                const std::shared_ptr<QTemporaryDir> &snapshot,
+                                const std::function<void(const Response &)> &complete);
+    QString workspaceRecipeReadPolicyHash();
     Response requestNativeAction(const SessionRow &row, const QString &tool, const QString &label,
                                  const QJsonObject &args, const CanonicalAction &action,
                                  const Decision &decision, const QString &continuation, bool approvalRequired,
@@ -1251,6 +1276,8 @@ private:
     QHash<QString, QJsonArray> m_structuredTurnEvents;
     QSet<QString> m_structuredTurnErrors;
     QSet<QString> m_runningActions;
+    QString m_runningWorkspaceRecipe;
+    int m_workspaceRecipeCaptures = 0;
     bool m_actionPumpScheduled = false;
     bool m_actionPumpActive = false;
     bool m_actionRecoveryDone = false;
@@ -1348,6 +1375,7 @@ public:
     QString writeNativeHookSettings(const QString &sessionId);
 private:
     QHash<QString, QStringList> m_workerScopes; // E08.06: subagent session -> task scope (tool groups)
+    QSet<QString> m_activeNativeWorkers;
     QHash<QString, DeviceLive> m_deviceLive;
     QJsonArray m_outpostMachinesCache; // last /api/machines answer (E04.01 overview)
     QJsonArray lentTools(const QString &deviceId, const DeviceLive &live) const;
@@ -1366,6 +1394,8 @@ private:
     EventLog m_eventLog;
     void restorePersistedApprovals();
     bool applyStandingApproval(const ApprovalRow &approval, QString *error);
+    bool validateStandingGrant(StandingGrant &grant, QString *error);
+    bool saveStandingGrant(const StandingGrant &grant, const QString &approvedBy, QString *error);
     void noteGlobalEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
     void announceApprovalResolved(const QJsonObject &ev);
     QTimer *m_queueTimer = nullptr;
@@ -1763,6 +1793,7 @@ public:
     static bool isOnboardingMethod(const QString &m);
     // E21.09: a bot's server workspace, synced both ways with a laptop folder.
     static bool isWorkspaceMethod(const QString &m);
+    static bool isSafeWorkspaceRoot(const WorkspaceRoot &root);
     Response dispatchWorkspace(const Request &req, const QString &nativeBot = {});
     Response dispatchMobileWorkspace(const Request &req);
     QString botWorkspaceRoot(const QString &botId);

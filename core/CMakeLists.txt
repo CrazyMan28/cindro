@@ -90,6 +90,7 @@ add_library(jarvis-core STATIC
     src/DesktopPool.cpp
     src/FileBroker.cpp
     src/WorkspaceProcess.cpp
+    src/WorkspaceRecipe.cpp
     src/SyncManager.cpp
     src/VoiceService.cpp
     src/VoiceProvider.cpp

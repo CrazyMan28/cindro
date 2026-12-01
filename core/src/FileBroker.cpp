@@ -234,11 +234,11 @@ FileBroker::Listing FileBroker::list(const QString &path, const QString &query, 
     return result;
 }
 
-FileBroker::Page FileBroker::listPage(const QString &directory, const QString &after, int pageSize) const
+FileBroker::Page FileBroker::listPage(const QString &directory, const QString &after, int pageSize, int scanLimit) const
 {
     if ((!directory.isEmpty() && (!validPath(directory) || workspaceSyncExcluded(directory))) ||
         (!after.isEmpty() && (!validPath(after) || after.contains(QLatin1Char('/')))) ||
-        pageSize < 1 || pageSize > 128)
+        pageSize < 1 || pageSize > 128 || scanLimit < 1)
         return {Status::InvalidPath};
 
     Descriptor parent(openDirectory(m_root));
@@ -267,7 +267,7 @@ FileBroker::Page FileBroker::listPage(const QString &directory, const QString &a
                 return {Status::IoError};
             break;
         }
-        if (++scanned > 100000)
+        if (++scanned > scanLimit)
             return {Status::TooLarge};
         const QByteArray raw(entry->d_name);
         const QString name = QFile::decodeName(raw);
@@ -284,7 +284,7 @@ FileBroker::Page FileBroker::listPage(const QString &directory, const QString &a
             page.erase(std::prev(page.end()));
         }
     }
-    return {Status::Ok, page.values(), more ? page.lastKey() : QString()};
+    return {Status::Ok, page.values(), more ? page.lastKey() : QString(), scanned};
 }
 
 FileBroker::Result FileBroker::read(const QString &path) const
