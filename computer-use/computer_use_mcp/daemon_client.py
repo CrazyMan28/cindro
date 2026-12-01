@@ -12,6 +12,8 @@ synchronous tool handlers.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import threading
@@ -52,6 +54,13 @@ def call(method: str, params: dict | None = None, timeout: float = 15.0) -> dict
     with _lock:
         _counter += 1
         rid = _counter
+    params = dict(params or {})
+    if method in {"agents.dispatch", "session.create"}:
+        parent = os.environ.get("JARVIS_AGENT_SESSION", "")
+        secret = os.environ.get("COMPUTER_USE_BEARER", "")
+        if parent and secret and params.get("parent_session_id") == parent:
+            binding = f"cindro-worker-v1:{method}:{parent}".encode()
+            params["worker_session_proof"] = hmac.new(secret.encode(), binding, hashlib.sha256).hexdigest()
     try:
         with connect(_url(), open_timeout=6, max_size=32 * 1024 * 1024) as ws:
             ws.send(json.dumps({"v": 1, "id": rid, "method": method,

@@ -837,6 +837,8 @@ Response ControlServer::dispatchTeam(const Request &req)
         }
         if (!m_team.setArchived(b->id, arch))
             return fail(QStringLiteral("bad_request"), QStringLiteral("the executive can't be archived"));
+        if (arch)
+            revalidateWorkerWorkspaces();
         if (!arch)
             schedulePhoneIdentitySync();
         if (arch) {

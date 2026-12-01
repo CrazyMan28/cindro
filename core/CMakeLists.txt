@@ -87,6 +87,8 @@ add_library(jarvis-core STATIC
     src/AgentDesktop.cpp
     src/WorkspaceRegistry.cpp
     src/DesktopPool.cpp
+    src/FileBroker.cpp
+    src/WorkspaceProcess.cpp
     src/VoiceService.cpp
     src/VoiceProvider.cpp
     # Cross-platform self-update: runs packaging/update.sh (Linux) /
@@ -644,3 +646,15 @@ add_test(NAME desktop_pool_test COMMAND desktop_pool_test)
 add_executable(workspace_excludes_test tests/workspace_excludes_test.cpp)
 target_link_libraries(workspace_excludes_test PRIVATE jarvis-core)
 add_test(NAME workspace_excludes_test COMMAND workspace_excludes_test)
+if(UNIX)
+    add_executable(file_broker_test tests/file_broker_test.cpp)
+    target_link_libraries(file_broker_test PRIVATE jarvis-core)
+    add_test(NAME file_broker_test COMMAND file_broker_test)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(workspace_process_test tests/workspace_process_test.cpp)
+    target_link_libraries(workspace_process_test PRIVATE jarvis-core)
+    add_test(NAME workspace_process_test COMMAND workspace_process_test)
+    set_tests_properties(workspace_process_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()

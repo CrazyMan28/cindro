@@ -8,6 +8,7 @@
 // with stdin closed immediately (EOF) so codex never blocks reading stdin.
 
 #include "jarvis/Brain.h"
+#include "jarvis/WorkspaceProcess.h"
 #include "jarvis/Protocol.h"
 
 #include <QByteArray>
@@ -21,6 +22,7 @@ class CodexBrain : public Brain {
     Q_OBJECT
 public:
     struct Options {
+        WorkspaceProcess workspace;
         QString cwd;                                  // -C <cwd>
         QString model;                                // -m <model>
         QString sandboxMode = QStringLiteral("workspace-write"); // --sandbox
@@ -66,7 +68,7 @@ public:
     QStringList buildArgs(const QString &prompt, const QStringList &images = {}) const;
 
     // Share credentials across isolated Codex runtimes without loading user MCPs.
-    static QString prepareIsolatedHome(const QString &home, bool copyConfig = true);
+    static QString prepareIsolatedHome(const QString &home, bool copyConfig = true, bool copyAuth = false);
 
 private slots:
     void onReadyReadStdout();
