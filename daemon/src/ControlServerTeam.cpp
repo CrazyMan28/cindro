@@ -846,6 +846,9 @@ Response ControlServer::dispatchTeam(const Request &req)
         if (arch) {
             // Archive lifecycle (TEAM_DESIGN §9): grants revoked; memories stay.
             m_policy.revokeAgentGroup(b->slug.isEmpty() ? b->name : b->slug, QStringLiteral("*"));
+            for (const auto &group : {QStringLiteral("ci"), QStringLiteral("dev"), QStringLiteral("school"),
+                                      QStringLiteral("business"), QStringLiteral("lab"), QStringLiteral("production")})
+                m_policy.revokeAgentGroup(b->id, QStringLiteral("fleet:") + group);
         }
         m_audit.record(m, true, QStringLiteral("medium"), b->name);
         broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), b->id}});

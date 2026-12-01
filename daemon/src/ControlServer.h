@@ -785,6 +785,7 @@ private:
     // Outpost: remote-machine pairing + gated exec/screenshot proxied to the
     // outpost-mcp REST surface (:8798) over loopback.
     Response handleOutpostList(const Request &req);
+    Response handleFleetRoute(const Request &req, const QString &sessionId);
     Response handleOutpostPairStart(const Request &req);
     Response handleOutpostPairStatus(const Request &req);
     Response handleOutpostExec(const Request &req, bool remote);

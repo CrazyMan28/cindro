@@ -247,3 +247,59 @@ async def test_fleet_enrollment_requires_admin_credential(server):
         assert (await hc.delete(enrollment, headers=admin)).json() == {"unenrolled": True}
         assert (await hc.get(f"{base}/api/fleet", headers=auth)).json() == {"machines": []}
         assert len((await hc.get(f"{base}/api/machines", headers=admin)).json()["machines"]) == 1
+
+
+async def test_production_inventory_requires_operator_token(server):
+    base, _, token = server
+    agent = {"Authorization": "Bearer selftest-mcp"}
+    operator = {"Authorization": f"Bearer {token}"}
+    async with httpx.AsyncClient() as client:
+        start = (await client.post(f"{base}/api/pair/start", headers=operator,
+                                   json={"name": "fixture-production"})).json()
+        paired = (await client.post(f"{base}/pair/{start['bootstrap_id']}/complete", json={
+            "pairing_code": start["pairing_code"], "os": "linux"})).json()
+        machine_id = paired["machine_id"]
+        enrolled = await client.put(f"{base}/api/fleet/{machine_id}", headers=operator, json={
+            "purpose": "Fixture", "domain": "production", "groups": ["production", "dev"],
+            "approved_dirs": ["/srv/project"]})
+        assert enrolled.status_code == 200
+        assert (await client.get(f"{base}/api/fleet", headers=agent)).json() == {"machines": []}
+        response = await client.get(f"{base}/api/fleet", headers=operator)
+        assert response.status_code == 200
+        assert [row["id"] for row in response.json()["machines"]] == [machine_id]
+
+
+async def test_shared_pairing_bootstrap_cannot_replace_enrollment(server):
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    base, _, token = server
+    operator = {"Authorization": f"Bearer {token}"}
+    async with httpx.AsyncClient() as client:
+        start = (await client.post(f"{base}/api/pair/start", headers=operator, json={"name": "rack"})).json()
+        paired = (await client.post(f"{base}/pair/{start['bootstrap_id']}/complete", json={
+            "pairing_code": start["pairing_code"], "os": "linux"})).json()
+        machine_id = paired["machine_id"]
+        enrollment = await client.put(f"{base}/api/fleet/{machine_id}", headers=operator, json={
+            "purpose": "fixture", "domain": "production", "groups": ["production"]})
+        assert enrollment.status_code == 200
+
+        async with httpx.AsyncClient(headers={"Authorization": "Bearer selftest-mcp"}) as mcp_http:
+            async with streamable_http_client(f"{base}/mcp", http_client=mcp_http) as (reader, writer, _):
+                async with ClientSession(reader, writer) as session:
+                    await session.initialize()
+                    response = await session.call_tool("outpost_pair_start", {"name": "different-name"})
+                    bootstrap = response.structuredContent
+                    assert bootstrap
+        denied = await client.post(f"{base}/pair/{bootstrap['bootstrap_id']}/complete", json={
+            "pairing_code": bootstrap["pairing_code"], "name": "rack", "os": "linux"})
+        assert denied.status_code == 409
+
+        replacement = (await client.post(f"{base}/api/pair/start", headers=operator, json={"name": "rack"})).json()
+        renewed = await client.post(f"{base}/pair/{replacement['bootstrap_id']}/complete", json={
+            "pairing_code": replacement["pairing_code"], "name": "rack", "os": "linux"})
+        assert renewed.status_code == 200
+        assert renewed.json()["machine_id"] == machine_id
+        assert renewed.json()["token"] != paired["token"]
+        rows = (await client.get(f"{base}/api/fleet", headers=operator)).json()["machines"]
+        assert [(row["id"], row["groups"]) for row in rows] == [(machine_id, ["production"])]

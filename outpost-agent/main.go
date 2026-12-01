@@ -116,12 +116,19 @@ func handle(ctx context.Context, c *websocket.Conn, cfg agentConfig, msg map[str
 	_ = wsjson.Write(ctx, c, dispatch(ctx, cfg, msg))
 }
 
+func fleetTelemetry(frame map[string]any) map[string]any {
+	if room, known := hostHeadroom(); known {
+		frame["headroom"] = room
+	}
+	return frame
+}
+
 func helloFrame(cfg agentConfig) map[string]any {
-	return map[string]any{
+	return fleetTelemetry(map[string]any{
 		"type": "hello", "machine_id": cfg.MachineID, "os": runtime.GOOS, "arch": runtime.GOARCH,
 		"version": agentVersion, "caps": cfg.caps(),
 		"lend": map[string]any{"exec": cfg.AllowExec, "screenshot": !cfg.DenyScreenshot},
-	}
+	})
 }
 
 func connectOnce(cfg agentConfig, onUp func()) error {
@@ -146,7 +153,7 @@ func connectOnce(cfg agentConfig, onUp func()) error {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if err := wsjson.Write(ctx, c, map[string]any{"type": "ping", "ts": time.Now().UnixMilli()}); err != nil {
+				if err := wsjson.Write(ctx, c, fleetTelemetry(map[string]any{"type": "ping", "ts": time.Now().UnixMilli()})); err != nil {
 					cancel()
 					return
 				}
