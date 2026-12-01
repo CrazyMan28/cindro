@@ -111,8 +111,8 @@ int main(int argc, char **argv)
 
     // Become the singleton instance owner. Remove any stale socket first.
     auto *server = new QLocalServer(&app);
-    if (!parser.isSet(selftestOpt)) {
-        // A --selftest run must NOT hijack a running instance's singleton socket.
+    if (!parser.isSet(selftestOpt) && !parser.isSet(shotOpt)) {
+        // UI diagnostics must not hijack a running instance's singleton socket.
         QLocalServer::removeServer(QString::fromLatin1(kIpcName));
         server->listen(QString::fromLatin1(kIpcName));
     }
@@ -134,9 +134,13 @@ int main(int argc, char **argv)
     // boot onto the Voice Mode page.
     engine.rootContext()->setContextProperty(QStringLiteral("startOnVoice"),
                                               parser.isSet(voiceOpt));
-    // --page <n>: AppShell reads this and jumps there on load (-1 = leave default).
+    bool pageIsIndex = false;
+    const int pageIndex = parser.value(pageOpt).toInt(&pageIsIndex);
+    engine.rootContext()->setContextProperty(QStringLiteral("shotMode"), parser.isSet(shotOpt));
     engine.rootContext()->setContextProperty(QStringLiteral("startPage"),
-                                              parser.value(pageOpt).toInt());
+                                              pageIsIndex ? pageIndex : -1);
+    engine.rootContext()->setContextProperty(QStringLiteral("startPageName"),
+                                              pageIsIndex ? QString() : parser.value(pageOpt));
     engine.rootContext()->setContextProperty(QStringLiteral("startPeek"),
                                               parser.isSet(peekOpt));
 
@@ -166,10 +170,12 @@ int main(int argc, char **argv)
     if (engine.rootObjects().isEmpty()) {
         // Windows: a silent exit looks like "nothing happened". Surface it.
         // (windows.h / MessageBoxW come from the force-included posix_compat.h.)
-        ::MessageBoxW(nullptr,
-            L"Cindro UI failed to load (QML).\n\nThis usually means a missing Qt "
-            L"plugin/DLL next to cindro-sidebar.exe. Please report it.",
-            L"Cindro", MB_OK | MB_ICONERROR);
+        if (!parser.isSet(selftestOpt) && !parser.isSet(shotOpt)) {
+            ::MessageBoxW(nullptr,
+                L"Cindro UI failed to load (QML).\n\nThis usually means a missing Qt "
+                L"plugin/DLL next to cindro-sidebar.exe. Please report it.",
+                L"Cindro", MB_OK | MB_ICONERROR);
+        }
         return -1;
     }
 
@@ -187,7 +193,9 @@ int main(int argc, char **argv)
     // --shot: float the panel, let it settle, grab the float window to a PNG, exit.
     if (parser.isSet(shotOpt)) {
         const QString shotPath = parser.value(shotOpt);
-        QTimer::singleShot(2600, &app, [&engine, windowController, shotPath]() {
+        const int shotDelay = qEnvironmentVariableIsSet("CINDRO_SHOT_DELAY_MS")
+                                  ? qEnvironmentVariableIntValue("CINDRO_SHOT_DELAY_MS") : 2600;
+        QTimer::singleShot(shotDelay, &app, [&engine, windowController, shotPath]() {
             // Force the shared panel into the FLOAT window (otherwise it may be in
             // the dock window, which is unmapped offscreen → an empty grab).
             QMetaObject::invokeMethod(windowController, "undock");
@@ -218,6 +226,7 @@ int main(int argc, char **argv)
                 QCoreApplication::exit(0);
             });
         });
+        QTimer::singleShot(0, bridge, &Bridge::connectToDaemon);
         return app.exec();
     }
 

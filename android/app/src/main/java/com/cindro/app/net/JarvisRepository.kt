@@ -247,11 +247,14 @@ class JarvisRepository(
         val latest = r.get("last_seq")?.asInt ?: rows.maxOfOrNull { it.get("seq")?.asInt ?: -1 } ?: -1
         if (beforeSeq == null && latest >= 0) outbox.noteSeq(sessionId, latest)
         viewed += sessionId
+        val session = r.getAsJsonObject("session")
         return ChatHistoryPage(
             rows.map { BrainEvent.from(it.getAsJsonObject("ev") ?: it) },
             r.get("oldest_seq")?.asInt?.takeIf { it >= 0 && r.get("has_more")?.asBoolean == true },
             latest,
-            r.getAsJsonObject("session")?.get("state")?.asString,
+            session?.get("state")?.asString,
+            session?.get("standing_bot_id")?.takeIf { it.isJsonPrimitive }?.asString?.isNotBlank() == true ||
+                session?.get("target_ref")?.asString == "executive-onboarding",
         )
     }
 
@@ -317,8 +320,14 @@ class JarvisRepository(
     }
 
     /** Send a turn; [images] are (mime, base64) pairs attached as session.send images. */
-    suspend fun send(sessionId: String, text: String, images: List<Pair<String, String>> = emptyList()) {
-        val params = Params.of("session_id" to sessionId, "text" to text)
+    suspend fun send(
+        sessionId: String, text: String, images: List<Pair<String, String>> = emptyList(),
+        messageId: String? = null,
+    ) {
+        val params = Params.of(
+            "session_id" to sessionId, "text" to text,
+            "request_id" to messageId, "client_message_id" to messageId,
+        )
         if (images.isNotEmpty()) {
             val arr = JsonArray()
             images.forEach { (mime, b64) ->
@@ -915,7 +924,10 @@ class JarvisRepository(
     }
 }
 
-data class ChatHistoryPage(val events: List<BrainEvent>, val beforeSeq: Int?, val lastSeq: Int, val state: String?)
+data class ChatHistoryPage(
+    val events: List<BrainEvent>, val beforeSeq: Int?, val lastSeq: Int, val state: String?,
+    val serverEcho: Boolean,
+)
 
 data class BotConversation(val sessionId: String, val bot: com.cindro.app.protocol.Bot, val serverEcho: Boolean)
 

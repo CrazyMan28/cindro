@@ -3,6 +3,7 @@
 
 import argparse
 import asyncio
+import base64
 import json
 import os
 import shlex
@@ -26,6 +27,7 @@ class Model:
         self.errors = []
         self.requests = []
         self.exec_mode = False
+        self.validate_catalog = True
         model = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -84,7 +86,7 @@ class Model:
                 tools.update({entry["name"]: (name, entry["name"]) for entry in tool["tools"]})
             elif name.startswith("mcp__cindro_gateway__"):
                 tools[name.removeprefix("mcp__cindro_gateway__")] = ("", name)
-            else:
+            elif self.validate_catalog:
                 # These helpers only target Cindro's configured MCP server.
                 builtin = {"request_user_input", "update_plan", "list_mcp_resources",
                            "list_mcp_resource_templates", "read_mcp_resource"}
@@ -125,12 +127,22 @@ async def running(daemon):
             await ctl.close()
     finally:
         # Match the service's process-group cleanup on a test restart.
-        group = daemon.proc.pid
-        with suppress(ProcessLookupError):
-            os.killpg(group, signal.SIGTERM)
+        groups = {daemon.proc.pid}
+        config = b"JARVIS_CONFIG_DIR=" + os.fsencode(daemon.cfg)
+        for process in Path("/proc").iterdir():
+            if not process.name.isdigit():
+                continue
+            with suppress(OSError):
+                entries = (process / "environ").read_bytes().split(b"\0")
+                if config in entries and any(entry.startswith(b"CINDRO_DESKTOP_SCOPE=") for entry in entries):
+                    groups.add(os.getpgid(int(process.name)))
+        for group in groups - {os.getpgrp()}:
+            with suppress(ProcessLookupError):
+                os.killpg(group, signal.SIGTERM)
         daemon.stop()
-        with suppress(ProcessLookupError):
-            os.killpg(group, signal.SIGKILL)
+        for group in groups - {os.getpgrp()}:
+            with suppress(ProcessLookupError):
+                os.killpg(group, signal.SIGKILL)
 
 
 async def main(args, model):
@@ -139,7 +151,7 @@ async def main(args, model):
                     fake_codex=model.command(args.codex.resolve()),
                     extra_config="let_jarvis_use_computer = true\n",
                     extra_env={"JARVIS_ROLE": "server", "SHELL": "/bin/bash",
-                               "OPENAI_API_KEY": "cindro-test-key"})
+                               "OPENAI_API_KEY": "cindro-test-key", "QT_FORCE_STDERR_LOGGING": "1"})
     if not args.system_libraries:
         daemon.extra_env["LD_LIBRARY_PATH"] = str(app / "usr/lib")
     home = Path(daemon.home)
@@ -177,9 +189,57 @@ async def main(args, model):
                 "effort": "low", "body": "flower", "colour": "#a185ff"}, timeout=60)
             sid = state["session_id"]
             await completed_turn(ctl, sid, model)
-            assert not model.catalog, model.catalog
+            assert {"team__setup_card", "team__propose_specialist", "computer_use__desktop_screenshot"} <= model.catalog, (
+                model.catalog, await ctl.call("session.diagnostics", {"session_id": sid}))
             initial_thread = (await ctl.call("session.history", {"session_id": sid}))["session"]["thread_id"]
             assert initial_thread
+            model.expected = [
+                ("team__propose_specialist", {"name": "Calendar Coordinator",
+                    "responsibilities": "Review the calendar and spot potential conflicts."}),
+                ("team__configure_connectors", {}),
+                ("computer_use__desktop_screenshot", {"max_width": 320}),
+            ]
+            request_count = len(model.requests)
+            sent = await ctl.call("session.send", {"session_id": sid, "text": "Set up my calendar specialist."}, timeout=60)
+            assert sent.get("accepted"), sent
+            await completed_turn(ctl, sid, model, request_count)
+            setup = await ctl.call("onboarding.get")
+            cards = {card["kind"]: card for card in setup["cards"].values()}
+            assert cards["bot"]["name"] == "Calendar Coordinator" and "connections" in cards, cards
+            edited = await ctl.call("onboarding.card", {"card_id": cards["bot"]["id"], "action": "apply",
+                "changes": {"name": "Calendar Desk", "personality": "Precise", "voice_id": "en_paul_neutral",
+                            "responsibilities": "Review the calendar and send a briefing when asked."}})
+            approval = edited.get("approval_id")
+            assert approval, edited
+            refused = await ctl.call("approval.respond", {"session_id": sid, "approval_id": approval, "decision": "allow"})
+            assert "__error__" in refused, refused
+            phone = await approval_phone(daemon, ctl)
+            try:
+                approved = await phone.approve(approval, session_id=sid)
+                assert "__error__" not in approved, approved
+                bot = await ctl.call("bots.get", {"id": "Calendar Desk"})
+                assert bot["identity"]["personality"] == "Precise" and bot["voice_id"] == "en_paul_neutral", bot
+                new_standing = await ctl.call("bots.standing", {"id": bot["id"]}, timeout=90)
+                assert new_standing["session_id"] != sid, new_standing
+            finally:
+                await phone.rpc.close()
+            print("PASS active setup publishes native calendar and connector cards, verifies signed edits, and opens the specialist", flush=True)
+
+            for phase, action in (("suspended", "suspend"), ("active", "reset")):
+                transition = await ctl.call("onboarding." + action)
+                assert transition["phase"] == phase and transition["session_id"] == sid, transition
+                assert (await ctl.call("bots.standing", {"id": "exec"}))["session_id"] == sid
+                model.expected = [("computer_use__desktop_screenshot", {"max_width": 320})]
+                request_count = len(model.requests)
+                await ctl.call("session.send", {"session_id": sid, "text": "Inspect your own desktop."}, timeout=90)
+                await completed_turn(ctl, sid, model, request_count)
+                assert ("team__setup_card" in model.catalog) == (phase == "active")
+                diagnostics = await ctl.call("session.diagnostics", {"session_id": sid})
+                assert diagnostics["onboarding_instructions_active"] == (phase == "active"), diagnostics
+                assert diagnostics["mcp"] == "tools_listed" and diagnostics["provider_thread"] == "resumed", diagnostics
+                assert (await ctl.call("session.history", {"session_id": sid}))["session"]["thread_id"] == initial_thread
+            model.results.clear()
+
             done = await ctl.call("onboarding.finish")
             assert done.get("done") and done["session_id"] == sid, done
             assert (await ctl.call("bots.standing", {"id": "exec"}))["session_id"] == sid
@@ -197,6 +257,7 @@ async def main(args, model):
                 ("team__list_bots", {}),
                 ("computer_use__session_info", {}),
                 ("computer_use__desktop_screenshot", {"max_width": 320}),
+                ("team__configure_connectors", {}),
                 ("team__propose_specialist", {"name": "Packaged Specialist",
                     "personality": "Methodical", "responsibilities": "Maintain the project release schedule."}),
             ]
@@ -209,11 +270,18 @@ async def main(args, model):
             assert "executive" in model.requests[-1]["instructions"].lower()
             assert not model.expected and set(model.results) == {
                 "call_team__list_bots", "call_computer_use__session_info",
-                "call_computer_use__desktop_screenshot", "call_team__propose_specialist"}, model.results.keys()
+                "call_computer_use__desktop_screenshot", "call_team__propose_specialist",
+                "call_team__configure_connectors"}, model.results.keys()
             geometry = str(model.results["call_computer_use__session_info"])
             assert "HEADLESS-1" in geometry, geometry[:1000]
             pixels = model.results["call_computer_use__desktop_screenshot"]
-            assert isinstance(pixels, list) and any(i.get("type") == "input_image" for i in pixels), str(pixels)[:400]
+            assert isinstance(pixels, list), str(pixels)[:400]
+            urls = [item["image_url"] for item in pixels if item.get("type") == "input_image"]
+            assert urls and urls[0].startswith("data:image/png;base64,")
+            png = base64.b64decode(urls[0].split(",", 1)[1], validate=True)
+            assert png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) > 100
+            if args.screenshot_out:
+                args.screenshot_out.write_bytes(png)
             proposal = tool_json(model.results["call_team__propose_specialist"])
             assert proposal["state"] == "needs_approval", proposal
             approval_id = proposal["approval_id"]
@@ -303,6 +371,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path)
     parser.add_argument("codex", type=Path)
+    parser.add_argument("--screenshot-out", type=Path, help="save the private test desktop screenshot")
     parser.add_argument("--system-libraries", action="store_true", help="use only for a locally rebuilt daemon")
     args = parser.parse_args()
     model = Model()

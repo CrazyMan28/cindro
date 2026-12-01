@@ -24,8 +24,8 @@ android {
         applicationId = "com.cindro.app"
         minSdk = 30 // E10.09: Keystore user-auth keys for approvals (no degraded path)
         targetSdk = 36
-        versionCode = 75
-        versionName = "0.26.0"
+        versionCode = 76
+        versionName = "0.26.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -45,6 +45,9 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             isMinifyEnabled = false
+            if (providers.gradleProperty("includeEmulatorAbi").isPresent) {
+                ndk { abiFilters.addAll(listOf("arm64-v8a", "x86_64")) }
+            }
         }
         release {
             isMinifyEnabled = false

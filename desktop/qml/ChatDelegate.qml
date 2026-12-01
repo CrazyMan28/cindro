@@ -150,6 +150,7 @@ Item {
             case "tool_result":  return toolResultComp
             case "diff":         return diffComp
             case "approval":     return approvalComp
+            case "chat_card":    return transcriptCardComp
             case "question":     return questionComp
             case "error":        return errorComp
             default:             return messageComp
@@ -935,6 +936,46 @@ Item {
         DiffReviewPanel {
             path: del.toolName
             patch: del.text
+        }
+    }
+
+    Component {
+        id: transcriptCardComp
+        ColumnLayout {
+            id: transcriptCard
+            width: parent ? parent.width : 0
+            readonly property var event: JSON.parse(del.text)
+            property bool connectionsOpen: false
+            onEventChanged: connectionsOpen = false
+            ApprovalCard {
+                Layout.fillWidth: true
+                visible: transcriptCard.event.card_type === "approval"
+                readonly property var pending: (bridge.pendingApprovals || [])
+                    .find(a => a.id === transcriptCard.event.card_id)
+                actionable: !!pending
+                compact: false
+                ask: ({ id: transcriptCard.event.card_id, card: transcriptCard.event.card || {},
+                        at: transcriptCard.event.ts || (pending && pending.at) || 0,
+                        waiting: !!pending && pending.waiting })
+                bot: ({ name: del.botName, body: del.botBody, colour: del.botColour })
+            }
+            Btn {
+                visible: transcriptCard.event.card_type === "setup_review"
+                text: transcriptCard.event.card && transcriptCard.event.card.name
+                      ? qsTr("Review setup proposal for %1").arg(transcriptCard.event.card.name)
+                      : qsTr("Review setup card")
+                onClicked: Theme.onboardingReviewRequested()
+            }
+            Btn {
+                visible: transcriptCard.event.card_type === "connectors"
+                text: transcriptCard.connectionsOpen ? qsTr("Close connector settings") : qsTr("Open connector settings")
+                onClicked: transcriptCard.connectionsOpen = !transcriptCard.connectionsOpen
+            }
+            Loader {
+                Layout.fillWidth: true
+                active: transcriptCard.connectionsOpen
+                sourceComponent: ConnectionsCard {}
+            }
         }
     }
 

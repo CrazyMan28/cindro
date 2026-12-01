@@ -69,6 +69,7 @@ public:
     QJsonObject threadParams() const;
 
 signals:
+    void providerThreadOpened(bool resumed);
     void accountResult(const QString &method, const QJsonObject &result, const QString &error);
     void accountNotice(const QString &method, const QJsonObject &params);
 

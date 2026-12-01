@@ -243,6 +243,12 @@ bool SessionStore::migrate()
             && M::exec(db, QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_standing_bot"
                                           " ON sessions(standing_bot_id) WHERE standing_bot_id IS NOT NULL"), err);
     });
+    mig.addStep(3, QStringLiteral("idempotent user message IDs"), [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        return M::addColumnIfMissing(db, QStringLiteral("events"), QStringLiteral("message_id"), QStringLiteral("TEXT"), err)
+            && M::exec(db, QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_user_message"
+                                          " ON events(session_id,message_id) WHERE message_id IS NOT NULL"), err);
+    });
     const SchemaMigrator::Result mr = mig.run();
     if (!mr.ok) {
         m_lastError = mr.error;
@@ -331,21 +337,31 @@ QString SessionStore::standingSession(const QString &botId)
 
 bool SessionStore::promoteExecutiveSession(const QString &sessionId)
 {
-    if (standingSession(QStringLiteral("exec")) == sessionId)
-        return true;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE sessions SET standing_bot_id='exec' WHERE id=?"
+                             " AND target_ref='executive-onboarding' AND standing_bot_id IS NULL"
+                             " AND NOT EXISTS (SELECT 1 FROM sessions WHERE standing_bot_id='exec')"));
+    q.addBindValue(sessionId);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return q.numRowsAffected() == 1 || !standingSession(QStringLiteral("exec")).isEmpty();
+}
+
+bool SessionStore::restoreStandingExecutiveSession(const QString &setupId, const QString &standingId)
+{
     if (!m_db.transaction()) {
         m_lastError = m_db.lastError().text();
         return false;
     }
     QSqlQuery q(m_db);
-    if (q.exec(QStringLiteral("UPDATE sessions SET standing_bot_id=NULL WHERE standing_bot_id='exec'"))) {
-        q.prepare(QStringLiteral("UPDATE sessions SET standing_bot_id='exec' WHERE id=?"
-                                 " AND target_ref='executive-onboarding' AND standing_bot_id IS NULL"));
-        q.addBindValue(sessionId);
-        if (q.exec() && q.numRowsAffected() == 1 && m_db.commit())
-            return true;
-    }
-    m_lastError = q.lastError().isValid() ? q.lastError().text() : m_db.lastError().text();
+    q.prepare(QStringLiteral("UPDATE sessions SET standing_bot_id=NULL WHERE id=?"
+                             " AND target_ref='executive-onboarding' AND standing_bot_id='exec'"));
+    q.addBindValue(setupId);
+    if (q.exec() && q.numRowsAffected() == 1 &&
+        adoptStandingSession(QStringLiteral("exec"), standingId) && m_db.commit())
+        return true;
     m_db.rollback();
     return false;
 }
@@ -571,12 +587,16 @@ int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEve
 
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
-        "INSERT INTO events (session_id,seq,json,ts) VALUES (?,?,?,?)"));
+        "INSERT INTO events (session_id,seq,json,ts,message_id) VALUES (?,?,?,?,?)"));
     q.addBindValue(sessionId);
     q.addBindValue(seq);
     q.addBindValue(QString::fromUtf8(json));
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     q.addBindValue(nowMs);
+    const bool userMessage = ev.kind == NormalizedBrainEvent::Kind::Message &&
+        ev.fields.value(QStringLiteral("role")).toString() == QStringLiteral("user");
+    const QString messageId = userMessage ? ev.fields.value(QStringLiteral("message_id")).toString() : QString();
+    q.addBindValue(messageId.isEmpty() ? QString() : messageId);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return -1;
@@ -781,6 +801,17 @@ QVector<StoredEvent> SessionStore::eventsSince(const QString &sessionId, int sin
     if (hasMore)
         *hasMore = more;
     return out;
+}
+
+bool SessionStore::hasUserMessage(const QString &sessionId, const QString &messageId)
+{
+    if (messageId.isEmpty())
+        return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM events WHERE session_id=? AND message_id=?"));
+    q.addBindValue(sessionId);
+    q.addBindValue(messageId);
+    return q.exec() && q.next();
 }
 
 int SessionStore::lastSeq(const QString &sessionId)

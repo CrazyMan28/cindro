@@ -218,6 +218,8 @@ data class ApprovalCardEvent(
     val policyRev: Int,
     /** E10: what the phone signs (approval_id, nonce, action_hash, policy_rev, expires_at, scopes, daemon_fp). */
     val challenge: JsonObject? = null,
+    val inTranscript: Boolean = false,
+    val kind: String = "",
 ) {
     companion object {
         /** The button label for a choice — identical to the desktop's labels. */
@@ -265,6 +267,8 @@ data class ApprovalCardEvent(
                 actionHash = c.s("action_hash").orEmpty(),
                 policyRev = c.get("policy_rev")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
                 challenge = d.get("challenge")?.takeIf { it.isJsonObject }?.asJsonObject,
+                inTranscript = d.get("chat_transcript")?.takeIf { it.isJsonPrimitive }?.asBoolean == true,
+                kind = d.s("kind").orEmpty(),
             )
         }
     }

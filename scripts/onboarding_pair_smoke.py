@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 from pathlib import Path
 import sys
 
-from onboarding_smoke import FIXTURE, start, turn, until
+from onboarding_smoke import NATIVE_CARD_FIXTURE, start, turn, until
 from smoke_lib import Daemon, control, finish, find_jarvisd, ok, pair_device
 
 
@@ -17,8 +18,10 @@ async def run(d, sidebar):
     state = await start(admin, False)
     sid = state["session_id"]
     await until(lambda: admin.call("onboarding.get"), lambda s: not s.get("busy"))
+    await turn(admin, sid, "Please create a calendar specialist")
     await turn(admin, sid, "PAIR_CARD")
     pending = await admin.call("onboarding.get")
+    ok(any(c["kind"] == "bot" for c in pending["cards"].values()), "the desktop receives the editable specialist card")
     ok(any(c["kind"] == "pair" for c in pending["cards"].values()), "the model requested a typed pairing card")
     pair = await admin.call("devices.pair_start")
     ok("<svg" in pair.get("qr_svg", "") and bool(pair.get("code")), "the native pairing API creates a real QR")
@@ -36,18 +39,25 @@ async def run(d, sidebar):
     env = d.env()
     env.update({"QT_QPA_PLATFORM": f"offscreen:configfile={screen}", "QT_FORCE_STDERR_LOGGING": "1",
                 "CINDRO_SHOT_DELAY_MS": "5500"})
+    if sys.platform == "win32":
+        env.update({"QT_QPA_PLATFORM": "windows", "QT_QUICK_BACKEND": "software"})
     shot = Path(d.home, "pair-card.png")
     process = await asyncio.create_subprocess_exec(str(sidebar), "--page", "onboarding", "--shot", str(shot),
         env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), 25)
+        output, _ = await asyncio.wait_for(process.communicate(), 45)
     finally:
         if process.returncode is None:
             process.terminate()
             await process.wait()
-    issues = [line for line in output.decode(errors="replace").splitlines()
+    ui_log = output.decode(errors="replace")
+    issues = [line for line in ui_log.splitlines()
               if "OnboardingChat.qml:" in line or "ConnectionsCard.qml:" in line or "QQmlApplicationEngine failed" in line]
     ok(process.returncode == 0 and shot.is_file(), "the desktop renders the setup overlay", process.returncode)
+    ok("uistate:onboarding-card:bot" in ui_log and "uistate:onboarding-card:pair" in ui_log,
+       "the rendered setup page instantiates the specialist and pairing cards")
+    if process.returncode != 0 or not shot.is_file() or "uistate:onboarding-card:bot" not in ui_log:
+        print(ui_log)
     ok(not issues, "setup QML reports no runtime errors", issues[:10])
 
 
@@ -61,7 +71,16 @@ async def main():
     if not binary:
         parser.error("pass --jarvisd PATH")
     sidebar = Path(args.sidebar) if args.sidebar else Path(binary).parent.parent / "desktop" / "cindro-sidebar"
-    d = Daemon(binary, "cindro-pair-card-", fake_codex=FIXTURE)
+    d = Daemon(binary, "cindro-pair-card-", fake_codex=NATIVE_CARD_FIXTURE)
+    if sys.platform == "win32":
+        fixture = Path(d.home, "bin", "codex_fixture.py")
+        fixture.write_text(NATIVE_CARD_FIXTURE, encoding="utf-8")
+        Path(d.home, "bin", "codex.cmd").write_text(f'@"{sys.executable}" "{fixture}" %*\n', encoding="utf-8")
+        names = ("SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA")
+        d.extra_env.update({name: os.environ[name] for name in names if name in os.environ})
+        d.extra_env.update(PATH=os.pathsep.join((str(fixture.parent), os.environ["PATH"])),
+                           USERPROFILE=d.home, JARVIS_CONFIG_DIR=d.cfg,
+                           JARVIS_DATA_DIR=str(Path(d.home, "data")))
     try:
         d.start()
         await d.wait_ready()

@@ -143,11 +143,6 @@ QString ControlServer::ensureStanding(const QString &botId, QString *err)
             *err = QStringLiteral("only an active executive or specialist has a standing session");
         return QString();
     }
-    if (b->kind == QStringLiteral("executive")) {
-        const QString setup = str(onboardingState(), "session_id");
-        if (!setup.isEmpty())
-            return setup;
-    }
     const QString existing = m_store.standingSession(b->id);
     if (!existing.isEmpty())
         return existing;
@@ -237,7 +232,8 @@ void ControlServer::syncHeldQueues()
         const QJsonObject data{{QStringLiteral("text"), it->text},
                                {QStringLiteral("images"), QJsonArray::fromStringList(it->images)},
                                {QStringLiteral("source"), it->source},
-                               {QStringLiteral("schedule_id"), it->scheduleId}};
+                               {QStringLiteral("schedule_id"), it->scheduleId},
+                               {QStringLiteral("message_id"), it->messageId}};
         if (m_heldTurnData.value(it.key()) != data) {
             m_team.putHeld(QStringLiteral("pending_turn"), it.key(), data);
             m_heldTurnData.insert(it.key(), data);
@@ -279,7 +275,7 @@ void ControlServer::restoreHeldQueues()
             for (const QJsonValue &x : v.value(QStringLiteral("images")).toArray())
                 images << x.toString();
             QString err;
-            sendToSession(sid, str(v, "text"), images, &err, str(v, "source"), str(v, "schedule_id"));
+            sendToSession(sid, str(v, "text"), images, &err, str(v, "source"), str(v, "schedule_id"), false, str(v, "message_id"));
         }
     });
 }
@@ -405,7 +401,7 @@ QString ControlServer::callerBot(const QJsonObject &p)
 
 bool ControlServer::gatewayTeamAllowed(const SessionRow &row)
 {
-    return !isExecutiveSetup(row) && row.standingBotId == QStringLiteral("exec") &&
+    return row.standingBotId == QStringLiteral("exec") &&
            m_store.standingSession(QStringLiteral("exec")) == row.id;
 }
 
@@ -551,7 +547,9 @@ QString ControlServer::askTeamApproval(const QString &sid, const QString &questi
     d.decision = QStringLiteral("ask");
     d.reason = question;
     d.policyRev = m_policy.rev();
+    const auto row = m_store.get(sid);
     const QJsonObject payload{{QStringLiteral("team_action"), action},
+                              {QStringLiteral("chat_transcript"), row && gatewayTeamAllowed(*row)},
                               {QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
                                                                       {QStringLiteral("action_hash"), a.hash()},
                                                                       {QStringLiteral("actor"), a.actor},
@@ -750,6 +748,12 @@ Response ControlServer::dispatchTeam(const Request &req)
             b->colour = str(id, "colour");
         if (id.contains(QStringLiteral("personality")))
             b->personality = str(id, "personality").left(240);
+        if (p.contains(QStringLiteral("voice_id"))) {
+            const QString voice = str(p, "voice_id");
+            if (!isConfiguredVoice(voice))
+                return fail(QStringLiteral("bad_request"), QStringLiteral("choose an available voice"));
+            b->voiceId = voice;
+        }
         if (p.contains(QStringLiteral("workspace_root")) && str(p, "workspace_root") != b->workspaceRoot)
             return fail(QStringLiteral("approval_required"),
                         QStringLiteral("use workspace.request_root to add an approved folder"));

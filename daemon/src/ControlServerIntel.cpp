@@ -334,7 +334,20 @@ bool ControlServer::syncStandingModel(const QString &sid, QString *error)
         if (current == configured)
             return true;
     }
-    if (!switchSessionModel(*row, brain, model)) {
+    // Older standing rows can already be on the requested Codex model
+    // without a profile snapshot. Adopting that snapshot or changing effort
+    // only requires a fresh adapter, and can resume the same on-disk thread.
+    const bool sameThread = row->brain == brain && row->model == model &&
+        ((next && previous && next->provider == previous->provider) ||
+         (next && !previous && (brain == QStringLiteral("codex") || brain == QStringLiteral("claude"))));
+    if (sameThread) {
+        if (Brain *live = m_brains.take(sid)) {
+            live->disconnect(this);
+            live->deleteLater();
+        }
+        m_policyGuided.remove(sid);
+        m_coworkGuided.remove(sid);
+    } else if (!switchSessionModel(*row, brain, model)) {
         if (error)
             *error = m_store.lastError();
         return false;
@@ -872,6 +885,7 @@ Response ControlServer::dispatchIntel(const Request &req)
                 QStringLiteral("ask"), QStringLiteral("profile"), propose ? caller : QString(), d.reason,
                 QJsonArray{QStringLiteral("Change it"), QStringLiteral("Keep")}, QStringLiteral("high"),
                 QJsonObject{{remove ? QStringLiteral("profile_remove") : QStringLiteral("profile_set"), pr->toJson()},
+                            {QStringLiteral("chat_transcript"), propose},
                             {QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
                                                                     {QStringLiteral("action_hash"), a.hash()},
                                                                     {QStringLiteral("actor"), a.actor},

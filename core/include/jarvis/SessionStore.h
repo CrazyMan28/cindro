@@ -152,6 +152,7 @@ public:
     QString standingBot(const QString &sessionId);
     bool adoptStandingSession(const QString &botId, const QString &sessionId);
     bool promoteExecutiveSession(const QString &sessionId);
+    bool restoreStandingExecutiveSession(const QString &setupId, const QString &standingId);
     std::optional<SessionRow> get(const QString &id);
     QVector<SessionRow> list();
     bool updateState(const QString &id, const QString &state);
@@ -180,6 +181,7 @@ public:
                                      bool *hasMore = nullptr);
     // Highest seq stored for the session, -1 when it has no events.
     int lastSeq(const QString &sessionId);
+    bool hasUserMessage(const QString &sessionId, const QString &messageId);
 
     // Windowed, render-ready history for opening a chat (the "fast open" path).
     // Walks the session's events NEWEST-first and returns up to `maxItems`

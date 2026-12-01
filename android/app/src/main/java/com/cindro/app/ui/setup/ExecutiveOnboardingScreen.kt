@@ -30,9 +30,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,6 +65,7 @@ private val colours = listOf("#f4f4f5", "#8ab4f8", "#c7a3ff", "#fb7185", "#fbbf2
 private val colourPattern = Regex("^#[0-9a-fA-F]{6}$")
 
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 fun ExecutiveOnboardingScreen(
     repo: JarvisRepository,
     activity: FragmentActivity,
@@ -76,7 +81,7 @@ fun ExecutiveOnboardingScreen(
     var busy by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var approval by remember { mutableStateOf<ApprovalCardEvent?>(null) }
+    val approvals = remember { mutableStateMapOf<String, ApprovalCardEvent>() }
     var composer by remember { mutableStateOf("") }
     var partial by remember { mutableStateOf("") }
     var modelOpen by remember { mutableStateOf(false) }
@@ -122,8 +127,8 @@ fun ExecutiveOnboardingScreen(
         accept(result)
         val approvalId = result.text("approval_id")
         if (approvalId.isNotEmpty()) {
-            approval = repo.approvalPending().objects("approvals").mapNotNull(ApprovalCardEvent::fromData)
-                .firstOrNull { it.approvalId == approvalId }
+            repo.approvalPending().objects("approvals").mapNotNull(ApprovalCardEvent::fromData)
+                .firstOrNull { it.approvalId == approvalId }?.let { approvals[approvalId] = it }
         }
     }
     LaunchedEffect(pushed, online) { if (online) pushed?.let(::accept) }
@@ -150,6 +155,24 @@ fun ExecutiveOnboardingScreen(
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = e.message.orEmpty() }
         }
+    }
+    LaunchedEffect(online, sid) {
+        approvals.clear()
+        if (!online || sid.isEmpty()) return@LaunchedEffect
+        try {
+            repo.approvalPending().objects("approvals").mapNotNull(ApprovalCardEvent::fromData)
+                .filter { it.kind == "onboarding" && it.sessionId == sid }
+                .forEach { approvals[it.approvalId] = it }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { error = e.message.orEmpty() }
+    }
+    LaunchedEffect(sid) {
+        repo.approvalCards.collect {
+            if (it.kind == "onboarding" && it.sessionId == sid) approvals[it.approvalId] = it
+        }
+    }
+    LaunchedEffect(sid) {
+        repo.approvalResolved.collect { approvals.remove(it) }
     }
     LaunchedEffect(sid) {
         if (sid.isEmpty()) return@LaunchedEffect
@@ -199,11 +222,20 @@ fun ExecutiveOnboardingScreen(
         catch (e: Exception) { error = e.message.orEmpty() }
     }
     LaunchedEffect(ordered.size) {
-        if (ordered.isNotEmpty()) list.scrollToItem(ordered.lastIndex)
+        if (ordered.isNotEmpty() && cards.isEmpty()) list.scrollToItem(ordered.lastIndex)
+    }
+    val latestCard = cards.lastOrNull()?.text("id")
+    LaunchedEffect(latestCard) {
+        if (latestCard != null && setup.text("phase") == "active") {
+            val preceding = ordered.size + (if (partial.isNotEmpty() || busy) 1 else 0) +
+                (if (modelOpen) 1 else 0) + (if (progressOpen) 1 else 0)
+            list.scrollToItem(preceding + cards.lastIndex)
+        }
     }
 
     Column(
-        Modifier.fillMaxSize().background(DesignTokens.bg).statusBarsPadding().navigationBarsPadding()
+        Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }
+            .background(DesignTokens.bg).statusBarsPadding().navigationBarsPadding()
             .imePadding().padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -214,8 +246,8 @@ fun ExecutiveOnboardingScreen(
                 Text(executive.text("name").ifEmpty { "Executive setup" }, color = DesignTokens.fg)
                 Text(selection.text("model").ifEmpty { "cindro-core" }, color = DesignTokens.mut)
             }
-            TextButton(onClick = {
-                if (!online || setup.text("phase") == "completed") onDone()
+            TextButton(enabled = online, onClick = {
+                if (setup.text("phase") == "completed") onDone()
                 else run { repo.rpc("onboarding.suspend"); onDone() }
             }) { Text("Finish later") }
         }
@@ -290,15 +322,18 @@ fun ExecutiveOnboardingScreen(
         }
         if (!online) Text("Waiting for cindro-core", color = DesignTokens.mut)
         if (error.isNotEmpty()) Text(error, color = DesignTokens.fg, modifier = Modifier.heightIn(max = 76.dp))
-        approval?.let { pending ->
-            TextButton(onClick = { context.startActivity(ApprovalActivity.intent(context, pending)); approval = null }) {
-                Text("Review pending approval")
+        if (setup.text("phase") == "active") {
+            approvals.values.filter { it.sessionId == sid }.forEach { pending ->
+                TextButton(onClick = { context.startActivity(ApprovalActivity.intent(context, pending)) }) {
+                    Text(pending.question.ifBlank { "Review pending approval" })
+                }
             }
         }
         if (sid.isNotEmpty() && setup.text("phase") == "active") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(value = composer, onValueChange = { composer = it },
-                    label = { Text("Message your executive") }, maxLines = 4, modifier = Modifier.weight(1f))
+                    label = { Text("Message your executive") }, maxLines = 4,
+                    modifier = Modifier.weight(1f).testTag("executive-setup-composer"))
                 TextButton(enabled = online && (busy || (!sending && composer.isNotBlank())), onClick = {
                     if (busy) run { repo.cancel(sid) }
                     else {
@@ -406,16 +441,17 @@ private fun ProposalCard(
         "memory_review" to "Review memories", "objective" to "Setup objective", "progress" to "Setup progress",
         "memory_edit" to "Correct a memory", "memory_remove" to "Remove a memory",
         "bot_update" to "Update specialist", "connector_access" to "Connector access",
+        "bot_permission" to "Specialist tool permission",
     )
     val fields = when (kind) {
         "identity" -> listOf("name", "user_name", "personality", "body", "colour").filter { card.has(it) }
         "memory", "memory_edit" -> listOf("text")
         "memory_remove" -> listOf("reason")
-        "bot_update" -> listOf("name", "body", "colour", "personality").filter { card.has(it) }
+        "bot_update" -> listOf("name", "body", "colour", "personality", "responsibilities").filter { card.has(it) }
         "connector_access" -> listOf("bot_id", "scope", "decision")
+        "bot_permission" -> listOf("bot_id", "tool", "decision")
         "briefing" -> listOf("time", "days", "tz")
-        "bot" -> listOf("name", "personality", "body", "colour", "reason", "responsibilities", "tools",
-            "permissions", "workspace", "automations")
+        "bot" -> listOf("name", "personality", "body", "colour", "reason", "responsibilities")
         "objective" -> listOf("objective", "status")
         else -> emptyList()
     }
@@ -430,8 +466,21 @@ private fun ProposalCard(
             val label = field.replace('_', ' ').replaceFirstChar(Char::uppercaseChar)
             OutlinedTextField(
                 value = edits[field] ?: card.text(field), onValueChange = { edits[field] = it },
-                label = { Text(label) }, modifier = Modifier.fillMaxWidth(), maxLines = 4,
+                label = { Text(label) },
+                modifier = Modifier.fillMaxWidth().testTag("proposal-${kind}-${field}"), maxLines = 4,
             )
+        }
+        if (kind == "bot" || (kind == "bot_update" && card.has("voice_id"))) {
+            var voices by remember { mutableStateOf(emptyList<JsonObject>()) }
+            LaunchedEffect(Unit) {
+                try { voices = repo.voiceListVoices().objects("voices") }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { }
+            }
+            SetupPicker("Specialist voice", listOf("" to "Default voice") +
+                voices.map { it.text("id") to it.text("label") }, edits["voice_id"] ?: card.text("voice_id")) {
+                edits["voice_id"] = it
+            }
         }
         val requiresModel = kind == "bot" || kind == "model" || (kind == "bot_update" && card.has("provider"))
         when {

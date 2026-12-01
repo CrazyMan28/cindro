@@ -235,10 +235,22 @@ void AgentDesktop::killProc(QProcess *p, int graceMs)
         return;
     p->disconnect();
     if (p->state() != QProcess::NotRunning) {
-        p->terminate();
-        if (!p->waitForFinished(graceMs))
+        // Frozen engine launchers can exit before the child that owns the
+        // listening socket. These processes are started in private Unix
+        // sessions. Signal that group as well as waiting on the QProcess.
+        const pid_t pid = pid_t(p->processId());
+        const bool privateGroup = pid > 1 && ::getpgid(pid) == pid;
+        if (privateGroup)
+            ::kill(-pid, SIGTERM);
+        else
+            p->terminate();
+        const bool stopped = p->waitForFinished(graceMs);
+        if (privateGroup)
+            ::kill(-pid, SIGKILL);
+        else if (!stopped)
             p->kill();
-        p->waitForFinished(graceMs);
+        if (!stopped)
+            p->waitForFinished(graceMs);
     }
     p->deleteLater();
 }
@@ -609,9 +621,17 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
     });
     // Reuse an engine endpoint only for the same authenticated session.
     if (auto r = m_reserved.find(sessionId); r != m_reserved.end()) {
-        d.info.port = r->second.first;
-        d.info.bearer = r->second.second;
-    } else {
+        QTcpServer probe;
+        if (probe.listen(QHostAddress::LocalHost, quint16(r->second.first))) {
+            d.info.port = r->second.first;
+            d.info.bearer = r->second.second;
+        } else {
+            // A stale listener must not keep all retries tied to an unusable
+            // endpoint. The gateway resolves the current route and credential.
+            m_reserved.erase(r);
+        }
+    }
+    if (d.info.port == 0) {
         d.info.port = nextPort();
         if (d.info.port == 0)
             return fail(QStringLiteral("no free loopback port for the desktop engine"));

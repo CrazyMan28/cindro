@@ -71,8 +71,21 @@ Rectangle {
     }
 
     onMessagesChanged: {
-        if (scroll.contentItem && scroll.contentHeight > scroll.availableHeight)
+        if (cards.length === 0 && scroll.contentItem && scroll.contentHeight > scroll.availableHeight)
             Qt.callLater(() => scroll.contentItem.contentY = Math.max(0, scroll.contentHeight - scroll.availableHeight))
+    }
+    readonly property string latestProposalId: {
+        const order = setupData.card_order || []
+        return order.length ? order[order.length - 1] : ""
+    }
+    onLatestProposalIdChanged: {
+        if (!latestProposalId) return
+        Qt.callLater(function () {
+            const index = setup.cards.findIndex(card => card.id === setup.latestProposalId)
+            const item = index >= 0 ? proposalItems.itemAt(index) : null
+            if (item && scroll.contentItem)
+                scroll.contentItem.contentY = Math.min(item.y, Math.max(0, scroll.contentHeight - scroll.availableHeight))
+        })
     }
     onSidChanged: {
         known = ({})
@@ -226,10 +239,8 @@ Rectangle {
             Btn {
                 text: qsTr("Finish later")
                 small: true
-                onClicked: {
-                    if (bridge.connected) setup.call("suspend")
-                    else setup.finished()
-                }
+                enabled: bridge.connected
+                onClicked: setup.call("suspend")
             }
         }
 
@@ -367,11 +378,16 @@ Rectangle {
                     }
                 }
                 Repeater {
+                    id: proposalItems
                     model: setup.cards
                     delegate: Rectangle {
                         id: proposal
                         required property var modelData
                         readonly property string kind: modelData.kind
+                        Component.onCompleted: {
+                            if (typeof shotMode !== "undefined" && shotMode)
+                                console.info("uistate:onboarding-card:" + kind)
+                        }
                         readonly property var changes: setup.cardEdits[modelData.id] || {}
                         readonly property var labels: ({
                             identity: qsTr("Executive identity"), model: qsTr("Executive model"),
@@ -383,15 +399,17 @@ Rectangle {
                             memory_review: qsTr("Review memories"), objective: qsTr("Setup objective"),
                             memory_edit: qsTr("Correct a memory"), memory_remove: qsTr("Remove a memory"),
                             bot_update: qsTr("Update specialist"), connector_access: qsTr("Connector access"),
+                            bot_permission: qsTr("Specialist tool permission"),
                             progress: qsTr("Setup progress")
                         })
                         readonly property var editable: ({
                             identity: ["name", "user_name", "personality", "body", "colour"],
                             memory: ["text"], memory_edit: ["text"], memory_remove: ["reason"],
                             briefing: ["time", "days", "tz"],
-                            bot_update: ["name", "body", "colour", "personality"],
+                            bot_update: ["name", "body", "colour", "personality", "responsibilities"],
                             connector_access: ["bot_id", "scope", "decision"],
-                            bot: ["name", "personality", "body", "colour", "reason", "responsibilities", "tools", "permissions", "workspace", "automations"],
+                            bot_permission: ["bot_id", "tool", "decision"],
+                            bot: ["name", "personality", "body", "colour", "reason", "responsibilities"],
                             objective: ["objective", "status"]
                         })[kind] || []
                         Layout.fillWidth: true
@@ -423,10 +441,10 @@ Rectangle {
                                     id: fieldRow
                                     required property string modelData
                                     Layout.fillWidth: true
-                                    Copy { text: fieldRow.modelData.replaceAll("_", " "); color: Tokens.mut; font.pixelSize: 12 }
+                                    Copy { text: fieldRow.modelData.replace(/_/g, " "); color: Tokens.mut; font.pixelSize: 12 }
                                     SetupField {
                                         Layout.fillWidth: true
-                                        Accessible.name: fieldRow.modelData.replaceAll("_", " ")
+                                        Accessible.name: fieldRow.modelData.replace(/_/g, " ")
                                         text: proposal.changes[fieldRow.modelData] ?? proposal.modelData[fieldRow.modelData] ?? ""
                                         onTextEdited: {
                                             const edits = Object.assign({}, setup.cardEdits)
@@ -442,6 +460,21 @@ Rectangle {
                                 visible: proposal.kind === "bot" || (proposal.kind === "bot_update" && !!proposal.modelData.provider)
                                 Layout.fillWidth: true
                                 initial: proposal.modelData
+                            }
+                            SetupChoice {
+                                visible: proposal.kind === "bot" || (proposal.kind === "bot_update" && proposal.modelData.voice_id !== undefined)
+                                Layout.fillWidth: true
+                                Accessible.name: qsTr("Specialist voice")
+                                model: [{id: "", label: qsTr("Default voice")}].concat(setup.voices)
+                                textRole: "label"
+                                currentIndex: model.findIndex(v => v.id === (proposal.changes.voice_id ?? proposal.modelData.voice_id ?? ""))
+                                displayText: currentIndex >= 0 ? currentText : qsTr("Choose a specialist voice")
+                                Component.onCompleted: if (visible && !setup.voices.length) bridge.listVoices()
+                                onActivated: function(i) {
+                                    const edits = Object.assign({}, setup.cardEdits)
+                                    edits[proposal.modelData.id] = Object.assign({}, proposal.changes, {voice_id: model[i].id})
+                                    setup.cardEdits = edits
+                                }
                             }
                             Loader {
                                 active: ["connections", "device", "workspace"].includes(proposal.kind)

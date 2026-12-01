@@ -171,6 +171,14 @@ jobs:
           CINDRO_SIGN_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.WINDOWS_SIGN_PASSWORD || '' }}
         run: .\windows\scripts\build.ps1 -Version ${{ steps.ver.outputs.version }} -VcpkgRoot $env:VCPKG_ROOT -FastCompress:$${{ github.event_name == 'pull_request' }}
 
+      - name: Render the onboarding cards in the Windows app
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          python -m pip install websockets pynacl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/onboarding_pair_smoke.py --jarvisd windows/dist/payload/jarvisd.exe --sidebar windows/dist/payload/cindro-sidebar.exe
+
       - name: Upload installer artifact
         # Installer is already built above; a transient GitHub artifact-storage
         # quota hit must not red the PR. Short retention stops re-accumulation.

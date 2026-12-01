@@ -112,8 +112,8 @@ public:
     bool has(const QString &sessionId) const { return info(sessionId).up; }
 
     // Kill the engine + nested sway. Idempotent. The session's port + bearer
-    // RESERVATION is KEPT, so a later ensure() re-provisions an IDENTICAL engine
-    // (same URL + token) — a brain that baked the MCP config at spawn keeps working.
+    // Reservation is kept and reused when the port is available. The gateway
+    // resolves the current route if another listener occupied the reserved port.
     // This is what makes idle-teardown-for-battery safe.
     void teardown(const QString &sessionId);
     void teardownAll();

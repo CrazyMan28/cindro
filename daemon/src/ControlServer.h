@@ -312,7 +312,7 @@ public:
     bool sendToSession(const QString &sessionId, const QString &text,
                        const QStringList &images, QString *err,
                        const QString &turnSource = {}, const QString &scheduleId = {},
-                       bool setupRetry = false);
+                       bool setupRetry = false, const QString &messageId = {});
     bool cancelSession(const QString &sessionId, QString *err);
     // Permanently delete a session: cancel/tear down its live brain + nested
     // desktop first, then drop the row + its event stream from the store.
@@ -485,7 +485,7 @@ private:
     // Persist + fan out a DAEMON-synthesized lifecycle event (turn_started on
     // send, final{cancelled} on Stop) to every surface WITHOUT onBrainEvent's
     // side effects (task-done toasts, hooks, subagent wakes, push).
-    void publishLifecycleEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
+    int publishLifecycleEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
     // Sessions whose current turn was already announced by the daemon's own
     // turn_started — a brain-emitted duplicate (codex/api) is swallowed.
     QSet<QString> m_turnAnnounced;
@@ -933,6 +933,8 @@ private:
     // `agentMcpOverrides` (args non-empty for coworker+agent) replaces the
     // global computer-use override with the per-session nested-desktop engine,
     // and carries the bearer env vars for the codex child.
+    void loadSessionProfile(const SessionRow &row);
+    bool brainCanUseDesktop(const SessionRow &row);
     Brain *makeBrain(const SessionRow &row, const QString &cwdOverride);
 
     AgentDesktopInfo ensureAgentDesktop(const QString &sessionId, QString *err);
@@ -1167,6 +1169,8 @@ private:
     int m_gatewayPort = 0;
     QHash<QString, QString> m_gatewayTokens;            // token -> session id (audience)
     QHash<QString, QString> m_gatewayTokenBySession;
+    QHash<QString, QJsonObject> m_sessionDiagnostics;
+    Response handleSessionDiagnostics(const Request &req);
     QJsonObject m_toolPins;                             // "server/tool" -> {schema_hash, approved_at, state}
     QHash<QString, QString> m_gatewayApprovals;         // session|action hash -> approval id
     void startGateway();
@@ -1285,6 +1289,7 @@ private:
         QStringList images;
         QString source;
         QString scheduleId;
+        QString messageId;
     };
     QHash<QString, HeldTurn> m_injectionHeld;
     // Turns the user sent while the brain was still busy; flushed on turnFinished
@@ -1668,10 +1673,12 @@ public:
     Response applyOnboardingCard(const Request &req, const QJsonObject &card);
     static bool isExecutiveConversation(const SessionRow &row);
     bool isExecutiveSetup(const SessionRow &row) const;
+    bool isActiveOnboarding(const QString &sid) const;
+    QJsonObject presentOnboardingCard(const QString &sid, const QJsonObject &proposal);
     void refreshExecutiveConversation();
     QJsonObject m_onboarding;
     QHash<QString, QJsonArray> m_onboardingCards;
-    QString m_onboardingPartial;
+    QSet<QString> m_cardPresentedThisTurn;
     QJsonArray m_onboardingCodexModels;
     QJsonObject m_onboardingCodexAccount;
     QSet<QString> m_onboardingCodexQueries;

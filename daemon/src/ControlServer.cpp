@@ -769,6 +769,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handleSessionList(req);
     else if (m == QStringLiteral("session.history"))
         resp = handleSessionHistory(req);
+    else if (m == QStringLiteral("session.diagnostics"))
+        resp = handleSessionDiagnostics(req);
     else if (m == QStringLiteral("session.search"))
         resp = handleSessionSearch(req);
     else if (m == QStringLiteral("session.set_goals"))
@@ -3005,10 +3007,18 @@ Response ControlServer::handleModelList(const Request &req)
     return Response::success(req.id, result);
 }
 
-Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverride)
+void ControlServer::loadSessionProfile(const SessionRow &row)
 {
-    const bool onboarding = isExecutiveSetup(row);
-    if (onboarding && !m_sessionProfile.contains(row.id)) {
+    if (m_sessionProfile.contains(row.id))
+        return;
+    // E14: a session's model profile survives a daemon restart.
+    const QJsonValue stored = m_memSettings.value(QStringLiteral("session_profiles")).toObject().value(row.id);
+    const auto profile = stored.isObject() ? ModelProfile::fromJson(stored.toObject()) : m_modelProfiles.get(stored.toString());
+    if (profile && row.brain == profile->brainName()) {
+        m_sessionProfile.insert(row.id, *profile);
+        return;
+    }
+    if (isExecutiveSetup(row)) {
         const auto selection = onboardingState().value(QStringLiteral("selection")).toObject();
         ModelProfile profile;
         profile.roleKey = QStringLiteral("executive");
@@ -3018,13 +3028,30 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         if (!profile.provider.isEmpty())
             m_sessionProfile.insert(row.id, profile);
     }
-    // E14: a session's model profile survives a daemon restart.
-    if (!m_sessionProfile.contains(row.id)) {
-        const QJsonValue stored = m_memSettings.value(QStringLiteral("session_profiles")).toObject().value(row.id);
-        const auto profile = stored.isObject() ? ModelProfile::fromJson(stored.toObject()) : m_modelProfiles.get(stored.toString());
-        if (profile && row.brain == profile->brainName())
-            m_sessionProfile.insert(row.id, *profile);
-    }
+}
+
+bool ControlServer::brainCanUseDesktop(const SessionRow &row)
+{
+    loadSessionProfile(row);
+    const ModelProfile profile = m_sessionProfile.value(row.id);
+    if (profile.chatOnly)
+        return false;
+    if (row.brain == QStringLiteral("codex") || row.brain == QStringLiteral("claude"))
+        return true;
+    if (row.brain != QStringLiteral("api"))
+        return false;
+    ApiBrain::Options opts;
+    opts.model = row.model;
+    if (profile.provider.startsWith(QStringLiteral("api:")))
+        opts.provider = profile.provider.mid(4);
+    const QString provider = ApiBrain::resolveProvider(opts);
+    return provider == QStringLiteral("ollama") ||
+           (provider != QStringLiteral("gemini") && m_settings.hasApiKey(provider));
+}
+
+Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverride)
+{
+    loadSessionProfile(row);
     // V1 TAKE-OVER FALLBACK (Windows without the v2 opt-in): the platform can
     // never provision a nested desktop, so the auto-computer path degrades with
     // EMPTY overrides — which used to leave every plain chat with ZERO
@@ -3061,7 +3088,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
     // for a rebind so the next idle turn picks the engine up.
     const bool hasNestedDesk = m_agentDesktops.has(row.id);
     const bool wantsGlobalEngine =
-        !m_config.isServer() && !onboarding && !hasNestedDesk && !m_explicitServerDesktops.contains(row.id) &&
+        !m_config.isServer() && !isExecutiveSetup(row) && !hasNestedDesk && !m_explicitServerDesktops.contains(row.id) &&
         (row.profile == QStringLiteral("coworker") || v1TakeoverFallback ||
          m_autoGlobalEngineSessions.contains(row.id));
     const bool globalEngineOk = wantsGlobalEngine && realScreenApproved(row.id);
@@ -3069,32 +3096,23 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         m_realScreenWanted.insert(row.id);
     else
         m_realScreenWanted.remove(row.id);
-    if (globalEngineOk || (!m_config.isServer() && hasNestedDesk && realScreenApproved(row.id)))
+    if (globalEngineOk || (!m_config.isServer() && !isExecutiveSetup(row) && hasNestedDesk && realScreenApproved(row.id)))
         m_realScreenInjected.insert(row.id);
     else
         m_realScreenInjected.remove(row.id);
 
-    if (row.brain == QStringLiteral("codex") && onboarding) {
-        CodexAppServerBrain::Options options;
-        options.cwd = dataDir();
-        options.model = row.model;
-        options.effort = m_sessionProfile.value(row.id).effort;
-        options.sandbox = QStringLiteral("read-only");
-        options.resumeThreadId = row.threadId;
-        options.requireResume = true;
-        options.turnTimeoutMs = 120000;
-        options.codexHome = dataDir() + QStringLiteral("/agent/") + row.id + QStringLiteral("/codex-home");
-        options.forceChatGptLogin = m_sessionProfile.value(row.id).provider == QStringLiteral("chatgpt");
-        options.configOverrides = CodexBrain::nativeExecOverrides(CodexBrain::Options{});
-        auto *brain = new CodexAppServerBrain(options, this);
-        brain->setSessionId(row.id);
-        return brain;
-    }
     const auto profile = m_sessionProfile.constFind(row.id);
     const bool hasModelProfile = profile != m_sessionProfile.constEnd();
-    const bool useGateway = !onboarding && (!hasModelProfile || !profile->chatOnly) && m_gatewayPort > 0;
+    const bool useGateway = (!hasModelProfile || !profile->chatOnly) && m_gatewayPort > 0;
     const QString mcpUrl = useGateway ? gatewayUrl(row.id) : QString();
     const QString mcpToken = useGateway ? gatewayToken(row.id) : QString();
+    m_sessionDiagnostics.insert(row.id, {
+        {QStringLiteral("adapter"), QStringLiteral("unavailable")},
+        {QStringLiteral("provider"), hasModelProfile ? profile->provider : row.brain},
+        {QStringLiteral("mcp"), useGateway ? QStringLiteral("configured") : QStringLiteral("not_configured")},
+        {QStringLiteral("instructions"), QStringLiteral("pending")},
+        {QStringLiteral("provider_thread"), row.threadId.isEmpty() ? QStringLiteral("new") : QStringLiteral("resume_requested")}
+    });
     if (row.brain == QStringLiteral("codex")) {
         CodexBrain::Options opts;
         opts.cwd = cwdOverride.isEmpty() ? m_config.effectiveCwd() : cwdOverride;
@@ -3102,7 +3120,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         opts.profile = row.profile;
         if (auto pit = m_sessionProfile.constFind(row.id); pit != m_sessionProfile.constEnd() && !pit->effort.isEmpty())
             opts.effort = pit->effort; // E14.01 (default stays "high")
-        opts.sandboxMode = (planMode || m_config.isServer()) ? QStringLiteral("read-only")
+        opts.sandboxMode = (planMode || m_config.isServer() || isExecutiveSetup(row)) ? QStringLiteral("read-only")
                                                              : CodexBrain::sandboxForProfile(row.profile);
         // RESUME prior context when re-spawning a brain for an EXISTING session
         // (daemon restart / crash / idle-teardown): seed the codex thread id from
@@ -3122,7 +3140,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.driveMcp = true;
         }
         opts.codexHome = dataDir() + QStringLiteral("/agent/") + row.id + QStringLiteral("/codex-home");
-        opts.nativeExec = !m_config.isServer() &&
+        opts.nativeExec = !m_config.isServer() && !isExecutiveSetup(row) &&
                           qEnvironmentVariable("JARVIS_CODEX_NATIVE_EXEC") == QStringLiteral("1");
         // E14.14: a ChatGPT-subscription bot runs on ONE long-lived official
         // `codex app-server` (Sign in with ChatGPT) — a turn per message, not
@@ -3135,7 +3153,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             ao.model = opts.model;
             ao.effort = hasModelProfile ? profile->effort : opts.effort;
             ao.forceChatGptLogin = hasModelProfile && profile->provider == QStringLiteral("chatgpt");
-            ao.requireResume = isExecutiveConversation(row);
+            ao.requireResume = row.standingBotId == QStringLiteral("exec");
             ao.useLocalEnvironment = opts.nativeExec;
             ao.sandbox = opts.sandboxMode;
             ao.resumeThreadId = opts.resumeThreadId;
@@ -3144,10 +3162,16 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             ao.codexHome = opts.codexHome;
             auto *ab = new CodexAppServerBrain(ao, this);
             ab->setSessionId(row.id);
+            m_sessionDiagnostics[row.id].insert(QStringLiteral("adapter"), QStringLiteral("codex-app-server"));
+            connect(ab, &CodexAppServerBrain::providerThreadOpened, this, [this, sid = row.id](bool resumed) {
+                m_sessionDiagnostics[sid].insert(QStringLiteral("provider_thread"),
+                    resumed ? QStringLiteral("resumed") : QStringLiteral("started"));
+            });
             return ab;
         }
         auto *brain = new CodexBrain(opts, this);
         brain->setSessionId(row.id);
+        m_sessionDiagnostics[row.id].insert(QStringLiteral("adapter"), QStringLiteral("codex-exec"));
         return brain;
     }
 
@@ -3160,10 +3184,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         opts.cwd = cwdOverride.isEmpty() ? m_config.effectiveCwd() : cwdOverride;
         opts.model = hasModelProfile ? row.model : coerceModelForBrain(row.brain, row.model);
         opts.profile = row.profile;
-        opts.conversationOnly = onboarding;
-        if (onboarding)
-            opts.effort = m_sessionProfile.value(row.id).effort;
-        else if (auto pit = m_sessionProfile.constFind(row.id); pit != m_sessionProfile.constEnd() && !pit->effort.isEmpty())
+        if (auto pit = m_sessionProfile.constFind(row.id); pit != m_sessionProfile.constEnd() && !pit->effort.isEmpty())
             opts.effort = pit->effort; // E14.01 (default stays "xhigh")
         // RESUME prior context when re-spawning a brain for an EXISTING session
         // (daemon restart / crash / idle-teardown): seed the claude session id
@@ -3184,7 +3205,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             }).toJson(QJsonDocument::Compact));
             opts.permissionMode = QStringLiteral("bypassPermissions");
         }
-        if (m_config.isServer() || planMode) {
+        if (m_config.isServer() || planMode || isExecutiveSetup(row)) {
             opts.disallowedTools = {QStringLiteral("Write"), QStringLiteral("Edit"),
                                     QStringLiteral("NotebookEdit"), QStringLiteral("Bash"),
                                     QStringLiteral("Task"), QStringLiteral("Agent"),
@@ -3217,6 +3238,9 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         }
         auto *brain = new ClaudeBrain(opts, this);
         brain->setSessionId(row.id);
+        m_sessionDiagnostics[row.id].insert(QStringLiteral("adapter"), QStringLiteral("claude-code"));
+        m_sessionDiagnostics[row.id].insert(QStringLiteral("provider"),
+            m_config.isServer() ? QStringLiteral("server_claude") : QStringLiteral("claude"));
         return brain;
     }
 
@@ -3228,14 +3252,12 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.effort = profile->effort;
         }
         opts.systemPrompt = memorySystemBlock();
-        opts.streamTextDeltas = onboarding;
         // Resolve a key (or pool of keys — jarvis#76 item 5) for the model's
         // provider from secrets.json. Ollama needs none; every other provider
         // family (incl. gemini/xai/deepseek — jarvis#76 item 11) reads its own
         // provider entry.
         const QString provider = ApiBrain::resolveProvider(opts);
-        const bool toolsAllowed = !onboarding && (!hasModelProfile || !profile->chatOnly) &&
-                                  provider != QStringLiteral("gemini");
+        const bool toolsAllowed = (!hasModelProfile || !profile->chatOnly) && provider != QStringLiteral("gemini");
         if (provider != QStringLiteral("ollama")) {
             opts.apiKey = m_settings.apiKey(provider);
             opts.apiKeyPool = m_settings.apiKeyPool(provider);
@@ -3274,6 +3296,13 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         }
         auto *brain = new ApiBrain(opts, this);
         brain->setSessionId(row.id);
+        auto &diagnostics = m_sessionDiagnostics[row.id];
+        diagnostics.insert(QStringLiteral("adapter"), QStringLiteral("direct-api"));
+        diagnostics.insert(QStringLiteral("provider"), QStringLiteral("api:") + provider);
+        diagnostics.insert(QStringLiteral("provider_thread"), QStringLiteral("local_transcript"));
+        if (opts.mcpEndpoint.isEmpty() || opts.mcpEndpoint != mcpUrl)
+            diagnostics.insert(QStringLiteral("mcp"), opts.mcpEndpoint.isEmpty() ? QStringLiteral("not_configured")
+                                                                                : QStringLiteral("dedicated_upstream"));
         // E16.08: a resumed API session continues its conversation (text turns
         // from the transcript; the compactor trims it under the budget).
         if (const QJsonArray t = sessionTranscript(row.id, 400); !t.isEmpty())
@@ -3373,6 +3402,8 @@ void ControlServer::provisionAutoComputerDesktop(const SessionRow &row)
     const AgentDesktopInfo desk = ensureAgentDesktop(row.id, &deskErr);
     if (desk.up) {
         m_autoComputerSessions.insert(row.id);
+        if (m_store.standingBot(row.id) == QStringLiteral("exec"))
+            qInfo("jarvisd: private executive desktop ready for %s", qPrintable(row.id));
         return;
     }
     if (!AgentDesktop::nestedDesktopSupported()) {
@@ -3843,12 +3874,7 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
     // still works, it just can't use the computer). A coworker+agent session
     // always provisions (its whole point); target="real" take-over uses the
     // global engine, not a nested desktop, so it is never auto-provisioned here.
-    const bool apiCanDrive = m_settings.hasApiKey(QStringLiteral("anthropic")) ||
-                             m_settings.hasApiKey(QStringLiteral("openai")) ||
-                             m_settings.hasApiKey(QStringLiteral("mistral"));
-    const bool brainCanDrive =
-        row.brain == QStringLiteral("codex") || row.brain == QStringLiteral("claude") ||
-        (row.brain == QStringLiteral("api") && apiCanDrive);
+    const bool brainCanDrive = brainCanUseDesktop(row);
     const bool explicitAgent = isCoworker && effTarget == QStringLiteral("agent");
     // A take-over is ONLY an explicit target="real" request (the caller asked to
     // drive the user's real screen via the global engine). A plain chat passes NO
@@ -3869,7 +3895,7 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
     if (explicitAgent) {
         // An EXPLICIT coworker+agent session (the user asked for a co-work) with
         // a brain that can't drive is a hard error.
-        if (row.brain == QStringLiteral("api") && !apiCanDrive) {
+        if (row.brain == QStringLiteral("api") && !brainCanDrive) {
             m_store.updateState(row.id, QStringLiteral("error"));
             if (err)
                 *err = QStringLiteral(
@@ -4204,7 +4230,7 @@ void ControlServer::onTurnFinished(const QString &sessionId)
     const HeldTurn pending = m_pendingTurns.take(sessionId);
     QString err;
     // Re-enter the normal send path (injection gate + memory prefetch re-applied).
-    if (!sendToSession(sessionId, pending.text, pending.images, &err, pending.source, pending.scheduleId))
+    if (!sendToSession(sessionId, pending.text, pending.images, &err, pending.source, pending.scheduleId, false, pending.messageId))
         qWarning("jarvisd: queued turn for %s failed: %s", qPrintable(sessionId), qPrintable(err));
 }
 
@@ -4354,8 +4380,11 @@ void ControlServer::generateSessionTitle(const QString &sessionId, const QString
 
 bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                                   const QStringList &images, QString *err,
-                                  const QString &turnSource, const QString &scheduleId, bool setupRetry)
+                                  const QString &turnSource, const QString &scheduleId, bool setupRetry,
+                                  const QString &messageId)
 {
+    if (!messageId.isEmpty() && m_store.hasUserMessage(sessionId, messageId))
+        return true;
     // E07.05: no new turn of any kind (user, phone, scheduler, queue, subagent
     // wake, auto-continue) while the emergency stop is engaged.
     if (m_emergency.isEngaged()) {
@@ -4363,8 +4392,20 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             *err = QStringLiteral("emergency stop is engaged; call emergency.resume first");
         return false;
     }
+    const auto makeUserEvent = [&](const QString &visibleText) {
+        auto event = NormalizedBrainEvent::message(QStringLiteral("user"), visibleText);
+        if (!messageId.isEmpty())
+            event.fields.insert(QStringLiteral("message_id"), messageId);
+        return event;
+    };
     const auto setupRow = m_store.get(sessionId);
-    if (setupRow && isExecutiveSetup(*setupRow)) {
+    if (setupRow && isExecutiveConversation(*setupRow) && setupRow->standingBotId != QStringLiteral("exec")) {
+        if (err)
+            *err = QStringLiteral("This setup transcript is archived. Open the permanent executive conversation.");
+        return false;
+    }
+    const bool onboarding = setupRow && isExecutiveSetup(*setupRow);
+    if (onboarding) {
         const QString actor = currentActor();
         const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
         if (actor != QStringLiteral("admin") && !(device && (device->role == QStringLiteral("client") ||
@@ -4373,64 +4414,17 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                 *err = QStringLiteral("Only the user can send a turn to executive setup.");
             return false;
         }
-        QString effectiveText = text.trimmed();
-        if (!images.isEmpty() || (effectiveText.isEmpty() && !setupRetry)) {
+        if (!images.isEmpty() || (text.trimmed().isEmpty() && !setupRetry)) {
             if (err)
                 *err = QStringLiteral("Send a text message in executive setup.");
             return false;
         }
-        if (effectiveText.size() > 32000 || Redactor::redact(effectiveText) != effectiveText ||
-            MemoryStore::looksLikeCredential(effectiveText)) {
+        if (text.size() > 32000 || Redactor::redact(text) != text || MemoryStore::looksLikeCredential(text)) {
             if (err)
                 *err = QStringLiteral("Use the secure settings to enter credentials and keep each message under 32,000 characters.");
             return false;
         }
-        Brain *brain = m_brains.value(sessionId);
-        if (!brain) {
-            brain = makeBrain(*setupRow, dataDir());
-            if (brain) {
-                connect(brain, &Brain::event, this, &ControlServer::onBrainEvent);
-                connect(brain, &Brain::turnFinished, this, &ControlServer::onTurnFinished);
-                m_brains.insert(sessionId, brain);
-            }
-        }
-        if (!brain || brain->isBusy()) {
-            if (err)
-                *err = brain ? QStringLiteral("Wait for the response or stop it first.")
-                             : QStringLiteral("The selected provider is unavailable. Choose another model.");
-            return false;
-        }
-        const QString prompt = onboardingPrompt(*setupRow);
-        if (prompt.isEmpty()) {
-            if (err)
-                *err = QStringLiteral("The executive onboarding skill could not be loaded.");
-            return false;
-        }
-        if (effectiveText.isEmpty())
-            effectiveText = QStringLiteral("Begin our first conversation. Greet the user naturally and offer a way to get started.");
-        const QString context = compileTurnContext(sessionId, effectiveText);
-        if (!context.isEmpty())
-            effectiveText = context + QStringLiteral("\n---\n") + effectiveText;
-        if (!text.trimmed().isEmpty() && !setupRetry)
-            publishLifecycleEvent(sessionId, NormalizedBrainEvent::message(QStringLiteral("user"), text));
-        brain->setBotInstructions(QStringLiteral("You are Cindro's executive, guiding the user through "
-            "initial setup. Perform setup through the user's reviewed Cindro cards."));
-        brain->setSystemPromptAppend(prompt);
-        if (qobject_cast<CodexAppServerBrain *>(brain)) {
-            // Recompute configuration between turns; thread instructions are
-            // loaded only on thread start by the Codex protocol.
-            effectiveText = prompt + QStringLiteral("\n---\n") + effectiveText;
-        }
-        m_userStopped.remove(sessionId);
-        m_onboardingCards.remove(sessionId);
-        m_onboardingPartial.clear();
-        m_store.updateState(sessionId, QStringLiteral("running"));
-        m_turnAnnounced.insert(sessionId);
-        publishLifecycleEvent(sessionId, NormalizedBrainEvent::turnStarted());
-        brain->send(effectiveText, images);
-        return true;
     }
-
     const bool canonical = !m_store.standingBot(sessionId).isEmpty();
     if (canonical && !turnSource.isEmpty() && m_injectionHeld.contains(sessionId)) {
         if (err)
@@ -4439,7 +4433,32 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     }
     // Any new send (user, phone, scheduler, subagent) re-arms the session after a Stop.
     m_userStopped.remove(sessionId);
-    if (canonical && !syncStandingModel(sessionId, err))
+    if (canonical && !onboarding && !syncStandingModel(sessionId, err))
+        return false;
+    const auto phaseChanged = [&] {
+        if (!setupRow || setupRow->standingBotId != QStringLiteral("exec") ||
+            onboarding == isActiveOnboarding(sessionId))
+            return false;
+        if (err)
+            *err = QStringLiteral("Setup mode changed while the desktop was starting. Send the message again.");
+        return true;
+    };
+    // The permanent executive can already have a live adapter when the user
+    // enables its desktop or changes setup phase. Provision from the current
+    // session and policy before that adapter negotiates its next catalog.
+    const bool executive = setupRow && setupRow->standingBotId == QStringLiteral("exec");
+    if (executive && m_settings.letJarvisUseComputer() && !m_agentDesktops.has(sessionId) &&
+        !m_autoComputerSessions.contains(sessionId) && !m_autoGlobalEngineSessions.contains(sessionId)) {
+        const auto current = m_store.get(sessionId);
+        const Brain *live = m_brains.value(sessionId);
+        const auto builtin = m_mcp ? m_mcp->get(McpRegistry::builtinId()) : std::nullopt;
+        if (current && builtin && builtin->enabled && (!live || !live->isBusy()) && brainCanUseDesktop(*current)) {
+            provisionAutoComputerDesktop(*current);
+            if (live && m_agentDesktops.has(sessionId))
+                m_pendingComputerUseRebind.insert(sessionId);
+        }
+    }
+    if (phaseChanged())
         return false;
     Brain *brain = m_brains.value(sessionId, nullptr);
     if (!brain) {
@@ -4456,17 +4475,14 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             // SessionRow, so an explicit target="real" take-over resumes as an
             // auto-computer session instead; rare and not harmful.
             const bool isCoworkerResume = (row->profile == QStringLiteral("coworker"));
-            const bool apiCanDriveResume = m_settings.hasApiKey(QStringLiteral("anthropic")) ||
-                                          m_settings.hasApiKey(QStringLiteral("openai")) ||
-                                          m_settings.hasApiKey(QStringLiteral("mistral"));
-            const bool brainCanDriveResume =
-                row->brain == QStringLiteral("codex") || row->brain == QStringLiteral("claude") ||
-                (row->brain == QStringLiteral("api") && apiCanDriveResume);
             const bool wantsComputerUseResume = isCoworkerResume ||
-                (m_settings.letJarvisUseComputer() && brainCanDriveResume &&
+                (m_settings.letJarvisUseComputer() && brainCanUseDesktop(*row) &&
                  (row->targetRef.isEmpty() || isExecutiveConversation(*row)));
-            if (wantsComputerUseResume)
+            if (wantsComputerUseResume && !m_agentDesktops.has(sessionId) &&
+                !m_autoComputerSessions.contains(sessionId) && !m_autoGlobalEngineSessions.contains(sessionId))
                 provisionAutoComputerDesktop(*row);
+            if (phaseChanged())
+                return false;
             QString cwd = m_sessionCwd.value(sessionId);
             if (!row->standingBotId.isEmpty()) {
                 if (const auto bot = m_team.bot(row->standingBotId)) {
@@ -4496,7 +4512,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
 
     // E44.04: lazily ask for the real-screen take-over the first time a session
     // that wants the global engine (Windows v1 / auto-global chat) is used.
-    if (m_realScreenWanted.contains(sessionId) && !realScreenApproved(sessionId) &&
+    if (!onboarding && m_realScreenWanted.contains(sessionId) && !realScreenApproved(sessionId) &&
         !m_realScreenAsked.contains(sessionId)) {
         m_realScreenAsked.insert(sessionId);
         QString tErr;
@@ -4510,8 +4526,18 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     if ((m_autoComputerSessions.contains(sessionId) || m_explicitServerDesktops.contains(sessionId)) &&
         !m_agentDesktops.has(sessionId)) {
         const bool suspended = m_agentDesktops.info(sessionId).suspended;
+        const QPointer<Brain> preparing(brain);
         QString deskErr;
         const auto desk = ensureAgentDesktop(sessionId, &deskErr);
+        if (phaseChanged())
+            return false;
+        if (!preparing || m_brains.value(sessionId) != preparing.data()) {
+            if (err)
+                *err = QStringLiteral("The conversation changed while the desktop was starting.");
+            return false;
+        }
+        if (desk.up)
+            m_pendingComputerUseRebind.insert(sessionId);
         if (suspended && !desk.up) {
             if (err)
                 *err = deskErr;
@@ -4602,12 +4628,12 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // this turn and flush it on turnFinished — never reject the user's message.
     // Only the newest queued turn is kept (a rapid double-send coalesces).
     if (brain->isBusy()) {
-        if (canonical && m_pendingTurns.contains(sessionId)) {
+        if (onboarding || (canonical && m_pendingTurns.contains(sessionId))) {
             if (err)
                 *err = QStringLiteral("This conversation already has a queued message.");
             return false;
         }
-        m_pendingTurns.insert(sessionId, HeldTurn{text, images, turnSource, scheduleId});
+        m_pendingTurns.insert(sessionId, HeldTurn{text, images, turnSource, scheduleId, messageId});
         if (canonical)
             syncHeldQueues();
         return true;
@@ -4637,7 +4663,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     if (gateForInjection(sessionId, brainName, text)) {
         // Blocked: hold the turn (text+images) until the approval flips it
         // through via approval.respond("inject-<id>").
-        m_injectionHeld.insert(sessionId, HeldTurn{text, images});
+        m_injectionHeld.insert(sessionId, HeldTurn{text, images, turnSource, scheduleId, messageId});
         if (err)
             *err = QStringLiteral("blocked pending injection approval");
         // Not an error to the caller — the approval card carries the next step.
@@ -4693,11 +4719,17 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     const QString visibleText = text.isEmpty() && !images.isEmpty()
                                     ? QStringLiteral("Attached %1 image(s)").arg(images.size())
                                     : text;
-    const auto userEvent = NormalizedBrainEvent::message(QStringLiteral("user"), visibleText);
-    if (!canonical)
-        m_store.appendEvent(sessionId, userEvent);
-    else
-        publishLifecycleEvent(sessionId, userEvent);
+    const auto userEvent = makeUserEvent(visibleText);
+    if (!setupRetry) {
+        if (!canonical && messageId.isEmpty())
+            m_store.appendEvent(sessionId, userEvent);
+        else if (publishLifecycleEvent(sessionId, userEvent) < 0 && !messageId.isEmpty()) {
+            m_store.updateState(sessionId, QStringLiteral("idle"));
+            if (err)
+                *err = QStringLiteral("Could not save the user message.");
+            return false;
+        }
+    }
 
     // Memory PREFETCH (HERMES_FEATURES §1): prepend a relevant-memory block so the
     // model has context. SKIPPED for a subagent — it must NOT inherit the main
@@ -5070,7 +5102,9 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         if (m_store.standingBot(sessionId) == QStringLiteral("exec"))
             instructions += QStringLiteral("\nYou coordinate the user's specialist team. Discover available "
                 "team tools through Cindro. Use them to propose specialists and manage their configuration "
-                "with the user's approval.");
+                "with the user's approval. For connector setup, call team__configure_connectors to place a "
+                "settings card in this chat. Report that you presented a card only when a tool confirms it. "
+                "Never ask the user to put credentials in chat.");
         if (!m_sessionAgentPrompt.contains(sessionId) && !bot->slug.isEmpty())
             if (const auto def = m_agents.get(bot->slug))
                 m_sessionAgentPrompt.insert(sessionId, def->systemPrompt);
@@ -5079,13 +5113,26 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         instructions += QStringLiteral("\nAddress the user as %1.").arg(m_settings.userName());
     if (!m_sessionAgentPrompt.value(sessionId).trimmed().isEmpty())
         instructions += QStringLiteral("\nResponsibilities: ") + m_sessionAgentPrompt.value(sessionId).left(4000);
+    if (canonical && m_store.standingBot(sessionId) == QStringLiteral("exec") && !onboarding)
+        instructions += QStringLiteral("\nYou are in operational mode. Use the supplied native tools and policies for regular work.");
+    if (onboarding) {
+        const QString skill = onboardingPrompt(*setupRow);
+        if (!skill.isEmpty())
+            instructions += QStringLiteral("\n\n") + skill;
+        m_onboardingCards.remove(sessionId);
+        if (setupRetry && text.trimmed().isEmpty())
+            effectiveText += QStringLiteral("Begin our first conversation and help me get started.");
+    }
     brain->setBotInstructions(instructions);
+    m_sessionDiagnostics[sessionId].insert(QStringLiteral("instructions"),
+        onboarding ? QStringLiteral("executive_with_onboarding") : QStringLiteral("operational"));
 
     // Announce the turn to EVERY surface before the brain starts. Only codex and
     // the api brain ever emitted turn_started; the claude CLI parser never does,
     // so the phone (which keys its busy state + Stop button off turn_started)
     // could not stop a Claude/Sonnet turn at all. The brain's own duplicate is
     // swallowed in onBrainEvent.
+    m_cardPresentedThisTurn.remove(sessionId);
     m_turnAnnounced.insert(sessionId);
     publishLifecycleEvent(sessionId, NormalizedBrainEvent::turnStarted());
 
@@ -5236,6 +5283,8 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     m_autoComputerSessions.remove(sessionId);
     m_autoGlobalEngineSessions.remove(sessionId);
     m_pendingComputerUseRebind.remove(sessionId);
+    m_sessionDiagnostics.remove(sessionId);
+    m_cardPresentedThisTurn.remove(sessionId);
     m_realScreenWanted.remove(sessionId);
     m_realScreenInjected.remove(sessionId);
     m_realScreenAsked.remove(sessionId);
@@ -5522,6 +5571,11 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             Brain *brain = m_brains.value(sessionId, nullptr);
             if (brain) {
                 m_store.updateState(sessionId, QStringLiteral("running"));
+                if (!held.messageId.isEmpty()) {
+                    auto event = NormalizedBrainEvent::message(QStringLiteral("user"), held.text);
+                    event.fields.insert(QStringLiteral("message_id"), held.messageId);
+                    publishLifecycleEvent(sessionId, event);
+                }
                 QString eff = held.text;
                 const QString memBlock = compileTurnContext(sessionId, held.text);
                 if (!memBlock.isEmpty())
@@ -5678,7 +5732,7 @@ Response ControlServer::handleSessionSend(const Request &req)
         if (text.trimmed().isEmpty() || req.params.value(QStringLiteral("images")).toArray().size() > 0)
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Send a text message in executive setup."));
         QString error;
-        if (!sendToSession(sessionId, text, {}, &error))
+        if (!sendToSession(sessionId, text, {}, &error, QStringLiteral("user")))
             return Response::failure(req.id, QStringLiteral("turn_failed"), error);
         return Response::success(req.id, {{QStringLiteral("accepted"), true}});
     }
@@ -5864,11 +5918,48 @@ Response ControlServer::handleSessionList(const Request &req)
     return Response::success(req.id, result);
 }
 
+Response ControlServer::handleSessionDiagnostics(const Request &req)
+{
+    const QString sid = req.params.value(QStringLiteral("session_id")).toString();
+    const auto row = m_store.get(sid);
+    if (!row)
+        return Response::failure(req.id, QStringLiteral("no_session"), QStringLiteral("Unknown session."));
+    const auto info = m_agentDesktops.info(sid);
+    const auto builtin = m_mcp ? m_mcp->get(McpRegistry::builtinId()) : std::nullopt;
+    const QJsonObject state = onboardingState();
+    QJsonObject result = m_sessionDiagnostics.value(sid);
+    if (!m_brains.contains(sid)) {
+        result.remove(QStringLiteral("native_tools"));
+        result.remove(QStringLiteral("provider_thread"));
+        result.remove(QStringLiteral("instructions"));
+        result.remove(QStringLiteral("computer_use_upstream"));
+        result.remove(QStringLiteral("real_screen_upstream"));
+        result.insert(QStringLiteral("adapter"), QStringLiteral("not_started"));
+        result.insert(QStringLiteral("mcp"), QStringLiteral("not_started"));
+    }
+    result.insert(QStringLiteral("session_id"), sid);
+    result.insert(QStringLiteral("standing_bot_id"), row->standingBotId);
+    result.insert(QStringLiteral("permanent_executive_session_id"), m_store.standingSession(QStringLiteral("exec")));
+    result.insert(QStringLiteral("onboarding_session_id"), state.value(QStringLiteral("session_id")));
+    result.insert(QStringLiteral("onboarding_phase"), state.value(QStringLiteral("phase")));
+    result.insert(QStringLiteral("onboarding_instructions_active"), isExecutiveSetup(*row));
+    result.insert(QStringLiteral("setup_transcript_archived"), isExecutiveConversation(*row) && row->standingBotId.isEmpty());
+    result.insert(QStringLiteral("provider_thread_saved"), !row->threadId.isEmpty());
+    result.insert(QStringLiteral("brain"), row->brain);
+    result.insert(QStringLiteral("model"), row->model);
+    result.insert(QStringLiteral("chat_only"), m_sessionProfile.value(sid).chatOnly);
+    result.insert(QStringLiteral("desktop_enabled"), m_settings.letJarvisUseComputer() && builtin && builtin->enabled);
+    result.insert(QStringLiteral("desktop_state"), info.up ? QStringLiteral("running")
+        : info.suspended ? QStringLiteral("suspended") : QStringLiteral("not_running"));
+    result.insert(QStringLiteral("emergency_stop"), m_emergency.isEngaged());
+    return Response::success(req.id, result);
+}
+
 Response ControlServer::handleSessionHistory(const Request &req)
 {
     if (currentActor() == QStringLiteral("engine")) {
         const auto row = m_store.get(req.params.value(QStringLiteral("session_id")).toString());
-        if (row && isExecutiveConversation(*row))
+        if (row && (isExecutiveConversation(*row) || row->standingBotId == QStringLiteral("exec")))
             return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("The executive conversation is private."));
     }
     return sessionHistoryResponse(m_store, req);
@@ -5988,7 +6079,10 @@ Response ControlServer::handleSessionSearch(const Request &req)
     auto hits = m_store.searchEvents(q, limit, ctxWin, sessionFilter);
     if (currentActor() == QStringLiteral("engine")) {
         const QString setupId = onboardingState().value(QStringLiteral("session_id")).toString();
-        hits.removeIf([&](const SessionSearchHit &hit) { return hit.sessionId == setupId; });
+        hits.removeIf([&](const SessionSearchHit &hit) {
+            const auto row = m_store.get(hit.sessionId);
+            return hit.sessionId == setupId || (row && isExecutiveConversation(*row));
+        });
     }
     result.insert(QStringLiteral("hits"), searchHitsToJson(hits));
     return Response::success(req.id, result);
@@ -6015,7 +6109,10 @@ Response ControlServer::handleSessionSubscribe(QWebSocket *client, const Request
     const QJsonArray arr = req.params.value(QStringLiteral("session_ids")).toArray();
     for (const QJsonValue &v : arr) {
         const QString s = v.toString();
-        if (!s.isEmpty() && s != setupId)
+        if (s.isEmpty() || s == setupId)
+            continue;
+        const auto row = currentActor() == QStringLiteral("engine") ? m_store.get(s) : std::nullopt;
+        if (!row || !isExecutiveConversation(*row))
             ids.insert(s);
     }
     const QString mode = req.params.value(QStringLiteral("mode")).toString(QStringLiteral("replace"));
@@ -6183,7 +6280,10 @@ QString ControlServer::registerAsk(const QString &kind, const QString &askKind,
     pa.options = options;
     pa.risk = risk;
     pa.payload = payload;
-    m_pendingApprovals.insert(id, pa);
+    const bool transcript = payload.value(QStringLiteral("chat_transcript")).toBool();
+    const bool mustPersist = transcript || payload.contains(QStringLiteral("onboarding_card"));
+    if (mustPersist && !m_approvalStore.isOpen())
+        return {};
     if (m_approvalStore.isOpen()) {
         // E05.03: the ask survives a daemon restart.
         ApprovalRow row;
@@ -6198,10 +6298,35 @@ QString ControlServer::registerAsk(const QString &kind, const QString &askKind,
         row.subject = payload.value(QStringLiteral("subject")).toString();
         row.createdAt = pa.createdAt;
         row.expiresAt = pa.expiresAt;
-        if (!m_approvalStore.insert(row))
+        if (!m_approvalStore.insert(row)) {
             qWarning("jarvisd: approval %s not persisted: %s", qPrintable(id),
                      qPrintable(m_approvalStore.lastError()));
+            if (mustPersist)
+                return {};
+        }
     }
+    if (transcript) {
+        // The transcript stores presentation, never a challenge or executable action.
+        const QJsonObject source = pa.payload.value(QStringLiteral("card")).toObject();
+        QJsonObject display;
+        for (const auto &key : {QStringLiteral("title"), QStringLiteral("why"), QStringLiteral("what"),
+                                QStringLiteral("risk")})
+            display.insert(key, source.value(key));
+        const QString duties = pa.payload.value(QStringLiteral("team_action")).toObject()
+            .value(QStringLiteral("agent_def")).toObject().value(QStringLiteral("system_prompt")).toString();
+        if (!duties.isEmpty())
+            display.insert(QStringLiteral("detail"), QJsonObject{{QStringLiteral("kind"), QStringLiteral("text")},
+                                                                 {QStringLiteral("text"), duties}});
+        if (publishLifecycleEvent(sessionId, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard,
+            {{QStringLiteral("card_id"), id}, {QStringLiteral("card_type"), QStringLiteral("approval")},
+             {QStringLiteral("card"), display}})) < 0) {
+            m_approvalStore.resolve(id, QStringLiteral("deny"), QStringLiteral("daemon"),
+                                    QStringLiteral("Could not persist the approval card."));
+            return {};
+        }
+        m_cardPresentedThisTurn.insert(sessionId);
+    }
+    m_pendingApprovals.insert(id, pa);
     broadcastAdminEvent(QStringLiteral("approval.requested"), pendingAskJson(id, pa));
     return id;
 }
@@ -6220,6 +6345,8 @@ QJsonObject ControlServer::pendingAskJson(const QString &id, const PendingApprov
     // E08.09: the same structured card on every surface.
     if (pa.payload.contains(QStringLiteral("card")))
         o.insert(QStringLiteral("card"), pa.payload.value(QStringLiteral("card")));
+    if (pa.payload.value(QStringLiteral("chat_transcript")).toBool())
+        o.insert(QStringLiteral("chat_transcript"), true);
     // E10.04: what the phone signs.
     o.insert(QStringLiteral("challenge"),
              const_cast<ControlServer *>(this)->challengeFor(id).toJson());
@@ -14034,15 +14161,19 @@ bool ControlServer::gateForInjection(const QString &sessionId, const QString &br
 
 // --- event fan-out ---------------------------------------------------------
 
-void ControlServer::publishLifecycleEvent(const QString &sessionId,
+int ControlServer::publishLifecycleEvent(const QString &sessionId,
                                           const NormalizedBrainEvent &evIn)
 {
     NormalizedBrainEvent ev = evIn;
     noteFaceEvent(sessionId, ev);
     ev.seq = m_store.appendEvent(sessionId, ev, &ev.ts); // E05.01: live seq == stored seq
+    if (ev.seq < 0 && (ev.kind == NormalizedBrainEvent::Kind::ChatCard ||
+        ev.fields.contains(QStringLiteral("message_id"))))
+        return ev.seq;
     noteGlobalEvent(sessionId, ev);
     broadcastSessionEvent(sessionId, ev);
     emit sessionEvent(sessionId, ev);
+    return ev.seq;
 }
 
 // Truthful bot-face signals (E01.04): fold one event of this session into its
@@ -14165,38 +14296,9 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
 
     const auto setupRow = m_store.get(sessionId);
     const bool onboarding = setupRow && isExecutiveSetup(*setupRow);
-    if (ev.kind == NormalizedBrainEvent::Kind::MessageDelta) {
-        if (!onboarding)
-            return;
-        m_onboardingPartial += ev.fields.value(QStringLiteral("text")).toString();
-        if (m_onboardingPartial.size() > 32000)
-            return;
-        // The last word might be a credential or the start of a card marker.
-        // Expose only a complete prefix of the redacted, prose-only draft.
-        QStringList lines;
-        const QString marker = QStringLiteral("CINDRO_CARD");
-        const auto all = m_onboardingPartial.split(QLatin1Char('\n'));
-        for (int i = 0; i < all.size(); ++i) {
-            QString line = all.at(i);
-            if (line.trimmed().startsWith(marker) || marker.startsWith(line.trimmed()))
-                continue;
-            if (i == all.size() - 1) {
-                const int cut = line.lastIndexOf(QLatin1Char(' '), -2);
-                line = cut < 0 ? QString() : line.left(cut);
-            }
-            lines.append(line);
-        }
-        const QString text = Redactor::redact(lines.join(QLatin1Char('\n')));
-        if (!text.isEmpty()) {
-            ev.fields.insert(QStringLiteral("text"), text);
-            broadcastSessionEvent(sessionId, ev);
-            emit sessionEvent(sessionId, ev);
-        }
+    if (ev.kind == NormalizedBrainEvent::Kind::MessageDelta)
         return;
-    }
     if (onboarding) {
-        if (ev.kind == NormalizedBrainEvent::Kind::Message)
-            m_onboardingPartial.clear();
         filterOnboardingEvent(sessionId, ev);
         if (ev.kind == NormalizedBrainEvent::Kind::Message &&
             ev.fields.value(QStringLiteral("text")).toString().isEmpty())
@@ -14206,11 +14308,28 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
             commitOnboardingCards(sessionId);
     }
 
+    if (setupRow && setupRow->standingBotId == QStringLiteral("exec") &&
+        ev.kind == NormalizedBrainEvent::Kind::Message &&
+        ev.fields.value(QStringLiteral("role")).toString() == QStringLiteral("assistant")) {
+        // Do not surface an unconfirmed presentation as an application result.
+        // The native tool response and the actual card are the confirmation.
+        static const QRegularExpression presentation(QStringLiteral(
+            R"((?im)^.*(?:(?:presented|published|displayed|shown|created|added|attached|sent|rendered|here(?:'s| is))[^.\n]*\bcard\b|\bcard\b[^.\n]*(?:above|below|is ready|should appear|has been (?:shown|sent|created|published))).*$)"));
+        QString text = ev.fields.value(QStringLiteral("text")).toString();
+        if (text.contains(presentation)) {
+            text.remove(presentation);
+            if (!m_cardPresentedThisTurn.contains(sessionId) && m_onboardingCards.value(sessionId).isEmpty())
+                text += QStringLiteral("\nCindro has not published a card for this turn.");
+            ev.fields.insert(QStringLiteral("text"), text.trimmed());
+            if (text.trimmed().isEmpty())
+                return;
+        }
+    }
+
     noteFaceEvent(sessionId, ev);
     annotateToolEvent(sessionId, ev); // E13.07 activity label + E13.10 detail record
     noteUsage(sessionId, ev);         // E14.03 usage ledger
-    if (!onboarding || m_onboarding.value(QStringLiteral("phase")).toString() == QStringLiteral("completed"))
-        noteMemoryEvent(sessionId, ev); // E16.03 episodes + E16.05 token meter
+    noteMemoryEvent(sessionId, ev); // E16.03 episodes + E16.05 token meter
 
     // Persist first so history is durable even if no client is connected. The
     // assigned seq is stamped onto the live frame (E05.01).
@@ -16395,7 +16514,8 @@ std::optional<McpServerRow> ControlServer::gatewayDesktop(const QString &session
         source->token = desk.bearer;
         return source;
     }
-    if (!m_config.isServer() && m_realScreenInjected.contains(sessionId) && realScreenApproved(sessionId) &&
+    if (!m_config.isServer() && !isActiveOnboarding(sessionId) &&
+        m_realScreenInjected.contains(sessionId) && realScreenApproved(sessionId) &&
         key == (desk.up ? QStringLiteral("real_screen") : QStringLiteral("computer_use")))
         return source;
     return std::nullopt;
@@ -16439,14 +16559,23 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
     // a tool the policy hard-denies for this session is not even listed.
     QJsonArray out;
     const auto row = m_store.get(sessionId);
-    if (!row || isExecutiveSetup(*row) || m_emergency.isEngaged())
+    if (!row || (isExecutiveConversation(*row) && row->standingBotId != QStringLiteral("exec")) ||
+        m_emergency.isEngaged())
         return out;
     if (gatewayTeamAllowed(*row)) {
+        const bool setup = isExecutiveSetup(*row);
+        out.append(gatewayTool(QStringLiteral("team__configure_connectors"),
+            QStringLiteral("Place a connector settings card for the user. Takes no credentials and grants no access.")));
         out.append(gatewayTool(QStringLiteral("team__list_bots"), QStringLiteral("List Cindro's standing bots and their configuration.")));
+        QStringList specialistFields{QStringLiteral("name"), QStringLiteral("personality"), QStringLiteral("responsibilities")};
+        if (setup)
+            specialistFields << QStringLiteral("provider") << QStringLiteral("model") << QStringLiteral("effort")
+                             << QStringLiteral("voice_id") << QStringLiteral("reason");
         out.append(gatewayTool(QStringLiteral("team__propose_specialist"),
-            QStringLiteral("Propose a specialist with these responsibilities. The user approves the exact proposal with Cindro's signed approval."),
-            {QStringLiteral("name"), QStringLiteral("personality"), QStringLiteral("responsibilities")},
-            {QStringLiteral("name"), QStringLiteral("responsibilities")}));
+            setup ? QStringLiteral("Present an editable specialist proposal for the user to review and approve. "
+                "Name and responsibilities are enough. Other fields can be edited on the card.")
+                  : QStringLiteral("Propose a specialist with these responsibilities. The user approves the exact proposal with Cindro's signed approval."),
+            specialistFields, {QStringLiteral("name"), QStringLiteral("responsibilities")}));
         out.append(gatewayTool(QStringLiteral("team__set_specialist_model"),
             QStringLiteral("Propose a model profile for a specialist. It takes effect after a signed user approval."),
             {QStringLiteral("id"), QStringLiteral("provider"), QStringLiteral("model"), QStringLiteral("effort")},
@@ -16454,11 +16583,28 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
         out.append(gatewayTool(QStringLiteral("team__configure_specialist"),
             QStringLiteral("Propose a specialist personality change. Use the bot ID from list_bots. Requires the user's signed approval."),
             {QStringLiteral("id"), QStringLiteral("personality")}, {QStringLiteral("id"), QStringLiteral("personality")}));
+        if (setup) {
+            QJsonObject tool = gatewayTool(QStringLiteral("team__setup_card"),
+                QStringLiteral("Present a structured setup card. Supply a card object with kind and its supported fields "
+                               "from the onboarding instructions. Changes require the user's review."),
+                {QStringLiteral("card")}, {QStringLiteral("card")});
+            QJsonObject schema = tool.value(QStringLiteral("inputSchema")).toObject();
+            schema.insert(QStringLiteral("properties"), QJsonObject{{QStringLiteral("card"), QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("object")},
+                {QStringLiteral("properties"), QJsonObject{{QStringLiteral("kind"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}},
+                {QStringLiteral("required"), QJsonArray{QStringLiteral("kind")}},
+                {QStringLiteral("additionalProperties"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}
+            }}});
+            tool.insert(QStringLiteral("inputSchema"), schema);
+            out.append(tool);
+        }
     }
     const bool phoneOnline = m_phoneAuthenticated && !readPhoneEnv().agentToken.isEmpty();
     for (const QString &key : {QStringLiteral("computer_use"), QStringLiteral("real_screen")}) {
         if (const auto desktop = gatewayDesktop(sessionId, key)) {
             const auto catalog = McpRegistry::test(*desktop, 8000);
+            m_sessionDiagnostics[sessionId].insert(key + QStringLiteral("_upstream"),
+                catalog.ok ? QStringLiteral("discovered") : QStringLiteral("discovery_failed"));
             for (const auto &entry : catalog.tools) {
                 QJsonObject tool = entry.toObject();
                 const QString name = tool.value(QStringLiteral("name")).toString();
@@ -16481,7 +16627,8 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
         // is detected and quarantined (a cache would let a rug-pull through).
         const McpTestResult t = McpRegistry::test(resolveMcpUpstream(srv), 8000);
         const QString key = McpRegistry::codexKey(srv);
-        if (key == QStringLiteral("team") || key == QStringLiteral("computer_use") || key == QStringLiteral("real_screen"))
+        if (key == QStringLiteral("team") ||
+            key == QStringLiteral("computer_use") || key == QStringLiteral("real_screen"))
             continue;
         const bool firstListing = !m_toolPins.contains(srv.id + QStringLiteral("/*"));
         for (const QJsonValue &v : t.tools) {
@@ -16553,16 +16700,30 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     ActorScope scope(this, QStringLiteral("engine"));
     const auto row = m_store.get(sessionId);
     const auto bot = row ? botRowOf(sessionId) : std::nullopt;
-    if (!row || isExecutiveSetup(*row) || m_emergency.isEngaged() ||
-        (bot && bot->archived) || m_sessionProfile.value(sessionId).chatOnly)
+    if (!row || (isExecutiveConversation(*row) && row->standingBotId != QStringLiteral("exec")) ||
+        m_emergency.isEngaged() || (bot && bot->archived) || m_sessionProfile.value(sessionId).chatOnly)
         return toolText(QStringLiteral("Cindro tools are unavailable in this conversation."), true);
-    if (method == QStringLiteral("initialize"))
+    if (method == QStringLiteral("initialize")) {
+        m_sessionDiagnostics[sessionId].insert(QStringLiteral("mcp"), QStringLiteral("initialized"));
         return ok(QJsonObject{{QStringLiteral("protocolVersion"), QStringLiteral("2025-03-26")},
                               {QStringLiteral("capabilities"), QJsonObject{{QStringLiteral("tools"), QJsonObject{}}}},
                               {QStringLiteral("serverInfo"), QJsonObject{{QStringLiteral("name"), QStringLiteral("cindro-gateway")},
                                                                          {QStringLiteral("version"), QStringLiteral("1")}}}});
-    if (method == QStringLiteral("tools/list"))
-        return ok(QJsonObject{{QStringLiteral("tools"), gatewayTools(sessionId)}});
+    }
+    if (method == QStringLiteral("tools/list")) {
+        const QJsonArray tools = gatewayTools(sessionId);
+        QJsonArray native;
+        for (const auto &tool : tools) {
+            const QString name = tool.toObject().value(QStringLiteral("name")).toString();
+            if (name.startsWith(QStringLiteral("team__")) || name.startsWith(QStringLiteral("computer_use__")) ||
+                name.startsWith(QStringLiteral("real_screen__")))
+                native.append(name);
+        }
+        auto &diagnostics = m_sessionDiagnostics[sessionId];
+        diagnostics.insert(QStringLiteral("mcp"), QStringLiteral("tools_listed"));
+        diagnostics.insert(QStringLiteral("native_tools"), native);
+        return ok(QJsonObject{{QStringLiteral("tools"), tools}});
+    }
     if (method != QStringLiteral("tools/call"))
         return QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id},
                            {QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), -32601},
@@ -16575,6 +16736,29 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     if (serverKey == QStringLiteral("team")) {
         if (!gatewayTeamAllowed(*row))
             return toolText(QStringLiteral("Only the standing executive can manage the team."), true);
+        if (tool == QStringLiteral("configure_connectors") && !isExecutiveSetup(*row) && args.isEmpty()) {
+            const QString cardId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            const int seq = publishLifecycleEvent(sessionId, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard,
+                {{QStringLiteral("card_id"), cardId}, {QStringLiteral("card_type"), QStringLiteral("connectors")}}));
+            if (seq < 0)
+                return toolText(QStringLiteral("Cindro could not save the connector settings card."), true);
+            m_cardPresentedThisTurn.insert(sessionId);
+            return toolText(QStringLiteral("Connector settings card published in this chat."), false);
+        }
+        if (isExecutiveSetup(*row) && (tool == QStringLiteral("setup_card") ||
+            tool == QStringLiteral("propose_specialist") || tool == QStringLiteral("configure_connectors"))) {
+            QJsonObject proposal;
+            if (tool == QStringLiteral("setup_card") && args.size() == 1)
+                proposal = args.value(QStringLiteral("card")).toObject();
+            else if (tool == QStringLiteral("propose_specialist")) {
+                proposal = args;
+                proposal.insert(QStringLiteral("kind"), QStringLiteral("bot"));
+            } else if (tool == QStringLiteral("configure_connectors") && args.isEmpty())
+                proposal.insert(QStringLiteral("kind"), QStringLiteral("connections"));
+            const QJsonObject result = presentOnboardingCard(sessionId, proposal);
+            return toolText(QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)),
+                            !result.value(QStringLiteral("published")).toBool());
+        }
         const Response response = dispatchBrainTeam(sessionId, tool, args);
         const QString result = response.ok ? QString::fromUtf8(QJsonDocument(response.result).toJson(QJsonDocument::Compact))
                                            : response.errorMessage;
