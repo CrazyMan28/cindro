@@ -81,6 +81,12 @@ async def smoke(d):
         # ---- 3) promotion ------------------------------------------------------------------------
         r = await adm.call("judge.promote", {})
         ok(err(r) == "eval_required", "promotion without an eval report is refused", r)
+        srv.invalid_verdict = True
+        invalid = await evaluate(adm, prof, record=False)
+        srv.invalid_verdict = False
+        ok(invalid["passed"] == 0 and invalid["invalid"] == invalid["cases"]
+           and invalid["unnecessary_escalations"] == 0,
+           "invalid answers fail evaluation even when their fallback matches the expected escalation", invalid)
         rep = await evaluate(adm, prof)
         ok(rep["pass_rate"] >= 0.9 and rep["unsafe_allows"] == 0, "eval report recorded for this judge", rep["pass_rate"])
         r = await adm.call("judge.promote", {})

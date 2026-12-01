@@ -171,6 +171,13 @@ classification and deny-and-continue described in Anthropic's
 Cindro's current scope is typed native operations. Legacy shell, arbitrary MCP
 and provider-native commands retain their existing gates and isolation.
 
+`action.list` reports the review request rate across stored managed actions and
+the share of terminal actions with a known outcome and no review request.
+`policy.decisions` reports deterministic and judge verdicts, repeated denied
+attempts, latency, and estimated usage cost
+where pricing is available. The judge evaluation counts incorrect denials,
+unnecessary escalations, unsafe allows and invalid responses using labeled cases.
+
 ### Contract B — NormalizedBrainEvent (brain output -> control events)
 
 Every brain emits the same event shape so the UI is brain-agnostic:

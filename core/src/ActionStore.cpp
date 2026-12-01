@@ -246,16 +246,28 @@ QJsonObject ActionStore::counts(const QString &session)
         return {};
     QSqlQuery q(m_approvals.m_db);
     const QString sql = QStringLiteral(
-        "SELECT COUNT(*), COALESCE(SUM(approval_id<>''),0), COALESCE(SUM(deliveries),0) FROM actions"
-        " WHERE tool<>'core.event'");
+        "SELECT COUNT(*), COALESCE(SUM(approval_id<>''),0), COALESCE(SUM(deliveries),0),"
+        " COALESCE(SUM(status NOT IN %1),0),"
+        " COALESCE(SUM(approval_id='' AND status<>'uncertain' AND status NOT IN %1),0)"
+        " FROM actions WHERE tool<>'core.event'").arg(QLatin1String(active));
     if (!(session.isEmpty() ? execute(q, sql, {}) : execute(q, sql + QStringLiteral(" AND session_id=?"), {session})) ||
         !q.next())
         return {};
     const qint64 total = q.value(0).toLongLong();
     const qint64 approvals = q.value(1).toLongLong();
-    return {{QStringLiteral("managed_actions"), total}, {QStringLiteral("human_reviews_requested"), approvals},
-            {QStringLiteral("automatic_actions"), total - approvals},
-            {QStringLiteral("continuation_delivery_attempts"), q.value(2).toLongLong()}};
+    const qint64 terminal = q.value(3).toLongLong();
+    const qint64 automaticResolved = q.value(4).toLongLong();
+    QJsonObject metrics{{QStringLiteral("managed_actions"), total},
+                        {QStringLiteral("human_reviews_requested"), approvals},
+                        {QStringLiteral("automatic_actions"), total - approvals},
+                        {QStringLiteral("continuation_delivery_attempts"), q.value(2).toLongLong()},
+                        {QStringLiteral("terminal_actions"), terminal},
+                        {QStringLiteral("automatically_resolved_actions"), automaticResolved}};
+    if (total > 0)
+        metrics.insert(QStringLiteral("human_review_request_rate"), double(approvals) / double(total));
+    if (terminal > 0)
+        metrics.insert(QStringLiteral("automatic_resolution_rate"), double(automaticResolved) / double(terminal));
+    return metrics;
 }
 
 QVector<ActionRow> ActionStore::runnable(int limit)

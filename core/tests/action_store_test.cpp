@@ -47,6 +47,8 @@ int main(int argc, char **argv)
                                                 {QStringLiteral("policy_rev"), 7}}}};
     CHECK(actions.insert(a, &approval));
     CHECK(actions.hasWaiting(a.sessionId, a.taskId));
+    CHECK(!actions.counts(a.sessionId).contains(QStringLiteral("automatic_resolution_rate")));
+    CHECK(actions.counts(a.sessionId).value(QStringLiteral("human_review_request_rate")).toDouble() == 1.0);
     CHECK(actions.hasContinuationWork(a.sessionId));
     CHECK(actions.recent(a.sessionId, a.taskId, a.requestHash, 1)->id == a.id);
     CHECK(!actions.insert(a, &approval));
@@ -100,6 +102,11 @@ int main(int argc, char **argv)
               .value(QStringLiteral("actual")).toBool());
     CHECK(actions.deliverable(31000, 10).isEmpty());
     CHECK(!actions.hasContinuationWork(a.sessionId));
+    const auto metrics = actions.counts(a.sessionId);
+    CHECK(metrics.value(QStringLiteral("terminal_actions")).toInt() == 2);
+    CHECK(metrics.value(QStringLiteral("automatically_resolved_actions")).toInt() == 1);
+    CHECK(metrics.value(QStringLiteral("automatic_resolution_rate")).toDouble() == 0.5);
+    CHECK(metrics.value(QStringLiteral("human_review_request_rate")).toDouble() == 0.5);
 
     a.id = QStringLiteral("act_three");
     a.approvalId = QStringLiteral("ask-three");
