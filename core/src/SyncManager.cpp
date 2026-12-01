@@ -3,6 +3,7 @@
 
 #include <QDir>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QJsonArray>
@@ -296,6 +297,17 @@ bool SyncManager::configureFolder(const SyncFolder &folder, QString *error) cons
     current.insert(QStringLiteral("path"), folder.absolutePath);
     current.insert(QStringLiteral("type"), QStringLiteral("sendreceive"));
     current.insert(QStringLiteral("maxConflicts"), -1);
+    if (!folder.versionPath.isEmpty() && current.value(QStringLiteral("versioning")).toObject().value(QStringLiteral("type")).toString().isEmpty()) {
+        const QFileInfo revisions(folder.versionPath);
+        if (!revisions.isAbsolute() || revisions.isSymLink() || !QDir().mkpath(folder.versionPath) ||
+            revisions.canonicalFilePath() != folder.versionPath ||
+            !QFile::setPermissions(folder.versionPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+            return fail(error, QStringLiteral("could not create the private Syncthing versions directory"));
+        current.insert(QStringLiteral("versioning"), QJsonObject{{QStringLiteral("type"), QStringLiteral("staggered")},
+            {QStringLiteral("params"), QJsonObject{{QStringLiteral("maxAge"), QStringLiteral("2592000")}}},
+            {QStringLiteral("cleanupIntervalS"), 3600}, {QStringLiteral("fsType"), QStringLiteral("basic")},
+            {QStringLiteral("fsPath"), folder.versionPath}});
+    }
     current.insert(QStringLiteral("devices"), devices);
     current.insert(QStringLiteral("paused"), true);
     if (!request("PUT", folderPath(folder.id), current, nullptr, error))
