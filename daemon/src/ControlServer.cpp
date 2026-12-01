@@ -91,6 +91,31 @@ constexpr int kMaxMemoryChars = 2000;
 constexpr int kMaxAutoMemoryChars = 280;
 constexpr int kMaxAutoMemorySource = 600;   // skip auto-save for messages longer than this
 
+bool isWorkspaceConflictPrompt(const QString &text)
+{
+    return text.startsWith(QStringLiteral("[INBOX · status from system · thread workspace-conflicts:")) &&
+           text.contains(QStringLiteral("\nA file sync conflict in your workspace is ready for user review."));
+}
+
+bool isLegacyWorkspaceConflictPrompt(const NormalizedBrainEvent &event)
+{
+    return event.kind == NormalizedBrainEvent::Kind::Message &&
+           event.fields.value(QStringLiteral("role")) == QStringLiteral("user") &&
+           !event.fields.contains(QStringLiteral("message_id")) &&
+           isWorkspaceConflictPrompt(event.fields.value(QStringLiteral("text")).toString());
+}
+
+// Preserve the sequence of older transcripts without replaying the model's
+// workspace inbox instructions as a user message.
+NormalizedBrainEvent transcriptEvent(NormalizedBrainEvent event)
+{
+    if (isLegacyWorkspaceConflictPrompt(event)) {
+        event.kind = NormalizedBrainEvent::Kind::Unknown;
+        event.fields = {};
+    }
+    return event;
+}
+
 // Read a flat `key: value` line out of a small YAML-ish config file (mirrors
 // McpRegistry::computerUseBearer's approach for a DIFFERENT file/key —
 // project-tracker's config.yaml rather than computer-use's — but anchors the
@@ -4474,6 +4499,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
 {
     if (!messageId.isEmpty() && m_store.hasUserMessage(sessionId, messageId))
         return true;
+    const bool workspaceConflictPrompt = turnSource == QStringLiteral("event") && isWorkspaceConflictPrompt(text);
     // E07.05: no new turn of any kind (user, phone, scheduler, queue, subagent
     // wake, auto-continue) while the emergency stop is engaged.
     if (m_emergency.isEngaged()) {
@@ -4791,7 +4817,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // Auto-title an untitled session from its FIRST user message so the Sessions
     // list isn't a wall of "Untitled session". Only sets it while still untitled.
     if (auto row = m_store.get(sessionId);
-        row && (row->title.isEmpty() || row->title == QStringLiteral("Untitled session"))) {
+        !workspaceConflictPrompt && row && (row->title.isEmpty() || row->title == QStringLiteral("Untitled session"))) {
         QString t = text.trimmed();
         t.replace(QLatin1Char('\n'), QLatin1Char(' '));
         if (t.length() > 48)
@@ -4809,7 +4835,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                                     ? QStringLiteral("Attached %1 image(s)").arg(images.size())
                                     : text;
     const auto userEvent = makeUserEvent(visibleText);
-    if (!setupRetry) {
+    if (!setupRetry && !workspaceConflictPrompt) {
         if (!canonical && messageId.isEmpty())
             m_store.appendEvent(sessionId, userEvent);
         else if (publishLifecycleEvent(sessionId, userEvent) < 0 && !messageId.isEmpty()) {
@@ -6108,7 +6134,7 @@ Response ControlServer::sessionHistoryResponse(SessionStore &store, const Reques
         QJsonObject e;
         e.insert(QStringLiteral("seq"), se.seq);
         e.insert(QStringLiteral("ts"), se.ts);
-        e.insert(QStringLiteral("ev"), se.ev.toJson());
+        e.insert(QStringLiteral("ev"), transcriptEvent(se.ev).toJson());
         return e;
     };
 
@@ -6152,7 +6178,7 @@ Response ControlServer::sessionHistoryResponse(SessionStore &store, const Reques
         const int maxChars =
             qMax(0, req.params.value(QStringLiteral("max_field_chars")).toInt(0));
         const SessionStore::HistoryPage page =
-            store.historyPage(sessionId, beforeSeq, items, maxChars);
+            store.historyPage(sessionId, beforeSeq, items, maxChars, transcriptEvent);
         QJsonArray events;
         for (const StoredEvent &se : page.events)
             events.append(rowJson(se));
@@ -6180,6 +6206,8 @@ QJsonArray ControlServer::searchHitsToJson(const QVector<SessionSearchHit> &hits
 {
     QJsonArray arr;
     for (const SessionSearchHit &h : hits) {
+        if (isLegacyWorkspaceConflictPrompt(h.ev))
+            continue;
         QJsonObject o;
         o.insert(QStringLiteral("session_id"), h.sessionId);
         o.insert(QStringLiteral("session_title"), h.sessionTitle);
@@ -6192,7 +6220,7 @@ QJsonArray ControlServer::searchHitsToJson(const QVector<SessionSearchHit> &hits
             QJsonObject c;
             c.insert(QStringLiteral("seq"), se.seq);
             c.insert(QStringLiteral("ts"), se.ts);
-            c.insert(QStringLiteral("ev"), se.ev.toJson());
+            c.insert(QStringLiteral("ev"), transcriptEvent(se.ev).toJson());
             ctx.append(c);
         }
         o.insert(QStringLiteral("context"), ctx);
@@ -15033,7 +15061,7 @@ void ControlServer::replaySessionTo(QWebSocket *client, const QString &sessionId
     while (more && client) {
         const QVector<StoredEvent> page = m_store.eventsSince(sessionId, cursor, 500, &more);
         for (const StoredEvent &se : page) {
-            NormalizedBrainEvent ev = se.ev;
+            NormalizedBrainEvent ev = transcriptEvent(se.ev);
             ev.seq = se.seq;
             ev.ts = se.ts;
             client->sendTextMessage(QString::fromUtf8(

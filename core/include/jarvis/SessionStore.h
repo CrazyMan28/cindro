@@ -215,8 +215,8 @@ public:
         bool hasMore = false;        // older events remain before oldestSeq
         int oldestSeq = -1;          // raw seq of the oldest row consumed (-1 = none)
     };
-    HistoryPage historyPage(const QString &sessionId, int beforeSeq, int maxItems,
-                            int maxFieldChars = 0);
+    HistoryPage historyPage(const QString &sessionId, int beforeSeq, int maxItems, int maxFieldChars = 0,
+                            NormalizedBrainEvent (*project)(NormalizedBrainEvent) = nullptr);
     // Cross-session full-text search over message/thinking text and tool
     // outputs (FTS5-ranked, LIKE fallback). Optional sessionId narrows to one
     // session; contextWindow (clamped 0..5) events either side ride along.

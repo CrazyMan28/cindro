@@ -993,7 +993,8 @@ void capField(QJsonObject &fields, const QString &key, int maxChars)
 } // namespace
 
 SessionStore::HistoryPage SessionStore::historyPage(const QString &sessionId, int beforeSeq,
-                                                    int maxItems, int maxFieldChars)
+                                                    int maxItems, int maxFieldChars,
+                                                    NormalizedBrainEvent (*project)(NormalizedBrainEvent))
 {
     using K = NormalizedBrainEvent::Kind;
     HistoryPage page;
@@ -1096,6 +1097,8 @@ SessionStore::HistoryPage SessionStore::historyPage(const QString &sessionId, in
 
     std::reverse(rev.begin(), rev.end());
     for (StoredEvent &se : rev) {
+        if (project)
+            se.ev = project(std::move(se.ev));
         QJsonObject &f = se.ev.fields;
         switch (se.ev.kind) {
         case K::Message:

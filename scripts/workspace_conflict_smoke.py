@@ -6,12 +6,22 @@ import asyncio
 import os
 from pathlib import Path
 
+from onboarding_smoke import FIXTURE, history, start, until
 from smoke_lib import Daemon, control, find_jarvisd, finish, ok
+
+
+NOTICE_RESPONSE = "Workspace provider received the conflict notice."
+PROVIDER = FIXTURE.replace('        if "PROPOSE" in actual:',
+    f'        if "A file sync conflict in your workspace is ready for user review." in actual:\n'
+    f'            response = {NOTICE_RESPONSE!r}\n'
+    '        if "PROPOSE" in actual:')
 
 
 async def verify(daemon):
     admin = await control(daemon)
     try:
+        standing = (await start(admin, False))["session_id"]
+        await until(lambda: admin.call("onboarding.get"), lambda state: not state.get("busy"), 25)
         workspace = (await admin.call("workspace.list", {"bot": "exec"}))["roots"][0]
         root = Path(workspace["server_path"])
         params = {"root_id": workspace["id"]}
@@ -32,6 +42,19 @@ async def verify(daemon):
         ok(set(rows) == {relative, "notes (laptop).tar.gz"}, "Review discovers both sync transports and skips a forged symlink")
         ok(rows[relative]["path"] == "docs/notes.md" and rows["notes (laptop).tar.gz"]["path"] == "notes.tar.gz",
            "Both filename conventions recover the original relative path")
+        await asyncio.sleep(2.2)  # Allow one inbox dispatch before leaving setup.
+        inbox = await admin.call("inbox.list", {"agent": "exec"})
+        ok(any(row["thread"] == f"workspace-conflicts:{workspace['id']}" and row["state"] == "queued"
+               for row in inbox["messages"]), "The conflict notice waits for the user to leave setup")
+        suspended = await admin.call("onboarding.suspend")
+        assert "__error__" not in suspended, suspended
+        async def recent():
+            return {"events": await history(admin, standing)}
+        transcript = (await until(recent, lambda result: any(
+            row["ev"].get("role") == "assistant" and row["ev"].get("text") == NOTICE_RESPONSE
+            for row in result["events"]), 25))["events"]
+        ok(not any(row["ev"].get("role") == "user" and "workspace-conflicts:" in row["ev"].get("text", "")
+                   for row in transcript), "The workspace notice reaches the provider without fabricating a user message")
         req = {**params, "copy": relative}
         pair = await admin.call("workspace.conflict.inspect", req)
         ok(pair["original"]["text"] == "Core's edit" and pair["copy"]["text"] == "Laptop's edit",
@@ -109,7 +132,7 @@ if __name__ == "__main__":
     binary = find_jarvisd(args.jarvisd)
     if not binary:
         parser.error("a built jarvisd is required")
-    lab = Daemon(binary, "cfs-", extra_env={
+    lab = Daemon(binary, "cfs-", fake_codex=PROVIDER, extra_env={
         "JARVIS_ROLE": "server", "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", ""),
         "QT_PLUGIN_PATH": os.environ.get("QT_PLUGIN_PATH", ""),
     })
