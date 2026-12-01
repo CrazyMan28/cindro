@@ -71,8 +71,21 @@ Rectangle {
     }
 
     onMessagesChanged: {
-        if (scroll.contentItem && scroll.contentHeight > scroll.availableHeight)
+        if (cards.length === 0 && scroll.contentItem && scroll.contentHeight > scroll.availableHeight)
             Qt.callLater(() => scroll.contentItem.contentY = Math.max(0, scroll.contentHeight - scroll.availableHeight))
+    }
+    readonly property string latestProposalId: {
+        const order = setupData.card_order || []
+        return order.length ? order[order.length - 1] : ""
+    }
+    onLatestProposalIdChanged: {
+        if (!latestProposalId) return
+        Qt.callLater(function () {
+            const index = setup.cards.findIndex(card => card.id === setup.latestProposalId)
+            const item = index >= 0 ? proposalItems.itemAt(index) : null
+            if (item && scroll.contentItem)
+                scroll.contentItem.contentY = Math.min(item.y, Math.max(0, scroll.contentHeight - scroll.availableHeight))
+        })
     }
     onSidChanged: {
         known = ({})
@@ -365,6 +378,7 @@ Rectangle {
                     }
                 }
                 Repeater {
+                    id: proposalItems
                     model: setup.cards
                     delegate: Rectangle {
                         id: proposal

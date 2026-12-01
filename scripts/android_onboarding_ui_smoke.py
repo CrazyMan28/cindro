@@ -15,11 +15,12 @@ from smoke_lib import Daemon, approval_phone, control, finish
 APP = "com.cindro.app.debug"
 PROMPT = "Please create a calendar specialist"
 NORMAL_MESSAGE = "Check that this message appears once"
+CONNECTORS = "Show the connector settings"
 NAME = "Calendar Pilot"
 
 # Exercise the session-scoped native MCP tool in the provider subprocess.
 NATIVE = r'''
-        if "Please create a calendar specialist" in actual:
+        if "Please create a calendar specialist" in actual or "Show the connector settings" in actual:
             import os
             import urllib.request
             option = next(arg for arg in sys.argv if arg.startswith("mcp_servers.cindro_gateway.url="))
@@ -36,12 +37,16 @@ NATIVE = r'''
             mcp("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
                                "clientInfo": {"name": "android-ui-smoke", "version": "1"}})
             catalog = mcp("tools/list", {})
-            assert any(tool["name"] == "team__propose_specialist" for tool in catalog["tools"])
-            result_card = mcp("tools/call", {"name": "team__propose_specialist", "arguments": {
-                "name": "Calendar Helper", "personality": "Thorough and attentive",
-                "responsibilities": "Organize meetings and check for scheduling conflicts"}})
+            tool = "team__configure_connectors"
+            args = {}
+            if "Please create a calendar specialist" in actual:
+                tool = "team__propose_specialist"
+                args = {"name": "Calendar Helper", "personality": "Thorough and attentive",
+                        "responsibilities": "Organize meetings and check for scheduling conflicts"}
+            assert any(entry["name"] == tool for entry in catalog["tools"])
+            result_card = mcp("tools/call", {"name": tool, "arguments": args})
             assert not result_card.get("isError"), result_card
-            response = "Review the specialist proposal."
+            response = "Review the card when you're ready."
 '''
 
 
@@ -143,12 +148,27 @@ async def test(d, device, apk):
     rows = await history(admin, sid)
     assert sum(row["ev"].get("role") == "user" and row["ev"].get("text") == NORMAL_MESSAGE
                for row in rows) == 1, rows
+    await device.type("conversation-composer", CONNECTORS)
+    await device.tap("Send")
+    await device.wait("Open connector settings")
+    assert any(row["ev"].get("kind") == "chat_card" and row["ev"].get("card_type") == "connectors"
+               for row in await history(admin, sid))
 
     await device.run("shell", "input", "keyevent", "4")
     await device.tap("Bots")
     await device.tap(NAME)
     await device.wait("conversation-composer", resource=True)
     await device.wait(NAME)
+    bots = (await admin.call("bots.list"))["bots"]
+    bot = next(bot for bot in bots if bot["name"] == NAME)
+    standing = (await admin.call("bots.standing", {"id": bot["id"]}))["session_id"]
+    assert standing and standing != sid
+    greeting = "Open my calendar workspace"
+    await device.type("conversation-composer", greeting)
+    await device.tap("Send")
+    await until(lambda: admin.call("session.history", {"session_id": standing}),
+                lambda result: any(row["ev"].get("role") == "user" and row["ev"].get("text") == greeting
+                                   for row in result.get("events", [])))
     print("Android rendered the native proposal, edited and hired the bot with signed approval, "
           "opened its permanent chat, and rendered one executive user bubble.")
 

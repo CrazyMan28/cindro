@@ -222,7 +222,15 @@ fun ExecutiveOnboardingScreen(
         catch (e: Exception) { error = e.message.orEmpty() }
     }
     LaunchedEffect(ordered.size) {
-        if (ordered.isNotEmpty()) list.scrollToItem(ordered.lastIndex)
+        if (ordered.isNotEmpty() && cards.isEmpty()) list.scrollToItem(ordered.lastIndex)
+    }
+    val latestCard = cards.lastOrNull()?.text("id")
+    LaunchedEffect(latestCard) {
+        if (latestCard != null && setup.text("phase") == "active") {
+            val preceding = ordered.size + (if (partial.isNotEmpty() || busy) 1 else 0) +
+                (if (modelOpen) 1 else 0) + (if (progressOpen) 1 else 0)
+            list.scrollToItem(preceding + cards.lastIndex)
+        }
     }
 
     Column(
