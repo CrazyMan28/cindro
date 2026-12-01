@@ -363,9 +363,14 @@ async def test(d, device, apk):
     # The installed APK must post the scheduled alert into Android's own
     # notification shade, even when its conversation is off-screen.
     await device.run("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
+    async def background_service():
+        dump = await device.run("shell", "dumpsys", "activity", "services", APP)
+        return {"running": b"ServiceRecord{" in dump and b"JarvisConnectionService" in dump}
+
+    await until(background_service, lambda state: state["running"], timeout=10)
     await device.run("shell", "input", "keyevent", "KEYCODE_HOME")
-    title = "Cindro timer delivery check"
-    body = "Check the scheduled Android notification."
+    title = "Tea reminder"
+    body = "Time to check the kettle."
     gateway = await admin.call("mcp.gateway.token", {"session_id": sid})
     pending = await native_tool(gateway, "schedule_reminder", {
         "name": title, "when": "in 12 seconds", "prompt": body, "tz": "America/Chicago",
@@ -374,14 +379,12 @@ async def test(d, device, apk):
     accepted = await signer.approve(pending["approval_id"], session_id=sid)
     assert "__error__" not in accepted, accepted
 
-    async def android_notifications():
-        dump = await device.run("shell", "dumpsys", "notification", "--noredact")
-        return {"posted": any(APP.encode() in record and title.encode() in record and body.encode() in record
-                               for record in dump.split(b"NotificationRecord("))}
-
-    await until(android_notifications, lambda state: state["posted"], timeout=45)
+    await until(lambda: admin.call("notify.list"), lambda result: any(
+        n.get("kind") == "reminder" and n.get("title") == title and n.get("body") == body
+        for n in result.get("notifications", [])), timeout=45)
     await device.run("shell", "cmd", "statusbar", "expand-notifications")
-    await device.wait(title)
+    await device.wait(title, timeout=30)
+    await device.wait(body, timeout=10)
     await device.capture("12-scheduled-reminder-notification")
     print("Android's notification shade displayed the reminder after signed approval and its scheduled deadline.")
 

@@ -53,6 +53,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.cindro.app.JarvisApp
 import com.cindro.app.net.BotConversation
+import com.cindro.app.net.JarvisConnectionService
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.ui.shell.BotPanelDialog
 import com.cindro.app.ui.shell.BotSwitcher
@@ -281,6 +282,7 @@ fun AppNav(
                 PairScreen(
                     viewModel = vm,
                     onPaired = {
+                        JarvisConnectionService.start(activity)
                         nav.navigate(Routes.SETUP) {
                             popUpTo(Routes.PAIR) { inclusive = true }
                         }

@@ -261,9 +261,7 @@ class JarvisConnectionService : Service() {
         }
 
         fun stop(context: Context) {
-            context.startService(
-                Intent(context, JarvisConnectionService::class.java).setAction(ACTION_STOP),
-            )
+            context.stopService(Intent(context, JarvisConnectionService::class.java))
         }
 
         /** Immediately register a home-screen pin for [widgetId] (the heartbeat loop
