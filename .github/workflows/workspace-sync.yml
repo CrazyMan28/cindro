@@ -1,0 +1,78 @@
+name: workspace-sync
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/workspace-sync.yml
+      - core/src/SyncManager.cpp
+      - core/include/jarvis/WorkspaceExcludes.h
+      - packaging/cindro-core/syncthing-init.py
+      - scripts/workspace_syncthing_matrix.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  transfer-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check native Linux transfers and interrupted publishing
+        shell: bash
+        run: |
+          version=1.29.5
+          archive="syncthing-linux-amd64-v$version.tar.gz"
+          curl --fail --retry 2 --silent --show-error --location \
+            "https://github.com/syncthing/syncthing/releases/download/v$version/$archive" -o "$RUNNER_TEMP/$archive"
+          (cd "$RUNNER_TEMP" && sha256sum --check <<< "b05cb12f6f58309612194cf1126b5ac090525e2c40e6bd64cc59b347dccbe441  $archive")
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" -- "syncthing-linux-amd64-v$version/syncthing"
+          env -u PYTHONPATH python3 scripts/workspace_syncthing_matrix.py \
+            --syncthing "$RUNNER_TEMP/syncthing-linux-amd64-v$version/syncthing"
+
+  transfer-windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check native Windows transfers and Linux interoperability
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Get-CheckedArchive($Uri, $Path, $ExpectedHash) {
+            curl.exe --fail --retry 2 --silent --show-error --location $Uri -o $Path
+            if ((Get-FileHash -Path $Path -Algorithm SHA256).Hash -ne $ExpectedHash) {
+              throw 'The test fixture archive checksum did not match.'
+            }
+          }
+          $version = '1.29.5'
+          $release = "https://github.com/syncthing/syncthing/releases/download/v$version"
+          $windows = "syncthing-windows-amd64-v$version"
+          $linux = "syncthing-linux-amd64-v$version"
+          $fixtures = Join-Path $env:RUNNER_TEMP 'cindro-workspace-fixtures'
+          New-Item -Type Directory $fixtures | Out-Null
+          Push-Location $fixtures
+          $imported = $false
+          try {
+            Get-CheckedArchive "$release/$windows.zip" "$fixtures\$windows.zip" '5c7347c6c32b39654e9f60772135eeaa76438a9d627ffb0fb41fe15f8aecfd0d'
+            Get-CheckedArchive "$release/$linux.tar.gz" "$fixtures\$linux.tar.gz" 'b05cb12f6f58309612194cf1126b5ac090525e2c40e6bd64cc59b347dccbe441'
+            Get-CheckedArchive 'https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/alpine-minirootfs-3.22.2-x86_64.tar.gz' "$fixtures\alpine.tar.gz" '412454ed98025ad9cd910d13f3d448b184e81502baa83180e89f98d0f13674be'
+            Expand-Archive "$windows.zip" -DestinationPath $fixtures
+            tar.exe -xzf "$linux.tar.gz" -- "$linux/syncthing"
+            wsl.exe --import CindroSyncLab "$fixtures\wsl" "$fixtures\alpine.tar.gz" --version 1
+            $imported = $true
+            $guestBinary = (wsl.exe --distribution CindroSyncLab --user root --exec wslpath -a "$fixtures\$linux\syncthing").Trim()
+            wsl.exe --distribution CindroSyncLab --user root --exec install -m 755 $guestBinary /usr/local/bin/syncthing
+            Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+            python "$env:GITHUB_WORKSPACE\scripts\workspace_syncthing_matrix.py" --syncthing "$fixtures\$windows\syncthing.exe" --wsl-distro CindroSyncLab
+          } finally {
+            Pop-Location
+            $PSNativeCommandUseErrorActionPreference = $false
+            if ($imported) { wsl.exe --unregister CindroSyncLab }
+          }
