@@ -33,6 +33,8 @@ async def check_delivery(daemon, model, delay):
     await desktop.call("policy.mode.set", {"mode": "Auto"})
     prefs = await desktop.call("proactive.get")
     ok(prefs.get("tz") == "", "a legacy server-default UTC setting gives way to paired device time")
+    quiet = await desktop.call("proactive.set", {"quiet_start": "", "quiet_end": ""})
+    assert quiet.get("quiet_start") == quiet.get("quiet_end") == "", quiet
     state = await start(desktop, False)
     sid = state["session_id"]
     await until(lambda: desktop.call("onboarding.get"), lambda s: not s.get("busy"), timeout=60)
