@@ -82,12 +82,15 @@ async def test(d, device, apk):
     signer = await approval_phone(d, admin, "CI approval device")
     pair = await admin.call("devices.pair_start")
 
-    await device.run("install", "-r", apk)
+    await device.run("shell", "settings", "put", "secure", "anr_show_background", "0")
     await device.run("shell", "wm", "size", "720x1500")
     await device.run("shell", "wm", "density", "240")
     await device.run("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
+    await device.run("shell", "am", "force-stop", "com.google.android.apps.nexuslauncher")
+    await device.run("install", "-r", apk)
     await device.run("reverse", "tcp:8796", f"tcp:{d.dport}")
-    await device.run("shell", "am", "start", "-n", f"{APP}/com.cindro.app.MainActivity")
+    activity = await device.run("shell", "am", "start", "-W", "-n", f"{APP}/com.cindro.app.MainActivity")
+    assert b"Status: ok" in activity, activity.decode(errors="replace")
     await device.type("pairing-code", pair["code"])
     await device.tap("Pair")
     for _ in range(5):
@@ -158,6 +161,14 @@ def main():
         try:
             await daemon.wait_ready()
             await test(daemon, device, args.apk)
+        except Exception:
+            try:
+                crash = await device.run("logcat", "-b", "crash", "-d", "-t", "70")
+                if crash:
+                    print(crash.decode(errors="replace"))
+            except (RuntimeError, subprocess.TimeoutExpired):
+                pass
+            raise
         finally:
             daemon.stop()
             daemon.log.close()
