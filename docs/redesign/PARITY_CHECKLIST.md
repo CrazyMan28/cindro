@@ -124,6 +124,12 @@ need a signed-in model and native device evidence.
 | X6 | Scope choice: once / this task / standing narrow rule | `ApprovalCard` | [ ] | [ ] | [ ] |
 | X7 | Stale prompts on other devices clear when one approval wins | `devapp` c07 | [ ] | [ ] | [ ] |
 | X8 | Emergency stop reachable without a fingerprint | Settings → Security center; `finger` c08 | [ ] | [ ] | [ ] |
+| X9 | Action history distinguishes signed approval from execution and shows the actual outcome | Live signed workspace/reminder through `scripts/action_ui_smoke.py` and Qt desktop | [x] | [ ] | [ ] |
+
+The Linux check used the real Qt app and disposable Core. It observed the
+transition to completed after signing on a paired protocol client. Windows and
+Android app checks run in their native CI workflows. Hardware fingerprint
+signing remains a separate device check.
 
 ## Settings (Grok-style rows)
 

@@ -26,6 +26,8 @@ public:
     bool canApply(const DesktopBudget &budget, QString *error) const;
     bool setBudget(const DesktopBudget &budget, QString *error);
     bool attach(QProcess &process, QString *error) const;
+    // Attach a child that already launches inside a sandbox with no cgroup mount.
+    bool attachIsolated(QProcess &process, QString *error) const;
     bool freeze(bool frozen) const;
     QJsonObject usage() const;
 

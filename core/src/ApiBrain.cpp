@@ -1221,6 +1221,7 @@ void ApiBrain::runToolCallsAndContinue()
     // time (runNextToolCall) so an async permission gate can pause the round.
     m_roundCalls = toolCalls;
     m_roundIdx = 0;
+    m_roundSuspended = false;
     m_roundImages = QJsonArray();
     m_roundImageTools.clear();
     ++m_roundGen;
@@ -1307,6 +1308,15 @@ void ApiBrain::runGatedToolCall(const QJsonObject &tc, int gateDecision)
         if (output.isEmpty())
             output = QStringLiteral("[image returned for model inspection only]");
     }
+    if (ok && m_opts.coreNativeGateway && name.startsWith(QStringLiteral("native__"))) {
+        const auto action = QJsonDocument::fromJson(output.toUtf8()).object();
+        const auto status = action.value(QStringLiteral("status")).toString();
+        if (action.value(QStringLiteral("action_id")).toString().startsWith(QStringLiteral("act_")) &&
+            action.value(QStringLiteral("continuation")).toString() == QStringLiteral("wait") &&
+            (status == QStringLiteral("awaiting_approval") || status == QStringLiteral("authorized") ||
+             status == QStringLiteral("queued") || status == QStringLiteral("executing")))
+            m_roundSuspended = true;
+    }
     emitEvent(NormalizedBrainEvent::toolResult(id, ok, output, name, args,
                                                QStringLiteral("computer-use")));
     QJsonObject toolMsg;
@@ -1328,6 +1338,13 @@ void ApiBrain::finishToolRound()
         pruneToolImages(m_history, kKeepToolImageMessages - 1);
         m_history.append(toolImagesMessage(m_roundImageTools, m_roundImages,
                                            m_provider == QStringLiteral("anthropic")));
+    }
+
+    // All tools in this round have returned, including any other dependencies.
+    // The persisted Core action owns the next turn; release this request now.
+    if (m_roundSuspended) {
+        finishTurn();
+        return;
     }
 
     // Iteration cap: stop runaway loops.

@@ -62,15 +62,25 @@ On the server (`role=server`), agents are **not** mirrored into `~/.claude/agent
 | `to_agent` / `to_session` | the recipient |
 | `from` | the sender |
 | `thread` | the conversation thread |
-| `kind` | `msg`, `status`, `escalation`, `deferral` or `result` |
+| `kind` | Ordinary message, task request, clarification, status, escalation, deferral or result |
 | `body` | the message text |
+| `task_id` | Optional task known to the sender or recipient |
+| `wake` | Quiet, normal or urgent delivery preference |
 | `dedupe_key` (UNIQUE) | blocks duplicate sends |
-| `state` | `queued` → `delivered` → `acked` |
+| `state` | `queued`, `dispatching`, `delivered`, `acked` or `held` |
 
 How delivery works:
-- A message is delivered by injecting it into the recipient's standing session (or the target session) when that session is idle.
-- It is marked `delivered` **before** the inject, so a restart never delivers it twice.
-- `queued` messages survive a restart and are delivered once after it.
+- Core batches actionable messages for the recipient at an idle turn boundary. The
+  permanent conversation displays attributed teammate messages with stable IDs.
+  Provider input carries sender, thread and task provenance separately from the
+  body. A teammate message carries no user approval or additional permissions.
+- A durable claim records each dispatch before the provider starts. Successful
+  turns and explicit acknowledgements finish the claim. Interrupted deliveries
+  can retry with backoff and the same event ID. After repeated failures, the
+  message remains visible in the inbox for manual inspection.
+- Quiet messages remain available without a model turn. Urgency changes delivery
+  order. Bot-originated messages still respect quiet hours, mode and admission
+  limits. Sender and thread limits bound recursive message chains.
 - Subagent wakes ("[SUBAGENT DONE]") and held follow-up turns are persisted the same way. A restart no longer drops them.
 
 **Who may message whom.** An agent may message:
@@ -79,7 +89,9 @@ How delivery works:
 - the executive
 - any agent it has an `agent_links` row with (the user creates links)
 
-Unlinked specialists can't message each other. The user can always message anyone.
+Unlinked specialists cannot message each other. Trust domains and current bot
+status also apply. A reply must reference an existing thread between the two
+participants. A user can address any active bot.
 
 **Escalations** always go to the executive and are also shown to the user.
 

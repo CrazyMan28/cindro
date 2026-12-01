@@ -103,6 +103,82 @@ updates it. It is auto-translated into a clause in the per-session co-work pream
 the model to call `ask_user` before acting at/above the chosen tier. It does **not** change
 the capability sandbox — that stays enforced independently.
 
+### Core actions and continuations
+
+The native MCP gateway validates the permanent conversation, canonicalizes the
+tool inputs and checks the live policy and resource permissions. Core stores
+approval-gated and asynchronous native operations in the action store. The
+approval challenge binds the action ID, bot, conversation, task, operation,
+policy revision, continuation mode, deadline and executable argument hash.
+Installing an approved action and changing its authorization state share the
+approval database transaction. Before execution Core rechecks the caller,
+target and policy, and claims the action and consumes its authority together.
+
+The action history records the request and policy evaluation, then tracks
+`awaiting_approval`, `authorized`, `queued`, `executing` and the final
+`completed`, `denied`, `expired`, `canceled`, `failed` or `uncertain` status.
+Approval and execution are separate events. Unresolved approvals and queued
+actions survive restart. Interrupted execution is uncertain until Core can
+check the target. Core reconciles committed native schedule and managed
+workspace creation using their stable IDs. Calendar creation uses a stable
+provider event ID, and merge execution is conditional on the signed GitHub head
+commit. Core avoids repeating writes whose remote outcome is uncertain.
+
+Native continuation choices belong to the task. `wait` keeps its dependencies
+and objective in Core, ends the active API provider round and resumes the
+standing conversation with the outcomes once they resolve. `notify` queues
+the outcome for the next available turn. `silent` records the outcome without
+starting a model turn. Errors remain visible in history and notifications.
+Core batches compatible wakes, respects admission controls and persists
+delivery attempts and acknowledgement. Older provider transports receive a
+source-marked wake payload, which is kept out of the user transcript.
+Teammate messages retain their sender and thread provenance.
+
+On Linux Core, a temporary CLI worker dispatched by an authenticated standing
+conversation has its own gateway identity and action history. Its provider runs
+in private scratch space. If the dispatch assigns a registered workspace, typed
+file tools enforce that root and the parent's current access. Worker file writes
+require a signed review. A worker can resume after a managed action, then Core
+delivers a structured completion and action status summary to its verified parent.
+
+Trusted clients use `action.list {session_id?, limit?}`,
+`action.get {action_id}` and `action.cancel {action_id}`. The server broadcasts
+`action.updated` over the authenticated desktop and phone transports. Each
+update carries a monotonic `updated_at` for the action, its bot, operation,
+continuation and execution status. Approval still uses the enrolled signing key
+and the original approval contract. Native `action_list`, `action_get` and
+`action_cancel` are restricted to the calling conversation. Legacy approval
+records that contain only a canonical hash have no executable action attached,
+so upgrading Core cannot replay their effects. The scoped `permissions_list`
+tool reports the calling bot's active standing grants. Paired apps can inspect
+active task scopes using `intent.active`.
+
+### Auto mode
+
+Core applies hard restrictions, explicit user review requirements and current
+resource permissions before invoking the independent judge. Known native
+operations can use deterministic authorization for scoped routine work. A
+standing grant names a bot, operation and resource. A user task can establish
+a narrower scope within those existing permissions. Teammate, scheduled and
+external content carry separate origins. The judge can allow an independently
+authorized resource operation, deny it with an explanation, or escalate it for
+signed review. A missing verdict follows the configured fail-closed path.
+Shadow evaluation and signed promotion remain part of the judge lifecycle.
+
+The design follows the separation of deterministic rules, transcript
+classification and deny-and-continue described in Anthropic's
+[Claude Code Auto mode architecture](https://www.anthropic.com/research/claude-code-auto-mode).
+Cindro's current scope is typed native operations. Legacy shell, arbitrary MCP
+and provider-native commands retain their existing gates and isolation.
+
+`action.list` reports the review request rate across stored managed actions and
+the share of terminal actions that reached completed, denied, expired, or failed
+status without a review request.
+`policy.decisions` reports deterministic and judge verdicts, repeated denied
+attempts, latency, and estimated usage cost
+where pricing is available. The judge evaluation counts incorrect denials,
+unnecessary escalations, unsafe allows and invalid responses using labeled cases.
+
 ### Contract B — NormalizedBrainEvent (brain output -> control events)
 
 Every brain emits the same event shape so the UI is brain-agnostic:

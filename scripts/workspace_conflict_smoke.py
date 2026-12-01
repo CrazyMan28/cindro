@@ -20,6 +20,8 @@ PROVIDER = FIXTURE.replace('        if "PROPOSE" in actual:',
 async def verify(daemon):
     admin = await control(daemon)
     try:
+        quiet = await admin.call("proactive.set", {"quiet_start": "", "quiet_end": ""})
+        assert quiet.get("quiet_start") == quiet.get("quiet_end") == "", quiet
         standing = (await start(admin, False))["session_id"]
         await until(lambda: admin.call("onboarding.get"), lambda state: not state.get("busy"), 25)
         workspace = (await admin.call("workspace.list", {"bot": "exec"}))["roots"][0]

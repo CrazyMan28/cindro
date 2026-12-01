@@ -114,6 +114,8 @@ Item {
             shell.currentIndex = startPage
         if (typeof startPageName !== "undefined" && startPageName === "faces")
             shell.currentIndex = shell.faceGalleryIndex
+        else if (typeof startPageName !== "undefined" && startPageName === "actions")
+            shell.currentIndex = indexOfKey("inbox")
         else if (typeof startPageName !== "undefined" && startPageName.length && indexOfKey(startPageName) >= 0)
             shell.currentIndex = indexOfKey(startPageName)
         var pa = Qt.application.arguments.indexOf("--palette")
@@ -459,6 +461,7 @@ Item {
     Component {
         id: inboxComp
         InboxPage {
+            tab: typeof startPageName !== "undefined" && startPageName === "actions" ? "actions" : "inbox"
             onOpenBot: function (id) { shell.openBotChat(id) }
             onGo: function (key) { shell.go(key) }
         }

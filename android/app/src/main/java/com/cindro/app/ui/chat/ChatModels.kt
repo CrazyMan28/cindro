@@ -20,7 +20,7 @@ sealed interface ChatItem {
         val text: String,
         /** True while this assistant reply is still arriving — drives the typewriter reveal. */
         val streaming: Boolean = false,
-        val senderName: String? = null,
+        val senderName: String = "",
     ) : ChatItem
 
     /** Streaming reasoning ("thinking") — shown dimmed, collapsible. [endedAtMs]
@@ -65,6 +65,7 @@ sealed interface ChatItem {
         val resolved: String? = null, // null | "allow" | "deny" | "always"
         /** E08.09: the structured policy card (registry asks); null = legacy card. */
         val card: com.cindro.app.protocol.ApprovalCardEvent? = null,
+        val action: com.cindro.app.protocol.ActionRecord? = null,
         val actionState: String? = null,
         val actionError: String? = null,
     ) : ChatItem

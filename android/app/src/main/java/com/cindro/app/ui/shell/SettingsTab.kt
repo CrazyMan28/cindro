@@ -80,6 +80,7 @@ val SETTINGS_ROWS = listOf(
     SettingsRow("set_appearance", "Appearance", "Simple or detailed, motion, start-up"),
     SettingsRow("set_botstudio", "Bot Studio", "Looks and personalities"),
     SettingsRow("set_desktop_budget", "Bot desktops", "CPU, memory and active desktop cap"),
+    SettingsRow("set_auto_mode", "Auto mode", "Security judge, standing permissions and decisions"),
     SettingsRow("executive_setup", "Executive setup", "Continue your setup conversation"),
     SettingsRow("brains", "Models", "Choose how your bots think"),
     SettingsRow("connectors", "Connect accounts", "Manage Google, GitHub and connected services"),

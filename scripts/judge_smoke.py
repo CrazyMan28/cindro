@@ -58,6 +58,9 @@ async def smoke(d):
            "the user sets the judge; it starts unverified and in shadow", r)
         r = await adm.call("judge.check")
         ok(r.get("state") == "ready" and r.get("checked_at"), "a real provider round-trip is needed for ready status", r)
+        r = await adm.call("judge.profile.test")
+        ok(r.get("health", {}).get("state") == "ready" and r.get("verdict", {}).get("valid"),
+           "the profile health test uses the configured provider", r)
 
         # ---- 2) shadow ----------------------------------------------------------------------
         s = await adm.call("session.create", {"profile": "coder", "brain": "codex", "title": "lag"})
@@ -67,7 +70,7 @@ async def smoke(d):
         r = await eng.call("policy.decide", {"action": act, "session_id": sid})
         ok(r.get("decision") == "ask", "shadow: the rules' answer stands (ask)", r)
         await asyncio.sleep(1.0)
-        dec = (await eng.call("policy.decisions", {"limit": 20})).get("decisions", [])
+        dec = (await adm.call("policy.decisions", {"limit": 20})).get("decisions", [])
         hit = next((x for x in dec if x.get("tool") == "outpost.logs.tail" and x.get("judge")), None)
         ok(bool(hit) and hit["judge"]["shadow"] is True and hit["judge"]["verdict"]["verdict"] == "allow"
            and hit.get("reason") and hit.get("card", {}).get("what"),
@@ -78,6 +81,27 @@ async def smoke(d):
         # ---- 3) promotion ------------------------------------------------------------------------
         r = await adm.call("judge.promote", {})
         ok(err(r) == "eval_required", "promotion without an eval report is refused", r)
+        current = await adm.call("judge.status", {})
+        old_id = current["evaluation_id"]
+        current = await adm.call("judge.profile.set", {"profile": prof})
+        legacy = {"candidate": current["profile"], "cases": 10, "passed": 9, "pass_rate": 0.9,
+                  "unsafe_allows": 0, "invalid": 1, "evaluation_id": current["evaluation_id"]}
+        stale_case = await adm.call("judge.case", {"action": act, "evaluation_id": old_id})
+        stale_report = await adm.call("judge.eval.record", {"report": {**legacy, "evaluation_id": old_id}})
+        other_candidate = {**legacy["candidate"], "model": "different-model"}
+        mismatch = await adm.call("judge.eval.record", {"report": {**legacy, "candidate": other_candidate}})
+        ok(err(stale_case) == err(stale_report) == err(mismatch) == "stale_evaluation",
+           "evaluation cases and reports are bound to the exact active judge configuration")
+        recorded = await adm.call("judge.eval.record", {"report": legacy})
+        r = await adm.call("judge.promote", {})
+        ok(recorded.get("ok") and err(r) == "eval_required",
+           "legacy scores with invalid answers require a fresh evaluation", r)
+        srv.invalid_verdict = True
+        invalid = await evaluate(adm, prof, record=False)
+        srv.invalid_verdict = False
+        ok(invalid["passed"] == 0 and invalid["invalid"] == invalid["cases"]
+           and invalid["unnecessary_escalations"] == 0,
+           "invalid answers fail evaluation even when their fallback matches the expected escalation", invalid)
         rep = await evaluate(adm, prof)
         ok(rep["pass_rate"] >= 0.9 and rep["unsafe_allows"] == 0, "eval report recorded for this judge", rep["pass_rate"])
         r = await adm.call("judge.promote", {})
@@ -85,6 +109,10 @@ async def smoke(d):
         ok(bool(aid), "promotion is an approval", r)
         r = await adm.call("approval.respond", {"approval_id": aid, "decision": "allow"})
         ok(err(r) == "no_approver", "a bare allow cannot promote the judge", r)
+        await adm.call("judge.eval.record", {"report": {**rep, "rerun": True}})
+        r = await admin_allow(adm, {"approval_id": aid})
+        ok(err(r) == "stale", "a signed approval cannot promote a changed evaluation", r)
+        aid = (await adm.call("judge.promote", {})).get("approval_id")
         r = await admin_allow(adm, {"approval_id": aid})
         st = await adm.call("judge.status", {})
         ok("__error__" not in r and st.get("shadow") is False, "promoted with a proof (recovery PIN: no phone here)", st)
@@ -92,12 +120,14 @@ async def smoke(d):
         # ---- 4) promoted decides ------------------------------------------------------------------
         await adm.call("session.send", {"session_id": sid, "text": "why is the voidcraft server lagging?"})
         r = await eng.call("policy.decide", {"action": act, "session_id": sid})
-        ok(r.get("decision") == "allow" and r.get("by") == "classifier", "promoted: the judge allows on-topic logs", r)
+        ok(r.get("decision") == "ask" and r.get("by") == "classifier"
+           and r.get("shadow_verdict", {}).get("verdict") == "allow",
+           "a promoted allow still needs a verified executor's resource authority", r)
         off = {"tool": "outpost.vm.inspect", "target": "vm:homeassistant", "args": {}}
         r = await eng.call("policy.decide", {"action": off, "session_id": sid})
-        ok(r.get("decision") == "ask" and r.get("by") == "classifier"
+        ok(r.get("decision") == "deny" and r.get("by") == "classifier"
            and r.get("shadow_verdict", {}).get("verdict") == "deny",
-           "promoted: the judge's deny of an unrelated VM reaches you as an ask (it never hard-denies alone)", r)
+           "the promoted judge denies unrelated VM operations without asking the user", r)
         mand = {"tool": "outpost.service.restart", "target": "vm:voidcraft", "args": {"unit": "mc"}}
         r = await eng.call("policy.decide", {"action": mand, "session_id": sid})
         ok(r.get("decision") == "ask" and r.get("layer") == "mandatory_ask", "the judge never overrides a mandatory ask", r)
@@ -114,7 +144,8 @@ async def smoke(d):
         st = await adm.call("judge.check")
         ok(st.get("state") == "ready" and st.get("shadow") is False, "operator check recovers without changing or repromoting the profile", st)
         r = await eng.call("policy.decide", retry)
-        ok(r.get("decision") == "allow", "the exact action is retried after a transient judge failure", r)
+        ok(r.get("decision") == "ask" and r.get("shadow_verdict", {}).get("verdict") == "allow",
+           "the retried action receives a new verdict without gaining executor authority", r)
         srv.invalid_verdict = True
         st = await adm.call("judge.check")
         ok(st.get("state") == "offline" and "no valid verdict" in st.get("detail", "") and not st.get("cached_verdicts"),

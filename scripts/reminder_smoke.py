@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import time
 
-from native_capabilities_smoke import call
+from native_capabilities_smoke import action_outcome, call
 from onboarding_smoke import FIXTURE, history, start, until
 from smoke_lib import Daemon, approval_phone, control, find_jarvisd, finish, ok, pair_device, wait_for
 
@@ -33,6 +33,8 @@ async def check_delivery(daemon, model, delay):
     await desktop.call("policy.mode.set", {"mode": "Auto"})
     prefs = await desktop.call("proactive.get")
     ok(prefs.get("tz") == "", "a legacy server-default UTC setting gives way to paired device time")
+    quiet = await desktop.call("proactive.set", {"quiet_start": "", "quiet_end": ""})
+    assert quiet.get("quiet_start") == quiet.get("quiet_end") == "", quiet
     state = await start(desktop, False)
     sid = state["session_id"]
     await until(lambda: desktop.call("onboarding.get"), lambda s: not s.get("busy"), timeout=60)
@@ -77,6 +79,7 @@ async def check_delivery(daemon, model, delay):
                                                  {"kind": "laptop", "platform": "windows"}, role="client")
     requested = int(time.time() * 1000)
     if model:
+        assert "__error__" not in await desktop.call("policy.mode.set", {"mode": "Ask"})
         picked = await desktop.call("session.switch_brain", {"session_id": sid, "brain": "api", "model": model})
         assert picked.get("ok"), picked
         request = f'Remind me {seconds}. Call it "{name}" and make the reminder say "{message}"'
@@ -85,8 +88,9 @@ async def check_delivery(daemon, model, delay):
                                                      "time_zone": "America/Chicago"})).get("accepted")
 
         async def pending_reminders():
-            return [entry for entry in (await phone.rpc.call("approval.pending")).get("approvals", [])
-                    if entry.get("card", {}).get("title") == "Schedule a reminder"]
+            actions = await desktop.call("action.list", {"session_id": sid})
+            return [action for action in actions.get("actions", [])
+                    if action.get("operation") == "checkin.create" and action.get("status") == "awaiting_approval"]
 
         async def proposal():
             pending = await pending_reminders()
@@ -100,22 +104,25 @@ async def check_delivery(daemon, model, delay):
 
         pending = await wait_for(proposal, 600, 0.4)
         assert pending, "the real model did not request a reminder approval"
-        aid = pending[0]["approval_id"]
+        pending = pending[0]
     else:
         pending = await call(auth, "schedule_reminder", {"name": name, "when": seconds, "prompt": message})
-        assert pending.get("state") == "needs_approval", pending
-        aid = pending["approval_id"]
+        assert pending.get("status") == "awaiting_approval", pending
     proposed = int(time.time() * 1000)
     ok(not (await call(auth, "schedule_list"))["schedules"], "a pending request has not installed a reminder")
     await asyncio.sleep(1.2)  # a wait for approval must not move the requested deadline
-    response = await phone.approve(aid, session_id=sid)
+    response = await phone.approve(pending["approval_id"], session_id=sid)
     assert "__error__" not in response, response
+    completed = await action_outcome(desktop, pending["action_id"])
+    assert completed["status"] == "completed", completed
+    schedule_id = completed["result"]["id"]
 
     async def reminder_rows():
-        return [s for s in (await desktop.call("schedule.list"))["schedules"] if s["kind"] == "reminder"]
+        return [s for s in (await desktop.call("schedule.list"))["schedules"]
+                if s["kind"] in {"reminder", "native_reminder"}]
 
     schedules = await wait_for(reminder_rows, 15)
-    assert schedules and len(schedules) == 1, schedules
+    assert schedules and len(schedules) == 1 and schedules[0]["id"] == schedule_id, schedules
     row = schedules[0]
     at = row["next_run"]
     ok(row["prompt"] == message and row["name"] == name and row["tz"] == "America/Chicago" and row["bot_id"] == "exec",
@@ -142,7 +149,7 @@ async def check_delivery(daemon, model, delay):
     ok(not (await reminder_rows())[0]["enabled"], "the one-off reminder is disabled after firing")
 
     await laptop.close()
-    await phone.rpc.call("notify.ack", {"id": notification["id"]})
+    assert (await phone.rpc.call("notify.ack", {"id": notification["id"]})).get("ok")
     laptop, _, _, _ = await pair_device(daemon, desktop, "reminder-laptop", sk=laptop_key)
     replay = await wait_for(lambda: delivered(laptop), 10)
     ok(bool(replay) and replay[0]["id"] == notification["id"],
@@ -150,13 +157,12 @@ async def check_delivery(daemon, model, delay):
 
     late = await call(auth, "schedule_reminder", {"name": "Expired reminder", "when": "in 2 seconds",
                                                   "prompt": "Stretch again."})
-    assert late.get("state") == "needs_approval", late
+    assert late.get("status") == "awaiting_approval", late
     await asyncio.sleep(2.2)
     assert "__error__" not in await phone.approve(late["approval_id"], session_id=sid)
-    failed = await until(lambda: desktop.call("approval.status", {"approval_id": late["approval_id"]}),
-                         lambda r: r.get("action_state") == "failed", timeout=15)
-    ok("future" in failed.get("action_result", {}).get("error", "").lower() and len(await reminder_rows()) == 1,
-       "an approval after the deadline reports failure without creating a past reminder", failed.get("action_state"))
+    failed = await action_outcome(desktop, late["action_id"])
+    ok(failed["status"] == "failed" and "future" in failed.get("error", "").lower() and len(await reminder_rows()) == 1,
+       "an approval after the deadline reports failure without creating a past reminder", failed["status"])
     await laptop.close()
     await phone.rpc.close()
     await desktop.close()

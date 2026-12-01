@@ -12,10 +12,10 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 
+from action_ui_smoke import REMINDER_BODY, REMINDER_TITLE, native_result, request_reminder, sign_reminder
 from chat_widgets_smoke import mcp
-from native_capabilities_smoke import call as native_tool
 from onboarding_smoke import NATIVE_CARD_FIXTURE, history, start, until
-from smoke_lib import Daemon, approval_phone, control
+from smoke_lib import Daemon, approval_phone, control, wait_for
 
 APP = "com.cindro.app.debug"
 PROMPT = "Please create a calendar specialist"
@@ -237,6 +237,105 @@ async def verify_launcher_preview(admin, device, session_id):
         raise AssertionError(f"Android launcher acceptance failed while trying to {stage}: {error}") from error
 
 
+async def verify_approved_reminder(admin, device, signer, session_id):
+    # The disposable emulator skipped the optional notification permission step.
+    await device.run("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
+
+    async def listener_started():
+        services = await device.run("shell", "dumpsys", "activity", "services", APP)
+        return any(b"com.cindro.app.net.JarvisConnectionService" in entry and b"isForeground=true" in entry
+                   for entry in services.split(b"ServiceRecord{"))
+
+    assert await wait_for(listener_started, 12, step=0.5), "The Cindro notification listener did not start after pairing."
+    await device.tap("Inbox")
+    await device.tap("Action history")
+    action = await request_reminder(admin, session_id)
+    await device.wait("Waiting for your approval")
+    await device.wait("Bot can continue · save the outcome without waking it")
+    await device.capture("12-reminder-awaiting-approval")
+    await device.tap("Review approval", scroll=True)
+    await device.wait("Approve with fingerprint", scroll=True)
+    await device.capture("13-reminder-native-approval")
+
+    completed = await sign_reminder(admin, signer, session_id, action)
+    await device.wait("Completed", scroll=True)
+    assert not any(device.label(node) == "Approve with fingerprint" for node in await device.screen())
+    await device.run("shell", "input", "keyevent", "4")
+    await device.wait("Action history")
+    await device.wait("Completed")
+    await device.capture("14-reminder-completed")
+
+    def reminder_reached_device_channel():
+        for frame in signer.rpc.events:
+            data = frame.get("data", {})
+            if (frame.get("event") == "notify.event" and data.get("kind") == "reminder"
+                    and data.get("payload", {}).get("schedule_id") == completed["result"]["id"]
+                    and data.get("title") == REMINDER_TITLE and data.get("body") == REMINDER_BODY):
+                return True
+        return False
+
+    assert await wait_for(reminder_reached_device_channel, 40), "Core did not deliver the scheduled reminder to paired devices."
+    await device.run("shell", "cmd", "statusbar", "expand-notifications")
+    try:
+        await device.wait_matching("reminder title in the Android notification shade",
+                                   lambda node: REMINDER_TITLE in device.label(node), timeout=55)
+        await device.wait_matching("reminder body in the Android notification shade",
+                                   lambda node: REMINDER_BODY in device.label(node), timeout=10)
+        await device.capture("15-reminder-notification")
+    except AssertionError:
+        await device.capture("15-reminder-notification-missing")
+        raise
+    finally:
+        await device.run("shell", "cmd", "statusbar", "collapse")
+    print("Android showed signed approval, live action completion, and the delivered Android notification.")
+
+
+async def verify_auto_permissions(admin, device, signer):
+    grant_id = "G-android-ui-smoke"
+    tool = "checkin.create"
+    target = "schedule:exec"
+    mode = await admin.call("policy.mode.set", {"mode": "Auto"})
+    grant = await admin.call("grants.add", {"id": grant_id, "actor": "exec", "tool": tool, "target": target})
+    assert "__error__" not in mode and grant.get("state") == "needs_approval", (mode, grant)
+    listed = await admin.call("grants.list")
+    assert not any(row.get("id") == grant_id for row in listed["standing"]), listed
+    accepted = await signer.approve(grant["approval_id"])
+    assert "__error__" not in accepted, accepted
+    await until(lambda: admin.call("grants.list"),
+                lambda reply: any(row.get("id") == grant_id for row in reply.get("standing", [])))
+
+    await device.tap("Settings")
+    await device.tap("Auto mode", scroll=True)
+    await device.wait("Auto mode is active")
+    await device.wait("Security judge is not configured")
+    await device.wait("Standing permissions", scroll=True)
+    await device.wait("Revoke", scroll=True)
+    await device.capture("16-auto-mode-standing-permissions")
+    await device.tap("Revoke", scroll=True)
+    await device.wait("Revoke standing permission?")
+    await device.tap("Revoke")
+    await device.wait("No standing permissions.", scroll=True)
+    listed = await admin.call("grants.list")
+    assert not any(row.get("id") == grant_id for row in listed["standing"]), listed
+    await device.tap("Back")
+    print("Android showed the active Auto mode and judge state and revoked an exact standing permission.")
+
+
+async def verify_teammate_message(admin, device, sender_session, sender_name, recipient_id, recipient_session):
+    message = "Teammate update <b>literal text</b>"
+    result = await native_result(admin, sender_session, "inbox_send", {
+        "to": recipient_id, "body": message, "wake": "normal",
+    })
+    assert not result.get("approval_required"), result
+    await until(lambda: admin.call("session.history", {"session_id": recipient_session}),
+                lambda reply: any(row["ev"].get("role") == "teammate" and row["ev"].get("text") == message
+                                  and row["ev"].get("sender_name") == sender_name for row in reply.get("events", [])))
+    await device.wait(message, scroll=True)
+    await device.wait(sender_name)
+    await device.capture("17-teammate-message")
+    print("Android rendered the teammate's identity and literal message in the specialist's permanent conversation.")
+
+
 async def test(d, device, apk):
     admin = await control(d)
     sid = (await start(admin, False))["session_id"]
@@ -337,6 +436,8 @@ async def test(d, device, apk):
     await device.capture("06b-workspace-file-unavailable")
     await device.run("shell", "input", "keyevent", "4")
 
+    await verify_approved_reminder(admin, device, signer, sid)
+    await verify_auto_permissions(admin, device, signer)
     await device.tap("Bots")
     await device.tap(NAME)
     await device.wait("conversation-composer", resource=True)
@@ -352,6 +453,8 @@ async def test(d, device, apk):
                 lambda result: any(row["ev"].get("role") == "user" and row["ev"].get("text") == greeting
                                    for row in result.get("events", [])))
     await device.capture("07-specialist-conversation")
+    executive = next(bot for bot in bots if bot["id"] == "exec")
+    await verify_teammate_message(admin, device, sid, executive["name"], bot["id"], standing)
     if recording:
         await asyncio.to_thread(recording.wait, 40)
         if recording.returncode == 0:
@@ -371,21 +474,31 @@ async def test(d, device, apk):
     await device.run("shell", "input", "keyevent", "KEYCODE_HOME")
     title = "Tea reminder"
     body = "Time to check the kettle."
-    gateway = await admin.call("mcp.gateway.token", {"session_id": sid})
-    pending = await native_tool(gateway, "schedule_reminder", {
+    policy = await admin.call("policy.mode.set", {"mode": "Ask"})
+    assert "__error__" not in policy, policy
+    pending = await native_result(admin, sid, "schedule_reminder", {
         "name": title, "when": "in 12 seconds", "prompt": body, "tz": "America/Chicago",
     })
-    assert pending.get("state") == "needs_approval", pending
-    accepted = await signer.approve(pending["approval_id"], session_id=sid)
-    assert "__error__" not in accepted, accepted
+    assert pending.get("status") == "awaiting_approval" and pending.get("continuation") == "silent", pending
+    completed = await sign_reminder(admin, signer, sid, pending)
+    schedule_id = completed["result"]["id"]
 
     await until(lambda: admin.call("notify.list"), lambda result: any(
         n.get("kind") == "reminder" and n.get("title") == title and n.get("body") == body
+        and n.get("payload", {}).get("schedule_id") == schedule_id
         for n in result.get("notifications", [])), timeout=45)
     await device.run("shell", "cmd", "statusbar", "expand-notifications")
-    await device.wait(title, timeout=30)
-    await device.wait(body, timeout=10)
-    await device.capture("12-scheduled-reminder-notification")
+    try:
+        await device.wait_matching("background reminder title in the Android notification shade",
+                                   lambda node: title in device.label(node), timeout=30)
+        await device.wait_matching("background reminder body in the Android notification shade",
+                                   lambda node: body in device.label(node), timeout=10)
+        await device.capture("18-background-reminder-notification")
+    except AssertionError:
+        await device.capture("18-background-reminder-notification-missing")
+        raise
+    finally:
+        await device.run("shell", "cmd", "statusbar", "collapse")
     print("Android's notification shade displayed the reminder after signed approval and its scheduled deadline.")
 
 

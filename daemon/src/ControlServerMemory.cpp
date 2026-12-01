@@ -414,6 +414,11 @@ Response ControlServer::dispatchMemoryV2(const Request &req, const QString &newM
         return fail(QStringLiteral("forbidden"), QStringLiteral("forbidden: %1 is the user's").arg(m));
     const MemoryAccess acc = memoryAccessForRequest(req);
     const QString callerSid = s_(p, "session_id");
+    if (!human) {
+        const auto worker = m_store.get(callerSid);
+        if (worker && isManagedNativeWorker(*worker))
+            return fail(QStringLiteral("forbidden"), QStringLiteral("Worker data requires its session-bound gateway."));
+    }
     const QString by = human ? QStringLiteral("user") : (acc.bot.isEmpty() ? QStringLiteral("model") : acc.bot);
     auto rowsJson = [](const QVector<MemoryRow> &rows) {
         QJsonArray a;
@@ -720,8 +725,11 @@ Response ControlServer::dispatchMemoryV2(const Request &req, const QString &newM
         return ok(QJsonObject{{QStringLiteral("markdown"), md}, {QStringLiteral("project"), project},
                               {QStringLiteral("items"), int(lines.size() + eng.size())}});
     }
-    if (m == QStringLiteral("memory.settings.get"))
-        return ok(m_memSettings);
+    if (m == QStringLiteral("memory.settings.get")) {
+        QJsonObject settings = m_memSettings;
+        settings.remove(QStringLiteral("worker_workspaces"));
+        return ok(settings);
+    }
     if (m == QStringLiteral("memory.settings.set")) {
         const bool wasEmb = m_memSettings.value(QStringLiteral("embeddings")).toBool();
         for (const QString &k : {QStringLiteral("embeddings"), QStringLiteral("retention_days"), QStringLiteral("never_store")})
@@ -760,8 +768,11 @@ Response ControlServer::dispatchMemoryV2(const Request &req, const QString &newM
         const QString sid = s_(p, "session").isEmpty() ? callerSid : s_(p, "session");
         if (sid.isEmpty())
             return fail(QStringLiteral("bad_request"), QStringLiteral("session is required"));
-        if (!human && sid != callerSid && botOf(sid) != acc.bot)
-            return fail(QStringLiteral("forbidden"), QStringLiteral("only your own sessions"));
+        if (!human) {
+            const auto row = m_store.get(sid);
+            if ((row && isManagedNativeWorker(*row)) || (sid != callerSid && botOf(sid) != acc.bot))
+                return fail(QStringLiteral("forbidden"), QStringLiteral("This conversation is private."));
+        }
         const int from = p.value(QStringLiteral("from_seq")).toInt(-1);
         const int to = p.value(QStringLiteral("to_seq")).toInt(-1);
         const QString q = s_(p, "q").trimmed();

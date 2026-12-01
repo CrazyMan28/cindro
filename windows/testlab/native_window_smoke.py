@@ -167,10 +167,38 @@ async def switch_bots(rpc, hwnd, log, sessions, label):
     print(f"PASS six real bot switches and foreign session events preserved the {label} window", flush=True)
 
 
-async def smoke(sidebar, capture, env=None, rpc=None, sessions=(), log=None):
+async def verify_approved_reminder(hwnd, log, log_offset, capture, admin, signer, session_id):
+    from action_ui_smoke import request_reminder, sign_reminder
+
+    def latest_log():
+        with log.open("rb") as stream:
+            stream.seek(log_offset)
+            return stream.read().decode("utf-8", errors="replace")
+
+    def observed(message, timeout=20):
+        wait_for(lambda: message in latest_log(), message, timeout)
+
+    observed("method=action.list ctx= ok=1")
+    action = await request_reminder(admin, session_id)
+    observed("uistate: action-history awaiting_approval")
+    if capture:
+        await asyncio.sleep(0.25)
+        save_screen(hwnd, capture.with_name("action-awaiting-approval.png"))
+
+    await sign_reminder(admin, signer, session_id, action)
+    observed("uistate: action-history completed")
+    if capture:
+        await asyncio.sleep(0.25)
+        save_screen(hwnd, capture.with_name("action-completed.png"))
+    observed("uistate:reminder-delivered", 55)
+    print("PASS the Windows app showed the pending and completed action, then handed the reminder to the system tray.",
+          flush=True)
+
+
+async def smoke(sidebar, capture, env=None, rpc=None, sessions=(), log=None, signer=None):
     env = dict(env or os.environ, QT_QPA_PLATFORM="windows", QT_QUICK_BACKEND="software",
                QT_FORCE_STDERR_LOGGING="1")
-    start_page = ["--page", "chat"] if rpc else []
+    start_page = ["--page", "chat", "--log-ui"] if rpc else []
     if rpc:
         env["CINDRO_TRACE_RPC"] = "1"
 
@@ -252,6 +280,15 @@ async def smoke(sidebar, capture, env=None, rpc=None, sessions=(), log=None):
         assert user.PostMessageW(hwnd, WM_CLOSE, 0, 0)
         assert proc.wait(timeout=15) == 0
         print("Native frame, minimize, maximize, repeated launch, explicit hide, and placement passed.")
+
+        if rpc and signer:
+            log_offset = log.stat().st_size
+            proc = subprocess.Popen([sidebar, "--page", "actions", "--log-ui"], cwd=sidebar.parent,
+                                    env=env, stdout=log_sink, stderr=subprocess.STDOUT)
+            hwnd = wait_for(lambda: main_window(proc.pid), "Cindro action history")
+            await verify_approved_reminder(hwnd, log, log_offset, capture, rpc, signer, sessions[0])
+            assert user.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+            assert proc.wait(timeout=15) == 0
     finally:
         if proc is not None and proc.poll() is None:
             proc.terminate()
@@ -263,11 +300,11 @@ async def smoke(sidebar, capture, env=None, rpc=None, sessions=(), log=None):
 async def live_smoke(sidebar, jarvisd, capture):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
     from onboarding_smoke import NATIVE_CARD_FIXTURE
-    from smoke_lib import Daemon, control
+    from smoke_lib import Daemon, approval_phone, control
 
     daemon = Daemon(str(jarvisd), "cindro-win-window-")
     log = Path(daemon.home, "sidebar.log")
-    rpc = None
+    rpc = signer = None
     try:
         fixture = Path(daemon.home, "bin", "codex_fixture.py")
         fixture.write_text(NATIVE_CARD_FIXTURE, encoding="utf-8")
@@ -300,12 +337,15 @@ async def live_smoke(sidebar, jarvisd, capture):
             standing = await rpc.call("bots.standing", {"id": bot_id})
             assert standing.get("session_id"), standing
             sessions.append(standing["session_id"])
-        await smoke(sidebar, capture, daemon.env(), rpc, sessions, log)
+        signer = await approval_phone(daemon, rpc, "Windows UI test approval phone")
+        await smoke(sidebar, capture, daemon.env(), rpc, sessions, log, signer)
     except Exception:
         if log.exists():
             print(log.read_text(encoding="utf-8", errors="replace")[-10000:], flush=True)
         raise
     finally:
+        if signer:
+            await signer.rpc.close()
         if rpc:
             await rpc.close()
         daemon.stop()

@@ -48,7 +48,9 @@ object ApprovalFlow {
     ): Outcome {
         val deviceId = repo.deviceId ?: return Outcome.Failed("not connected")
         if (!ApprovalKeys.exists(ApprovalKeys.BIO)) return Outcome.Failed("set up fingerprint approvals first")
-        val ch = challengeFor(repo, approvalId, cachedChallenge) ?: return Outcome.Failed("this approval is no longer pending")
+        val ch = challengeFor(repo, approvalId, cachedChallenge)
+            ?: return Outcome.Failed(repo.actions.value.firstOrNull { it.approvalId == approvalId &&
+                it.status != "awaiting_approval" }?.stateLabel ?: "Cindro Core could not verify this approval.")
         var slot = ApprovalKeys.BIO
         var method = "biometric"
         // A new fingerprint / removed screen lock permanently invalidates the

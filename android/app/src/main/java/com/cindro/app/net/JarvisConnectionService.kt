@@ -139,29 +139,34 @@ class JarvisConnectionService : Service() {
         // E10.04/E10.05: every pending approval (live or replayed on reconnect)
         // becomes ONE actionable notification; a resolution anywhere clears it.
         scope.launch {
-            val seen = java.util.Collections.synchronizedSet(mutableSetOf<String>())
-            app.repository.approvalCards.collect { c ->
-                if (seen.add(c.approvalId)) JarvisNotifier.notifyApproval(applicationContext, c)
+            val seen = mutableSetOf<String>()
+            app.repository.pendingApprovals.collect { approvals ->
+                for (c in approvals.values)
+                    if (seen.add(c.approvalId)) JarvisNotifier.notifyApproval(applicationContext, c)
             }
         }
         // E19.09: routed notifications (live or replayed on reconnect): show once
         // per server id, then ack so the server stops replaying it.
         scope.launch {
             app.repository.notifyEvents.collect { n ->
+                if (!app.pairingStore.isPaired) return@collect
                 fun str(k: String) = n.get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-                val id = n.get("id")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+                fun obj(k: String) = n.get(k)?.takeIf { it.isJsonObject }?.asJsonObject
+                val id = str("id").toLongOrNull()?.takeIf { it > 0 } ?: return@collect
                 val created = if (str("kind") == "reminder") str("created").toLongOrNull() ?: 0L else 0L
-                val face = n.getAsJsonObject("face")
-                if (app.pairingStore.notificationsEnabled) {
+                val face = obj("face")
+                // A deliberate opt-out may be acknowledged. If Android blocks
+                // posting, leave the frame available for Core to replay.
+                val handled = if (app.pairingStore.notificationsEnabled) {
                     JarvisNotifier.notifyRouted(applicationContext, id, str("urgency"), str("title"), str("body"),
-                        n.getAsJsonObject("payload")?.get("session_id")?.takeIf { it.isJsonPrimitive }?.asString,
+                        obj("payload")?.get("session_id")?.takeIf { it.isJsonPrimitive }?.asString,
                         face?.get("body")?.asString, face?.get("colour")?.asString,
                         str("bot_id").ifBlank { null }, created = created)
-                } else if (id > 0) {
-                    // Acknowledged reminders can still replay for other devices.
+                } else {
                     JarvisNotifier.markSeen(applicationContext, id, created)
+                    true
                 }
-                if (id > 0) runCatching {
+                if (handled) runCatching {
                     app.repository.rpc("notify.ack", com.google.gson.JsonObject().apply { addProperty("id", id) })
                 }
             }

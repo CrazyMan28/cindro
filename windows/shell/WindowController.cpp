@@ -392,6 +392,8 @@ bool WindowController::showNotification(const QString &title, const QString &bod
     wcsncpy_s(nid.szInfo, qUtf16Printable(body), _TRUNCATE);
     if (::Shell_NotifyIconW(NIM_MODIFY, &nid)) {
         qInfo("WindowController: Windows shell accepted a reminder notification");
+        if (QCoreApplication::arguments().contains(QStringLiteral("--log-ui")))
+            qInfo("uistate:reminder-delivered");
         return true;
     }
     qWarning("WindowController: Windows shell rejected a reminder notification");

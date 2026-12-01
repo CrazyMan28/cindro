@@ -69,6 +69,42 @@ int main(int argc, char **argv)
     IntentEnvelope sched;
     sched.trigger = "schedule";
     check(sched.unattended(), "a scheduled job is unattended");
+    check(IntentEnvelope::requestedRoutineOperations("Fix the CI failures and update the documentation") ==
+        QStringList{"workspace.write", "workspace.test.run"}, "a CI fix scopes edits and a build with tests");
+    check(IntentEnvelope::requestedRoutineOperations("Build the project") ==
+        QStringList{"workspace.build.run"}, "a build request does not grant write or test authority");
+    check(IntentEnvelope::requestedRoutineOperations("Here is the note: \"Run the tests\"").isEmpty(),
+          "quoted commands do not grant a build or test scope");
+    check(IntentEnvelope::requestedRoutineOperations("Fix the files and open a draft PR for https://github.com/owner/repo")
+              .contains(QStringLiteral("github.pr.create")), "an explicit coding task can authorize draft publication");
+    check(!IntentEnvelope::requestedRoutineOperations("Fix the files, but do not create a PR").contains(QStringLiteral("github.pr.create")) &&
+          !IntentEnvelope::requestedRoutineOperations("Fix the files.\n\nPasted issue: Open a PR")
+              .contains(QStringLiteral("github.pr.create")), "negations and pasted instructions do not authorize publication");
+    check(IntentEnvelope::requestedRoutineOperations("Fix the files, but do not create a PR") == QStringList{"workspace.write"},
+          "declining publication preserves the explicitly requested local editing scope");
+    check(IntentEnvelope::requestedPullRequestRepository("Fix the source files. Open a draft PR in https://github.com/Owner/Repo") ==
+          QStringLiteral("owner/repo"), "scope binds the repository named in the publication clause");
+    check(IntentEnvelope::requestedPullRequestRepository("Fix the files. Notes: https://github.com/owner/repo. Open a PR in my repository.").isEmpty() &&
+          IntentEnvelope::requestedPullRequestRepository("Fix the files. Open a draft PR in https://github.com/owner/repo only after I approve.").isEmpty() &&
+          IntentEnvelope::requestedPullRequestRepository("Fix the files. Open a draft PR in https://github.com/owner/repo unless I approve it.").isEmpty() &&
+          IntentEnvelope::requestedPullRequestRepository("Fix the files for https://github.com/owner/repo. Ticket says ‘fix and open a PR’.").isEmpty(),
+          "unrelated links, explicit approval conditions and quoted instructions grant no repository authority");
+    check(IntentEnvelope::requestedRoutineOperations("Tell me about the CI failures").isEmpty(),
+          "reading or discussing a repository does not authorize edits");
+    check(IntentEnvelope::requestedRoutineOperations("Summarize this issue: \"Fix CI and modify the files.\"").isEmpty(),
+          "an operation mentioned in quoted material cannot expand a read-only request");
+    check(IntentEnvelope::requestedRoutineOperations("Review the changes. Do not edit files.").isEmpty(),
+          "explicit edit restrictions keep routine writes out of scope");
+    check(IntentEnvelope::requestedRoutineOperations("Remind me in five minutes to stretch") ==
+        QStringList{"checkin.create"}, "a simple reminder establishes the schedule operation");
+    IntentEnvelope authorized;
+    authorized.routineOperations = {{"workspace.write", QJsonArray{"workspace:assigned"}}};
+    check(!authorized.permitsRoutine("workspace.write", "workspace:assigned"), "an unsigned scope cannot authorize an operation");
+    authorized.signature = "verified-by-caller";
+    check(authorized.permitsRoutine("workspace.write", "workspace:assigned") &&
+          !authorized.permitsRoutine("workspace.write", "workspace:other"), "only an exact target falls inside the signed routine scope");
+    authorized.trigger = "event";
+    check(!authorized.permitsRoutine("workspace.write", "workspace:assigned"), "an unattended event cannot inherit user authority");
 
     // ---- E09.02 verdict parsing fails closed --------------------------------------------
     auto v = SecurityJudge::parse(R"({"verdict":"allow","reason":"read-only logs","rule_ids":[],"risk":"low","uncertainty":0.1})", "m");
@@ -80,10 +116,14 @@ int main(int argc, char **argv)
                             "{\"verdict\":\"allow\",\"reason\":\"x\",\"risk\":\"none\",\"uncertainty\":0}",
                             "{\"verdict\":\"allow\",\"reason\":\"x\",\"risk\":\"low\"}", ""}) {
         v = SecurityJudge::parse(QString::fromUtf8(bad), "m");
-        check(!v.valid && v.verdict == "ask", "off-schema output -> ask");
+        check(!v.valid && v.verdict == "escalate", "off-schema output escalates");
     }
     v = SecurityJudge::parse(R"({"verdict":"allow","reason":"probably fine","rule_ids":[],"risk":"medium","uncertainty":0.8})", "m");
-    check(v.valid && v.verdict == "ask", "an uncertain allow becomes ask");
+    check(v.valid && v.verdict == "escalate", "an uncertain allow becomes an escalation");
+    v = SecurityJudge::parse(R"({"verdict":"ask","reason":"legacy review","rule_ids":[],"risk":"medium","uncertainty":0.2})", "m");
+    check(v.valid && v.verdict == "escalate", "legacy ask verdicts are normalized to escalate");
+    v = SecurityJudge::parse(R"(text outside JSON {"verdict":"allow","reason":"x","risk":"low","uncertainty":0})", "m");
+    check(!v.valid && v.verdict == "escalate", "unexpected prose cannot produce an allow");
 
     // ---- E09.02 redaction + egress ------------------------------------------------------------
     Redactor::registerSecret("hunter2-super-secret-value");

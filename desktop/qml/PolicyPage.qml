@@ -28,6 +28,7 @@ Item {
     property bool judgeFormLoaded: false
     property var constitution: []   // E09 constitution.list rules
     property var decisions: []      // E09 policy.decisions
+    property var activeScopes: []
     property var incidents: []
     property var modeInfo: ({})     // policy.mode.get result
     property var explainResult: null
@@ -36,6 +37,52 @@ Item {
     property bool advanced: false
     property var bots: []
     property string selectedAgent: "cindro"
+    property string judgeTestError: ""
+    property bool showDecisions: false
+    readonly property string activeMode: modeInfo.mode || ""
+    readonly property var judgeHealth: {
+        const health = judge.health || {}
+        return {
+            state: judge.state || health.state || "",
+            reason: judge.detail || health.reason || "",
+            last_check_ms: judge.checked_at || health.last_check_ms || 0,
+            latency_ms: health.latency_ms
+        }
+    }
+    readonly property var decisionCounts: decisions.reduce((counts, item) => {
+        if (item.decision === "allow") counts.allowed++
+        else if (item.decision === "deny") counts.denied++
+        else if (item.decision === "ask") counts.escalated++
+        return counts
+    }, { allowed: 0, denied: 0, escalated: 0 })
+
+    function healthLabel(state) {
+        return ({
+            ready: qsTr("Ready"),
+            checking: qsTr("Checking"),
+            degraded: qsTr("Degraded"),
+            configuration_error: qsTr("Configuration needs attention"),
+            offline: qsTr("Offline"),
+            unavailable: qsTr("Unavailable"),
+            unconfigured: qsTr("Not configured"),
+            unverified: qsTr("Awaiting first check"),
+            untested: qsTr("Awaiting first check")
+        })[state] || qsTr("Status unavailable")
+    }
+
+    function scopeDetails(scope) {
+        const labels = scope.target_labels || {}
+        const operations = scope.routine_operations || {}
+        const lines = Object.keys(operations).map(operation => {
+            const targets = (operations[operation] || []).map(t => labels[t] || t)
+            return operation.replace(/[._]/g, " ") + (targets.length ? " · " + targets.join(", ") : "")
+        })
+        if ((scope.connector_scopes || []).length)
+            lines.push(qsTr("Connections · %1").arg(scope.connector_scopes.map(s => labels[s] || s).join(", ")))
+        if ((scope.workspaces || []).length)
+            lines.push(qsTr("Workspaces · %1").arg(scope.workspaces.map(s => labels["workspace:" + s] || labels[s] || s).join(", ")))
+        return lines.join("\n")
+    }
 
     function agentLabel(id) {
         const bot = bots.find(row => row.id === id || row.agent === id)
@@ -61,6 +108,7 @@ Item {
         bridge.loadSecurity()
         bridge.teamCall("bots.list", {})
         bridge.policyCall("judge.status", {})
+        bridge.policyCall("intent.active", {})
         bridge.policyCall("constitution.list", {})
         bridge.policyCall("policy.decisions", { "limit": 40 })
     }
@@ -118,17 +166,33 @@ Item {
                 page.judge = {}
                 page.judgeChecking = false
                 page.judgeFormLoaded = false
+                page.judgeTestError = ""
+                page.activeScopes = []
                 jProv.currentIndex = 0
                 jModel.text = ""
                 jUrl.text = ""
                 jKey.text = ""
+                judgeEffort.currentIndex = 1
             }
         }
+        function onPolicyChanged() { page.refresh() }
         function onTeamResult(method, result, error) {
             if (method === "bots.list" && !error) page.bots = result.bots || []
         }
         function onPolicyResult(method, result, error) {
-            if (method === "judge.check") page.judgeChecking = false
+            if (method === "intent.active") {
+                page.activeScopes = error ? [] : result.intents || []
+                return
+            }
+            if (method === "judge.check" || method === "judge.profile.test") {
+                page.judgeChecking = false
+                page.judgeTestError = error
+                if (method === "judge.profile.test") {
+                    bridge.policyCall("judge.status", {})
+                    return
+                }
+                if (error) return
+            }
             if (error.length) { page.lastError = method + ": " + error; return }
             if (method !== "judge.status") page.lastError = ""
             if (method === "policy.rules.list") page.doc = result
@@ -142,6 +206,8 @@ Item {
                     jProv.currentIndex = Math.max(0, jProv.find(result.profile.provider))
                     jModel.text = result.profile.model || ""
                     jUrl.text = result.profile.base_url || ""
+                    const effortIndex = judgeEffort.find(result.profile.effort || "")
+                    judgeEffort.currentIndex = effortIndex < 0 ? 1 : effortIndex
                 }
             }
             else if (method === "constitution.list") page.constitution = result.rules || []
@@ -194,8 +260,98 @@ Item {
                 wrapMode: Text.WordWrap
             }
 
-            // ---- mode -------------------------------------------------------------
-            Text { text: "MODE"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    Layout.fillWidth: true
+                    text: page.activeMode ? qsTr("%1 mode").arg(page.activeMode) : qsTr("Security mode")
+                    textFormat: Text.PlainText
+                    color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 17; font.weight: Font.DemiBold
+                }
+                Chip {
+                    kind: page.modeInfo.policy_down ? "bad" : page.judgeHealth.state === "ready" ? "ok" : "warn"
+                    text: page.modeInfo.policy_down ? qsTr("Policy unavailable")
+                        : qsTr("Judge · %1").arg(page.healthLabel(page.judgeHealth.state))
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: !!text
+                text: [page.judge.profile ? [page.judge.profile.provider, page.judge.profile.model].filter(Boolean).join(" / ") : "",
+                       page.judgeHealth.state === "unconfigured"
+                           ? qsTr("Choose a security judge in Advanced permissions.") : page.judgeHealth.reason]
+                      .filter(Boolean).join(" · ")
+                textFormat: Text.PlainText
+                color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: page.decisions.length > 0
+                text: qsTr("Recent decisions · %1 allowed · %2 denied · %3 requested approval")
+                    .arg(page.decisionCounts.allowed).arg(page.decisionCounts.denied).arg(page.decisionCounts.escalated)
+                color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
+            }
+            Btn {
+                visible: page.decisions.length > 0
+                small: true; variant: "ghost"
+                text: page.showDecisions ? qsTr("Hide recent decisions") : qsTr("View recent decisions")
+                onClicked: page.showDecisions = !page.showDecisions
+            }
+            Repeater {
+                model: page.showDecisions ? page.decisions.slice(0, 5) : []
+                delegate: RowLayout {
+                    id: recentDecision
+                    required property var modelData
+                    Layout.fillWidth: true
+                    Chip {
+                        Layout.alignment: Qt.AlignTop
+                        kind: recentDecision.modelData.decision === "allow" ? "ok" : recentDecision.modelData.decision === "deny" ? "bad" : "warn"
+                        text: recentDecision.modelData.decision === "allow" ? qsTr("Allowed") : recentDecision.modelData.decision === "deny"
+                            ? qsTr("Denied") : qsTr("Approval requested")
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: [recentDecision.modelData.tool, recentDecision.modelData.reason].filter(Boolean).join(" · ")
+                        textFormat: Text.PlainText
+                        color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: page.activeScopes.length > 0
+                text: qsTr("Active task scopes")
+                color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15; font.weight: Font.DemiBold
+            }
+            Repeater {
+                model: page.activeScopes
+                delegate: ColumnLayout {
+                    id: taskScope
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text {
+                        Layout.fillWidth: true
+                        text: [taskScope.modelData.bot_name || qsTr("Companion"), taskScope.modelData.objective]
+                              .filter(Boolean).join(" · ")
+                        textFormat: Text.PlainText
+                        color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !!text
+                        text: page.scopeDetails(taskScope.modelData)
+                        textFormat: Text.PlainText
+                        color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: taskScope.modelData.expires_at > 0
+                        text: qsTr("Expires %1").arg(new Date(taskScope.modelData.expires_at).toLocaleString())
+                        color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
+                    }
+                }
+            }
             Flow {
                 Layout.fillWidth: true
                 spacing: 8
@@ -224,7 +380,7 @@ Item {
             }
             Text {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: qsTr("Auto asks for high-impact actions. Read-only allows inspection. Plan prepares steps for your review.")
+                text: qsTr("Auto handles authorized work, blocks disallowed actions and asks when a decision requires you. Read-only allows inspection. Plan prepares steps for review.")
                 color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
             }
 
@@ -423,11 +579,12 @@ Item {
             Text { text: "SECURITY JUDGE"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
             Text {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: (page.judge.profile ? (page.judge.profile.provider + " / " + page.judge.profile.model) : qsTr("No judge profile"))
-                      + (page.judge.profile ? (page.judge.shadow === false ? qsTr("  ·  Active") : qsTr("  ·  Shadow mode")) : "")
+                text: (page.judge.profile ? (page.judge.profile.provider + " / " + page.judge.profile.model) : qsTr("Choose an independent security judge."))
+                      + (page.judge.profile ? (page.judge.shadow === false ? qsTr(" · Active decisions") : qsTr(" · Shadow evaluation")) : "")
+                      + (page.judge.profile && page.judge.profile.effort ? " · " + page.judge.profile.effort : "")
                       + (page.judge.eval && page.judge.eval.pass_rate !== undefined
                          ? "  ·  eval " + Math.round(page.judge.eval.pass_rate * 100) + "%, unsafe allows " + page.judge.eval.unsafe_allows : "")
+                textFormat: Text.PlainText
                 color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12
             }
             Text {
@@ -435,11 +592,14 @@ Item {
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 text: !bridge.connected ? qsTr("Core is disconnected")
-                    : (page.judgeChecking ? qsTr("Checking the configured judge") : page.judge.detail || "")
+                    : (page.judgeChecking ? qsTr("Checking the configured judge") : page.judgeHealth.reason)
                     + (page.judge.desktop ? "  ·  " + page.judge.desktop : "")
-                    + (page.judge.checked_at ? "\n" + qsTr("Last response %1").arg(new Date(page.judge.checked_at).toLocaleString()) : "")
+                    + (page.judgeHealth.last_check_ms ? "\n" + qsTr("Last checked %1")
+                        .arg(new Date(page.judgeHealth.last_check_ms).toLocaleString()) : "")
+                    + (page.judgeHealth.latency_ms >= 0 ? qsTr(" · %1 ms").arg(page.judgeHealth.latency_ms) : "")
                     + (page.judge.warning ? "\n" + page.judge.warning : "")
-                color: page.judge.state === "offline" || page.judge.state === "unavailable" ? Theme.danger : Theme.textMuted
+                color: ["offline", "unavailable", "configuration_error"].includes(page.judgeHealth.state)
+                    ? Theme.danger : Theme.textMuted
                 font.family: Theme.fontSans; font.pixelSize: 12
             }
             RowLayout {
@@ -463,11 +623,21 @@ Item {
             Flow {
                 Layout.fillWidth: true
                 spacing: 8
+                PolicyCombo {
+                    id: judgeEffort
+                    Accessible.name: qsTr("Judge reasoning effort")
+                    visible: ["codex_cli", "claude_cli"].includes(jProv.currentText)
+                        || (jProv.currentText === "openai" && /^(gpt-5|o[1-9])/.test(jModel.text.trim()))
+                    model: ["low", "medium", "high"]
+                    currentIndex: 1
+                }
                 Widgets.PillButton {
                     label: qsTr("Save judge")
                     enabledBtn: bridge.connected && jModel.text.trim().length > 0 && (!jUrl.visible || jUrl.text.trim().length > 0)
                     onClicked: {
                         const params = { profile: { provider: jProv.currentText, model: jModel.text.trim() } }
+                        if (judgeEffort.visible)
+                            params.profile.effort = judgeEffort.currentText
                         if (jUrl.visible) {
                             params.profile.base_url = jUrl.text.trim()
                             if (jKey.text.trim().length) params.api_key = jKey.text.trim()
@@ -476,11 +646,12 @@ Item {
                     }
                 }
                 Widgets.PillButton {
-                    label: qsTr("Check connection")
+                    label: page.judgeChecking ? qsTr("Checking connection…") : qsTr("Check connection")
                     enabledBtn: bridge.connected && !!page.judge.profile && !page.judgeChecking
                     onClicked: {
+                        page.judgeTestError = ""
                         page.judgeChecking = true
-                        bridge.policyCall("judge.check", {})
+                        bridge.policyCall(page.judge.state ? "judge.check" : "judge.profile.test", {})
                     }
                 }
                 Widgets.PillButton { label: "Promote"; visible: page.judge.shadow !== false && !!page.judge.profile
@@ -490,8 +661,15 @@ Item {
             }
             Text {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: qsTr("A new judge starts in shadow mode and logs its verdicts. Promotion requires a passing judge evaluation and your fingerprint.")
+                text: qsTr("A new judge records decisions in shadow mode. Promotion requires a passing safety evaluation and fingerprint approval.")
                 color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
+            }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                visible: !!page.judgeTestError
+                text: page.judgeTestError
+                textFormat: Text.PlainText
+                color: Theme.amber; font.family: Theme.fontSans; font.pixelSize: 12
             }
 
             // ---- E09.03 constitution ---------------------------------------------------
@@ -543,6 +721,7 @@ Item {
                             text: ("" + drow.modelData.decision).toUpperCase() + "  " + drow.modelData.tool
                                   + (drow.modelData.target ? " → " + drow.modelData.target : "")
                                   + "   by " + (drow.modelData.actor || "?")
+                            textFormat: Text.PlainText
                             color: Theme.text; font.family: Theme.fontMono; font.pixelSize: 11
                         }
                         Text {
@@ -552,12 +731,14 @@ Item {
                                   + (drow.modelData.judge ? ("  ·  judge (" + (drow.modelData.judge.shadow ? "shadow" : "live") + ", "
                                      + (drow.modelData.judge.verdict.model || "?") + "): " + drow.modelData.judge.verdict.verdict
                                      + " — " + drow.modelData.judge.verdict.reason) : "")
+                            textFormat: Text.PlainText
                             color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11
                         }
                         Text {
                             Layout.fillWidth: true; elide: Text.ElideRight
                             visible: !!(drow.modelData.card && drow.modelData.card.detail)
                             text: drow.modelData.card && drow.modelData.card.detail ? ("would change: " + ("" + drow.modelData.card.detail.text).replace(/\s+/g, " ").slice(0, 160)) : ""
+                            textFormat: Text.PlainText
                             color: Theme.textFaint; font.family: Theme.fontMono; font.pixelSize: 10
                         }
                     }
@@ -603,7 +784,7 @@ Item {
             }
 
             // ---- grants ------------------------------------------------------------
-            Text { text: "GRANTS"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
+            Text { text: qsTr("Standing permissions"); color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15; font.weight: Font.DemiBold }
             Repeater {
                 model: page.doc.standing || []
                 delegate: Rectangle {
@@ -612,16 +793,33 @@ Item {
                     Layout.fillWidth: true
                     radius: Theme.radiusSm; color: Theme.panelSoft
                     border.width: 1; border.color: Theme.hairlineSoft
-                    implicitHeight: 40
+                    implicitHeight: grantRow.implicitHeight + 16
                     RowLayout {
+                        id: grantRow
                         anchors.fill: parent; anchors.margins: 8; spacing: 10
-                        Text { text: grow.modelData.task ? "TASK" : "STANDING"; Layout.preferredWidth: 70
-                               color: Theme.accentBright; font.family: Theme.fontDisplay; font.pixelSize: 11 }
-                        Text { Layout.fillWidth: true; elide: Text.ElideRight
-                               text: grow.modelData.tool + (grow.modelData.target ? "  →  " + grow.modelData.target : "")
-                                     + (grow.modelData.until ? "   until " + new Date(grow.modelData.until).toLocaleString() : "")
-                               color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12 }
-                        Widgets.PillButton { label: "Revoke"; onClicked: bridge.policyCall("grants.revoke", { "id": grow.modelData.id }) }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text {
+                                Layout.fillWidth: true
+                                text: grow.modelData.tool + (grow.modelData.target ? " · " + grow.modelData.target : "")
+                                textFormat: Text.PlainText
+                                color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: [grow.modelData.actor ? page.agentLabel(grow.modelData.actor) : qsTr("Legacy grant"),
+                                       grow.modelData.task ? qsTr("For one task") : qsTr("Standing"),
+                                       grow.modelData.until ? qsTr("Expires %1").arg(new Date(grow.modelData.until).toLocaleString()) : ""]
+                                      .filter(Boolean).join(" · ")
+                                textFormat: Text.PlainText
+                                color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
+                            }
+                        }
+                        Widgets.PillButton {
+                            label: qsTr("Revoke"); enabledBtn: bridge.connected
+                            onClicked: bridge.policyCall("grants.revoke", { "id": grow.modelData.id })
+                        }
                     }
                 }
             }

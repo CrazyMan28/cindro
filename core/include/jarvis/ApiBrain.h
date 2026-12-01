@@ -79,6 +79,7 @@ public:
         // MCP endpoint + bearer. An empty endpoint leaves the brain in chat mode.
         QString mcpEndpoint; // e.g. http://127.0.0.1:8794/mcp (or a nested engine)
         QString mcpBearer;   // Bearer for the MCP endpoint (may be empty)
+        bool coreNativeGateway = false;  // trust native suspension responses only from Core
         // Optional per-tool permission gate (daemon-owned). Consulted
         // SYNCHRONOUSLY before each tool is executed: return 0 to allow,
         // non-zero to deny. A deny short-circuits the call — the model gets a
@@ -252,6 +253,7 @@ private:
     void finishToolRound();
     QJsonArray m_roundCalls;
     int m_roundIdx = 0;
+    bool m_roundSuspended = false;
     QJsonArray m_roundImages;
     QStringList m_roundImageTools;
     quint64 m_roundGen = 0; // bumps on cancel/new turn: stale gate answers are ignored

@@ -179,11 +179,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/onboarding_pair_smoke.py --jarvisd windows/dist/payload/jarvisd.exe --sidebar windows/dist/payload/cindro-sidebar.exe
 
-      - name: Exercise native Windows window management
+      - name: Exercise Windows window behavior and action delivery
         if: github.event_name == 'pull_request'
         shell: pwsh
         run: |
-          python -m pip install pillow websockets pynacl
+          python -m pip install pillow websockets pynacl cryptography
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python windows/testlab/native_window_smoke.py --sidebar windows/dist/payload/cindro-sidebar.exe --jarvisd windows/dist/payload/jarvisd.exe --capture windows/dist/verify/native-window.png
 
@@ -193,7 +193,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cindro-native-window
-          path: windows/dist/verify/native-window.png
+          path: |
+            windows/dist/verify/native-window.png
+            windows/dist/verify/action-awaiting-approval.png
+            windows/dist/verify/action-completed.png
           retention-days: 7
 
       - name: Upload installer artifact

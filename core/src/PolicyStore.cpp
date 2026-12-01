@@ -51,10 +51,7 @@ bool PolicyStore::load()
     }
     m_standing.clear();
     for (const QJsonValue &v : o.value(QStringLiteral("standing")).toArray()) {
-        const QJsonObject s = v.toObject();
-        m_standing << StandingGrant{s.value(QStringLiteral("id")).toString(), s.value(QStringLiteral("tool")).toString(),
-                                    s.value(QStringLiteral("target")).toString(), s.value(QStringLiteral("task")).toString(),
-                                    qint64(s.value(QStringLiteral("until")).toDouble(0))};
+        m_standing << StandingGrant::fromJson(v.toObject());
     }
     m_grants.clear();
     const QJsonObject g = o.value(QStringLiteral("grants")).toObject();
@@ -83,15 +80,8 @@ QJsonObject PolicyStore::toJson() const
         rules.append(r.toJson());
     o.insert(QStringLiteral("rules"), rules);
     QJsonArray st;
-    for (const StandingGrant &s : m_standing) {
-        QJsonObject j{{QStringLiteral("id"), s.id}, {QStringLiteral("tool"), s.tool},
-                      {QStringLiteral("target"), s.target}};
-        if (!s.task.isEmpty())
-            j.insert(QStringLiteral("task"), s.task);
-        if (s.until > 0)
-            j.insert(QStringLiteral("until"), double(s.until));
-        st.append(j);
-    }
+    for (const StandingGrant &s : m_standing)
+        st.append(s.toJson());
     o.insert(QStringLiteral("standing"), st);
     QJsonObject g;
     for (auto it = m_grants.cbegin(); it != m_grants.cend(); ++it) {
@@ -183,25 +173,36 @@ bool PolicyStore::addGrant(const StandingGrant &g)
 {
     if (g.id.isEmpty() || g.tool.isEmpty())
         return false;
+    const auto previous = m_standing;
+    const auto commit = [&] {
+        ++m_rev;
+        if (save())
+            return true;
+        --m_rev;
+        m_standing = previous;
+        return false;
+    };
     for (StandingGrant &x : m_standing) {
         if (x.id == g.id) {
             x = g;
-            bump();
-            return true;
+            return commit();
         }
     }
     m_standing << g;
-    bump();
-    return true;
+    return commit();
 }
 
 bool PolicyStore::revokeGrant(const QString &id)
 {
     for (int i = 0; i < m_standing.size(); ++i) {
         if (m_standing[i].id == id) {
-            m_standing.removeAt(i);
-            bump();
-            return true;
+            const auto removed = m_standing.takeAt(i);
+            ++m_rev;
+            if (save())
+                return true;
+            --m_rev;
+            m_standing.insert(i, removed);
+            return false;
         }
     }
     return false;

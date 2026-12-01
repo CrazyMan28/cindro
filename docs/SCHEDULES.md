@@ -1,73 +1,70 @@
-# Scheduled / sequential work — how it works
+# Schedules and reminders
 
-How a Cindro scheduled job (cron/at) runs, where its output goes, and how the user
-is told. Implemented in `Scheduler` (fires) + `ControlServer::fireScheduledJob`
-(runs) + `DeviceServer` (notifies).
-
-## Reminders in chat
-
-Cindro Core gives the model the current instant and local time on each turn.
-Set a preferred zone in Proactive settings, such as `America/Chicago` for
+Core gives the model the current instant and local time on each turn.
+`native__time_now` and `native__current_time` read the clock during a turn.
+Set an IANA time zone in Proactive settings, such as `America/Chicago` for
 Central Time with daylight saving. With no preference, chat uses the sending
-device's zone and falls back to Core's system zone when the device supplies none.
-The `native__time_now` tool reads the latest time during a turn.
+device's zone and falls back to Core's system zone if the device supplies none.
 
-`native__schedule_reminder` accepts relative times such as `in 5 minutes`, a
-recurring cadence such as `daily 09:00`, and future wall times such as
-`once 2027-03-24 09:00`. Include an ISO 8601 offset for a specific instant
-during a repeated daylight-saving hour. Core resolves a relative delay when
-the model proposes it and binds the resolved deadline to the approval. An
-approval after the deadline fails with a request to choose a new time.
+## Schedule a reminder or a task
 
-A reminder sends its approved text as a notification and adds it to the bot's
-conversation when due. It uses Core's notification router directly, so it can
-run while the model is busy or offline. Focus modes can hold notifications.
-The Windows app uses its tray and Android uses its notification channel. Devices
-can replay notifications with the same ID on reconnect.
+Use `native__schedule_reminder` with a short `name`, a `prompt` to deliver,
+and a `when` expression such as `in 5 minutes`. Use `native__schedule_create`
+to schedule reasoning work with the prompt as its objective. Existing calls
+to `native__schedule_create` with `kind=reminder` also register a notification.
 
-## Create
-- `schedule.create {name, cron|when, prompt, brain?, model?, profile?}` (or the
-  `schedule_task` MCP tool / the phone Schedules screen / desktop Schedules page).
-- `when` accepts a 5-field cron, `every 30m`, `at 14:30`, or `in 5 minutes`. Core
-  stores one-off times as fixed instants.
-- `ScheduleRow::targetRef` (`target` param) is a free-text ref, no FK — its
-  first real consumer is the Proxmox workload manager
-  (`docs/PROXMOX_WORKLOAD_MANAGER.md`): a targetRef of `"proxmox-<hostname>"`
-  is threaded through `fireScheduledJob` → `createSession`'s
-  `scheduleTargetRef` param → `SessionRow::targetRef`, and
-  `ControlServer::makeBrain`'s api-brain branch checks it to route the
-  session's MCP endpoint at that agent's own tool server instead of the
-  desktop engine. Any future per-target routing can follow the same pattern.
+Provide one timing input:
 
-## Fire (when the cadence ticks)
-`Scheduler` ticks → `ControlServer::fireScheduledJob(row)`:
-1. **Creates a NEW session** (a NEW chat) titled with the job's `name`, using the
-   row's brain/model/profile (else daemon defaults). **It does NOT reuse an open
-   chat** — every fire is its own isolated conversation, so a recurring job builds
-   a clean history per run and never collides with whatever you're typing.
-2. Sends the job's `prompt` as the first turn; the brain runs it like any session.
-3. The session shows up in the Sessions list (desktop + phone) and can be opened,
-   continued, or deleted like any other.
+| Input | Example | Interpretation |
+| --- | --- | --- |
+| `delay_seconds` | `300` | A one-time delay measured by Core. |
+| `when`, relative | `in 5 minutes` | A one-time delay anchored when Core receives the request. |
+| `when`, absolute | `2026-12-01T13:12:00-06:00` | One instant with an explicit offset. |
+| `when`, local | `once 2026-12-01 13:12` | One local wall time in `tz` or the configured zone. |
+| `when`, recurring | `daily 09:00`, `every 30m`, `0 9 * * 1-5` | Local clock or cron recurrence, or elapsed-time interval. Native work must be at least 15 minutes apart on the configured cadence. |
 
-## Notify the user
-- The new session broadcasts `session.opened` → connected desktop/phone surfaces
-  raise/refresh.
-- `fireScheduledJob` ALSO sends an **FCM push** `{title:"Scheduled task started",
-  body:<job name>, data:{kind:"schedule_fired", session_id}}` to every paired
-  phone — so even a backgrounded phone is notified the moment the job starts.
-  Tapping it deep-links into that session's chat (the phone already routes
-  `session_id` deep-links).
-- When the run finishes its turn, the existing `final` notification ("Task
-  complete") fires.
+A request-relative delay starts when Core receives the tool call. Use
+`delay_from=approval` if the delay should start when the action is authorized.
+Core pins request-relative and local one-time inputs to an absolute UTC instant
+before asking for approval. If it passes while approval is pending, the action
+fails with a past-time result. For example, five minutes after 1:07 PM in
+America/Chicago on December 1, 2026 is 19:12 UTC on December 1.
 
-## Summary of the answers
-- **New chat or existing?** New chat (new session) per fire.
-- **Notification on start?** Yes — FCM push to the phone + a `session.opened`
-  raise on connected surfaces.
-- **Where's the output?** In that scheduled session's transcript (openable from
-  Sessions on either surface).
+A one-off local time in a daylight saving gap is invalid. During a repeated hour,
+provide an offset to select the intended instant. A recurring clock or cron
+slot in a gap moves to the first valid minute, and a repeated slot fires at the
+first occurrence only. The schedule keeps its time zone across restarts.
 
-## Possible follow-ups (not yet built)
-- A "scheduled" tag/filter in the Sessions list so recurring runs group together.
-- Option to APPEND recurring runs into one rolling session instead of a new one
-  per fire (a per-schedule toggle).
+Approval and registration are separate states. When policy requires review, Core
+records the requested schedule and executes registration after authorization.
+The action result records the registered schedule ID, its next UTC and local
+times and its settings. Silent continuation is the default for schedule
+mutations. Use `native__schedule_list` to inspect a companion's own schedules.
+
+## Due delivery and recovery
+
+Core persists a schedule and its options in one database write. The timer
+targets the next occurrence and checks periodically for clock corrections. The
+scheduler uses the schedule ID and occurrence timestamp to deduplicate the
+enqueue. If Core stops after enqueueing and before advancing the schedule, the
+same key is safe to enqueue again.
+
+- **Reminder.** Core stores a notification and adds the reminder to the
+  companion's conversation when it is due. Delivery uses the existing
+  notification routing and personal mode rules. No additional model turn is
+  required. Windows uses the system tray and Android uses its notification
+  channel. Paired devices acknowledge the same notification independently.
+  Recent reminders replay when an offline device reconnects.
+- **Task.** Core queues a structured `scheduled.task.due` event for the
+  companion's existing conversation. Delivery waits for an available turn and
+  follows the background work settings and budget. One delayed occurrence can
+  catch up within an hour.
+- **Recovery.** Reminders catch up once after downtime, and recurring schedules
+  advance past missed slots. Enqueue failures retry with persisted backoff and
+  a fixed attempt limit. Emergency stop pauses scheduled work, and resuming
+  skips occurrences that fell within the pause.
+
+Standalone `schedule.*` jobs accept relative `when` values and can use brain,
+model, profile and workload routing overrides. Generic jobs can open their
+own session on each occurrence. See [Proxmox workload manager](PROXMOX_WORKLOAD_MANAGER.md)
+for an example that routes a job to a different target.

@@ -64,6 +64,9 @@ class Bridge : public QObject
     // asks the chat cards use: approval.list seeds it once, then
     // approval.requested / resolved keep it current — no second listing RPC).
     Q_PROPERTY(QVariantList pendingApprovals READ pendingApprovals NOTIFY approvalsChanged)
+    Q_PROPERTY(QVariantMap approvalOutcomes READ approvalOutcomes NOTIFY approvalsChanged)
+    Q_PROPERTY(QVariantList actionHistory READ actionHistory NOTIFY actionHistoryChanged)
+    Q_PROPERTY(QString actionHistoryError READ actionHistoryError NOTIFY actionHistoryChanged)
     // E43.03: connected to a REMOTE cindro-core as a paired client (device key),
     // and the title-bar label "Streaming from cindro-core · 23 ms".
     Q_PROPERTY(bool remote READ isRemote NOTIFY serverChanged)
@@ -576,6 +579,13 @@ public:
     // An allow is forwarded to the phone (E10.06): the card then waits.
     Q_INVOKABLE void decideApproval(const QString &approvalId, const QString &choice, const QString &note = QString());
     QVariantList pendingApprovals() const;
+    QVariantMap approvalOutcomes() const { return m_approvalOutcomes; }
+    QVariantList actionHistory() const;
+    QString actionHistoryError() const { return m_actionHistoryError; }
+    Q_INVOKABLE void refreshActionHistory();
+    Q_INVOKABLE void cancelAction(const QString &actionId);
+    Q_INVOKABLE QVariantMap cachedAction(const QString &actionId) const;
+    Q_INVOKABLE void inspectAction(const QString &actionId);
     // the effective Simple/Detailed level for one screen (override > global)
     Q_INVOKABLE QString detailFor(const QString &screen) const;
     QVariantMap uiPrefs() const { return m_uiPrefs; }
@@ -882,6 +892,7 @@ signals:
     void intelResult(const QString &method, const QVariantMap &result, const QString &error);
     void uiPrefsChanged();
     void approvalsChanged();
+    void actionHistoryChanged();
     void bootStatusLoaded(const QVariantMap &boot);
     void uiManifestChanged();
     void botFoldersChanged();
@@ -1498,7 +1509,13 @@ private:
         bool waitingFinger = false; // E10.06: allowed here, waiting for the phone
     };
     QHash<QString, DaemonAsk> m_daemonAsks;
+    QVariantMap m_approvalOutcomes;
     void surfaceDaemonAsk(const QJsonObject &data, bool announce = true);
+    QHash<QString, QVariantMap> m_actions;
+    QHash<QString, QVariantMap> m_inspectedActions;
+    QSet<QString> m_actionInspections;
+    QString m_actionHistoryError;
+    bool updateAction(const QVariantMap &action);
 
     // render_widget file-bus poller (widgets.jsonl) + last byte offset.
     QTimer *m_widgetTimer = nullptr;

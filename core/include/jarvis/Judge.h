@@ -33,6 +33,7 @@ namespace jarvis {
 
 struct IntentBounds {
     QStringList repos, devices, domains, paths;
+    QStringList workspaces, connectorScopes;
     double budget = -1; // < 0 = unbounded
     QJsonObject toJson() const;
     static IntentBounds fromJson(const QJsonObject &o);
@@ -48,6 +49,7 @@ struct IntentEnvelope {
     QString parentIntent;
     QStringList allowedSideEffects; // tool groups, e.g. ["github", "files"]
     IntentBounds bounds;
+    QJsonObject routineOperations; // exact operations and target IDs resolved by Core
     QString standingAuthorizationId;
     QString trigger = QStringLiteral("user"); // user | schedule | queue | event
     qint64 expiresAt = 0;
@@ -57,6 +59,9 @@ struct IntentEnvelope {
     static IntentEnvelope fromJson(const QJsonObject &o);
     QByteArray canonicalBytes() const;
     bool unattended() const { return trigger != QStringLiteral("user"); }
+    bool permitsRoutine(const QString &operation, const QString &target) const;
+    static QStringList requestedRoutineOperations(const QString &request);
+    static QString requestedPullRequestRepository(const QString &request);
     // A child derived from this envelope: may only narrow. Returns nullopt (+why)
     // if the requested child widens anything.
     std::optional<IntentEnvelope> narrow(const IntentEnvelope &child, QString *why = nullptr) const;
@@ -74,13 +79,17 @@ struct JudgeProfile {
 };
 
 struct JudgeVerdict {
-    QString verdict = QStringLiteral("ask"); // allow | ask | deny
+    QString verdict = QStringLiteral("escalate"); // allow | deny | escalate
     QString reason;
     QStringList ruleIds;
     QString risk = QStringLiteral("high");
     double uncertainty = 1.0;
     QString model;
     bool valid = false; // parsed cleanly against the schema
+    QString failure;
+    qint64 latencyMs = -1;
+    qint64 inputTokens = -1;
+    qint64 outputTokens = -1;
     QJsonObject toJson() const;
 };
 

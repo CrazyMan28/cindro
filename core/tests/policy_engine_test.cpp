@@ -57,6 +57,7 @@ CanonicalAction actionFrom(const QJsonObject &o)
     a.intentText = o.value("intentText").toString();
     a.authValid = o.value("authValid").toBool(true);
     a.batchKey = o.value("batchKey").toString();
+    a.classifierMayAllow = o.value("classifierMayAllow").toBool();
     return a;
 }
 
@@ -161,6 +162,55 @@ int main(int argc, char **argv)
         const Decision d = PolicyEngine::decide(a, c);
         check(d.decision == "ask" && d.shadowVerdict.value("verdict").toString() == "allow",
               "shadow verdict logged, decision ask");
+    }
+    {
+        CanonicalAction a;
+        a.tool = "inbox.send";
+        a.actor = "specialist";
+        a.actorDomain = "personal";
+        a.dataDomain = "personal";
+        a.stage = "supervised";
+        a.scopedTeamOperation = true;
+        PolicyContext c;
+        c.unattended = true;
+        check(PolicyEngine::decide(a, c).decision == "allow",
+              "an authorized teammate message can be sent from an unattended supervised turn");
+        check(PolicyEngine::decide(CanonicalAction::fromJson(a.toJson()), c).decision != "allow",
+              "RPC JSON cannot make an inbox operation scoped");
+        a.dataDomain = "work";
+        check(PolicyEngine::decide(a, c).decision == "deny", "trust-domain hard denies still override authorized inbox operations");
+        a.dataDomain = "personal";
+        c.mode = "Ask";
+        check(PolicyEngine::decide(a, c).decision == "ask", "explicit Ask mode still applies to internal messages");
+    }
+    {
+        CanonicalAction a;
+        a.tool = "calendar.event.create";
+        a.actor = "day-manager";
+        a.verifiedBotId = "b_day";
+        a.target = "calendar:primary";
+        a.stage = "supervised";
+        a.args = {{"account", "calendar-user"}, {"connection_since", 20}};
+        PolicyContext c;
+        c.unattended = true;
+        c.nowMs = 200;
+        const StandingGrant g{"G-calendar", a.tool, a.target, {}, 300, a.verifiedBotId, 100, a.args};
+        c.standing << StandingGrant::fromJson(g.toJson());
+        check(PolicyEngine::decide(a, c).layer == "standing_grant", "a scoped grant authorizes a calendar operation on the same connection");
+        a.verifiedBotId = "b_external";
+        check(PolicyEngine::decide(a, c).decision == "ask", "another bot cannot borrow the standing grant");
+        a.verifiedBotId = g.actor;
+        a.args.insert("connection_since", 30);
+        check(PolicyEngine::decide(a, c).decision == "ask", "a new provider connection requires a fresh authorization");
+        a.args = g.arguments;
+        c.mode = "Ask";
+        check(PolicyEngine::decide(a, c).decision == "ask", "Ask mode still applies to a matching standing grant");
+        c.mode = "Auto";
+        c.nowMs = 300;
+        check(PolicyEngine::decide(a, c).decision == "ask", "expired standing grant cannot authorize execution");
+        c.nowMs = 200;
+        c.killedTools.insert("calendar.create");
+        check(PolicyEngine::decide(a, c).decision == "deny", "a legacy Calendar kill switch still blocks the native operation");
     }
 
     // ---- rule v2 validation ---------------------------------------------------------

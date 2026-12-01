@@ -30,6 +30,9 @@
 #include "jarvis/Protocol.h"
 #include "jarvis/KanbanStore.h"
 #include "jarvis/ApprovalStore.h"
+#include "jarvis/ActionStore.h"
+
+#include <QLockFile>
 #include "jarvis/ApprovalKeyStore.h"
 #include "jarvis/ApprovalProof.h"
 #include "jarvis/RecoveryPin.h"
@@ -85,6 +88,8 @@ class QNetworkAccessManager;
 class QTcpServer;
 class QEventLoop;
 QT_END_NAMESPACE
+
+class QTemporaryDir;
 
 namespace jarvis {
 
@@ -301,7 +306,8 @@ public:
                           const QString &scheduleTargetRef = QString(),
                           bool inheritSelfPlanMode = false,
                           const QString &standingBotId = {}, bool executiveSetup = false,
-                          const QString &workerTaskId = {});
+                          const QString &workerTaskId = {}, bool managedWorker = false,
+                          bool workerFiles = false);
 
     // target="real" take-over: after a biometric approval the agent drives the
     // user's ACTIVE real session via the global :8794 engine. requestTakeOver
@@ -400,8 +406,8 @@ signals:
     void notifyEvent(const QJsonObject &notification);
     void deviceKilled(const QString &deviceId); // E11.02: close its sockets (not a revoke)
     // E09.07: ask the laptop (a client device) to run the Claude CLI judge.
-    void judgeToLaptop(const QString &deviceId, const QString &requestId, const QString &model,
-                       const QString &system, const QString &payload);
+    void judgeToLaptop(const QString &deviceId, const QString &requestId, const QString &system,
+                       const QString &payload, const QString &model, const QString &effort);
     // E05.03: an approval was resolved (first-valid-wins) — the device channel
     // fans {approval_id, decision, session_id, by_device} to every authed device.
     void approvalResolved(const QJsonObject &ev);
@@ -928,6 +934,9 @@ private:
     // Fire a scheduled job: create a session + send its prompt (Scheduler's
     // FireFn). Returns the new session id (empty on failure).
     QString fireScheduledJob(const ScheduleRow &row);
+    std::optional<QString> enqueueScheduleOccurrence(const ScheduleRow &row);
+    QString scheduleTimeZone() const;
+    QJsonObject coreClock(const QString &sid = {}) const;
 
     // PROMPT-INJECTION GATING (BUILD_SPEC). Scan a user turn / page text for an
     // ApiBrain session; if risky, emit an 'approval' NormalizedBrainEvent, audit
@@ -1154,6 +1163,8 @@ private:
     // E05.03: persisted approvals (first-valid-wins); E05.02: global event log +
     // request_id idempotency.
     ApprovalStore m_approvalStore;
+    ActionStore m_actions{m_approvalStore};
+    std::unique_ptr<QLockFile> m_actionLock;
     // E10: approval keys, the recovery PIN, per-approval challenges + used nonces.
     ApprovalKeyStore m_approvalKeys;
     // E11: trust domains, scoped kill switches, pre-change snapshots.
@@ -1169,13 +1180,18 @@ private:
     ConstitutionStore m_constitution;
     std::optional<JudgeProfile> m_judgeProfile;
     QHash<QString, JudgeVerdict> m_judgeCache;          // hash:rev:intent -> verdict
+    QHash<QString, qint64> m_judgeCachedAt;
     QSet<QString> m_judgeInflight;
+    QHash<QString, QList<std::function<void()>>> m_judgeReplies;
+    QHash<QString, int> m_judgeDenials;
+    QString m_judgeConfigError;
+    JudgeVerdict m_judgeLastResult;
+    int m_judgeCalls = 0;
     int m_judgeGeneration = 0;
     bool m_judgeChecking = false;
     qint64 m_judgeLastCheckedAt = 0;
     QString m_judgeLastDevice;
     QString m_judgeLastError;
-    QString m_judgeConfigError;
     bool m_judgeLegacyCredential = false;
     void saveIntents();
     void loadIntents();
@@ -1204,6 +1220,11 @@ private:
     McpServerRow resolveMcpUpstream(McpServerRow server) const;
     std::optional<McpServerRow> gatewayDesktop(const QString &sessionId, const QString &key);
     bool gatewayTeamAllowed(const SessionRow &row);
+    bool isManagedNativeWorker(const SessionRow &row) const;
+    QString nativeCompanionId(const SessionRow &row);
+    std::optional<BotRow> nativeWorkerParent(const SessionRow &row);
+    Decision nativeWorkerParentPolicy(const SessionRow &row, const BotRow &parent, CanonicalAction action);
+    std::optional<WorkspaceRoot> nativeWorkerWorkspace(const SessionRow &row, WorkspaceAccess access);
     Response dispatchBrainTeam(const QString &sessionId, const QString &tool, const QJsonObject &args);
     QJsonArray gatewayTools(const QString &sessionId);
     QJsonArray nativeToolsForSession(const SessionRow &row);
@@ -1212,9 +1233,60 @@ private:
     QString nativeToolPrerequisite(const SessionRow &row, const QString &family,
                                    bool executive, const QString &scope);
     CanonicalAction nativeToolAction(const SessionRow &row, const QString &name, const QJsonObject &args);
-    Response callNativeTool(const SessionRow &row, const QString &name, const QJsonObject &args,
+    struct WorkspaceRecipeCapture {
+        QString rootId;
+        QString rootPath;
+        QString owner;
+        QString policyHash;
+        QString digest;
+        QString error;
+        std::shared_ptr<QTemporaryDir> snapshot;
+    };
+    Response callNativeTool(const SessionRow &row, const QString &name, QJsonObject args,
                             const std::function<void(const Response &)> &complete,
-                            const ApprovalRow *continuation = nullptr);
+                            const ActionRow *execution = nullptr, bool judgeRetried = false, qint64 receivedAtMs = 0,
+                            const std::shared_ptr<WorkspaceRecipeCapture> &capture = {});
+    void captureWorkspaceRecipe(const WorkspaceRoot &workspace, const CanonicalAction &action, const QString &sid,
+                                bool materialize,
+                                const std::function<void(const std::shared_ptr<WorkspaceRecipeCapture> &)> &ready);
+    Response runWorkspaceRecipe(const ActionRow &action, const QJsonObject &args, const QString &root,
+                                const std::shared_ptr<QTemporaryDir> &snapshot,
+                                const std::function<void(const Response &)> &complete);
+    struct GitHubPublication;
+    Response prepareGitHubChanges(const SessionRow &row, CanonicalAction &action, bool includeContents);
+    Response publishGitHubChanges(const ActionRow &action, const CanonicalAction &canonical, const QJsonArray &files,
+                                  const std::function<void(const Response &)> &complete);
+    void advanceGitHubPublication(const std::shared_ptr<GitHubPublication> &run);
+    QString workspaceRecipeReadPolicyHash();
+    Response requestNativeAction(const SessionRow &row, const QString &tool, const QString &label,
+                                 const QJsonObject &args, const CanonicalAction &action,
+                                 const Decision &decision, const QString &continuation, bool approvalRequired,
+                                 const QJsonObject &changes, bool privateResult, const QString &requestHash);
+    Response dispatchActions(const Request &req, const QString &nativeSession = {});
+    void pumpActions();
+    void scheduleActionPump();
+    void publishAction(const ActionRow &action);
+    void finishAction(const QString &id, const Response &result, int persistRetry = 0);
+    QJsonObject actionForWorker(const ActionRow &action);
+    bool claimNativeAction(const ActionRow &action);
+    void cancelActionTask(const QString &sessionId);
+    bool sendStructuredTurn(const QString &sessionId, const QJsonArray &events, QString *error = nullptr);
+    bool enqueueStructuredEvent(const QString &sessionId, const QString &eventId, const QJsonObject &event);
+    bool structuredTurnReady(const QString &sessionId) const;
+    void finishStructuredTurn(const QString &sessionId);
+    QHash<QString, QString> m_actionTasks;
+    QHash<QString, QString> m_actionObjectives;
+    QHash<QString, QString> m_actionOrigins;
+    QHash<QString, IntentEnvelope> m_actionIntent;
+    QHash<QString, QJsonArray> m_structuredTurnEvents;
+    QSet<QString> m_structuredTurnErrors;
+    QSet<QString> m_runningActions;
+    QString m_runningWorkspaceRecipe;
+    int m_workspaceRecipeCaptures = 0;
+    bool m_actionPumpScheduled = false;
+    bool m_actionPumpActive = false;
+    bool m_actionRecoveryDone = false;
+    qint64 m_nextActionMaintenance = 0;
     void runApprovalExecution(const QString &id);
     void finishApprovalExecution(const QString &id, const Response &result);
     void publishApprovalExecution(const ApprovalRow &row, const QString &state);
@@ -1238,7 +1310,8 @@ private:
     void vaultFillAsync(const QString &profileDir, const VaultEntry &e, const QString &password,
                         std::function<void(bool, const QString &)> done);
     QString sessionBot(const QString &sessionId);
-    QString judgeKey(const QString &actionHash, int rev, const QString &sessionId) const;
+    QString judgeKey(const QString &actionHash, int rev, const QString &sessionId);
+    QString judgeUnavailableReason() const;
     QString judgeUnavailable(QString *laptopDevice = nullptr) const;
     QJsonObject judgeStatus() const;
     QString judgeCredentialSlot() const;
@@ -1307,6 +1380,7 @@ public:
     QString writeNativeHookSettings(const QString &sessionId);
 private:
     QHash<QString, QStringList> m_workerScopes; // E08.06: subagent session -> task scope (tool groups)
+    QSet<QString> m_activeNativeWorkers;
     QHash<QString, DeviceLive> m_deviceLive;
     QJsonArray m_outpostMachinesCache; // last /api/machines answer (E04.01 overview)
     QJsonArray lentTools(const QString &deviceId, const DeviceLive &live) const;
@@ -1324,6 +1398,9 @@ private:
     QHash<QString, QList<qint64>> m_taskCreatesBySession;
     EventLog m_eventLog;
     void restorePersistedApprovals();
+    bool applyStandingApproval(const ApprovalRow &approval, QString *error);
+    bool validateStandingGrant(StandingGrant &grant, QString *error);
+    bool saveStandingGrant(const StandingGrant &grant, const QString &approvedBy, QString *error);
     void noteGlobalEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
     void announceApprovalResolved(const QJsonObject &ev);
     QTimer *m_queueTimer = nullptr;
@@ -1431,7 +1508,7 @@ private:
     QString registerAsk(const QString &kind, const QString &askKind,
                         const QString &sessionId, const QString &question,
                         const QJsonArray &options, const QString &risk,
-                        const QJsonObject &payload, qint64 ttlMs);
+                        const QJsonObject &payload, qint64 ttlMs, ActionRow *managed = nullptr);
     void reapResolvedApprovals();
     void broadcastAdminEvent(const QString &event, const QJsonObject &data);
     QJsonObject pendingAskJson(const QString &id, const PendingApproval &pa) const;
@@ -1602,9 +1679,6 @@ private:
 
     // ---- E13 the team (ControlServerTeam.cpp) ---------------------------------
     TeamStore m_team;
-    struct InboxWake { InboxMessage message; bool failed = false; };
-    QHash<QString, InboxWake> m_inboxWakes;
-    QHash<qint64, qint64> m_inboxRetryAt;
     qint64 m_inboxCursor = 0;
     bool m_deliveringInbox = false;
     QHash<QString, QString> m_lastToolLabel;             // session -> current activity label
@@ -1616,16 +1690,16 @@ private:
     QHash<QString, QJsonObject> m_heldTurnData;
     QHash<QString, QStringList> m_hiddenSuggestions;     // bot -> hidden suggestion ids
     void initTeam();
-    Response dispatchTeam(const Request &req, bool nativeRouting = false);
+    Response dispatchTeam(const Request &req, bool fromNativeGateway = false);
     void bindSessionBot(const QString &sid, const QString &agentName, const QString &parentSid,
                         const QString &standingBotId);
     QString botOf(const QString &sid);
     std::optional<BotRow> botRowOf(const QString &sid);
     QString ensureStanding(const QString &botId, QString *err = nullptr);
     void deliverInbox();
+    void finishInboxStructuredTurn(const QString &sid, const QJsonArray &events, bool success);
     QString inboxRefusal(const QString &from, const QString &to);
     QString inboxDomain(const QString &id);
-    void finishInboxWake(const QString &sessionId);
     QJsonObject botPanel(const BotRow &b);
     QJsonObject botFaceJson(const BotRow &b);
     void syncHeldQueues();
@@ -1669,7 +1743,7 @@ private:
 
     // ---- E15 proactive (ControlServerProactive.cpp) ---------------------------------
 public:
-    QJsonArray notificationsForReplay();
+    QJsonArray notificationsForReplay(const QString &deviceId);
     QJsonObject notificationJson(const Notification &n);
     bool ackNotification(qint64 id) { return m_proactive.ackNotification(id); }
 private:
@@ -1706,7 +1780,10 @@ private:
     Response dispatchConnectors(const Request &req);
     void withToken(const QString &conn, std::function<void(const QString &token, const QString &err)> cb);
     void brokerHttp(const QString &conn, const QString &verb, const QUrl &url, const QByteArray &body,
-                    std::function<void(int status, const QByteArray &body, const QString &err)> cb);
+                    std::function<void(int status, const QByteArray &body, const QString &err)> cb,
+                    const std::function<bool()> &beforeSend = {});
+    Response executeNativeConnector(const ActionRow &action, const QString &scope,
+                                    const QJsonObject &operation, const std::function<void(const Response &)> &complete);
     void pollConnectors();
     Response connectorQuery(const Request &req);
     Response connectorAction(const Request &req);
@@ -1721,6 +1798,7 @@ public:
     static bool isOnboardingMethod(const QString &m);
     // E21.09: a bot's server workspace, synced both ways with a laptop folder.
     static bool isWorkspaceMethod(const QString &m);
+    static bool isSafeWorkspaceRoot(const WorkspaceRoot &root);
     Response dispatchWorkspace(const Request &req, const QString &nativeBot = {});
     Response dispatchMobileWorkspace(const Request &req);
     QString botWorkspaceRoot(const QString &botId);

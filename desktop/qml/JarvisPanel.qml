@@ -594,7 +594,7 @@ Item {
                 if (ev.role !== "teammate" && ev.source !== "reminder") closeThink(ts)
                 rows.push(mk("message", ev.role !== undefined ? "" + ev.role : "assistant",
                              cut(ev, ev.text !== undefined ? "" + ev.text : ""),
-                             {toolName: ev.role === "teammate" ? (ev.sender_name || "") : ""}))
+                             { toolName: ev.role === "teammate" ? (ev.sender_name || "") : "" }))
                 break
             case "tool_call": {
                 closeThink(ts)

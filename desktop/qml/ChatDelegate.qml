@@ -82,7 +82,7 @@ Item {
         width: del.kind === "generated_widget" ? Math.min(parent.width, 560) : parent.width
         sourceComponent: {
             switch (del.kind) {
-            case "message":      return messageComp
+            case "message":      return del.role === "teammate" ? teammateComp : messageComp
             case "widget":       return widgetComp
             case "generated_widget": return widgetComp
             case "attachment":   return attachmentComp
@@ -98,6 +98,41 @@ Item {
             case "question":     return questionComp
             case "error":        return errorComp
             default:             return messageComp
+            }
+        }
+    }
+
+    Component {
+        id: teammateComp
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            radius: 12
+            color: Tokens.s1
+            border.color: Tokens.line
+            implicitHeight: teammate.implicitHeight + 20
+            ColumnLayout {
+                id: teammate
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 10
+                spacing: 4
+                Text {
+                    Layout.fillWidth: true
+                    text: del.toolName || qsTr("Teammate")
+                    textFormat: Text.PlainText
+                    color: Tokens.blue
+                    font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: del.text
+                    textFormat: Text.PlainText
+                    color: Tokens.fg
+                    font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
+                }
             }
         }
     }

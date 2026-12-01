@@ -59,7 +59,9 @@ Item {
         case "message":
             page.thinking = false
             txModel.append({ "kind":"message", "role": ev.role !== undefined ? ev.role : "assistant",
-                "text": ev.text !== undefined ? ev.text : "", "callId":"", "toolName":"", "approvalId":"", "risk":"", "ok":true, "streaming":false })
+                "text": ev.text !== undefined ? ev.text : "", "callId":"",
+                "toolName": ev.role === "teammate" ? (ev.sender_name || "") : "",
+                "approvalId":"", "risk":"", "ok":true, "streaming":false })
             break
         case "tool_call":
             page.thinking = false

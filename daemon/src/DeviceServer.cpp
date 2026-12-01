@@ -118,16 +118,21 @@ bool DeviceServer::start()
         // denies its actions until the switch is turned back on).
         // E09.07: the Claude CLI judge runs on the user's laptop (a client device).
         connect(m_control, &ControlServer::judgeToLaptop, this,
-                [this](const QString &deviceId, const QString &rid, const QString &model,
-                       const QString &system, const QString &payload) {
+                [this](const QString &device, const QString &rid, const QString &system, const QString &payload,
+                       const QString &model, const QString &effort) {
             QJsonObject frame{{QStringLiteral("v"), 1}, {QStringLiteral("event"), QStringLiteral("judge.request")},
                               {QStringLiteral("data"), QJsonObject{{QStringLiteral("request_id"), rid},
-                                                                   {QStringLiteral("model"), model},
                                                                    {QStringLiteral("system"), system},
+                                                                   {QStringLiteral("model"), model},
+                                                                   {QStringLiteral("effort"), effort},
                                                                    {QStringLiteral("payload"), payload}}}};
             const QString text = QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
             for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it) {
-                if (it.value().authed && it.value().deviceId == deviceId) {
+                if (!it.value().authed || it.value().deviceId != device)
+                    continue;
+                const auto row = m_control->devices().get(it.value().deviceId);
+                if (row && row->role == QStringLiteral("client") &&
+                    (row->kind == QStringLiteral("laptop") || row->kind == QStringLiteral("pc"))) {
                     it.key()->sendTextMessage(text);
                     return; // one laptop answers
                 }
@@ -153,15 +158,15 @@ bool DeviceServer::start()
                 if (!it.value().authed)
                     continue;
                 const auto row = m_control->devices().get(it.value().deviceId);
-                // E08.09: phones get the approval cards too (same card
-                // everywhere); every other admin event stays client-only.
-                const bool card = event == QStringLiteral("approval.requested")
+                // Paired phones receive only the admin events their UI consumes.
+                const bool phoneEvent = event == QStringLiteral("approval.requested") || event == QStringLiteral("action.updated")
+                    || event == QStringLiteral("policy.changed")
                     || event == QStringLiteral("profile.changed") || event == QStringLiteral("profile.test.result")
                     || event == QStringLiteral("models.changed") || event == QStringLiteral("bots.changed")
                     || event == QStringLiteral("auth.health") || event == QStringLiteral("auth.chatgpt.login")
                     || event == QStringLiteral("usage.chatgpt.limits");
                 if (row && (row->role == QStringLiteral("client")
-                            || (card && row->role == QStringLiteral("phone"))))
+                            || (phoneEvent && row->role == QStringLiteral("phone"))))
                     it.key()->sendTextMessage(payload);
             }
         });
@@ -667,7 +672,7 @@ void DeviceServer::handleChallengeResponse(QWebSocket *client, Conn &c, const QJ
     onDeviceAuthed(client, c);
     // E15.05: an offline phone gets what it missed (sent, not yet acked) — the
     // briefing included — as soon as it is back.
-    for (const QJsonValue &n : m_control->notificationsForReplay()) {
+    for (const QJsonValue &n : m_control->notificationsForReplay(c.deviceId)) {
         QJsonObject frame{{QStringLiteral("v"), 1}, {QStringLiteral("event"), QStringLiteral("notify.event")},
                           {QStringLiteral("data"), n}, {QStringLiteral("replay"), true}};
         client->sendTextMessage(QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact)));
@@ -816,6 +821,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("ui.prefs.get") ||
         method == QStringLiteral("home.summary") || method == QStringLiteral("devices.status") ||
         method == QStringLiteral("onboarding.get") ||
+        method == QStringLiteral("action.list") || method == QStringLiteral("action.get") ||
         method == QStringLiteral("memory.get") ||
         method == QStringLiteral("memory.revisions") ||
         method == QStringLiteral("memory.timeline") ||
@@ -841,6 +847,9 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("inbox.list") || method == QStringLiteral("inbox.threads") ||
         method == QStringLiteral("inbox.thread") || method == QStringLiteral("ledger.list") ||
         method == QStringLiteral("team.links.list") ||
+        method == QStringLiteral("policy.mode.get") || method == QStringLiteral("judge.status") ||
+        method == QStringLiteral("policy.decisions") || method == QStringLiteral("grants.list") ||
+        method == QStringLiteral("intent.active") ||
         // E14 / E15 / E17 / E45 reads.
         method == QStringLiteral("notify.list") || method == QStringLiteral("notify.ack") ||
         method == QStringLiteral("briefing.list") || method == QStringLiteral("briefing.get") ||
@@ -1056,6 +1065,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("task.cancel"),
         QStringLiteral("devices.lend.get"), QStringLiteral("devices.lend.set"),
         QStringLiteral("approval.respond"), QStringLiteral("approval.pending"),
+        QStringLiteral("action.list"), QStringLiteral("action.get"), QStringLiteral("action.cancel"),
         QStringLiteral("device.approval_key.challenge"), QStringLiteral("device.approval_key.register"),
         QStringLiteral("desktop.watch"), QStringLiteral("desktop.unwatch"),
         QStringLiteral("mirror.start"),    QStringLiteral("mirror.stop"),
@@ -1111,6 +1121,9 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("bots.standing"), QStringLiteral("bots.suggestion.hide"), QStringLiteral("bots.voice.set"),
         QStringLiteral("inbox.send"), QStringLiteral("inbox.list"), QStringLiteral("inbox.ack"),
         QStringLiteral("inbox.threads"), QStringLiteral("inbox.thread"),
+        QStringLiteral("policy.mode.get"), QStringLiteral("judge.status"), QStringLiteral("judge.profile.test"),
+        QStringLiteral("policy.decisions"), QStringLiteral("grants.list"), QStringLiteral("grants.revoke"),
+        QStringLiteral("intent.active"),
         QStringLiteral("team.links.set"), QStringLiteral("team.links.list"),
         QStringLiteral("ledger.hold"), QStringLiteral("ledger.list"), QStringLiteral("ledger.release"),
         // E14 brains: usage, capacity, sign-in health, model profiles (the judge's
@@ -1248,6 +1261,12 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         QStringLiteral("device.approval_key.challenge"), QStringLiteral("device.approval_key.register"),
     };
     const auto selfRow = m_control->devices().get(c.deviceId);
+    if ((m == QStringLiteral("action.list") || m == QStringLiteral("action.get") || m == QStringLiteral("action.cancel")) &&
+        (!selfRow || (selfRow->role != QStringLiteral("client") && selfRow->role != QStringLiteral("phone")))) {
+        sendResponse(clientGuard, Response::failure(req.id, QStringLiteral("forbidden"),
+                                                    QStringLiteral("Action history is available on your paired apps.")));
+        return;
+    }
     if (m == QStringLiteral("attachment.get") &&
         (!selfRow || (selfRow->role != QStringLiteral("client") && selfRow->role != QStringLiteral("phone")))) {
         sendResponse(clientGuard, Response::failure(req.id, QStringLiteral("forbidden"),
@@ -1356,6 +1375,21 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devPushRegister(c, req);
     } else if (m == QStringLiteral("approval.respond")) {
         resp = devApprovalRespond(req);
+    } else if (m == QStringLiteral("policy.mode.get") || m == QStringLiteral("judge.status") ||
+               m == QStringLiteral("judge.profile.test") || m == QStringLiteral("policy.decisions") ||
+               m == QStringLiteral("grants.list") || m == QStringLiteral("grants.revoke") ||
+               m == QStringLiteral("intent.active")) {
+        if (selfRow && selfRow->role == QStringLiteral("phone")) {
+            m_control->setReplyCtx(client, req, actor);
+            resp = m_control->dispatchRequest(client, req);
+            if (resp.deferred)
+                return;
+        } else {
+            resp = Response::failure(req.id, QStringLiteral("forbidden"),
+                                     QStringLiteral("Security activity and authorization controls require a paired user app."));
+        }
+    } else if (m == QStringLiteral("action.list") || m == QStringLiteral("action.get") || m == QStringLiteral("action.cancel")) {
+        resp = m_control->dispatchRequest(nullptr, req);
     } else if (m == QStringLiteral("approval.pending")) {
         resp = m_control->dispatchRequest(nullptr, req);
     } else if (m == QStringLiteral("mcp.studio.native")) {
@@ -1805,16 +1839,9 @@ Response DeviceServer::devPushRegister(Conn &c, const Request &req)
 
 Response DeviceServer::devApprovalRespond(const Request &req)
 {
-    const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
-    const QString approvalId = req.params.value(QStringLiteral("approval_id")).toString();
-    const QString decision = req.params.value(QStringLiteral("decision")).toString();
-    QString err, code;
-    // E10.07: the proof travels in params; the actor (device:<id>) is the
-    // authenticated socket, so a proof only verifies for the device that holds it.
-    if (!m_control->respondApprovalFor(sessionId, approvalId, decision, &err, &code, req.params))
-        return Response::failure(req.id, code.isEmpty() ? QStringLiteral("no_session") : code,
-                                 err);
-    return Response::success(req.id);
+    // Use the shared responder so a signed scope is recorded identically
+    // whether the approval reaches Core from Android or a desktop.
+    return m_control->dispatchRequest(nullptr, req);
 }
 
 Response DeviceServer::devAuthApprove(Conn &c, const Request &req)

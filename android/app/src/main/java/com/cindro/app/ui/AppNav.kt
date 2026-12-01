@@ -37,7 +37,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.withResumed
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.navigation
@@ -47,6 +49,7 @@ import com.cindro.app.ui.shell.PhoneTab
 import com.cindro.app.ui.shell.PhoneTabBar
 import com.cindro.app.ui.shell.SearchTab
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -129,6 +132,7 @@ private object Routes {
     const val SET_APPEARANCE = "set_appearance"
     const val SET_BOTSTUDIO = "set_botstudio"
     const val SET_DESKTOP_BUDGET = "set_desktop_budget"
+    const val SET_AUTO_MODE = "set_auto_mode"
     const val TAB_BOTS = "tab_bots"
     const val TAB_INBOX = "tab_inbox"
     const val TAB_SEARCH = "tab_search"
@@ -282,7 +286,10 @@ fun AppNav(
                 PairScreen(
                     viewModel = vm,
                     onPaired = {
-                        JarvisConnectionService.start(activity)
+                        // The launch was unpaired, so MainActivity could not start the listener.
+                        activity.lifecycleScope.launch {
+                            activity.lifecycle.withResumed { JarvisConnectionService.start(activity) }
+                        }
                         nav.navigate(Routes.SETUP) {
                             popUpTo(Routes.PAIR) { inclusive = true }
                         }
@@ -517,6 +524,13 @@ fun AppNav(
                     Gated(appUnlocked, activity, { appUnlocked = true }) {
                         com.cindro.app.ui.shell.DesktopBudgetPanel(
                             repo = app.repository, activity = activity, onBack = { nav.popBackStack() },
+                        )
+                    }
+                }
+                composable(Routes.SET_AUTO_MODE) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        com.cindro.app.ui.shell.AutoModeScreen(
+                            repo = app.repository, onBack = { nav.popBackStack() },
                         )
                     }
                 }
