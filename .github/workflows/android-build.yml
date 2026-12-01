@@ -145,3 +145,47 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: release-out/*.apk
+
+  onboarding-ui:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    needs: build
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Cindro-*-debug.apk
+          merge-multiple: true
+          path: ui-test-apk
+
+      - name: Build isolated test daemon
+        run: |
+          docker run -d --name cindro-android-test --network host \
+            -v "$PWD:/src:ro" -v "$ANDROID_HOME/platform-tools:/adb:ro" fedora:44 sleep infinity
+          docker exec cindro-android-test dnf -y install --setopt=install_weak_deps=False \
+            gcc-c++ cmake ninja-build pkgconf-pkg-config qt6-qtbase-devel qt6-qtwebsockets-devel \
+            libsodium-devel qrencode-devel openssl-devel python3 python3-websockets \
+            python3-pynacl python3-cryptography
+          docker exec cindro-android-test cmake -S /src/daemon -B /build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          docker exec cindro-android-test cmake --build /build --target jarvisd --parallel 4
+
+      - name: Enable accelerated Android emulator
+        run: sudo chmod a+rw /dev/kvm
+
+      - name: Run calendar specialist flow in Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            docker exec -e ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 cindro-android-test \
+              python3 -u /src/scripts/android_onboarding_ui_smoke.py \
+              --jarvisd /build/jarvisd --apk /src/ui-test-apk/app-debug.apk --adb /adb/adb
+            if [ "${{ job.status }}" = failure ]; then adb logcat -d -s AndroidRuntime; fi

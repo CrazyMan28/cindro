@@ -236,21 +236,19 @@ int main(int argc, char **argv)
         check(wrow && wrow->webhookToken == QStringLiteral("secret-token-xyz"),
               "workflow: webhook token stored");
 
-        // A near-term (+2min) tick fires neither: nothing is due yet at all
-        // (the 02:00 cron isn't due for hours; the webhook is never
-        // timer-scheduled). This does NOT by itself prove the webhook is
-        // discriminated against on a timer tick -- see the past-cron-fire-time
-        // tick below for that.
-        const QDateTime soon = QDateTime::currentDateTime().addSecs(120);
+        // Anchor both ticks to the scheduled occurrence so the "before" tick
+        // stays before it even when CI runs just before 02:00.
+        const QDateTime cronFire = QDateTime::fromMSecsSinceEpoch(crow->nextRun);
+        const QDateTime soon = cronFire.addSecs(-1);
         sched.tick(soon);
-        check(fireCount == 0, "workflow: near-term tick fires nothing (nothing is due yet)");
+        check(fireCount == 0, "workflow: tick before next_run fires nothing");
 
         // Now tick genuinely PAST the cron workflow's actual computed next_run
         // (read back from the row, not a hardcoded wall-clock time) and confirm
         // the cron fires exactly once while the webhook workflow is completely
         // untouched. This is what actually proves "webhook never fires on a
         // timer tick" as opposed to "nothing happened to be due yet".
-        const QDateTime pastCronFire = QDateTime::fromMSecsSinceEpoch(crow->nextRun).addSecs(60);
+        const QDateTime pastCronFire = cronFire.addSecs(60);
         const int firedPastCron = sched.tick(pastCronFire);
         check(firedPastCron == 1 && fireCount == 1,
               "workflow: a tick past the cron's next_run fires only the cron (fireCount==1)");
