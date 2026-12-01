@@ -868,7 +868,7 @@ Item {
         }
     }
 
-    // ---- Files & sync (E21.09): each bot's folder on this laptop ----
+    // ---- Files & sync ----
     Component {
         id: filesComp
         Flickable {
@@ -903,6 +903,7 @@ Item {
                         BotFolderRow { Layout.fillWidth: true; botId: modelData.id; botName: modelData.name || (modelData.identity || {}).name || "Bot" }
                     }
                 }
+                WorkspaceSyncReview { Layout.fillWidth: true; enabled: !set.demo }
             }
         }
     }

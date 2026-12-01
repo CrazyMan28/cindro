@@ -6399,6 +6399,17 @@ void Bridge::syncBotFolder(const QString &bot)
     syncFolderNow(bot, dir, {});
 }
 
+void Bridge::workspaceReviewCall(const QString &method, const QVariantMap &params, const QString &tag)
+{
+    static const QSet<QString> allowed{QStringLiteral("workspace.list"), QStringLiteral("workspace.sync_status"),
+                                      QStringLiteral("workspace.conflicts"), QStringLiteral("workspace.conflict.inspect"),
+                                      QStringLiteral("workspace.resolve_conflict")};
+    if (allowed.contains(method))
+        callWith(method, params, [this, tag](bool, const QVariantMap &result, const QString &error) {
+            emit workspaceReviewResult(tag, result, error);
+        });
+}
+
 void Bridge::syncFolderNow(const QString &bot, const QString &dir, FolderSync::Done done)
 {
     ensureFolderSync(this, m_folderSync, m_syncStatus,

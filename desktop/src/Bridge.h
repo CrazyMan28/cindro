@@ -560,6 +560,7 @@ public:
     QVariantMap syncStatus() const { return m_syncStatus; }
     Q_INVOKABLE void setBotFolder(const QString &bot, const QString &path);
     Q_INVOKABLE void syncBotFolder(const QString &bot);
+    Q_INVOKABLE void workspaceReviewCall(const QString &method, const QVariantMap &params, const QString &tag);
     Q_INVOKABLE QString defaultBotFolder(const QString &botName) const;
     // FolderDialog URL <-> local path (percent-decoding, Windows drive letters)
     Q_INVOKABLE QString localPath(const QString &urlOrPath) const {
@@ -877,6 +878,7 @@ signals:
     void bootStatusLoaded(const QVariantMap &boot);
     void uiManifestChanged();
     void botFoldersChanged();
+    void workspaceReviewResult(const QString &tag, const QVariantMap &result, const QString &error);
     void serversFound(const QVariantList &servers, const QString &error);
     void lendSaved(bool ok, const QString &error);
     void thisLendLoaded(const QVariantMap &lend);

@@ -33,6 +33,7 @@
 #include <QStandardPaths>
 #include <QSaveFile>
 #include <QScopedValueRollback>
+#include <QStringDecoder>
 #include <QXmlStreamReader>
 #include <QUuid>
 
@@ -197,6 +198,207 @@ bool safeRel(const QString &rel, QString *clean)
     *clean = c;
     return true;
 }
+
+#ifdef Q_OS_UNIX
+constexpr int kConflictReviewLimit = 96;
+constexpr int kConflictPreviewBytes = 64 * 1024;
+constexpr int kConflictJournalBytes = 8 * 1024 * 1024;
+
+QString conflictReviewFile(const QString &rootId)
+{
+    const auto name = QCryptographicHash::hash(rootId.toUtf8(), QCryptographicHash::Sha256).toHex();
+    return dataDir() + QStringLiteral("/workspace-conflict-reviews/") + QString::fromLatin1(name) + QStringLiteral(".json");
+}
+
+std::optional<QJsonObject> readConflictReviews(const QString &rootId)
+{
+    QFile file(conflictReviewFile(rootId));
+    const QFileInfo info(file);
+    if (!info.exists() && !info.isSymLink())
+        return QJsonObject{};
+    if (info.isSymLink() || !info.isFile() || info.size() > kConflictJournalBytes || !file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    const auto doc = QJsonDocument::fromJson(file.read(kConflictJournalBytes + 1));
+    return doc.isObject() ? std::optional(doc.object()) : std::nullopt;
+}
+
+bool saveConflictReviews(const QString &rootId, const QJsonObject &reviews)
+{
+    QSaveFile file(conflictReviewFile(rootId));
+    if (!QDir().mkpath(QFileInfo(file.fileName()).absolutePath()))
+        return false;
+    const QByteArray bytes = QJsonDocument(reviews).toJson(QJsonDocument::Compact);
+    return bytes.size() <= kConflictJournalBytes && file.open(QIODevice::WriteOnly) &&
+           file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) &&
+           file.write(bytes) == bytes.size() && file.commit();
+}
+
+bool conflictPath(const QString &path, QString *original)
+{
+    QString clean;
+    if (path.size() > 1024 || !FileBroker::validPath(path) || !safeRel(path, &clean) || clean != path)
+        return false;
+    *original = SyncManager::conflictOriginal(path);
+    return FileBroker::validPath(*original) && safeRel(*original, &clean) && clean == *original;
+}
+
+QString conflictRevision(const FileBroker::Result &file)
+{
+    return file.version.isEmpty() ? QString() : QString::fromLatin1(
+        QCryptographicHash::hash(file.version, QCryptographicHash::Sha256).toHex());
+}
+
+QJsonObject conflictPreview(const FileBroker &broker, const QString &path, const FileBroker::Result &file)
+{
+    const auto revision = conflictRevision(file);
+    if (file.status == FileBroker::Status::Missing)
+        return {{QStringLiteral("present"), false}, {QStringLiteral("revision"), revision}};
+    QJsonObject out{{QStringLiteral("present"), true}, {QStringLiteral("size"), file.size},
+                    {QStringLiteral("modified_ms"), file.modifiedMs}, {QStringLiteral("revision"), revision}};
+    if (file.size <= kConflictPreviewBytes) {
+        const auto read = broker.read(path);
+        if (read.status != FileBroker::Status::Ok || read.version != file.version || read.contents.contains('\0'))
+            return out;
+        QStringDecoder decoder(QStringDecoder::Utf8);
+        const QString text = decoder(read.contents);
+        if (!decoder.hasError())
+            out.insert(QStringLiteral("text"), text);
+    }
+    return out;
+}
+
+Response conflictReview(const Request &req, const WorkspaceRoot &root, const FileBroker &broker,
+                        const QString &actor, bool mayWrite, AuditLog &audit)
+{
+    const auto fail = [&](const char *code, const char *message) {
+        return Response::failure(req.id, QString::fromLatin1(code), QString::fromUtf8(message));
+    };
+    auto records = readConflictReviews(root.id);
+    if (!records)
+        return fail("unavailable", "Conflict review history is unavailable");
+    auto reviewed = records->value(QStringLiteral("reviewed")).toObject();
+    auto history = records->value(QStringLiteral("history")).toArray();
+    const auto &p = req.params;
+    if (req.method == QStringLiteral("workspace.conflicts")) {
+        const QString directory = p.value(QStringLiteral("directory")).toString();
+        QString clean;
+        if (!directory.isEmpty() && (!FileBroker::validPath(directory) || !safeRel(directory, &clean) || clean != directory))
+            return fail("bad_path", "Choose a folder inside this workspace");
+        if (!directory.isEmpty() && broker.listPage(directory, {}, 1).status != FileBroker::Status::Ok)
+            return fail("bad_path", "The folder is unavailable");
+        QJsonArray conflicts, folders;
+        const QString prefix = directory.isEmpty() ? QString() : directory + QLatin1Char('/');
+        const auto addConflict = [&](const QString &copy) {
+            QString original;
+            if (!conflictPath(copy, &original))
+                return;
+            const auto current = broker.metadata(copy);
+            if (current.status != FileBroker::Status::Ok)
+                return;
+            const auto first = broker.metadata(original);
+            if (first.status != FileBroker::Status::Ok && first.status != FileBroker::Status::Missing)
+                return;
+            const auto marker = reviewed.value(copy).toObject();
+            if (!marker.isEmpty() && marker.value(QStringLiteral("copy_revision")) == conflictRevision(current) &&
+                marker.value(QStringLiteral("original_revision")) == conflictRevision(first))
+                return;
+            conflicts.append(QJsonObject{{QStringLiteral("path"), original}, {QStringLiteral("copy"), copy},
+                                         {QStringLiteral("size"), current.size}, {QStringLiteral("modified_ms"), current.modifiedMs}});
+        };
+        bool truncated = false;
+        QString next;
+        if (p.value(QStringLiteral("browse")).toBool()) {
+            const auto page = broker.listPage(directory, p.value(QStringLiteral("after")).toString(), 96);
+            if (page.status != FileBroker::Status::Ok)
+                return fail("inaccessible", "Could not list this folder");
+            next = page.next;
+            for (const auto &entry : page.entries) {
+                if (entry.directory)
+                    folders.append(entry.name);
+                else
+                    addConflict(prefix + entry.name);
+            }
+        } else {
+            WorkspaceSyncEntries scan(QDir(root.serverPath).filePath(directory), true);
+            int scanned = 0;
+            while (scan.next()) {
+                if (++scanned > 20000 || conflicts.size() >= kConflictReviewLimit) {
+                    truncated = true;
+                    break;
+                }
+                if (!scan.excluded && scan.info.isFile() && !scan.info.isSymLink())
+                    addConflict(prefix + scan.path);
+            }
+        }
+        return Response::success(req.id, {{QStringLiteral("conflicts"), conflicts}, {QStringLiteral("history"), history},
+                                         {QStringLiteral("can_save_merge"), mayWrite}, {QStringLiteral("truncated"), truncated},
+                                         {QStringLiteral("folders"), folders}, {QStringLiteral("next"), next}});
+    }
+
+    const QString copyPath = p.value(QStringLiteral("copy")).toString();
+    QString originalPath;
+    if (!conflictPath(copyPath, &originalPath))
+        return fail("bad_path", "Choose a conflict copy inside the workspace");
+    const auto original = broker.metadata(originalPath);
+    const auto copy = broker.metadata(copyPath);
+    if (copy.status != FileBroker::Status::Ok ||
+        (original.status != FileBroker::Status::Ok && original.status != FileBroker::Status::Missing))
+        return fail("inaccessible", "The compared files changed or are no longer accessible");
+
+    if (req.method == QStringLiteral("workspace.conflict.inspect"))
+        return Response::success(req.id, {{QStringLiteral("path"), originalPath}, {QStringLiteral("copy_path"), copyPath},
+                                         {QStringLiteral("original"), conflictPreview(broker, originalPath, original)},
+                                         {QStringLiteral("copy"), conflictPreview(broker, copyPath, copy)}});
+
+    const QString originalRevision = conflictRevision(original);
+    const QString copyRevision = conflictRevision(copy);
+    if (p.value(QStringLiteral("original_revision")) != originalRevision || p.value(QStringLiteral("copy_revision")) != copyRevision)
+        return fail("conflict", "A version changed. Compare the files again before resolving.");
+    const QString choice = p.value(QStringLiteral("choice")).toString();
+    const QString destination = p.value(QStringLiteral("path")).toString();
+    const QByteArray text = p.value(QStringLiteral("text")).toString().toUtf8();
+    const QJsonObject marker{{QStringLiteral("choice"), choice}, {QStringLiteral("saved_path"), destination},
+                            {QStringLiteral("copy_revision"), copyRevision}, {QStringLiteral("original_revision"), originalRevision},
+                            {QStringLiteral("content_hash"), QString::fromLatin1(QCryptographicHash::hash(text, QCryptographicHash::Sha256).toHex())}};
+    if (choice == QStringLiteral("save_merge")) {
+        if (!mayWrite)
+            return fail("forbidden", "This workspace is read-only");
+        QString clean;
+        if (destination.size() > 1024 || !FileBroker::validPath(destination) || !safeRel(destination, &clean) || clean != destination ||
+            QFileInfo(destination).path() != QFileInfo(copyPath).path() || !SyncManager::conflictOriginal(destination).isEmpty())
+            return fail("bad_path", "Choose a new filename in the same folder");
+        if (!p.value(QStringLiteral("text")).isString())
+            return fail("bad_request", "Merged content must be text");
+        if (text.size() > kConflictPreviewBytes)
+            return fail("too_large", "Merged text can be at most 64 KiB");
+    } else if (choice != QStringLiteral("keep_both") || !destination.isEmpty()) {
+        return fail("bad_request", "Choose Keep both or Save merged copy");
+    }
+    if (reviewed.value(copyPath).toObject() == marker)
+        return Response::success(req.id, {{QStringLiteral("resolved"), true}, {QStringLiteral("saved_path"), destination}});
+    if (choice == QStringLiteral("save_merge")) {
+        const QString absent;
+        const auto written = broker.write(destination, text, &absent);
+        if (written.status == FileBroker::Status::Conflict)
+            return fail("conflict", "A file already uses that name");
+        if (written.status != FileBroker::Status::Ok)
+            return fail("inaccessible", "Could not save the merged file");
+    }
+    reviewed.insert(copyPath, marker);
+    history.prepend(QJsonObject{{QStringLiteral("path"), originalPath}, {QStringLiteral("copy"), copyPath},
+                                {QStringLiteral("choice"), choice}, {QStringLiteral("saved_path"), destination},
+                                {QStringLiteral("reviewed_ms"), QDateTime::currentMSecsSinceEpoch()}, {QStringLiteral("actor"), actor}});
+    while (history.size() > kConflictReviewLimit)
+        history.removeLast();
+    records->insert(QStringLiteral("reviewed"), reviewed);
+    records->insert(QStringLiteral("history"), history);
+    const bool saved = saveConflictReviews(root.id, *records);
+    audit.record(req.method, saved, QStringLiteral("medium"), root.id + QLatin1Char(':') + copyPath);
+    if (!saved && destination.isEmpty())
+        return fail("unavailable", "Could not save the conflict review");
+    return Response::success(req.id, {{QStringLiteral("resolved"), saved}, {QStringLiteral("saved_path"), destination}});
+}
+#endif
 } // namespace
 
 // Re-hashing a whole workspace on every 30 s sync froze the event loop; hash
@@ -441,6 +643,84 @@ void ControlServer::retryWorkspaceSyncPauses()
                 return;
         }
     }
+}
+
+void ControlServer::notifyWorkspaceConflict(const WorkspaceRoot &root, const QString &copy)
+{
+#ifdef Q_OS_UNIX
+    QString original;
+    if (!conflictPath(copy, &original) || !m_team.isOpen() || m_emergency.isEngaged())
+        return;
+    const auto bot = m_team.bot(root.owner);
+    if (!bot || bot->archived || !accessibleWorkspaceRoot(root))
+        return;
+    const FileBroker broker(root.serverPath, kMaxFile);
+    if (broker.metadata(copy).status != FileBroker::Status::Ok)
+        return;
+    const auto current = broker.metadata(original);
+    if (current.status != FileBroker::Status::Ok && current.status != FileBroker::Status::Missing)
+        return;
+    const auto key = QStringLiteral("workspace-conflict:") + root.id + QLatin1Char(':') + QString::fromLatin1(
+        QCryptographicHash::hash(copy.toUtf8(), QCryptographicHash::Sha256).toHex());
+    if (m_workspaceConflictNotices.contains(key))
+        return;
+    if (m_workspaceConflictNotices.size() >= 1024)
+        m_workspaceConflictNotices.clear();
+    m_workspaceConflictNotices.insert(key);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - m_workspaceConflictNoticeTime.value(root.id) < 3 * 60 * 1000)
+        return; // One specialist turn can cover a batch of preserved versions.
+    InboxMessage message;
+    message.toAgent = root.owner;
+    message.from = QStringLiteral("system");
+    message.kind = QStringLiteral("status");
+    message.thread = QStringLiteral("workspace-conflicts:") + root.id;
+    message.dedupeKey = key;
+    message.body = QStringLiteral("A file sync conflict in your workspace is ready for user review. Both versions were kept. Leave both versions in place while the user reviews them.");
+    bool duplicate = false;
+    const qint64 sent = m_team.send(message, &duplicate);
+    if (!sent && !duplicate) {
+        m_workspaceConflictNotices.remove(key);
+        return;
+    }
+    if (sent) {
+        m_workspaceConflictNoticeTime.insert(root.id, now);
+        broadcastAdminEvent(QStringLiteral("workspace.conflict.detected"), {{QStringLiteral("root_id"), root.id}});
+    }
+#else
+    Q_UNUSED(root);
+    Q_UNUSED(copy);
+#endif
+}
+
+void ControlServer::notifySyncthingConflicts()
+{
+#ifdef Q_OS_UNIX
+    if (m_workspaceSyncTransition || m_emergency.isEngaged())
+        return;
+    const auto prior = syncState();
+    if (!prior || prior->isEmpty())
+        return;
+    const auto manager = serverSyncManager(nullptr);
+    if (!manager)
+        return;
+    const auto events = manager->recentFileChanges();
+    // The loopback query processes events. Recheck the current registrations in
+    // case a device disconnected or its approval was revoked during the read.
+    const auto registry = syncState();
+    if (!registry || m_workspaceSyncTransition || !m_workspaces.open())
+        return;
+    for (const auto &entry : events) {
+        const auto event = entry.toObject().value(QStringLiteral("data")).toObject();
+        const QString id = event.value(QStringLiteral("folder")).toString();
+        if (event.value(QStringLiteral("type")) != QStringLiteral("file") ||
+            event.value(QStringLiteral("action")) == QStringLiteral("deleted") ||
+            registry->value(id).toObject().value(QStringLiteral("state")) != QStringLiteral("enabled"))
+            continue;
+        if (const auto root = m_workspaces.root(id))
+            notifyWorkspaceConflict(*root, event.value(QStringLiteral("path")).toString());
+    }
+#endif
 }
 
 bool ControlServer::revokeWorkspaceSync(const QString &owner, const QString &device, QString *error)
@@ -961,6 +1241,20 @@ Response ControlServer::dispatchWorkspace(const Request &req, const QString &nat
 
 #ifdef Q_OS_UNIX
     const FileBroker broker(root, native ? 512 * 1024 : kMaxFile);
+    if (method == QStringLiteral("workspace.conflicts") || method == QStringLiteral("workspace.conflict.inspect") ||
+        method == QStringLiteral("workspace.resolve_conflict")) {
+        if (method == QStringLiteral("workspace.resolve_conflict") && m_emergency.isEngaged())
+            return fail(QStringLiteral("emergency_stopped"), QStringLiteral("Resume Cindro before resolving a conflict"));
+        const bool writable = record->ownerAccess == WorkspaceAccess::Write &&
+            (bot.isEmpty() || m_workspaces.canAccess(record->id, bot, WorkspaceAccess::Write));
+        auto response = conflictReview(req, *record, broker, actor, writable, m_audit);
+        if (response.ok && method == QStringLiteral("workspace.conflicts")) {
+            const auto detected = response.result.value(QStringLiteral("conflicts")).toArray();
+            for (const auto &item : detected)
+                notifyWorkspaceConflict(*record, item.toObject().value(QStringLiteral("copy")).toString());
+        }
+        return response;
+    }
     if (native && method == QStringLiteral("workspace.files.list")) {
         const QString path = p.value(QStringLiteral("path")).toString();
         QString clean;
@@ -986,9 +1280,63 @@ Response ControlServer::dispatchWorkspace(const Request &req, const QString &nat
                                                                                     : QStringLiteral("syncthing")}};
         if (!state.isEmpty()) {
             result.insert(QStringLiteral("configuration"), state.value(QStringLiteral("state")));
+            if (state.value(QStringLiteral("last_verified_sync_ms")).isDouble())
+                result.insert(QStringLiteral("last_verified_sync_ms"), state.value(QStringLiteral("last_verified_sync_ms")));
+            if (!native && state.value(QStringLiteral("state")) != QStringLiteral("enabled")) {
+                result.insert(QStringLiteral("health"), QStringLiteral("offline"));
+                return Response::success(req.id, result);
+            }
             const auto manager = serverSyncManager(&error);
             const auto status = manager ? manager->folderStatus(record->id, &error) : QJsonObject{};
             result.insert(QStringLiteral("status"), status);
+            if (!native && manager && !status.isEmpty() && error.isEmpty()) {
+                QStringList peers;
+                for (const auto &peer : state.value(QStringLiteral("peers")).toObject())
+                    peers.append(peer.toObject().value(QStringLiteral("fingerprint")).toString());
+                peers.removeDuplicates();
+                peers.sort();
+                int sharing = 0;
+                qint64 pending = status.value(QStringLiteral("needTotalItems")).toInteger();
+                qint64 bytes = status.value(QStringLiteral("needBytes")).toInteger();
+                QStringList revisions{QString::number(status.value(QStringLiteral("sequence")).toInteger())};
+                for (const auto &peer : peers) {
+                    const auto completion = manager->folderCompletion(record->id, peer, &error);
+                    if (!error.isEmpty())
+                        break;
+                    if (completion.value(QStringLiteral("remoteState")) == QStringLiteral("valid"))
+                        ++sharing;
+                    revisions.append(peer + QLatin1Char(':') + QString::number(completion.value(QStringLiteral("sequence")).toInteger()));
+                    pending += completion.value(QStringLiteral("needItems")).toInteger() +
+                               completion.value(QStringLiteral("needDeletes")).toInteger();
+                    bytes += completion.value(QStringLiteral("needBytes")).toInteger();
+                }
+                if (error.isEmpty()) {
+                    const QString phase = status.value(QStringLiteral("state")).toString();
+                    const bool failed = phase == QStringLiteral("error") || status.value(QStringLiteral("errors")).toInt() > 0;
+                    const QString health = failed ? QStringLiteral("error") : peers.isEmpty() || sharing < peers.size() || phase == QStringLiteral("paused")
+                        ? QStringLiteral("offline") : pending > 0 || phase != QStringLiteral("idle")
+                        ? QStringLiteral("syncing") : QStringLiteral("synced");
+                    result.insert(QStringLiteral("health"), health);
+                    result.insert(QStringLiteral("pending"), pending);
+                    result.insert(QStringLiteral("pending_bytes"), bytes);
+                    result.insert(QStringLiteral("phase_changed_at"), status.value(QStringLiteral("stateChanged")));
+                    result.insert(QStringLiteral("sharing_peers"), sharing);
+                    result.insert(QStringLiteral("peers"), peers.size());
+                    const QString revision = revisions.join(QLatin1Char('/'));
+                    if (health == QStringLiteral("synced") && state.value(QStringLiteral("verified_revision")) != revision) {
+                        auto latest = syncState();
+                        if (latest && latest->value(record->id).toObject() == state) {
+                            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                            auto observed = state;
+                            observed.insert(QStringLiteral("verified_revision"), revision);
+                            observed.insert(QStringLiteral("last_verified_sync_ms"), now);
+                            latest->insert(record->id, observed);
+                            if (saveSyncState(*latest))
+                                result.insert(QStringLiteral("last_verified_sync_ms"), now);
+                        }
+                    }
+                }
+            }
         }
         if (native) {
             const auto details = result.take(QStringLiteral("status")).toObject();
@@ -1115,6 +1463,8 @@ Response ControlServer::dispatchWorkspace(const Request &req, const QString &nat
     if (method != QStringLiteral("workspace.read"))
         broadcastAdminEvent(QStringLiteral("workspace.changed"), {{QStringLiteral("bot"), bot},
                                                                  {QStringLiteral("path"), rel}});
+    if (!native && method == QStringLiteral("workspace.write"))
+        notifyWorkspaceConflict(*record, rel);
     return Response::success(req.id, result);
 #else
     const QString abs = root + QLatin1Char('/') + rel;
