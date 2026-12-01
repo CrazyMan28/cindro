@@ -85,13 +85,14 @@ Item {
     // Hold a live-widget viewer lease for the visible page so the engine only runs
     // a live widget while someone is watching it (battery). Chat -> the current
     // session's scope; Canvas/Widgets -> "all" (and replay so the tab isn't empty);
-    // any other page -> no lease (its live widgets idle until you come back).
-    //   0 Chat · 3 Canvas · 14 Widgets  (keep in sync with the page switch above)
+    // Voice -> the executive conversation; other pages release their viewer lease.
     function updateWidgetViewing() {
         if (!bridge)
             return
         if (currentIndex === 1) {                                    // Chat
             bridge.setPageViewing(bridge.sessionId, "chat")
+        } else if (currentIndex === voiceIndex) {
+            bridge.setPageViewing(bridge.voiceSessionId, "chat")
         } else if (currentIndex === 3) {                             // Computer (Full)
             // Watching the agent desktop = a viewer of this session, so the daemon's
             // idle-teardown keeps the nested desktop alive while it's on screen.
@@ -129,6 +130,10 @@ Item {
         }
         function onCoworkerSessionIdChanged() {
             if (shell.currentIndex === 3 || shell.currentIndex === 4)
+                shell.updateWidgetViewing()
+        }
+        function onVoiceSessionIdChanged() {
+            if (shell.currentIndex === shell.voiceIndex)
                 shell.updateWidgetViewing()
         }
     }
@@ -370,7 +375,7 @@ Item {
             Connections { target: shell; function onBotRequested(id, message) { botsPage.pick(id, message) } }
         }
     }
-    Component { id: voiceComp;    VoiceMode {} }
+    Component { id: voiceComp;    VoiceMode { activePage: shell.currentIndex === shell.voiceIndex } }
     Component { id: computerComp; ComputerPage { pageVisible: shell.currentIndex === 3 } }
     Component { id: browserComp;  BrowserPage {} }
     Component {

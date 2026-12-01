@@ -183,9 +183,9 @@ jobs:
         if: github.event_name == 'pull_request'
         shell: pwsh
         run: |
-          python -m pip install pillow
+          python -m pip install pillow websockets pynacl
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python windows/testlab/native_window_smoke.py --sidebar windows/dist/payload/cindro-sidebar.exe --capture windows/dist/verify/native-window.png
+          python windows/testlab/native_window_smoke.py --sidebar windows/dist/payload/cindro-sidebar.exe --jarvisd windows/dist/payload/jarvisd.exe --capture windows/dist/verify/native-window.png
 
       - name: Upload native Windows screenshot
         if: github.event_name == 'pull_request'

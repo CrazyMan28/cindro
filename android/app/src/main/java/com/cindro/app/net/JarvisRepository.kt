@@ -53,11 +53,12 @@ class JarvisRepository(
     private val pairingStore: PairingStore,
     private val secretStore: SecretStore,
     outboxFile: java.io.File? = null,
+    onPairingAccessLost: (String) -> Unit = {},
 ) {
     private val client = DeviceClient(
         identity = identity,
         pairingStore = pairingStore,
-        onAuthFailure = { /* surfaced via state; pairing screen handles re-pair */ },
+        onPairingAccessLost = onPairingAccessLost,
     )
 
     // --- E05.05: server unreachable -> cached view + held outbox ---------------

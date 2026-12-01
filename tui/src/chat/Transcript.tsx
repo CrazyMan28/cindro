@@ -398,11 +398,11 @@ export function Transcript(props: {
                 return (
                   <box flexDirection="column" border borderColor={theme.hairline}>
                     <text fg={theme.accent} attributes={TextAttributes.BOLD}>
-                      ◆ CANVAS · {w.title}
+                      {w.readOnly ? w.title : `◆ CANVAS · ${w.title}`}
                     </text>
                     <Widget
                       spec={w.spec}
-                      onAction={(a) => {
+                      onAction={w.readOnly ? undefined : (a) => {
                         if (a.send) props.onWidgetAction?.(a.send)
                         else if (a.skill)
                           props.onWidgetAction?.(`/${a.skill} ${a.args ?? ""}`.trim())

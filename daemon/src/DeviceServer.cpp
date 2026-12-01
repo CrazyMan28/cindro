@@ -621,7 +621,9 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
     // A client may ask the SERVER to prove its identity: sign its nonce + our
     // challenge with the daemon key it pinned at pairing (review fix).
     const QByteArray nonce = QByteArray::fromBase64(obj.value(QStringLiteral("client_nonce")).toString().toLatin1());
+    c.previewNonce.clear();
     if (nonce.size() == 32) {
+        c.previewNonce = nonce;
         const QByteArray msg = QByteArrayLiteral("cindro-server-auth-v1") + nonce + c.challenge;
         ch.insert(QStringLiteral("server_sig"),
                   QString::fromLatin1(m_control->devices().signWithIdentity(msg).toBase64()));
@@ -651,7 +653,6 @@ void DeviceServer::handleChallengeResponse(QWebSocket *client, Conn &c, const QJ
     }
 
     c.authed = true;
-    c.challenge.clear();
     m_control->devices().touch(c.deviceId);
 
     QJsonObject ack;
@@ -664,6 +665,16 @@ void DeviceServer::handleChallengeResponse(QWebSocket *client, Conn &c, const QJ
     ack.insert(QStringLiteral("fp"), m_control->devices().identityFingerprint());
     ack.insert(QStringLiteral("capabilities"), capabilityMap());
     ack.insert(QStringLiteral("heartbeat_ms"), heartbeatMs()); // E04.02
+    // Issue the positive grant only after validating the client's challenge
+    // response and checking the current device stop policy.
+    if (!c.previewNonce.isEmpty() && m_control->allowsLauncherPreview(c.deviceId)) {
+        const QByteArray grant = QByteArrayLiteral("cindro-launcher-preview-v1")
+            + c.previewNonce + c.challenge + c.deviceId.toLatin1();
+        ack.insert(QStringLiteral("launcher_preview_sig"),
+                   QString::fromLatin1(m_control->devices().signWithIdentity(grant).toBase64()));
+    }
+    c.previewNonce.clear();
+    c.challenge.clear();
     sendJson(client, ack);
     onDeviceAuthed(client, c);
     // E15.05: an offline phone gets what it missed (sent, not yet acked) — the

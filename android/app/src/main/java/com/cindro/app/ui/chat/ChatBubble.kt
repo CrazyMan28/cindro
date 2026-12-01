@@ -3,6 +3,7 @@ package com.cindro.app.ui.chat
 import androidx.compose.animation.AnimatedVisibility
 import android.graphics.BitmapFactory
 import android.util.Base64
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,11 +63,16 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cindro.app.JarvisApp
 import com.cindro.app.ui.theme.GlowCard
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.theme.LocalAppearance
 import com.cindro.app.ui.util.HapticButton
 import com.cindro.app.ui.util.HapticOutlinedButton
+import com.cindro.app.widget.WidgetLauncherSnapshot
+import com.cindro.app.widget.WidgetPinHelper
+import com.cindro.app.widget.WidgetPreviewStore
 import kotlinx.coroutines.delay
 
 @Composable
@@ -141,9 +149,52 @@ fun ChatBubble(
     }
 }
 
+private data class PreviewConfirmation(
+    val sessionId: String,
+    val authority: String,
+    val title: String,
+    val spec: com.google.gson.JsonObject,
+)
+
 @Composable
 internal fun WidgetBubble(item: ChatItem.Widget, onWidgetAction: (com.google.gson.JsonObject) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val session = item.sessionId.takeIf { item.serverOwned }
+    var confirmPin by remember(item.id) { mutableStateOf<PreviewConfirmation?>(null) }
+    val preview = remember(item.specJson, item.title, item.liveValues, session) {
+        if (session.isNullOrBlank()) null
+        else WidgetLauncherSnapshot.create(item.specJson, item.liveValues, item.title)
+    }
+    confirmPin?.let { draft ->
+        AlertDialog(
+            onDismissRequest = { confirmPin = null },
+            title = { Text("Pin a read-only preview?") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Anyone who can see your home screen can read this copy. Tap it to open the conversation in Cindro.")
+                    Text(WidgetLauncherSnapshot.spokenSummary(draft.spec), style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmPin = null }) { Text("Cancel") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmPin = null
+                    val saved = WidgetPreviewStore.save(
+                        context, draft.sessionId, draft.authority, draft.title, draft.spec.toString(),
+                    )
+                    val message = when {
+                        saved == null -> "Connect to your paired Cindro Core to save this preview"
+                        WidgetPinHelper.requestPreview(context, saved) -> "Confirm the preview in your launcher"
+                        else -> "Preview saved. Add Cindro Preview from your home-screen widget picker"
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }) { Text("Save preview") }
+            },
+        )
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -168,6 +219,18 @@ internal fun WidgetBubble(item: ChatItem.Widget, onWidgetAction: (com.google.gso
                     ).show()
                 },
             ) { Text("Pin to Home") }
+            else if (preview != null && session != null) {
+                val app = context.applicationContext as JarvisApp
+                val connection by app.repository.connectionState.collectAsStateWithLifecycle()
+                val authority = remember(connection) { WidgetPreviewStore.scopeForSaving(context) }
+                if (authority != null) TextButton(onClick = {
+                    if (WidgetPreviewStore.scopeForSaving(context) == authority) {
+                        confirmPin = PreviewConfirmation(
+                            session, authority, WidgetLauncherSnapshot.friendlyTitle(item.title), preview,
+                        )
+                    }
+                }) { Text("Pin preview") }
+            }
         }
         Spacer(Modifier.height(8.dp))
         WidgetRenderer(item.specJson, item.liveValues, item.serverOwned, onWidgetAction)

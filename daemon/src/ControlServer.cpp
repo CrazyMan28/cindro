@@ -6093,6 +6093,14 @@ Response ControlServer::sessionHistoryResponse(SessionStore &store, const Reques
     QJsonObject result;
     result.insert(QStringLiteral("session"), sess->toJson());
 
+    if (req.params.value(QStringLiteral("latest_widget")).toBool(false)) {
+        QJsonArray events;
+        if (const auto widget = store.latestWidgetEvent(sessionId))
+            events.append(rowJson(*widget));
+        result.insert(QStringLiteral("events"), events);
+        return Response::success(req.id, result);
+    }
+
     // E05.01 resume: since_seq returns exactly the events after the client's last
     // seen seq, ascending (no compaction — a resuming client needs every row).
     if (req.params.contains(QStringLiteral("since_seq"))) {

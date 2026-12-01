@@ -660,6 +660,25 @@ std::optional<SessionStore::WidgetHistory> SessionStore::widgetHistory(const QSt
         QJsonDocument::fromJson(q.value(2).toString().toUtf8()).object()};
 }
 
+std::optional<StoredEvent> SessionStore::latestWidgetEvent(const QString &sessionId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT seq,ts,json FROM events WHERE session_id=:session AND seq=("
+                             "SELECT MAX(seq) FROM events WHERE session_id=:session AND widget_id IS NOT NULL)"));
+    q.bindValue(QStringLiteral(":session"), sessionId);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return std::nullopt;
+    }
+    if (!q.next())
+        return std::nullopt;
+    const auto event = NormalizedBrainEvent::fromJson(
+        QJsonDocument::fromJson(q.value(2).toString().toUtf8()).object());
+    if (!event)
+        return std::nullopt;
+    return StoredEvent{sessionId, q.value(0).toInt(), *event, q.value(1).toLongLong()};
+}
+
 int SessionStore::recentWidgetEventCount(const QString &sessionId, qint64 since)
 {
     QSqlQuery q(m_db);

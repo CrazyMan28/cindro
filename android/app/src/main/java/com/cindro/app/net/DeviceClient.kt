@@ -3,6 +3,7 @@ package com.cindro.app.net
 import android.util.Log
 import com.google.gson.JsonObject
 import com.cindro.app.crypto.DeviceIdentity
+import com.cindro.app.crypto.WidgetPreviewProof
 import com.cindro.app.data.PairingStore
 import com.cindro.app.protocol.AuthChallenge
 import com.cindro.app.protocol.Protocol
@@ -29,6 +30,8 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -53,7 +56,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class DeviceClient(
     private val identity: DeviceIdentity,
     private val pairingStore: PairingStore? = null,
-    private val onAuthFailure: () -> Unit = {},
+    private val onPairingAccessLost: (String) -> Unit = {},
 ) {
     enum class State { DISCONNECTED, CONNECTING, HANDSHAKING, CONNECTED, ERROR }
 
@@ -153,6 +156,7 @@ class DeviceClient(
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<WsResponse>>()
 
     @Volatile private var socket: WebSocket? = null
+    @Volatile private var activeListener: Listener? = null
     @Volatile private var authed = false
     /** E10: this phone's device id (from the auth ack) — part of every approval proof. */
     @Volatile var deviceId: String? = null
@@ -167,22 +171,30 @@ class DeviceClient(
     @Volatile private var authReady: CompletableDeferred<Boolean>? = null
 
     /** Start (or retarget) the connection. Safe to call repeatedly. */
+    @Synchronized
     fun connect(url: String, name: String) {
+        if (wsUrl != url && socket != null) {
+            activeListener = null
+            socket?.close(1000, "client retargeted")
+            socket = null
+            authReady?.complete(false)
+            failAllPending("client retargeted")
+        }
         wsUrl = url
         deviceName = name
         shouldRun = true
-        // Synchronize the check-then-open on `this` — the SAME monitor the reconnect
-        // thread ([scheduleReconnect]) uses — so a caller thread and the reconnect
-        // thread can't both see socket==null and open TWO WebSockets (TOCTOU).
-        synchronized(this) { if (socket == null) openSocket() }
+        if (socket == null) openSocket()
     }
 
     /** Permanently stop reconnecting and close the socket. */
+    @Synchronized
     fun shutdown() {
         shouldRun = false
         authed = false
+        activeListener = null
         socket?.close(1000, "client shutdown")
         socket = null
+        authReady?.complete(false)
         failAllPending("client shutdown")
         _state.value = State.DISCONNECTED
     }
@@ -193,7 +205,9 @@ class DeviceClient(
         authed = false
         authReady = CompletableDeferred()
         val req = Request.Builder().url(url).build()
-        socket = http.newWebSocket(req, Listener())
+        val listener = Listener()
+        activeListener = listener
+        socket = http.newWebSocket(req, listener)
     }
 
     /**
@@ -239,10 +253,42 @@ class DeviceClient(
     }
 
     private inner class Listener : WebSocketListener() {
+        private val previewNonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        private val previewDevice = identity.fingerprint
+        private val previewAnchor = pairingStore?.previewAnchor(previewDevice)
+        private val previewPin = pairingStore?.daemonFingerprint
+        private var previewChallenge: ByteArray? = null
+        private var previewKey: String? = null
+
+        private fun applyPreviewGrant(ack: JsonObject) {
+            val anchor = previewAnchor ?: return
+            val pin = previewPin ?: return
+            val challenge = previewChallenge
+            val granted = ack.stringField("device_id") == previewDevice && ack.stringField("fp") == pin &&
+                challenge != null && WidgetPreviewProof.verify(
+                    pin, previewDevice, previewNonce, challenge, previewKey, ack.stringField("launcher_preview_sig"),
+                )
+            synchronized(this@DeviceClient) {
+                if (activeListener !== this) return
+                if (granted) pairingStore?.allowWidgetPreviews(previewDevice, anchor)
+                else withdrawPreviewGrant()
+            }
+        }
+
+        private fun withdrawPreviewGrant() {
+            val anchor = previewAnchor ?: return
+            synchronized(this@DeviceClient) {
+                if (activeListener !== this) return
+                pairingStore?.withdrawWidgetPreviews(previewDevice, anchor)?.let(onPairingAccessLost)
+            }
+        }
 
         override fun onOpen(ws: WebSocket, response: Response) {
             // Step 2 (handshake): send hello for an already-paired device.
-            _state.value = State.HANDSHAKING
+            synchronized(this@DeviceClient) {
+                if (activeListener !== this) return
+                _state.value = State.HANDSHAKING
+            }
             val hello = JsonObject().apply {
                 addProperty("hello", true)
                 addProperty("device_pubkey", identity.publicKeyB64)
@@ -250,11 +296,13 @@ class DeviceClient(
                 // E04.01: say what this device is (one device model on the server).
                 addProperty("kind", "phone")
                 addProperty("platform", "android")
+                addProperty("client_nonce", Base64.getEncoder().encodeToString(previewNonce))
             }
             ws.send(hello.toString())
         }
 
         override fun onMessage(ws: WebSocket, text: String) {
+            if (activeListener !== this) return
             val obj = Protocol.parse(text) ?: return
 
             // --- handshake frames (no envelope) ---
@@ -266,8 +314,11 @@ class DeviceClient(
                         // throwing out of asString (which tears the socket down).
                         return
                     }
-                    val nonce = android.util.Base64.decode(challengeEl.asString, android.util.Base64.NO_WRAP)
-                    val sig = identity.sign(nonce)
+                    val challenge = runCatching { Base64.getDecoder().decode(challengeEl.asString) }
+                        .getOrNull() ?: return
+                    previewChallenge = challenge
+                    previewKey = obj.stringField("server_pk")
+                    val sig = identity.sign(challenge)
                     ws.send(JsonObject().apply { addProperty("sig", sig) }.toString())
                     return
                 }
@@ -284,8 +335,10 @@ class DeviceClient(
                     } else {
                         true
                     }
-                    if (okAuth) {
+                    if (okAuth) synchronized(this@DeviceClient) {
+                        if (activeListener !== this) return
                         checkIdentityFingerprint(obj)
+                        applyPreviewGrant(obj)
                         obj.get("device_id")?.takeIf { it.isJsonPrimitive }?.asString?.let { deviceId = it }
                         authed = true
                         reconnectAttempts = 0
@@ -293,14 +346,14 @@ class DeviceClient(
                         _lastError.value = null
                         authReady?.complete(true)
                     } else {
-                        handleAuthRejected(ws, "daemon rejected device")
+                        handleAuthRejected(this, ws, "daemon rejected device")
                     }
                     return
                 }
                 if (obj.has("error") && obj.get("error").isJsonObject) {
                     val msg = obj.getAsJsonObject("error").get("message")
                         ?.takeIf { it.isJsonPrimitive }?.asString ?: "handshake error"
-                    handleAuthRejected(ws, msg)
+                    handleAuthRejected(this, ws, msg)
                     return
                 }
                 // Unrecognized pre-auth frame: drop it, don't fall through to the
@@ -380,6 +433,7 @@ class DeviceClient(
         }
 
         override fun onMessage(ws: WebSocket, bytes: ByteString) {
+            if (activeListener !== this) return
             // Binary frame layout (Contract C video):
             //   [4-byte BE header length][header JSON utf8][JPEG bytes]
             //   header = {"t":"mirror.frame","session_id":..,"ts":..,"len":..}
@@ -387,17 +441,20 @@ class DeviceClient(
         }
 
         override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+            if (code == 1008 && reason in PREVIEW_ACCESS_CLOSE_REASONS) withdrawPreviewGrant()
             ws.close(1000, null)
         }
 
         override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-            onDown("closed: $reason", retry = code != 1000)
+            onDown(this, "closed: $reason", retry = code != 1000)
         }
 
         override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
             Log.w(TAG, "ws failure: ${t.message}")
-            onDown(t.message ?: "connection failed", retry = true)
+            onDown(this, t.message ?: "connection failed", retry = true)
         }
+
+        fun onAuthFailure() = withdrawPreviewGrant()
     }
 
     /**
@@ -420,7 +477,11 @@ class DeviceClient(
         }
     }
 
-    private fun handleAuthRejected(ws: WebSocket, msg: String) {
+    @Synchronized
+    private fun handleAuthRejected(listener: Listener, ws: WebSocket, msg: String) {
+        if (activeListener !== listener) return
+        listener.onAuthFailure()
+        activeListener = null
         _lastError.value = msg
         authed = false
         authReady?.complete(false)
@@ -428,10 +489,15 @@ class DeviceClient(
         shouldRun = false
         ws.close(1000, "auth rejected")
         socket = null
-        onAuthFailure()
     }
 
-    private fun onDown(reason: String, retry: Boolean) {
+    private fun JsonObject.stringField(name: String): String? = get(name)
+        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+
+    @Synchronized
+    private fun onDown(listener: Listener, reason: String, retry: Boolean) {
+        if (activeListener !== listener) return
+        activeListener = null
         val wasAuthed = authed
         authed = false
         socket = null
@@ -454,12 +520,14 @@ class DeviceClient(
         Thread {
             try { Thread.sleep(delay) } catch (_: InterruptedException) { return@Thread }
             if (shouldRun && socket == null) {
-                synchronized(this) { if (socket == null) openSocket() }
+                synchronized(this) { if (shouldRun && socket == null) openSocket() }
             }
         }.apply { isDaemon = true }.start()
     }
 
     companion object {
         private const val TAG = "DeviceClient"
+        private val PREVIEW_ACCESS_CLOSE_REASONS =
+            setOf("device revoked", "device stopped by a kill switch", "not paired", "bad signature")
     }
 }

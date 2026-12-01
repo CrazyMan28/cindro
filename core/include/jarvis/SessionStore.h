@@ -191,6 +191,7 @@ public:
         QJsonObject latest;
     };
     std::optional<WidgetHistory> widgetHistory(const QString &sessionId, const QString &widgetId);
+    std::optional<StoredEvent> latestWidgetEvent(const QString &sessionId);
     int recentWidgetEventCount(const QString &sessionId, qint64 since);
     QHash<QString, QJsonObject> liveWidgetBindings(const QString &sessionId);
     QString chatWidgetSession(const QString &widgetId);

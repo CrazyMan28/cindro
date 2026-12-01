@@ -123,6 +123,7 @@ sealed interface ChatItem {
         val specJson: String,
         val liveValues: String? = null,
         val serverOwned: Boolean = false,
+        val sessionId: String? = null,
     ) : ChatItem
 }
 

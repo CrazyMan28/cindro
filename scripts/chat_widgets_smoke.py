@@ -7,9 +7,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import hashlib
 import json
+import os
 from urllib.error import HTTPError
 from urllib.request import Request, ProxyHandler, build_opener
+
+import websockets
+from nacl.signing import VerifyKey
 
 from onboarding_smoke import NATIVE_CARD_FIXTURE, start
 from smoke_lib import Daemon, control, find_jarvisd, finish, ok, pair_device, wait_for
@@ -47,11 +53,57 @@ def cards(history):
     return [entry for entry in history["events"] if entry["ev"].get("card_type") == "widget"]
 
 
+async def check_launcher_preview_authority(daemon, desktop):
+    legacy, device_id, paired, signing_key = await pair_device(
+        daemon, desktop, "Android launcher preview test", {"kind": "phone"},
+    )
+    await legacy.close()
+    pinned = paired["fp"]
+    switch = {"scope": "device", "id": device_id}
+
+    async def reconnect(expect_grant, stop_method=None, close_reason=None):
+        nonce = os.urandom(32)
+        async with websockets.connect(daemon.device_url()) as socket:
+            await socket.send(json.dumps({
+                "hello": True, "device_pubkey": base64.b64encode(bytes(signing_key.verify_key)).decode(),
+                "client_nonce": base64.b64encode(nonce).decode(), "kind": "phone",
+            }))
+            proof = json.loads(await asyncio.wait_for(socket.recv(), 10))
+            challenge = base64.b64decode(proof["challenge"], validate=True)
+            public_key = base64.b64decode(proof["server_pk"], validate=True)
+            assert hashlib.sha256(public_key).hexdigest()[:16] == pinned
+            assert "launcher_preview_sig" not in proof
+            reply = signing_key.sign(challenge).signature
+            await socket.send(json.dumps({"sig": base64.b64encode(reply).decode()}))
+            ack = json.loads(await asyncio.wait_for(socket.recv(), 10))
+            assert ack.get("authed") is True and ack["device_id"] == device_id and ack["fp"] == pinned, ack
+            assert ("launcher_preview_sig" in ack) == expect_grant
+            if expect_grant:
+                signature = base64.b64decode(ack["launcher_preview_sig"], validate=True)
+                message = b"cindro-launcher-preview-v1" + nonce + challenge + device_id.encode("ascii")
+                VerifyKey(public_key).verify(message, signature)
+            if stop_method and close_reason:
+                params = switch if stop_method == "killswitch.set" else {"id": device_id}
+                result = await desktop.call(stop_method, params)
+                assert result.get("ok") is True, result
+                await asyncio.wait_for(socket.wait_closed(), 10)
+                assert socket.close_code == 1008 and socket.close_reason == close_reason
+
+    await reconnect(True, "killswitch.set", "device stopped by a kill switch")
+    await reconnect(False)
+    ok(True, "a paired phone verifies its scoped launcher grant, and the device kill switch withholds it")
+    result = await desktop.call("killswitch.clear", switch)
+    assert result.get("ok") is True, result
+    await reconnect(True, "devices.revoke", "device revoked")
+    ok(True, "re-enabling allows a fresh launcher grant, and revoking the device closes its connection")
+
+
 async def run(daemon):
     desktop = await control(daemon)
     engine = await control(daemon, daemon.engine_token())
     phone = None
     try:
+        await check_launcher_preview_authority(daemon, desktop)
         standing = await desktop.call("bots.standing", {"id": "exec"})
         assert "session_id" in standing, standing
         sid = standing["session_id"]
@@ -171,6 +223,18 @@ async def run(daemon):
         persisted = await phone.call("ui.prefs.get")
         ok(all(persisted.get(key) == value for key, value in appearance.items()),
            "appearance choices survive server restart and are visible on the paired phone")
+
+        auth = await desktop.call("mcp.gateway.token", {"session_id": sid})
+        alternate = await publish(auth, {"type": "text", "text": "Second widget"}, "second")
+        earlier = cards(await phone.call("session.history", {"session_id": sid, "latest_widget": True}))
+        revised_spec = {"type": "text", "text": "First widget revised for voice"}
+        revised = await publish(auth, revised_spec)
+        latest = cards(await phone.call("session.history", {"session_id": sid, "latest_widget": True}))
+        ok(len(earlier) == 1 and earlier[0]["ev"]["card_id"] == alternate.get("card_id") and
+           revised.get("card_id") == first["card_id"] and len(latest) == 1 and
+           latest[0]["ev"]["card_id"] == first["card_id"] and latest[0]["ev"]["spec"] == revised_spec and
+           latest[0]["seq"] > earlier[0]["seq"],
+           "voice replay returns the most recently revised widget with its actual sequence")
     finally:
         await desktop.close()
         await engine.close()

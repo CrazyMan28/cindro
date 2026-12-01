@@ -98,6 +98,7 @@ class Bridge : public QObject
     // Voice MODE orb state: "idle" | "listening" | "thinking" | "speaking".
     // Drives the VoiceMode.qml glowing orb's animation.
     Q_PROPERTY(QString voiceState READ voiceState NOTIFY voiceStateChanged)
+    Q_PROPERTY(QString voiceSessionId READ voiceSessionId NOTIFY voiceSessionIdChanged)
     // Hands-free conversation mode: true while continuous listen (no hold-to-talk)
     // is active. Drives the VoiceMode button label.
     Q_PROPERTY(bool handsFree READ handsFree NOTIFY handsFreeChanged)
@@ -643,9 +644,10 @@ public:
     // Speak arbitrary text via voice.tts (voice = tts_voice setting or empty -> the
     // daemon default). Same QMediaPlayer playback path as the STT round-trip reply.
     Q_INVOKABLE void speak(const QString &text);
-    // Ensure a dedicated voice coworker/coder session exists (so "what's on my
-    // screen" can use the computer-use screenshot tool). Reuses createSession.
+    // Resolve the executive's permanent conversation for voice.
     Q_INVOKABLE void ensureVoiceSession();
+    Q_INVOKABLE void loadVoiceWidgets();
+    QString voiceSessionId() const { return m_voiceSessionId; }
     // Ask the chat UI to start a fresh chat (emitted on launch/toggle-to-visible).
     void requestNewChat() { emit newChatRequested(); }
     // Voice MODE brain/model selection (mirrors the chat picker). Set before the
@@ -1092,6 +1094,8 @@ signals:
     // ---- Voice MODE (orb) ---------------------------------------------------
     // Orb state changed: idle|listening|thinking|speaking.
     void voiceStateChanged();
+    void voiceSessionIdChanged();
+    void voiceWidgetHistory(const QVariantList &events);
     void handsFreeChanged();
     void voiceLevelChanged();
     // The transcript of a push-to-talk capture (also auto-sent to the session).

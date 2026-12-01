@@ -165,6 +165,18 @@
                 android:resource="@xml/jarvis_appwidget_info_xtall" />
         </receiver>
 
+        <receiver
+            android:name=".widget.WidgetPreviewProvider"
+            android:exported="false"
+            android:label="@string/widget_preview_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_preview_info" />
+        </receiver>
+
         <!-- Config screen shown when the widget is added from the OS picker (the
              in-app 1-click pin skips it). Launched by the launcher, so exported. -->
         <activity

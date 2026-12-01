@@ -23,5 +23,7 @@
     <string name="nav_settings">Settings</string>
 
     <string name="bot_face_widget_description">Cindro face: shows what the bots are doing right now.</string>
+    <string name="widget_preview_name">Cindro Preview</string>
+    <string name="widget_preview_description">A read-only copy of a saved chat widget. Tap to open its conversation.</string>
     <string name="widget_description">A live Cindro canvas/widget on your home screen.</string>
 </resources>

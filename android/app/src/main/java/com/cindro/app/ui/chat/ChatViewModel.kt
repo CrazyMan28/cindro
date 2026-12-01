@@ -620,7 +620,10 @@ class ChatViewModel(
                 when (ev.str("card_type")) {
                     "widget" -> {
                         val spec = ev.fields.get("spec")?.takeIf { it.isJsonObject } ?: return
-                        upsertWidget(ChatItem.Widget("widget-$id", ev.str("title").orEmpty(), spec.toString(), serverOwned = true))
+                        upsertWidget(ChatItem.Widget(
+                            "widget-$id", ev.str("title").orEmpty(), spec.toString(),
+                            serverOwned = true, sessionId = _uiState.value.sessionId,
+                        ))
                     }
                     "connectors" -> {
                         val card = ev.fields.get("card")?.takeIf { it.isJsonObject }?.asJsonObject

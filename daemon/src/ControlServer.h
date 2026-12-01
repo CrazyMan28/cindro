@@ -149,6 +149,10 @@ public:
     // the desktop drive one coherent session world.
     SessionStore &store() { return m_store; }
     DeviceRegistry &devices() { return m_deviceReg; }
+    bool allowsLauncherPreview(const QString &deviceId) const
+    {
+        return !m_kills.corrupt() && !m_kills.isKilled(QStringLiteral("device"), deviceId);
+    }
     PairingManager &pairing() { return m_pairing; }
     FcmSender *fcm() { return m_fcm.get(); }
     Response phoneEventSubscriptionResponse(const Request &req, bool on) const;

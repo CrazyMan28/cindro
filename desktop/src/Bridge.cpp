@@ -921,7 +921,10 @@ void Bridge::onDisconnected()
     setCoworkerBrowserEndpoint(0, {});
     m_remoteAuthed = false;
     m_voiceOpening = false;
-    m_voiceSessionId.clear();
+    if (!m_voiceSessionId.isEmpty()) {
+        m_voiceSessionId.clear();
+        emit voiceSessionIdChanged();
+    }
     // E21.09 review fix: replies to in-flight callback requests will never come;
     // fail them so a folder sync finishes (and isn't stuck "busy" forever).
     if (!m_callbacks.isEmpty()) {
@@ -3052,6 +3055,20 @@ void Bridge::ensureVoiceSession()
             QStringLiteral("__voice_conversation__"));
 }
 
+void Bridge::loadVoiceWidgets()
+{
+    if (!m_connected)
+        return;
+    if (m_voiceSessionId.isEmpty()) {
+        ensureVoiceSession();
+        return;
+    }
+    const QVariantMap params{{QStringLiteral("session_id"), m_voiceSessionId},
+                             {QStringLiteral("latest_widget"), true},
+                             {QStringLiteral("compact"), true}, {QStringLiteral("limit"), 80}};
+    request(QStringLiteral("session.history"), params, QStringLiteral("__voice_widgets__:") + m_voiceSessionId);
+}
+
 void Bridge::resetVoiceSession()
 {
     if (m_voiceSessionId.isEmpty()) {
@@ -4402,8 +4419,10 @@ void Bridge::setPageViewing(const QString &scope, const QString &kind)
     // The single "currently visible page" lease. Swapping pages drops the old one
     // and asserts the new one (empty scope == no page lease, e.g. Settings).
     if (scope == m_pageScope) {
-        if (!scope.isEmpty())
+        if (!scope.isEmpty()) {
+            m_widgetViewers.insert(scope, kind);
             sendWidgetViewing(scope, true, kind); // refresh
+        }
         return;
     }
     if (!m_pageScope.isEmpty() && m_pageScope != m_onboardingSession) {
@@ -5133,7 +5152,7 @@ void Bridge::onTextMessageReceived(const QString &message)
             evMap.insert(QStringLiteral("session_id"), sid);
             evMap.insert(QStringLiteral("seq"), data.value(QStringLiteral("seq")).toInt(-1));
             emit onboardingEvent(evMap);
-            if (sid != m_sessionId)
+            if (sid != m_sessionId && sid != m_voiceSessionId)
                 return;
         }
         // A detached widget can keep a second chat subscribed. Only its widget
@@ -5165,6 +5184,7 @@ void Bridge::onTextMessageReceived(const QString &message)
         }
         // Fold the session id in so the UI can route by session.
         evMap.insert(QStringLiteral("session_id"), sid);
+        evMap.insert(QStringLiteral("seq"), data.value(QStringLiteral("seq")).toInt(-1));
         // ONLY route to the chat transcript if it belongs to THIS desktop's active
         // session (or its voice session). With the session manager the daemon already
         // scopes delivery to our subscribed ids (session.subscribe), so foreign events
@@ -5231,6 +5251,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     if (ctx.startsWith(QStringLiteral("__onb_history__:"))) {
         if (ok && ctx == QStringLiteral("__onb_history__:") + m_onboardingSession)
             emit onboardingEvents(result.value(QStringLiteral("events")).toList());
+        return;
+    }
+    if (ctx.startsWith(QStringLiteral("__voice_widgets__:"))) {
+        if (ok && !m_voiceSessionId.isEmpty() && ctx == QStringLiteral("__voice_widgets__:") + m_voiceSessionId)
+            emit voiceWidgetHistory(result.value(QStringLiteral("events")).toList());
         return;
     }
     if (ctx == QStringLiteral("__onb__")) {
@@ -6098,6 +6123,8 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             m_voiceOpening = false;
             m_voiceSessionId = result.value(QStringLiteral("session_id")).toString();
             syncSubscriptions();
+            if (!m_voiceSessionId.isEmpty())
+                emit voiceSessionIdChanged();
             const QString text = std::exchange(m_pendingVoiceText, {});
             if (!text.isEmpty() && !m_voiceSessionId.isEmpty())
                 queueMessageFor(m_voiceSessionId, text, {});

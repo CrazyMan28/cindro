@@ -138,6 +138,7 @@ fun AppNav(
     app: JarvisApp,
     activity: FragmentActivity,
     deepLinkSessionId: String?,
+    deepLinkTranscript: Boolean = false,
     deepLinkWake: Boolean,
     deepLinkBotId: String? = null,
     deepLinkAuthChallenge: String? = null,
@@ -180,11 +181,11 @@ fun AppNav(
         }
     }
 
-    LaunchedEffect(deepLinkSessionId, deepLinkWake, deepLinkBotId) {
+    LaunchedEffect(deepLinkSessionId, deepLinkTranscript, deepLinkWake, deepLinkBotId) {
         if (!app.pairingStore.isPaired || !app.pairingStore.setupDone) return@LaunchedEffect
         val route = when {
             !deepLinkBotId.isNullOrBlank() -> Routes.botChat(deepLinkBotId)
-            !deepLinkSessionId.isNullOrBlank() -> Routes.chat(deepLinkSessionId)
+            !deepLinkSessionId.isNullOrBlank() -> Routes.chat(deepLinkSessionId, archive = deepLinkTranscript)
             deepLinkWake -> Routes.botChat("exec", wake = true)
             else -> return@LaunchedEffect
         }

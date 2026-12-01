@@ -299,6 +299,32 @@ a { color: inherit; }
   overflow: auto;
   padding: 14px;
 }
+
+@media (max-width: 720px) {
+  .app-shell[data-active-page="chat"] { --rail-width: 54px; }
+  .app-shell[data-active-page="chat"] .nav-rail { padding: 12px 4px 8px; gap: 6px; }
+  .app-shell[data-active-page="chat"] .nav-rail-brand { justify-content: center; padding: 0; }
+  .app-shell[data-active-page="chat"] .nav-rail-brand > span,
+  .app-shell[data-active-page="chat"] .nav-rail-section-label,
+  .app-shell[data-active-page="chat"] .nav-rail-item-label { display: none; }
+  .app-shell[data-active-page="chat"] .nav-rail-item {
+    justify-content: center;
+    box-sizing: border-box;
+    width: 100%;
+    height: 44px;
+    padding: 0;
+    transform: none;
+  }
+  .app-shell[data-active-page="chat"] .nav-rail-item:focus-visible {
+    outline: 2px solid var(--accent-bright);
+    outline-offset: -3px;
+  }
+  .app-shell[data-active-page="chat"] .status-strip { gap: 8px; padding-inline: 8px; margin-inline: 8px; }
+  .app-shell[data-active-page="chat"] .status-search { min-width: 0; }
+  .app-shell[data-active-page="chat"] .status-search-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .app-shell[data-active-page="chat"] .status-search-kbd { display: none; }
+  .app-shell[data-active-page="chat"] .app-content { padding: 8px; }
+}
 .page-stub {
   padding: var(--pad-page);
   color: var(--text-muted);
