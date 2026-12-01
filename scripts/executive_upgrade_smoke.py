@@ -57,6 +57,17 @@ async def run(args, daemon):
         admin = await control(daemon)
         assert (await admin.call("bots.standing", {"id": "exec"}))["session_id"] == setup_id
         assert (await history(admin, setup_id))["session"]["standing_bot_id"] == "exec"
+        old_phone, *_ = await pair_device(daemon, admin, "v147 Android", {"kind": "phone", "platform": "android"})
+        original = "One submission before the fix."
+        request_id = str(uuid.uuid4())
+        await send(old_phone, setup_id, original, request_id=request_id)
+        await send(old_phone, setup_id, original, request_id=request_id)
+        setup_history = await history(admin, setup_id)
+        user_rows = [row for row in setup_history["events"]
+                     if row["ev"].get("role") == "user" and row["ev"].get("text") == original]
+        assert len(user_rows) == 1, user_rows
+        await old_phone.close()
+        print("PASS v0.12.147 stores one user event for the echoed Android send")
         await admin.close()
         daemon.stop()
 
@@ -96,6 +107,9 @@ async def run(args, daemon):
         with sqlite3.connect(Path(daemon.extra_env["JARVIS_DATA_DIR"], "jarvis.db")) as db:
             stored = db.execute("SELECT seq FROM events WHERE session_id=? AND message_id=?", (sid, message_id)).fetchall()
         assert stored == [(rows[0]["seq"],)], stored
+        replay = await phone.call("session.history", {"session_id": sid, "since_seq": rows[0]["seq"] - 1})
+        matches = [row for row in replay["events"] if row["ev"].get("message_id") == message_id]
+        assert matches == rows, (matches, rows)
         if args.live_model:
             await run_live_model(admin, sid, args.live_model)
     finally:
@@ -114,6 +128,8 @@ async def run_live_model(admin, sid, model):
         "Call computer_use__desktop_screenshot now to take an actual screenshot of your own private desktop. "
         "Use max_width 240. /no_think"}, timeout=110)
     assert sent.get("accepted"), sent
+    diagnostics = await admin.call("session.diagnostics", {"session_id": sid})
+    assert diagnostics["desktop_state"] == "running", diagnostics
 
     async def screenshot():
         return await admin.call("session.history", {"session_id": sid, "since_seq": before})
@@ -146,14 +162,14 @@ if __name__ == "__main__":
     parser.add_argument("--jarvisd", type=Path, required=True, help="rebuilt jarvisd")
     parser.add_argument("--live-model", help="optional running local Ollama model with native tool calling")
     args = parser.parse_args()
-    d = Daemon(str(args.legacy), "cindro-executive-upgrade-", fake_codex=fixture())
+    d = Daemon(str(args.legacy), "cindro-upgrade-", fake_codex=fixture())
     Path(d.home, "bin", "codex_app_server.py").write_text(FIXTURE.replace(
         '        assert any("mcp_servers.cindro_gateway.url" in arg for arg in sys.argv)\n', ""
     ))
     runtime = Path(d.home, "run")
     runtime.mkdir(mode=0o700)
     d.extra_env.update(JARVIS_CONFIG_DIR=d.cfg, JARVIS_DATA_DIR=str(Path(d.home, "data")),
-                       XDG_RUNTIME_DIR=str(runtime), LD_LIBRARY_PATH=str(args.legacy.parent.parent / "lib"), JARVIS_ROLE="server")
+                       XDG_RUNTIME_DIR=str(runtime), QT_FORCE_STDERR_LOGGING="1", LD_LIBRARY_PATH=str(args.legacy.parent.parent / "lib"), JARVIS_ROLE="server")
     try:
         asyncio.run(run(args, d))
     except Exception:

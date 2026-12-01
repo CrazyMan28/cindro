@@ -118,7 +118,7 @@ void expectCurrentSchema(Probe &p, const char *label)
         std::snprintf(buf, sizeof buf, "%s: %s", label, what);
         check(cond, buf);
     };
-    c(p.version("sessions") == 2, "sessions at v2 (canonical conversations)");
+    c(p.version("sessions") == 3, "sessions at v3 (stable user message IDs)");
     c(p.version("memory") == 2, "memory at v2");
     c(p.version("scheduler") == 2, "scheduler at v2");
     c(p.version("work_queue") == 2, "work_queue at v2 (E06.02 task fabric)");
@@ -133,6 +133,7 @@ void expectCurrentSchema(Probe &p, const char *label)
     c(p.col("schedules", "target_ref") && p.col("schedules", "report_thread") &&
           p.col("schedules", "webhook_token"),
       "schedules workflow columns");
+    c(p.col("events", "message_id"), "user messages have a stable ID column");
     c(p.col("audit", "prev_hash") && p.col("audit", "hash") && p.col("audit", "actor"),
       "audit chain + actor columns");
     c(p.count(QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE name IN "
@@ -156,8 +157,8 @@ int main(int argc, char **argv)
         expectCurrentSchema(p, "fresh");
         check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_version")) == 5,
               "fresh: one schema_version row per component");
-        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 11,
-              "fresh: eleven schema steps logged");
+        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 12,
+              "fresh: twelve schema steps logged");
         check(p.str(QStringLiteral("SELECT description FROM schema_migrations WHERE component='sessions' AND version=1"))
                   .indexOf(QStringLiteral("adopted")) < 0,
               "fresh: baseline not marked as adopted");
