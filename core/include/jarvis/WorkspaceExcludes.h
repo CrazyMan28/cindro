@@ -122,7 +122,8 @@ inline bool workspaceSyncRootExcluded(QString path)
 // without enumerating its contents. Symlinks never become recursion roots.
 class WorkspaceSyncEntries {
 public:
-    explicit WorkspaceSyncEntries(const QString &root) : m_root(root), m_dirs{root} {}
+    explicit WorkspaceSyncEntries(const QString &root, bool includeDirectories = false)
+        : m_root(root), m_dirs{root}, m_includeDirectories(includeDirectories) {}
 
     bool next()
     {
@@ -134,7 +135,8 @@ public:
                 excluded = workspaceSyncExcluded(path);
                 if (info.isDir() && !info.isSymLink() && !excluded) {
                     m_dirs.append(info.absoluteFilePath());
-                    continue;
+                    if (!m_includeDirectories)
+                        continue;
                 }
                 return true;
             }
@@ -152,6 +154,7 @@ private:
     QDir m_root;
     QStringList m_dirs;
     std::unique_ptr<QDirIterator> m_dir;
+    bool m_includeDirectories = false;
 };
 
 } // namespace jarvis

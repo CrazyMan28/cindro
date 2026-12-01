@@ -142,6 +142,7 @@ qt_add_qml_module(cindro-sidebar
         qml/OnboardingChat.qml
         qml/SpeechSetupCard.qml
         qml/BotFolderRow.qml
+        qml/WorkspaceSyncReview.qml
         qml/ConnectSetup.qml
         qml/Card.qml
         qml/ContextMeter.qml

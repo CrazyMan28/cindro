@@ -53,6 +53,19 @@ QStringList SyncManager::defaultIgnores()
     return rules;
 }
 
+QString SyncManager::conflictOriginal(const QString &copyPath)
+{
+    static const QRegularExpression syncthing(QStringLiteral(
+        "\\A(.+)\\.sync-conflict-[0-9]{8}-[0-9]{6}-[A-Z2-7]{7}(\\.[^./]+)?\\z"));
+    static const QRegularExpression native(QStringLiteral("\\A(.+?) \\(laptop(?: [1-9][0-9]*)?\\)(\\..+)?\\z"));
+    const qsizetype start = copyPath.lastIndexOf(QLatin1Char('/')) + 1;
+    const QString name = copyPath.mid(start);
+    auto found = syncthing.match(name);
+    if (!found.hasMatch())
+        found = native.match(name);
+    return found.hasMatch() ? copyPath.left(start) + found.captured(1) + found.captured(2) : QString();
+}
+
 bool SyncManager::validDeviceId(const QString &id)
 {
     static const QRegularExpression syntax(QStringLiteral("\\A[A-Z2-7]{7}(?:-[A-Z2-7]{7}){7}\\z"));
@@ -81,7 +94,7 @@ QString SyncManager::tailnetEndpoint(const QString &address, quint16 port)
 }
 
 bool SyncManager::request(const QByteArray &verb, const QString &path, const QJsonObject &payload,
-                          QJsonObject *output, QString *error, int *status) const
+                          QJsonObject *output, QString *error, int *status, QJsonArray *events) const
 {
     if (error)
         error->clear();
@@ -110,11 +123,14 @@ bool SyncManager::request(const QByteArray &verb, const QString &path, const QJs
     if (code < 200 || code >= 300 || reply->error() != QNetworkReply::NoError)
         return fail(error, code > 0 ? QStringLiteral("Syncthing API rejected the request (%1)").arg(code)
                                     : QStringLiteral("Syncthing API is unavailable"));
-    if (output) {
+    if (output || events) {
         const auto document = QJsonDocument::fromJson(reply->readAll());
-        if (!document.isObject())
+        if (output && document.isObject())
+            *output = document.object();
+        else if (events && document.isArray())
+            *events = document.array();
+        else
             return fail(error, QStringLiteral("Syncthing returned an invalid response"));
-        *output = document.object();
     }
     return true;
 }
@@ -206,6 +222,26 @@ QJsonObject SyncManager::folderStatus(const QString &id, QString *error) const
     QJsonObject status;
     request("GET", QStringLiteral("/rest/db/status?folder=") + id, {}, &status, error);
     return status;
+}
+
+QJsonObject SyncManager::folderCompletion(const QString &id, const QString &fingerprint, QString *error) const
+{
+    if (!validFolderId(id) || !validDeviceId(fingerprint)) {
+        fail(error, QStringLiteral("invalid Syncthing folder or peer"));
+        return {};
+    }
+    QJsonObject result;
+    request("GET", QStringLiteral("/rest/db/completion?folder=") + id + QStringLiteral("&device=") + fingerprint,
+            {}, &result, error);
+    return result;
+}
+
+QJsonArray SyncManager::recentFileChanges() const
+{
+    QJsonArray result;
+    request("GET", QStringLiteral("/rest/events?events=LocalChangeDetected,RemoteChangeDetected&limit=96&timeout=1"),
+            {}, nullptr, nullptr, nullptr, &result);
+    return result;
 }
 
 bool SyncManager::pause(const QString &id, bool paused, QString *error) const

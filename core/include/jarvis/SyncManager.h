@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
 
@@ -29,16 +30,19 @@ public:
     bool configureFolder(const SyncFolder &folder, QString *error = nullptr) const;
     QJsonObject localStatus(QString *error = nullptr) const;
     QJsonObject folderStatus(const QString &id, QString *error = nullptr) const;
+    QJsonObject folderCompletion(const QString &id, const QString &fingerprint, QString *error) const;
+    QJsonArray recentFileChanges() const;
     bool pause(const QString &id, bool paused, QString *error = nullptr) const;
 
     static QStringList defaultIgnores();
+    static QString conflictOriginal(const QString &copyPath);
     static bool validDeviceId(const QString &id);
     static bool validFolderId(const QString &id);
     static QString tailnetEndpoint(const QString &address, quint16 port);
 
 private:
     bool request(const QByteArray &verb, const QString &path, const QJsonObject &payload,
-                 QJsonObject *output, QString *error, int *status = nullptr) const;
+                 QJsonObject *output, QString *error, int *status = nullptr, QJsonArray *events = nullptr) const;
     bool configurePeer(const SyncPeer &peer, QString *error) const;
     bool verifyPrivateTransport(QString *error) const;
 

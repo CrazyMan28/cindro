@@ -94,7 +94,7 @@ Status openParent(const QString &root, const QString &path, bool create, Descrip
 }
 
 Result readAt(int parent, const QByteArray &leaf, qint64 byteLimit,
-              const QByteArray &knownVersion = {}, const QString &knownHash = {})
+              const QByteArray &knownVersion = {}, const QString &knownHash = {}, bool metadataOnly = false)
 {
     Descriptor file(::openat(parent, leaf.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
     if (file.get() < 0)
@@ -105,7 +105,7 @@ Result readAt(int parent, const QByteArray &leaf, qint64 byteLimit,
     // Refuse links to another inode path and special devices/FIFOs before read.
     if (!S_ISREG(statBuffer.st_mode) || statBuffer.st_nlink != 1)
         return {Status::InvalidPath};
-    if (statBuffer.st_size > byteLimit)
+    if (!metadataOnly && statBuffer.st_size > byteLimit)
         return {Status::TooLarge};
 #ifdef Q_OS_MACOS
     const auto modified = statBuffer.st_mtimespec;
@@ -125,6 +125,8 @@ Result readAt(int parent, const QByteArray &leaf, qint64 byteLimit,
                      QByteArray::number(qlonglong(modified.tv_nsec)) + ':' +
                      QByteArray::number(qlonglong(changed.tv_sec)) + ':' +
                      QByteArray::number(qlonglong(changed.tv_nsec));
+    if (metadataOnly)
+        return result;
     if (knownVersion == result.version && !knownHash.isEmpty()) {
         result.sha256 = knownHash;
         return result;
@@ -288,6 +290,14 @@ FileBroker::Page FileBroker::listPage(const QString &directory, const QString &a
 FileBroker::Result FileBroker::read(const QString &path) const
 {
     return inspect(path, {}, {});
+}
+
+FileBroker::Result FileBroker::metadata(const QString &path) const
+{
+    Descriptor parent;
+    QByteArray leaf;
+    const Status status = openParent(m_root, path, false, parent, leaf);
+    return status == Status::Ok ? readAt(parent.get(), leaf, m_byteLimit, {}, {}, true) : Result{status};
 }
 
 FileBroker::Result FileBroker::inspect(const QString &path, const QByteArray &knownVersion, const QString &knownHash) const
