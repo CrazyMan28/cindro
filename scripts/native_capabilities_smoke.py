@@ -358,6 +358,8 @@ async def run(daemon, server):
     # The provider sends from the supervised bot. Both recipients wake and use
     # their scoped gateway automatically, with no tool calls from the test.
     await adm.call("onboarding.suspend")
+    quiet = await adm.call("proactive.set", {"quiet_start": "", "quiet_end": ""})
+    assert quiet.get("quiet_start") == quiet.get("quiet_end") == "", quiet
     auth = await adm.call("mcp.gateway.token", {"session_id": sid})
     before_approvals = await adm.call("approval.list")
     day_sid = associated["session_id"]
