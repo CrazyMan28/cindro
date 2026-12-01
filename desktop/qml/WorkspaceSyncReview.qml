@@ -13,6 +13,7 @@ ColumnLayout {
     property var report: ({})
     property var sync: ({})
     property string notice: ""
+    property string noticeDetails: ""
     property bool loading: false
     property bool browsing: false
     property string directory: ""
@@ -31,6 +32,7 @@ ColumnLayout {
             return
         revision++
         notice = ""
+        noticeDetails = ""
         loading = true
         reloadDeadline.restart()
         send("roots", "workspace.list", {})
@@ -66,8 +68,8 @@ ColumnLayout {
             return
         detail.copyPath = row.copy
         detail.pair = ({})
-        detail.message = ""
         detail.editing = false
+        compareScroll.contentY = 0
         detail.open()
         reloadPair()
     }
@@ -75,6 +77,7 @@ ColumnLayout {
     function reloadPair() {
         detail.busy = true
         detail.message = ""
+        detail.messageDetails = ""
         send("compare/" + ++detail.requestId, "workspace.conflict.inspect", { root_id: activeRoot, copy: detail.copyPath })
     }
 
@@ -89,6 +92,7 @@ ColumnLayout {
         }
         detail.busy = true
         detail.message = ""
+        detail.messageDetails = ""
         send("resolve/" + ++detail.requestId, "workspace.resolve_conflict", params)
     }
 
@@ -108,10 +112,11 @@ ColumnLayout {
             if (bridge.connected) {
                 review.loadRoots()
             } else {
-                review.revision++
+                review.roots = []
+                review.notice = ""
+                review.noticeDetails = ""
                 review.loadRoot("")
                 reloadDeadline.stop()
-                detail.busy = false
                 detail.close()
             }
         }
@@ -129,7 +134,8 @@ ColumnLayout {
                 review.loading = false
                 reloadDeadline.stop()
                 if (error) {
-                    review.notice = error
+                    review.notice = qsTr("Couldn’t load your workspaces. Try refreshing.")
+                    review.noticeDetails = error
                     return
                 }
                 review.roots = result.roots || []
@@ -149,20 +155,28 @@ ColumnLayout {
                         conflicts: review.conflicts.concat(result.conflicts || []),
                         folders: (review.report.folders || []).concat(result.folders || [])
                     }) : result
-                if (error) review.notice = error
+                if (error) {
+                    review.notice = qsTr("Couldn’t load the conflicts. Try refreshing.")
+                    review.noticeDetails = error
+                }
                 break
             case "compare":
                 detail.busy = false
                 if (!error) detail.pair = result
-                detail.message = error
+                if (error) {
+                    detail.message = qsTr("Couldn’t load both versions. Try comparing again.")
+                    detail.messageDetails = error
+                }
                 break
             case "resolve":
                 detail.busy = false
                 if (error) {
-                    detail.message = error
+                    detail.message = qsTr("Couldn’t save the review. Compare the versions again before retrying.")
+                    detail.messageDetails = error
                     return
                 }
                 detail.close()
+                review.noticeDetails = ""
                 review.notice = result.saved_path
                     ? (result.resolved ? qsTr("Saved %1").arg(result.saved_path)
                                        : qsTr("Saved %1. The review history could not be updated.").arg(result.saved_path))
@@ -200,6 +214,7 @@ ColumnLayout {
         Accessible.name: qsTr("Workspace")
         onActivated: {
             review.notice = ""
+            review.noticeDetails = ""
             review.loadRoot(currentValue)
         }
     }
@@ -218,7 +233,7 @@ ColumnLayout {
             case "synced": return qsTr("Synced")
             case "syncing": return qsTr("Syncing")
             case "offline": return qsTr("Sync peer is offline")
-            case "error": return review.sync.error || qsTr("Sync error")
+            case "error": return Theme.detailedChat && review.sync.error ? review.sync.error : qsTr("Sync status is unavailable")
             default:
                 if (review.sync.transport !== "native") return ""
                 const root = review.roots.find(function(row) { return row.id === review.activeRoot })
@@ -308,7 +323,8 @@ ColumnLayout {
     Text {
         Layout.fillWidth: true
         visible: review.notice.length > 0 || review.report.truncated === true
-        text: review.notice || qsTr("This workspace has more entries than can be shown in one review.")
+        text: Theme.detailedChat && review.noticeDetails ? review.noticeDetails
+              : review.notice || qsTr("This workspace has more entries than can be shown in one review.")
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: Theme.textMuted
@@ -355,11 +371,16 @@ ColumnLayout {
         property bool busy: false
         property bool editing: false
         property string message: ""
+        property string messageDetails: ""
         property int requestId: 0
         readonly property bool compared: pair.copy !== undefined
         onClosed: {
             requestId++
             busy = false
+            copyPath = ""
+            pair = ({})
+            outputName.text = ""
+            mergedText.text = ""
         }
 
         contentItem: ColumnLayout {
@@ -375,17 +396,26 @@ ColumnLayout {
                 font.pixelSize: 16
                 font.weight: Font.DemiBold
             }
-            ScrollView {
+            Flickable {
                 id: compareScroll
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
-                contentWidth: availableWidth
+                boundsBehavior: Flickable.StopAtBounds
+                contentWidth: width
                 contentHeight: compareBody.implicitHeight
                 ScrollBar.vertical: CindroScrollBar {}
+
+                function reveal(control, extra = 0) {
+                    const top = control.mapToItem(contentItem, 0, 0).y
+                    const bottom = top + Math.min(height, control.height + extra)
+                    const next = Math.min(top, Math.max(contentY, bottom - height))
+                    contentY = Math.max(0, Math.min(next, contentHeight - height))
+                }
+
                 ColumnLayout {
                     id: compareBody
-                    width: compareScroll.availableWidth
+                    width: Math.max(0, compareScroll.width - 10)
                     spacing: 10
                     Text {
                         visible: detail.busy && !detail.compared
@@ -412,6 +442,7 @@ ColumnLayout {
                                     color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 13
                                 }
                                 CindroTextArea {
+                                    id: versionText
                                     Layout.fillWidth: true
                                     Layout.fillHeight: versionsGrid.columns === 2
                                     readOnly: true
@@ -421,11 +452,14 @@ ColumnLayout {
                                     text: !modelData.present ? qsTr("This version was removed") : modelData.text !== undefined
                                         ? modelData.text : qsTr("Preview unavailable · %L1 bytes").arg(modelData.size)
                                     font.family: Theme.fontMono
+                                    onActiveFocusChanged: if (activeFocus) compareScroll.reveal(versionText)
                                 }
                                 CindroButton {
+                                    id: draftButton
                                     visible: detail.editing && modelData.text !== undefined
                                     text: qsTr("Use as draft")
                                     onClicked: mergedText.text = modelData.text
+                                    onActiveFocusChanged: if (activeFocus) compareScroll.reveal(draftButton)
                                 }
                             }
                         }
@@ -444,6 +478,7 @@ ColumnLayout {
                         visible: detail.editing
                         placeholderText: qsTr("New filename")
                         Accessible.name: placeholderText
+                        onActiveFocusChanged: if (activeFocus) compareScroll.reveal(outputName)
                     }
                     CindroTextArea {
                         id: mergedText
@@ -454,6 +489,10 @@ ColumnLayout {
                         textFormat: TextEdit.PlainText
                         placeholderText: qsTr("Merged contents")
                         Accessible.name: placeholderText
+                        KeyNavigation.priority: KeyNavigation.BeforeItem
+                        KeyNavigation.tab: saveMerge
+                        KeyNavigation.backtab: outputName
+                        onActiveFocusChanged: if (activeFocus) compareScroll.reveal(mergedText)
                     }
                 }
             }
@@ -461,7 +500,7 @@ ColumnLayout {
                 id: compareMessage
                 Layout.fillWidth: true
                 visible: detail.message.length > 0
-                text: detail.message
+                text: Theme.detailedChat && detail.messageDetails ? detail.messageDetails : detail.message
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: Theme.amber
@@ -485,6 +524,7 @@ ColumnLayout {
                     onClicked: review.resolve("keep_both")
                 }
                 CindroButton {
+                    id: saveMerge
                     text: detail.editing ? qsTr("Save merged copy") : qsTr("Write a merged copy")
                     highlighted: true
                     visible: detail.compared && review.report.can_save_merge === true &&
@@ -499,7 +539,12 @@ ColumnLayout {
                             outputName.text = dot > 0 ? leaf.slice(0, dot) + " merged" + leaf.slice(dot) : leaf + " merged"
                             mergedText.text = ""
                             detail.editing = true
-                            outputName.forceActiveFocus()
+                            Qt.callLater(function () {
+                                if (detail.opened && detail.editing) {
+                                    outputName.forceActiveFocus()
+                                    compareScroll.reveal(outputName, 120)
+                                }
+                            })
                         }
                     }
                 }

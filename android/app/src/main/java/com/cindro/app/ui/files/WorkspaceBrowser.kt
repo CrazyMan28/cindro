@@ -41,6 +41,7 @@ import com.cindro.app.files.WORKSPACE_FILE_LIMIT
 import com.cindro.app.files.WORKSPACE_UPLOAD_LIMIT
 import com.cindro.app.files.WorkspaceEntry
 import com.cindro.app.net.JarvisRepository
+import com.cindro.app.net.JarvisRpcException
 import com.cindro.app.ui.theme.JarvisPalette
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -69,7 +70,7 @@ internal fun WorkspaceBrowser(repo: JarvisRepository) {
     var message by remember { mutableStateOf("") }
     val root = roots.firstOrNull { it.id == selected }
 
-    suspend fun work(operation: suspend () -> Unit) {
+    suspend fun work(failureMessage: String, operation: suspend () -> Unit) {
         busy = true
         message = ""
         try {
@@ -77,7 +78,7 @@ internal fun WorkspaceBrowser(repo: JarvisRepository) {
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
-            message = error.message ?: "Could not access workspace files."
+            message = workspaceFailure(error, failureMessage)
         } finally {
             busy = false
         }
@@ -88,7 +89,7 @@ internal fun WorkspaceBrowser(repo: JarvisRepository) {
         download = null
         if (staged != null) {
             scope.launch {
-                work {
+                work("Couldn’t save this download. Choose another location and try again.") {
                     withContext(Dispatchers.IO) {
                         val file = File(staged)
                         try {
@@ -99,7 +100,7 @@ internal fun WorkspaceBrowser(repo: JarvisRepository) {
                                     output.use { dst -> file.inputStream().use { it.copyTo(dst) } }
                                 } catch (failure: Exception) {
                                     runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
-                                    throw IllegalStateException("Could not save this download. Choose another location and try again.", failure)
+                                    throw failure
                                 }
                             }
                         } finally {
@@ -118,7 +119,7 @@ internal fun WorkspaceBrowser(repo: JarvisRepository) {
         uploadRoot = null
         if (uri != null && destination != null) {
             scope.launch {
-                work {
+                work("Couldn’t upload this file. Try choosing it again.") {
                     withContext(Dispatchers.IO) {
                         val resolver = context.contentResolver
                         val name = documentName(resolver, uri)
@@ -143,7 +144,7 @@ internal fun WorkspaceBrowser(repo: JarvisRepository) {
             throw cancel
         } catch (error: Exception) {
             roots = emptyList()
-            message = error.message ?: "Workspace folders are unavailable."
+            message = workspaceFailure(error, "Couldn’t load workspace folders. Try refreshing.")
         } finally {
             loading = false
         }
@@ -152,7 +153,7 @@ internal fun WorkspaceBrowser(repo: JarvisRepository) {
         val id = selected ?: return@LaunchedEffect
         entries = emptyList()
         next = ""
-        work {
+        work("Couldn’t open this folder. Try refreshing.") {
             val page = repo.workspaceEntries(id, directory)
             entries = page.entries
             next = page.next
@@ -163,7 +164,7 @@ internal fun WorkspaceBrowser(repo: JarvisRepository) {
         val id = selected ?: return
         val path = if (directory.isEmpty()) entry.name else "$directory/${entry.name}"
         scope.launch {
-            work {
+            work(if (preview) "Couldn’t preview this file." else "Couldn’t download this file. Try again.") {
                 val staged = withContext(Dispatchers.IO) {
                     val bytes = repo.workspaceBytes(id, path)
                     val cache = File(context.cacheDir, "workspace-previews").apply { mkdirs() }
@@ -254,7 +255,7 @@ internal fun WorkspaceBrowser(repo: JarvisRepository) {
                     item {
                         TextButton(enabled = !busy, onClick = {
                             scope.launch {
-                                work {
+                                work("Couldn’t load more files. Try again.") {
                                     val page = repo.workspaceEntries(root.id, directory, next)
                                     entries = (entries + page.entries).distinctBy { it.name }
                                     next = page.next
@@ -265,6 +266,19 @@ internal fun WorkspaceBrowser(repo: JarvisRepository) {
                 }
             }
         }
+    }
+}
+
+private class UploadTooLarge : Exception()
+
+private fun workspaceFailure(error: Exception, fallback: String): String {
+    if (error is UploadTooLarge) return "Choose a file up to 11 MiB to upload."
+    return when ((error as? JarvisRpcException)?.code) {
+        "forbidden" -> "Your phone doesn’t have access to perform this action."
+        "no_workspace", "not_found" -> "This file or folder is no longer available. Try refreshing."
+        "too_large" -> "This file is too large for this action."
+        "conflict" -> "A file with that name already exists. Choose a different file."
+        else -> fallback
     }
 }
 
@@ -281,7 +295,7 @@ private fun readPickedFile(resolver: ContentResolver, uri: Uri): ByteArray {
         while (true) {
             val count = input.read(buffer)
             if (count < 0) break
-            require(output.size() + count <= WORKSPACE_UPLOAD_LIMIT) { "Files can be uploaded up to 11 MiB." }
+            if (output.size() + count > WORKSPACE_UPLOAD_LIMIT) throw UploadTooLarge()
             output.write(buffer, 0, count)
         }
         output.toByteArray()

@@ -1695,10 +1695,12 @@ public:
     bool revokeWorkspaceSync(const QString &owner, const QString &device, QString *error);
     void retryWorkspaceSyncPauses();
     void notifyWorkspaceConflict(const WorkspaceRoot &root, const QString &copy);
+    void retryWorkspaceConflictNotices();
     void notifySyncthingConflicts();
     bool m_workspaceSyncTransition = false;
     QSet<QString> m_workspaceConflictNotices;
     QHash<QString, qint64> m_workspaceConflictNoticeTime;
+    QHash<QString, QSet<QString>> m_pendingWorkspaceConflictNotices;
     bool applyWorkspaceApproval(const QJsonObject &action, const QString &approvalId, QString *error);
     WorkspaceRegistry m_workspaces;
     bool serverWorkerNeedsWorkspace(const SessionRow &row) const;

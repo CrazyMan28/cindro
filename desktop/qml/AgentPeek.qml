@@ -17,14 +17,15 @@ Rectangle {
     border.color: peek.active ? Theme.accentDim : Theme.hairline
     clip: true
 
-    Behavior on border.color { ColorAnimation { duration: Theme.durMid } }
+    Behavior on border.color { ColorAnimation { duration: Theme.animatedDuration(170) } }
 
     // Is there an agent desktop to watch? A live take-over, an explicit co-worker
     // session, OR a plain chat whose auto computer-use spun up a nested desktop
     // (bridge.hasAgentDesktop) — so you can watch ANY session work, live.
     readonly property bool active: bridge.driving || bridge.coworkerSessionId.length > 0
                                    || bridge.hasAgentDesktop
-    property bool poll: visible && active
+    readonly property bool poll: visible && active && bridge.connected
+    readonly property bool animate: peek.visible && !Theme.reducedMotion && Theme.motionIntensity > 0
 
     onPollChanged: poll ? bridge.mirrorStart() : bridge.mirrorStop()
     Component.onCompleted: if (poll) bridge.mirrorStart()
@@ -35,7 +36,7 @@ Rectangle {
         id: hatch
         anchors.fill: parent
         opacity: frame.visible ? 0.0 : 1.0
-        Behavior on opacity { NumberAnimation { duration: Theme.durMid } }
+        Behavior on opacity { NumberAnimation { duration: Theme.animatedDuration(170) } }
         onPaint: {
             var ctx = getContext("2d")
             ctx.reset()
@@ -68,14 +69,14 @@ Rectangle {
         layer.enabled: true
         layer.effect: MultiEffect { blurEnabled: true; blur: 1.0; blurMax: 40 }
 
-        // Drift + breathe only while the card is actually on screen (battery).
+        // Animate the waiting surface only while a connected preview is open.
         SequentialAnimation on x {
-            running: peek.visible; loops: Animation.Infinite
+            running: peek.animate && peek.poll && glow.visible; loops: Animation.Infinite
             NumberAnimation { from: peek.width * 0.22; to: peek.width * 0.42; duration: 5200; easing.type: Easing.InOutSine }
             NumberAnimation { from: peek.width * 0.42; to: peek.width * 0.22; duration: 5200; easing.type: Easing.InOutSine }
         }
         SequentialAnimation on opacity {
-            running: peek.visible; loops: Animation.Infinite
+            running: peek.animate && peek.poll && glow.visible; loops: Animation.Infinite
             NumberAnimation { from: 0.16; to: 0.30; duration: 2600; easing.type: Easing.InOutSine }
             NumberAnimation { from: 0.30; to: 0.16; duration: 2600; easing.type: Easing.InOutSine }
         }
@@ -91,14 +92,8 @@ Rectangle {
         // so loading it inline never blanks the element between frames (no flicker).
         asynchronous: false
         smooth: true
-        source: ""
-        visible: bridge.frameSeq > 0
-        Connections {
-            target: bridge
-            function onFrameReady() {
-                frame.source = bridge.frameSeq > 0 ? "image://jarvisframe/agent?" + bridge.frameSeq : ""
-            }
-        }
+        source: peek.poll && bridge.frameSeq > 0 ? "image://jarvisframe/agent?" + bridge.frameSeq : ""
+        visible: status === Image.Ready
     }
 
     // ---- Idle / waiting placeholder: the bot face + a label -------
@@ -109,11 +104,12 @@ Rectangle {
         BotFace {
             anchors.horizontalCenter: parent.horizontalCenter
             size: Math.max(30, Math.min(46, peek.height * 0.34))
-            state: bridge.driving ? "working" : (peek.active ? "thinking" : "idle")
+            state: !bridge.connected ? "offline" : bridge.driving ? "working" : peek.active ? "thinking" : "idle"
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: peek.active ? "WAITING FOR THE AGENT…" : "AGENT SCREEN PREVIEW"
+            text: !bridge.connected ? qsTr("CINDRO CORE IS OFFLINE")
+                  : peek.active ? qsTr("WAITING FOR THE DESKTOP…") : qsTr("COMPANION DESKTOP PREVIEW")
             color: peek.active ? Theme.accent : Theme.textFaint
             font.family: Theme.fontDisplay
             font.pixelSize: 9
@@ -139,7 +135,7 @@ Rectangle {
 
     // ---- LIVE badge -------------------------------------------------------
     Rectangle {
-        visible: bridge.mirroring
+        visible: frame.visible
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.margins: 8
@@ -158,14 +154,14 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 6; height: 6; radius: 3; color: Theme.success
                 SequentialAnimation on opacity {
-                    running: parent.parent.parent.visible; loops: Animation.Infinite
+                    running: peek.animate && frame.visible; loops: Animation.Infinite
                     NumberAnimation { from: 1.0; to: 0.25; duration: 700; easing.type: Easing.InOutSine }
                     NumberAnimation { from: 0.25; to: 1.0; duration: 700; easing.type: Easing.InOutSine }
                 }
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: "LIVE"
+                text: qsTr("LIVE")
                 color: Theme.success
                 font.family: Theme.fontDisplay
                 font.pixelSize: 8

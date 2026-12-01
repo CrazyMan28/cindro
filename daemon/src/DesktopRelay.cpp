@@ -83,7 +83,7 @@ void DesktopRelay::tick()
 {
     struct Pending {
         AgentDesktopInfo upstream;
-        QStringList viewers;
+        QList<Viewer> viewers;
         int width = 0;
         int fps = 1;
     };
@@ -100,7 +100,7 @@ void DesktopRelay::tick()
         if (it->nextFrame > now || it->client->bytesToWrite() > DesktopFrame::MaxImage)
             continue;
         const auto source = it->resolve();
-        if (!source.up || source.ownerKey.isEmpty()) {
+        if (!source.up || source.ownerKey.isEmpty() || source.port < 1 || source.port > 65535 || source.bearer.isEmpty()) {
             it->nextFrame = now + 1000;
             continue;
         }
@@ -108,8 +108,11 @@ void DesktopRelay::tick()
             continue;
 
         auto &slot = pending[source.ownerKey];
-        slot.upstream = source;
-        slot.viewers.append(id);
+        if (slot.viewers.isEmpty())
+            slot.upstream = source;
+        // The sessions share a compositor, but each resolves its own engine.
+        // Preserve each viewer's binding separately from the capture endpoint.
+        slot.viewers.append(Viewer{id, source.port, source.bearer});
         slot.width = qMax(slot.width, it->policy.width);
         slot.fps = qMax(slot.fps, it->policy.fps);
         it->nextFrame = now + 1000 / it->policy.fps;
@@ -120,10 +123,8 @@ void DesktopRelay::tick()
     }
 }
 
-void DesktopRelay::capture(const AgentDesktopInfo &source, const QStringList &viewers, int width)
+void DesktopRelay::capture(const AgentDesktopInfo &source, const QList<Viewer> &viewers, int width)
 {
-    if (source.port < 1 || source.port > 65535 || source.bearer.isEmpty())
-        return;
     const QString owner = source.ownerKey;
     m_inFlight.insert(owner);
     const QUrl url(QStringLiteral("http://127.0.0.1:%1/video/frame?which=agent&width=%2&quality=65&cursor=1")
@@ -149,12 +150,13 @@ void DesktopRelay::capture(const AgentDesktopInfo &source, const QStringList &vi
             !image.startsWith(QByteArray::fromHex("ffd8")) || !image.endsWith(QByteArray::fromHex("ffd9")))
             return;
         QHash<int, QByteArray> renditions{{width, image}};
-        for (const auto &id : viewers) {
-            const auto it = m_watch.constFind(id);
+        for (const auto &viewer : viewers) {
+            const auto it = m_watch.constFind(viewer.id);
             if (it == m_watch.cend() || !it->client || it->client->bytesToWrite() > DesktopFrame::MaxImage)
                 continue;
             const auto current = it->resolve();
-            if (!current.up || current.ownerKey != owner || current.port != source.port || current.bearer != source.bearer)
+            if (!current.up || current.ownerKey != owner || current.swaysock != source.swaysock ||
+                current.port != viewer.port || current.bearer != viewer.bearer)
                 continue;
             const int requested = it->policy.width;
             if (!renditions.contains(requested)) {
@@ -172,7 +174,7 @@ void DesktopRelay::capture(const AgentDesktopInfo &source, const QStringList &vi
                 reduced.save(&output, "JPEG", 60);
             }
             const QByteArray jpeg = renditions.value(requested);
-            const QByteArray wire = it->legacySession.isEmpty() ? DesktopFrame{id, owner, jpeg}.encode()
+            const QByteArray wire = it->legacySession.isEmpty() ? DesktopFrame{viewer.id, owner, jpeg}.encode()
                 : DesktopFrame::encodeImage({{QStringLiteral("t"), QStringLiteral("mirror.frame")},
                                              {QStringLiteral("session_id"), it->legacySession},
                                              {QStringLiteral("ts"), QDateTime::currentMSecsSinceEpoch()}}, jpeg);

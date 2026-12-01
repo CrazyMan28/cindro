@@ -48,7 +48,7 @@ async def binary_rpc(device):
     socket = device.ws
     serial = 0
 
-    async def call(method, args):
+    async def call(method, args, *, error=None):
         nonlocal serial
         serial += 1
         await socket.send(json.dumps({"v": 1, "id": serial, "method": method, "params": args}))
@@ -57,6 +57,9 @@ async def binary_rpc(device):
             if isinstance(response, str):
                 data = json.loads(response)
                 if data.get("id") == serial:
+                    if error is not None:
+                        assert not data["ok"] and data["error"]["code"] == error, data
+                        return data["error"]
                     assert data["ok"], data
                     return data["result"]
 
@@ -108,6 +111,60 @@ async def verify(daemon):
         width, _ = await read_frame(client.ws, watch["watch_id"])
         ok(width == 960, "Stopping the phone stream leaves the desktop stream running")
         await call("desktop.unwatch", {"watch_id": watch["watch_id"]})
+
+        second = await admin.call("session.create", {"profile": "coworker", "target": "agent",
+                                                   "title": "Second conversation on the same desktop"}, timeout=60)
+        second_session = second["session_id"]
+        first_desk, second_desk = await asyncio.gather(*(
+            admin.call("agent_desktop.info", {"session_id": sid}) for sid in (session, second_session)
+        ))
+        assert first_desk["desk_id"] == second_desk["desk_id"] and first_desk["port"] != second_desk["port"], (
+            "Expected the two session engines to share one compositor"
+        )
+        watches = [(await call("desktop.watch", {"session_id": sid, "mode": "live"}))["watch_id"]
+                   for sid in (session, second_session)]
+        try:
+            for watch_id in watches * 2:
+                width, height = await read_frame(client.ws, watch_id, timeout=6)
+                assert width == 960 and height > 0
+            ok(True, "Both conversation watches keep receiving frames from their shared compositor")
+        finally:
+            for watch_id in watches:
+                await call("desktop.unwatch", {"watch_id": watch_id})
+
+        # Core keeps two desktops awake. Creating two other bot desktops
+        # suspends the shared desktop without waiting for its idle timer.
+        active_sessions = []
+        for name in ("Relay capacity first", "Relay capacity second"):
+            bot = (await admin.call("bots.hire", {"bot": {"name": name},
+                                                 "agent_def": {"description": "Capacity test", "profile": "coworker"}}))["bot"]
+            assert bot["slug"], "The specialist must have a named desktop owner"
+            created = await admin.call("session.create", {"profile": "coworker", "target": "agent",
+                                                         "agent": bot["slug"], "title": name}, timeout=60)
+            active_sessions.append(created["session_id"])
+        sleeping = await admin.call("agent_desktop.info", {"session_id": session})
+        assert sleeping.get("__error__", {}).get("code") == "no_agent_desktop", "Expected the oldest desktop to be asleep"
+        for active_session in active_sessions:
+            active = await call("agent_desktop.info", {"session_id": active_session})
+            assert active["up"] and active["desk_id"] != first_desk["desk_id"], active
+
+        watches = [(await call("desktop.watch", {"session_id": active_sessions[-1], "mode": "thumb"}))["watch_id"]
+                   for _ in range(12)]
+        try:
+            rejected = await call("desktop.watch", {"session_id": session, "mode": "live"}, error="desktop_busy")
+            assert "Too many desktops" in rejected["message"], rejected
+            sleeping = await admin.call("agent_desktop.info", {"session_id": session})
+            assert sleeping.get("__error__", {}).get("code") == "no_agent_desktop", "The rejected watch woke a desktop"
+            for active_session in active_sessions:
+                assert (await call("agent_desktop.info", {"session_id": active_session}))["up"]
+            ok(True, "A rejected live watch neither wakes its desktop nor suspends another")
+        finally:
+            for watch_id in watches:
+                await call("desktop.unwatch", {"watch_id": watch_id})
+
+        resumed = await call("desktop.watch", {"session_id": session, "mode": "live"})
+        assert resumed["up"]
+        await call("desktop.unwatch", {"watch_id": resumed["watch_id"]})
     finally:
         await client.close()
         await phone.close()

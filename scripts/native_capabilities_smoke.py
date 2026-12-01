@@ -100,6 +100,17 @@ async def run(daemon, server):
     state = await start(adm, False)
     sid = state["session_id"]
     phone = await approval_phone(daemon, adm, "native-capabilities-phone")
+    limits = await adm.call("desktop.budget.get")
+    ok(type(limits.get("enforced")) is bool and {"cpu_percent", "memory_mib", "active_cap"} <= limits.keys(),
+       "the local desktop can read Core's desktop limits", limits)
+    ok(await phone.rpc.call("desktop.budget.get") == limits, "the paired phone reads the same desktop limits")
+    ok(isinstance((await adm.call("desktop.list")).get("desktops"), list), "the local desktop can read live resource usage")
+    if limits.get("enforced") is False:
+        rejected = await adm.call("desktop.budget.set", {"cpu_percent": 50, "memory_mib": 1024})
+        ok(rejected.get("__error__", {}).get("code") == "unavailable" and await adm.call("desktop.budget.get") == limits,
+           "Core without resource enforcement rejects edits without changing its desktop limits")
+    ok((await eng.call("desktop.budget.get")).get("__error__", {}).get("code") == "forbidden",
+       "the engine token cannot read the user's desktop limits")
     await until(lambda: adm.call("onboarding.get"), lambda s: not s.get("busy"), timeout=90)
     events = await turn(adm, sid, "NATIVE_CONTEXT. Search for the smoke-history marker.")
     replies = [item["ev"].get("text") for item in events if item["ev"].get("role") == "assistant"]

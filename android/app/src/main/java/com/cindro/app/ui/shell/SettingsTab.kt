@@ -40,10 +40,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cindro.app.net.JarvisRepository
+import com.cindro.app.net.DeviceClient
 import com.cindro.app.protocol.Bot
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.face.BotAppearancePicker
@@ -342,81 +346,117 @@ fun BotStudioPanel(repo: JarvisRepository, onBack: () -> Unit) {
 
 @Composable
 fun DesktopBudgetPanel(repo: JarvisRepository, activity: FragmentActivity, onBack: () -> Unit) {
+    val connection by repo.connectionState.collectAsState()
+    val connected = connection == DeviceClient.State.CONNECTED
     var budget by remember { mutableStateOf<JsonObject?>(null) }
     var usage by remember { mutableStateOf(emptyList<JsonObject>()) }
     var cpu by remember { mutableStateOf(100) }
     var memory by remember { mutableStateOf(2048) }
     var saving by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    var reload by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     var currentBots by remember { mutableStateOf(emptyList<Bot>()) }
 
-    LaunchedEffect(repo) {
-        runCatching { repo.listBots(false) }.onSuccess { currentBots = it }
-        runCatching { repo.desktopBudget() }.onSuccess {
-            budget = it
-            cpu = it.get("cpu_percent")?.asInt ?: cpu
-            memory = it.get("memory_mib")?.asInt ?: memory
-        }.onFailure { error = it.message ?: "Desktop budgets are unavailable." }
+    LaunchedEffect(repo, connected, reload) {
+        budget = null
+        usage = emptyList()
+        currentBots = emptyList()
+        error = ""
+        if (!connected) return@LaunchedEffect
+        loading = true
+        try {
+            val snapshot = repo.desktopBudget()
+            budget = snapshot
+            cpu = snapshot.get("cpu_percent")?.asInt ?: cpu
+            memory = snapshot.get("memory_mib")?.asInt ?: memory
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            error = "Couldn’t load desktop limits. Try again."
+        } finally {
+            loading = false
+        }
+        if (budget?.get("enforced")?.asBoolean != true) return@LaunchedEffect
+        try {
+            currentBots = repo.listBots(false)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            currentBots = emptyList()
+        }
         while (true) {
-            runCatching { repo.desktopResourceUsage() }.onSuccess { response ->
-                usage = response.getAsJsonArray("desktops")?.map { it.asJsonObject }.orEmpty()
+            try {
+                usage = repo.desktopResourceUsage().getAsJsonArray("desktops")?.map { it.asJsonObject }.orEmpty()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                usage = emptyList()
             }
             delay(3000)
         }
     }
     Column(Modifier.fillMaxSize().background(JarvisPalette.Background)) {
-        PanelHead("Bot desktops", "CPU and memory limits on cindro-core", onBack)
+        PanelHead("Bot desktops", "CPU and memory limits", onBack)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            val snapshot = budget
+            val snapshot = budget.takeIf { connected }
+            val status = when {
+                !connected -> "Cindro Core is offline."
+                loading -> "Loading desktop limits…"
+                snapshot?.get("enforced")?.asBoolean == false -> "This Core does not enforce desktop limits."
+                else -> ""
+            }
+            if (status.isNotEmpty()) {
+                Text(status, color = JarvisPalette.TextSecondary, modifier = Modifier.padding(vertical = 8.dp))
+            }
             if (snapshot?.get("enforced")?.asBoolean == true) {
-                Opt("Active desktop cap", "Idle desktops suspend when all slots are in use.") {
+                Opt("Maximum active desktops", "Idle desktops suspend when all slots are in use.") {
                     Text(snapshot.get("active_cap").asInt.toString(), color = JarvisPalette.TextPrimary)
                 }
-                Opt("CPU budget", "Per desktop") {
-                    BudgetStepper("${cpu}%", cpu > 25, cpu < 100,
-                        { cpu = (cpu - 5).coerceAtLeast(25) },
-                        { cpu = (cpu + 5).coerceAtMost(100) })
-                }
-                Opt("Memory budget", "Per desktop") {
-                    BudgetStepper("$memory MiB", memory > 512, memory < 4096,
-                        { memory = (memory - 128).coerceAtLeast(512) },
-                        { memory = (memory + 128).coerceAtMost(4096) })
-                }
+                BudgetSlider("CPU budget per desktop", cpu, "%", 25..100, 5, !saving) { cpu = it }
+                BudgetSlider("Memory budget per desktop", memory, " MiB", 512..4096, 128, !saving) { memory = it }
                 val canSave = !saving && (cpu != snapshot.get("cpu_percent").asInt || memory != snapshot.get("memory_mib").asInt)
                 Button(enabled = canSave, onClick = {
                         val approvedCpu = cpu
                         val approvedMemory = memory
                         scope.launch {
                             saving = true
+                            error = ""
                             try {
                                 if (Biometric.authenticate(activity, "Set desktop budgets", "$approvedCpu% CPU · $approvedMemory MiB")) {
-                                    budget = repo.setDesktopBudget(approvedCpu, approvedMemory)
-                                    error = ""
+                                    if (repo.connectionState.value == DeviceClient.State.CONNECTED) {
+                                        budget = repo.setDesktopBudget(approvedCpu, approvedMemory)
+                                    }
                                 }
                             } catch (cancel: CancellationException) {
                                 throw cancel
-                            } catch (e: Exception) {
-                                error = e.message ?: "Could not save desktop budgets."
+                            } catch (_: Exception) {
+                                error = "Couldn’t save desktop limits. Try again."
                             } finally {
                                 saving = false
                             }
                         }
                     }, modifier = Modifier.align(Alignment.End).padding(vertical = 12.dp)) {
-                    Text(if (saving) "Saving…" else "Save")
+                    Text(if (saving) "Saving…" else "Save limits")
                 }
             }
-            if (error.isNotEmpty()) Text(error, color = JarvisPalette.TextFaint, modifier = Modifier.padding(vertical = 8.dp))
-            usage.filter { it.get("budget_enforced")?.asBoolean == true }.forEach { desktop ->
+            if (connected && error.isNotEmpty()) {
+                Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
+                if (snapshot == null) TextButton(onClick = { reload++ }) { Text("Reload limits") }
+            }
+            usage.filter { connected && it.get("budget_enforced")?.asBoolean == true }.forEach { desktop ->
                 val id = desktop.get("bot_id")?.asString.orEmpty()
-                val name = currentBots.firstOrNull { it.id == id }?.name ?: id
-                if (name.isNotEmpty()) {
-                    val ram = desktop.get("memory_bytes")?.asLong?.div(1048576)?.let { "$it MiB" }
-                    val percent = desktop.get("cpu_percent")?.asDouble?.let { "${it.toInt()}% CPU" }
-                    val status = desktop.get("state")?.asString.orEmpty()
-                    Opt(name, status) {
-                        Text(listOfNotNull(ram, percent).joinToString(" · "), color = JarvisPalette.TextSecondary, fontSize = 12.sp)
-                    }
+                val name = currentBots.firstOrNull { it.id == id }?.name ?: "Companion desktop"
+                val ram = desktop.get("memory_bytes")?.asLong?.div(1048576)?.let { "$it MiB" }
+                val percent = desktop.get("cpu_percent")?.asDouble?.let { "${it.toInt()}% CPU" }
+                val desktopStatus = when (desktop.get("state")?.asString) {
+                    "asleep" -> "Asleep"
+                    "awake" -> "Awake"
+                    else -> "Status unavailable"
+                }
+                Opt(name, desktopStatus) {
+                    Text(listOfNotNull(ram, percent).joinToString(" · "), color = JarvisPalette.TextSecondary, fontSize = 12.sp)
                 }
             }
         }
@@ -424,15 +464,16 @@ fun DesktopBudgetPanel(repo: JarvisRepository, activity: FragmentActivity, onBac
 }
 
 @Composable
-private fun BudgetStepper(value: String, canDecrease: Boolean, canIncrease: Boolean,
-                          decrease: () -> Unit, increase: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(enabled = canDecrease, onClick = decrease, contentPadding = androidx.compose.foundation.layout.PaddingValues(8.dp)) {
-            Text("−")
+private fun BudgetSlider(label: String, value: Int, units: String, range: IntRange, increment: Int,
+                         enabled: Boolean, onChange: (Int) -> Unit) {
+    val labelValue = "$value$units"
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(label, color = JarvisPalette.TextPrimary, modifier = Modifier.weight(1f))
+            Text(labelValue, color = JarvisPalette.TextSecondary)
         }
-        Text(value, color = JarvisPalette.TextPrimary, fontSize = 13.sp)
-        TextButton(enabled = canIncrease, onClick = increase, contentPadding = androidx.compose.foundation.layout.PaddingValues(8.dp)) {
-            Text("+")
-        }
+        Slider(value = value.toFloat(), onValueChange = { onChange(it.roundToInt()) }, enabled = enabled,
+            valueRange = range.first.toFloat()..range.last.toFloat(), steps = (range.last - range.first) / increment - 1,
+            modifier = Modifier.semantics { contentDescription = label; stateDescription = labelValue })
     }
 }

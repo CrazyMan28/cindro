@@ -274,6 +274,7 @@ bool ControlServer::start()
         auto *syncRetry = new QTimer(this);
         syncRetry->setInterval(15000);
         connect(syncRetry, &QTimer::timeout, this, &ControlServer::retryWorkspaceSyncPauses);
+        connect(syncRetry, &QTimer::timeout, this, &ControlServer::retryWorkspaceConflictNotices);
         connect(syncRetry, &QTimer::timeout, this, &ControlServer::notifySyncthingConflicts);
         syncRetry->start();
     }
@@ -931,6 +932,9 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handleDevicesRevoke(req);
     else if (m == QStringLiteral("desktop.watch") || m == QStringLiteral("desktop.unwatch"))
         resp = dispatchDesktopRelay(client, req);
+    else if (m == QStringLiteral("desktop.list") || m == QStringLiteral("desktop.budget.get") ||
+             m == QStringLiteral("desktop.budget.set"))
+        resp = handleDesktopBudget(req);
     else if (m == QStringLiteral("agent_desktop.info"))
         resp = handleAgentDesktopInfo(req);
     else if (m == QStringLiteral("take_over.request"))
@@ -8106,16 +8110,13 @@ Response ControlServer::dispatchDesktopRelay(QWebSocket *client, const Request &
     const auto policy = DesktopRelay::limit(mode == QStringLiteral("live"), p.value(QStringLiteral("width")).toInt(),
                                            p.value(QStringLiteral("fps")).toInt());
     QPointer<QWebSocket> guard(client);
-    QString error;
-    const auto info = policy.live ? wakeDesktopForViewer(sessionId, &error) : agentDesktopFor(sessionId);
-    if (!guard)
-        return fail(QStringLiteral("closed"), QStringLiteral("The viewing connection closed"));
-    if (policy.live && !info.up)
-        return fail(error.startsWith(QStringLiteral("desktop_busy:")) ? QStringLiteral("desktop_busy")
-                                                                       : QStringLiteral("no_agent_desktop"),
-                    error.isEmpty() ? QStringLiteral("This desktop is asleep") : error);
+    // Waking a compositor can process events and evict an idle desktop. Claim
+    // the viewing slot first, then enable delivery once wake has succeeded.
+    const auto ready = std::make_shared<bool>(false);
     const QString id = m_desktopRelay.watch(guard, policy,
-        [this, sessionId, botId, deskId, policy] {
+        [this, sessionId, botId, deskId, policy, ready] {
+            if (!*ready)
+                return AgentDesktopInfo{};
             const QString target = !botId.isEmpty() && !policy.live ? botViewingSession(botId, deskId) : sessionId;
             const auto bot = botRowOf(target);
             if ((bot && bot->archived) || (!botId.isEmpty() && (!bot || bot->id != botId)) || m_emergency.isEngaged())
@@ -8131,6 +8132,17 @@ Response ControlServer::dispatchDesktopRelay(QWebSocket *client, const Request &
         return fail(QStringLiteral("desktop_busy"), QStringLiteral("Too many desktops are being watched"));
     if (policy.live)
         setDeviceDesktopViewing(sessionId, true);
+    QString error;
+    const auto info = policy.live ? wakeDesktopForViewer(sessionId, &error) : agentDesktopFor(sessionId);
+    if (!guard || guard->state() != QAbstractSocket::ConnectedState)
+        return fail(QStringLiteral("closed"), QStringLiteral("The viewing connection closed"));
+    if (policy.live && !info.up) {
+        m_desktopRelay.unwatch(guard, id);
+        return fail(error.startsWith(QStringLiteral("desktop_busy:")) ? QStringLiteral("desktop_busy")
+                                                                       : QStringLiteral("no_agent_desktop"),
+                    error.isEmpty() ? QStringLiteral("This desktop is asleep") : error);
+    }
+    *ready = true;
     if (legacyMirror)
         return Response::success(req.id, {{QStringLiteral("watch_id"), id}, {QStringLiteral("ok"), true},
                                          {QStringLiteral("session_id"), sessionId}, {QStringLiteral("width"), info.width},
