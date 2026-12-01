@@ -78,6 +78,9 @@ int main(int argc, char **argv)
           "scalar readings do not masquerade as chart history");
     check(!WidgetSpec::validate(json(R"({"type":"chart","kind":"scatter","series":[{"label":"A","values":[{"x":1,"z":4}]}]})")).isEmpty(),
           "invalid scatter chart rejected");
+    const auto chartFieldError = WidgetSpec::validate(json(R"({"type":"chart","kind":"line","max":100,"series":[{"label":"A","values":[10,20]}]})"));
+    check(chartFieldError.contains(u"spec.max is unsupported"_s) && chartFieldError.contains(u"kind, labels, series, title"_s),
+          "chart validation explains which fields to use after a rejected range");
     check(!WidgetSpec::validate(json(R"({"type":"button","text":"Approve","action":{"approval_id":"abc","send":"allow"}})")).isEmpty(),
           "trusted actions cannot be forged");
     check(!WidgetSpec::validate(json(R"({"type":"button","text":"Run","action":{"shell":"id"}})")).isEmpty(),

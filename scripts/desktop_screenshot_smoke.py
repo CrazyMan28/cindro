@@ -24,7 +24,8 @@ from smoke_lib import Daemon, FAKE_CODEX_ECHO, control, find_jarvisd, finish, ok
 
 
 SHARE = "computer_use__share_desktop_screenshot"
-OBSERVE = "computer_use__desktop_screenshot"
+OBSERVE = "computer_use__inspect_desktop"
+LEGACY_OBSERVE = "computer_use__desktop_screenshot"
 
 
 async def tool(auth, name, args):
@@ -78,7 +79,7 @@ async def run(lab, model):
         auth = await admin.call("mcp.gateway.token", params)
         status, result = await mcp(auth, "tools/list")
         catalog = {tool["name"]: tool for tool in result["result"]["tools"]}
-        assert status == 200 and SHARE in catalog and OBSERVE in catalog
+        assert status == 200 and SHARE in catalog and OBSERVE in catalog and LEGACY_OBSERVE not in catalog
         assert "never adds a chat attachment" in catalog[OBSERVE]["description"]
         previous = len(attachments(admin, sid))
         observed = await tool(auth, OBSERVE, {"max_width": 320})
@@ -86,6 +87,8 @@ async def run(lab, model):
         observation = json.loads(next(item["text"] for item in observed if item.get("type") == "text"))
         assert observation["published"] is False and "no screenshot was attached" in observation["attachment_guidance"]
         assert 0 < observation["image_size"]["w"] <= 320
+        legacy = await tool(auth, LEGACY_OBSERVE, {"max_width": 320})
+        decode(next(item["data"] for item in legacy if item.get("type") == "image"))
         history = await admin.call("session.history", {**params, "compact": True})
         assert sum(row["ev"].get("kind") == "attachment" for row in history["events"]) == previous
         ok(True, "Inspection returns real desktop pixels to the caller without attaching them")

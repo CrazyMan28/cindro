@@ -13,6 +13,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from chat_widgets_smoke import mcp
+from native_capabilities_smoke import call as native_tool
 from onboarding_smoke import NATIVE_CARD_FIXTURE, history, start, until
 from smoke_lib import Daemon, approval_phone, control
 
@@ -358,6 +359,31 @@ async def test(d, device, apk):
     print("Android rendered the native proposal, edited and hired the bot with signed approval, "
           "opened its permanent chat, and rendered one executive user bubble.")
     await verify_launcher_preview(admin, device, standing)
+
+    # The installed APK must post the scheduled alert into Android's own
+    # notification shade, even when its conversation is off-screen.
+    await device.run("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
+    await device.run("shell", "input", "keyevent", "KEYCODE_HOME")
+    title = "Cindro timer delivery check"
+    body = "Check the scheduled Android notification."
+    gateway = await admin.call("mcp.gateway.token", {"session_id": sid})
+    pending = await native_tool(gateway, "schedule_reminder", {
+        "name": title, "when": "in 12 seconds", "prompt": body, "tz": "America/Chicago",
+    })
+    assert pending.get("state") == "needs_approval", pending
+    accepted = await signer.approve(pending["approval_id"], session_id=sid)
+    assert "__error__" not in accepted, accepted
+
+    async def android_notifications():
+        dump = await device.run("shell", "dumpsys", "notification", "--noredact")
+        return {"posted": any(APP.encode() in record and title.encode() in record and body.encode() in record
+                               for record in dump.split(b"NotificationRecord("))}
+
+    await until(android_notifications, lambda state: state["posted"], timeout=45)
+    await device.run("shell", "cmd", "statusbar", "expand-notifications")
+    await device.wait(title)
+    await device.capture("12-scheduled-reminder-notification")
+    print("Android's notification shade displayed the reminder after signed approval and its scheduled deadline.")
 
 
 def main():

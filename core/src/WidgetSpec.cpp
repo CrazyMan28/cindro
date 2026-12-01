@@ -459,8 +459,12 @@ public:
             const QString propertyPath = path + u'.' + (knownKey(key) ? key : u"<property>"_s);
             if (key == u"type"_s || (depth == 0 && (key == u"state"_s || key == u"bindings"_s)))
                 continue;
-            if (!common.contains(key) && !supported->contains(key))
-                return reject(propertyPath + u" is unsupported for the "_s + type + u" component."_s);
+            if (!common.contains(key) && !supported->contains(key)) {
+                QString message = propertyPath + u" is unsupported for the "_s + type + u" component."_s;
+                if (!supported->isEmpty())
+                    message += u" Its component-specific fields are "_s + supported->join(u", "_s) + u'.';
+                return reject(message);
+            }
 
             if (!bindings.isEmpty() && expressionsAllowed.contains(key) && templateText(data))
                 return reject(propertyPath + templateHint());
@@ -649,6 +653,7 @@ accordion, carousel with pages and optional labels. Visuals: heading/text/markdo
 table (headers, rows of cell arrays), list/timeline (rows of {text,sub,badge}), progress/gauge (value),
 chart (kind=line/bar/area/pie/donut/scatter, labels, series=[{label,values,color}], scatter point={x,y}),
 rect, divider, spacer, safe SVG/vector canvas, inline PNG, and explicit HTTPS links.
+Charts scale their axes automatically. Gauges and progress bars accept numeric min and max.
 Local controls: checkbox, switch, slider, input, textarea, select, radio, segmented, date, time.
 Declare initial primitive state in spec.state and bind controls to keys by bind. Use JSON objects
 {"get":"key"} or {"op":"operation","args":[...]} for text, label, title, value or visibleWhen.

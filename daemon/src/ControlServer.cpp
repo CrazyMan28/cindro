@@ -4930,7 +4930,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         m_coworkGuided.insert(sessionId);
         guide = QStringLiteral("Your computer_use tools target your own isolated Cindro desktop. "
             "Discover the available tools before promising a desktop or device action. "
-            "Use session_info for geometry. Use desktop_screenshot only to inspect the screen yourself.\n");
+            "Use session_info for geometry. Desktop inspection is for your own visual reasoning.\n");
     } else if (!m_config.isServer() && !isSubagent && (m_agentDesktops.has(sessionId) || autoGlobalEngine) &&
                !m_coworkGuided.contains(sessionId)) {
         m_coworkGuided.insert(sessionId);
@@ -5227,9 +5227,13 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             instructions += QStringLiteral("\nTo show the user your private desktop in chat, including requests such as "
                 "\"show me your screen\" or \"send me a screenshot,\" call computer_use__share_desktop_screenshot directly. "
                 "It captures and attaches the image in one call. Wait for published:true and a file_id before saying "
-                "you shared it. desktop_screenshot is for your own visual inspection only and never attaches an image. "
+                "you shared it. computer_use__inspect_desktop is for your own visual inspection and never attaches an image. "
                 "If sharing is unavailable or fails, say so. Never substitute a capture of the user's real screen.");
-        instructions += QStringLiteral("\nWhen a chart, comparison, interactive checklist, quiz, calculator or form would help "
+        instructions += QStringLiteral("\nFor a reminder requested by the user, call native__schedule_reminder. "
+            "For example, 'remind me in five minutes to start the tea' uses name 'Tea', when 'in 5 minutes', "
+            "and prompt 'Start the tea.' Report a pending approval as pending. "
+            "Say the reminder is scheduled only when Core confirms it. If the tool is unavailable or fails, say it was not scheduled."
+            "\nWhen a chart, comparison, interactive checklist, quiz, calculator or form would help "
             "the user, call render_widget to create it inline. Follow the tool's schema and compact dashboard examples. "
             "For live readings put the binding expression in a JSON object, such as {\"get\":\"uptime\"}, "
             "and use format_duration for uptime. Text templates never resolve to live data. "
@@ -17664,11 +17668,15 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
                 QJsonObject tool = entry.toObject();
                 const QString name = tool.value(QStringLiteral("name")).toString();
                 if (gatewayDesktopToolAllowed(name, m_config.isServer(), phoneOnline)) {
-                    tool.insert(QStringLiteral("name"), key + QStringLiteral("__") + name);
+                    const bool privateInspection = name == QStringLiteral("desktop_screenshot") &&
+                        key == QStringLiteral("computer_use") && canShareScreenshot;
+                    // Keep distinct names for viewing pixels and publishing an attachment.
+                    tool.insert(QStringLiteral("name"), key + QStringLiteral("__") +
+                        (privateInspection ? QStringLiteral("inspect_desktop") : name));
                     if (name == QStringLiteral("desktop_screenshot")) {
                         QString description = QStringLiteral("Inspect desktop pixels for your own reasoning and mouse coordinates. "
                                                              "The image is returned to you only; this never adds a chat attachment. ");
-                        if (key == QStringLiteral("computer_use") && canShareScreenshot)
+                        if (privateInspection)
                             description += QStringLiteral("To show the user a screenshot, call computer_use__share_desktop_screenshot. ");
                         tool.insert(QStringLiteral("description"), description + tool.value(QStringLiteral("description")).toString());
                     }
@@ -17883,12 +17891,18 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     if (serverKey == QStringLiteral("computer_use") || serverKey == QStringLiteral("real_screen")) {
         const auto desktop = gatewayDesktop(sessionId, serverKey);
         const bool phoneOnline = m_phoneAuthenticated && !readPhoneEnv().agentToken.isEmpty();
-        if (!desktop || !gatewayDesktopToolAllowed(tool, m_config.isServer(), phoneOnline))
+        const bool privateInspection = tool == QStringLiteral("inspect_desktop");
+        if (privateInspection && (serverKey != QStringLiteral("computer_use") || !m_agentDesktops.info(sessionId).up ||
+            !bot || bot->kind == QStringLiteral("worker") || bot->archived || row->standingBotId.isEmpty()))
+            return toolText(QStringLiteral("Private desktop inspection is unavailable."), true);
+        // The engine and resumed providers retain the legacy observation name.
+        const QString desktopTool = privateInspection ? QStringLiteral("desktop_screenshot") : tool;
+        if (!desktop || !gatewayDesktopToolAllowed(desktopTool, m_config.isServer(), phoneOnline))
             return toolText(QStringLiteral("This desktop tool is unavailable."), true);
         // Computer-use enforces its own live policy and per-session compositor routing.
-        const McpCallResult result = McpRegistry::callTool(*desktop, tool, args, 120000);
+        const McpCallResult result = McpRegistry::callTool(*desktop, desktopTool, args, 120000);
         m_audit.record(QStringLiteral("mcp.gateway.call"), result.ok, QStringLiteral("low"),
-                       QStringLiteral("%1 via %2 (policy rev %3)").arg(tool, serverKey).arg(m_policy.rev()), sessionId);
+                       QStringLiteral("%1 via %2 (policy rev %3)").arg(desktopTool, serverKey).arg(m_policy.rev()), sessionId);
         if (!result.ok)
             return toolText(Redactor::redact(result.error), true);
         QJsonArray content;
@@ -17905,7 +17919,7 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
                 captured = true;
             }
         }
-        if (captured && tool == QStringLiteral("desktop_screenshot")) {
+        if (captured && desktopTool == QStringLiteral("desktop_screenshot")) {
             QString message = QStringLiteral("Inspection only: no screenshot was attached to the conversation.");
             if (serverKey == QStringLiteral("computer_use") && m_agentDesktops.info(sessionId).up && bot &&
                 bot->kind != QStringLiteral("worker") && !bot->archived && !row->standingBotId.isEmpty())

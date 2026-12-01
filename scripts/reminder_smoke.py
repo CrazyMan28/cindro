@@ -17,7 +17,10 @@ CLOCK_PROBE = "What zone does Core see for this clock probe?"
 CLOCK_FIXTURE = FIXTURE.replace(
     '        emit(id=rid, result=result)',
     '        if "clock probe?" in text:\n'
-    '            response = next((line for line in text.splitlines() if line.startswith("[Cindro Core clock")), "Missing Core clock")\n'
+    '            import os\n'
+    '            clock = next((line for line in text.splitlines() if line.startswith("[Cindro Core clock")), "")\n'
+    '            Path(os.environ["HOME"], "core-clock-probe.txt").write_text(clock)\n'
+    '            response = "The clock check ran."\n'
     '        emit(id=rid, result=result)',
 ).replace(
     'assert data.get("sandbox") == "read-only", data',
@@ -45,11 +48,10 @@ async def check_delivery(daemon, model, delay):
                                                 "time_zone": "America/Chicago"})).get("accepted")
     assert await wait_for(lambda: len(recent_finals()) > before, 35), "clock probe did not finish"
     transcript = await history(desktop, sid)
-    ok(any(event["ev"].get("role") == "assistant" and "[Cindro Core clock for this turn]" in
-           event["ev"].get("text", "") and "America/Chicago" in event["ev"].get("text", "")
-           for event in transcript), "the provider sees a fresh Core clock and the phone's IANA zone",
-       [item["ev"].get("text", item["ev"].get("message")) for item in transcript
-        if item["ev"].get("role") == "assistant" or item["ev"].get("kind") == "error"])
+    observed = Path(daemon.home, "core-clock-probe.txt")
+    guidance = observed.read_text() if observed.is_file() else ""
+    ok("[Cindro Core clock for this turn]" in guidance and "America/Chicago" in guidance,
+       "the provider sees a fresh Core clock and the phone's IANA zone", guidance)
     ok(any(event["ev"].get("role") == "user" and event["ev"].get("text") == CLOCK_PROBE for event in transcript),
        "provider time guidance does not alter the persisted user message")
 
@@ -78,12 +80,23 @@ async def check_delivery(daemon, model, delay):
         picked = await desktop.call("session.switch_brain", {"session_id": sid, "brain": "api", "model": model})
         assert picked.get("ok"), picked
         request = f'Remind me {seconds}. Call it "{name}" and make the reminder say "{message}"'
+        before = len(recent_finals())
         assert (await phone.rpc.call("session.send", {"session_id": sid, "text": request,
                                                      "time_zone": "America/Chicago"})).get("accepted")
 
-        async def proposal():
+        async def pending_reminders():
             return [entry for entry in (await phone.rpc.call("approval.pending")).get("approvals", [])
                     if entry.get("card", {}).get("title") == "Schedule a reminder"]
+
+        async def proposal():
+            pending = await pending_reminders()
+            if not pending and len(recent_finals()) > before:
+                # The provider final is received on a different socket than the
+                # pending response. Refresh once after the observed final.
+                pending = await pending_reminders()
+                if not pending:
+                    raise AssertionError("the real model finished without requesting a reminder approval")
+            return pending
 
         pending = await wait_for(proposal, 600, 0.4)
         assert pending, "the real model did not request a reminder approval"
