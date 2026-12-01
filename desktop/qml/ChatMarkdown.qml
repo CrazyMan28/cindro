@@ -5,7 +5,8 @@ TextEdit {
     id: message
     property string markdown: ""
     property int textSize: Math.round(14 * Theme.chatScale)
-    readonly property string messageHtml: markdown ? bridge.formatChatMarkdown(markdown, Theme.violet) : ""
+    readonly property string messageHtml: markdown && typeof bridge !== "undefined" && bridge
+        ? bridge.formatChatMarkdown(markdown, Theme.violet) : ""
     property string hoveredLink: ""
     text: messageHtml
     textFormat: TextEdit.RichText
@@ -18,7 +19,7 @@ TextEdit {
     wrapMode: TextEdit.Wrap
     font.family: Theme.fontSans
     font.pixelSize: textSize
-    Accessible.name: message.getText(0, message.length)
+    Accessible.name: message.text ? message.getText(0, message.length) : ""
 
     HoverHandler {
         cursorShape: message.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor

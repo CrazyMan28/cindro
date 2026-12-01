@@ -7,12 +7,14 @@ package com.cindro.app.ui.face
  */
 data class FaceSignals(
     val available: Boolean = true,
+    val awaitingApproval: Boolean = false,
     val urgent: Boolean = false,
     val awaitingUser: Boolean = false,
     val paused: Boolean = false,
     val listening: Boolean = false,
     val speaking: Boolean = false,
     val toolRunning: Boolean = false,
+    val workerRunning: Boolean = false,
     val modelTurn: Boolean = false,
     val verifiedRecently: Boolean = false,
     val newEventRecently: Boolean = false,
@@ -30,15 +32,19 @@ object FaceStates {
     const val ALERT = "alert"
     const val SLEEPING = "sleeping"
     const val OFFLINE = "offline"
+    const val APPROVAL = "approval"
+    const val USING_TOOL = "using_tool"
 
     fun from(s: FaceSignals): String = when {
         !s.available -> OFFLINE
         s.urgent -> ALERT
+        s.awaitingApproval -> APPROVAL
         s.awaitingUser -> BLOCKED
         s.paused -> SLEEPING
         s.listening -> LISTENING
         s.speaking -> TALKING
-        s.toolRunning -> WORKING
+        s.toolRunning -> USING_TOOL
+        s.workerRunning -> WORKING
         s.modelTurn -> THINKING
         s.verifiedRecently -> HAPPY
         s.newEventRecently -> SURPRISED
@@ -51,13 +57,13 @@ object FaceStates {
     /**
      * The state a notification's large icon snapshots, from the push kind alone (the
      * notification is posted the moment the event arrives):
-     *  - approval_needed / auth → an approval waiting on the user → blocked
+     *  - approval_needed / auth → an approval waiting on the user → approval
      *  - task_done → task just verified → happy
      *  - anything else (session_opened, file_offer, file_ready…) → a new event → surprised
      */
     fun forNotificationKind(kind: String): String = from(
         FaceSignals(
-            awaitingUser = kind == "approval_needed" || kind == "auth",
+            awaitingApproval = kind == "approval_needed" || kind == "auth",
             verifiedRecently = kind == "task_done",
             newEventRecently = true,
         ),

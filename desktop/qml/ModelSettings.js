@@ -27,7 +27,7 @@ var roles = {
 }
 
 var botStates = {
-    idle: "Ready", working: "Working", thinking: "Thinking", talking: "Talking", blocked: "Needs you",
+    idle: "Ready", working: "Working", using_tool: "Using a tool", approval: "Waiting for approval", thinking: "Thinking", talking: "Talking", blocked: "Needs you",
     happy: "Done", sleeping: "Paused", alert: "Urgent", listening: "Listening", offline: "Offline", surprised: "Active"
 }
 

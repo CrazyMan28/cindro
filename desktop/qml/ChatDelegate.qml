@@ -52,6 +52,8 @@ Item {
         appear.stop()
         del.opacity = 1
         slide.y = 0
+        if (loader.item && loader.item.expanded !== undefined)
+            loader.item.expanded = false
         if (del.animateIn && del.presentationActive) appear.start()
     }
 
@@ -230,6 +232,13 @@ Item {
                 : outputText
             readonly property string server: td.s || ""
             property bool expanded: false
+            activeFocusOnTab: del.presentationActive
+            Accessible.role: Accessible.Button
+            Accessible.name: toolCard.td.l || del.toolName
+            Accessible.description: expanded ? qsTr("Hide tool details") : qsTr("Show tool details")
+            Accessible.onPressAction: expanded = !expanded
+            Keys.onReturnPressed: expanded = !expanded
+            Keys.onSpacePressed: expanded = !expanded
             implicitHeight: toolCol.implicitHeight + 16
             Behavior on implicitHeight {
                 NumberAnimation {
@@ -240,7 +249,8 @@ Item {
             // the prototype .tool card
             color: Tokens.s1
             border.width: 1
-            border.color: toolDone && !del.ok ? Qt.rgba(1, 0.353, 0.373, 0.3) : Tokens.line
+            border.color: activeFocus ? Theme.accent
+                : toolDone && !del.ok ? Theme.danger : Theme.hairlineSoft
             clip: true
 
             MouseArea {
@@ -445,6 +455,13 @@ Item {
                 ? bodyText.substring(0, 4000) + "\n… (" + bodyText.length + " chars, truncated)"
                 : bodyText
             property bool expanded: false
+            activeFocusOnTab: del.presentationActive
+            Accessible.role: Accessible.Button
+            Accessible.name: thinkCard.active ? qsTr("Thinking") : qsTr("Reasoning")
+            Accessible.description: expanded ? qsTr("Hide reasoning details") : qsTr("Show reasoning details")
+            Accessible.onPressAction: expanded = !expanded
+            Keys.onReturnPressed: expanded = !expanded
+            Keys.onSpacePressed: expanded = !expanded
             implicitHeight: thinkCol.implicitHeight + 16
             Behavior on implicitHeight {
                 NumberAnimation {
@@ -454,7 +471,7 @@ Item {
             }
             color: Theme.surfaceDeep
             border.width: 1
-            border.color: thinkCard.active ? Theme.accentDim : Theme.hairlineSoft
+            border.color: activeFocus ? Theme.accent : thinkCard.active ? Theme.accentDim : Theme.hairlineSoft
             clip: true
 
             // Local per-second tick for the "Ns" label — kept OUT of the shared
@@ -606,7 +623,7 @@ Item {
                     }
                     ChatMarkdown {
                         Layout.fillWidth: true
-                        markdown: del.isUser ? "" : msgRow.body
+                        markdown: del.isUser ? "" : del.text
 
                     }
                 }

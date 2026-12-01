@@ -14400,7 +14400,8 @@ QString ControlServer::executiveFaceState()
 {
     // Most urgent first: needs-you beats busy beats a recent success beats idle.
     static const QStringList urgency = {
-        QStringLiteral("alert"), QStringLiteral("blocked"), QStringLiteral("working"),
+        QStringLiteral("alert"), QStringLiteral("approval"), QStringLiteral("blocked"),
+        QStringLiteral("using_tool"), QStringLiteral("working"),
         QStringLiteral("talking"), QStringLiteral("thinking"), QStringLiteral("listening"),
         QStringLiteral("surprised"), QStringLiteral("happy"), QStringLiteral("idle"),
         QStringLiteral("sleeping")};
@@ -14411,7 +14412,7 @@ QString ControlServer::executiveFaceState()
     // Registry asks with no session still need the user.
     for (auto it = m_pendingApprovals.cbegin(); it != m_pendingApprovals.cend(); ++it)
         if (it->sessionId.isEmpty() && it->expiresAt > now)
-            best = qMin(best, int(urgency.indexOf(QStringLiteral("blocked"))));
+            best = qMin(best, int(urgency.indexOf(QStringLiteral("approval"))));
     for (const SessionRow &row : m_store.list()) {
         if (!row.parentSessionId.isEmpty())
             continue;
@@ -14439,7 +14440,7 @@ QString ControlServer::faceStateFor(const QString &sessionId, qint64 nowMs) cons
             break;
         }
     }
-    sig.decisionPending = sig.decisionPending || (busy && ft.askingUser);
+    sig.inputPending = busy && ft.askingUser;
     sig.toolRunning = busy && ft.toolRunning;
     // A dispatched subagent of this session still running = a worker running.
     for (auto it = m_subagentPendingWake.cbegin(); it != m_subagentPendingWake.cend(); ++it) {
@@ -16776,7 +16777,7 @@ Response ControlServer::renderChatWidget(const SessionRow &row, const QJsonObjec
 
     CanonicalAction presentation;
     presentation.tool = QStringLiteral("widget.render");
-    presentation.actor = owner->id;
+    presentation.actor = sessionBot(row.id);
     const Decision permission = decideAction(presentation, row.id);
     if (permission.decision != QStringLiteral("allow"))
         return bad(QStringLiteral("Cindro's current permissions block publishing this widget."));
@@ -16842,7 +16843,7 @@ Response ControlServer::shareDesktopScreenshot(const SessionRow &row, const QJso
     CanonicalAction screenshot;
     screenshot.tool = QStringLiteral("desktop.screenshot");
     screenshot.target = QStringLiteral("desktop:agent");
-    screenshot.actor = owner->id;
+    screenshot.actor = sessionBot(row.id);
     screenshot.dataDomain = agentDesktopDomain(row.id);
     if (decideAction(screenshot, row.id).decision != QStringLiteral("allow"))
         return failed(QStringLiteral("Cindro's current permissions block this screen capture."));
@@ -17111,9 +17112,9 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         if (params.contains(QStringLiteral("arguments")) && !params.value(QStringLiteral("arguments")).isObject())
             return toolText(QStringLiteral("Tool arguments must be an object."), true);
         const auto encode = [toolText](const Response &result) {
-            const QString output = result.ok ? QString::fromUtf8(QJsonDocument(result.result).toJson(QJsonDocument::Compact))
-                                             : result.errorMessage;
-            const QString text = Redactor::redact(output);
+            const QString text = result.ok
+                ? QString::fromUtf8(QJsonDocument(redactNativeToolResult(result.result)).toJson(QJsonDocument::Compact))
+                : Redactor::redact(result.errorMessage);
             if (text.size() > 240000)
                 return toolText(QStringLiteral("The result is too large. Request fewer or more focused results."), true);
             return toolText(text, !result.ok);

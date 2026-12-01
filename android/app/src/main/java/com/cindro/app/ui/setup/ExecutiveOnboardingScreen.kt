@@ -1,8 +1,6 @@
 package com.cindro.app.ui.setup
 
 import androidx.compose.foundation.background
-import android.app.TimePickerDialog
-import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +46,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cindro.app.approvals.ApprovalActivity
 import com.cindro.app.net.DeviceClient
@@ -63,6 +64,8 @@ import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.face.BotFace
 import com.cindro.app.ui.face.BotAppearancePicker
 import com.cindro.app.ui.theme.ChoiceField
+import com.cindro.app.ui.theme.TimeField
+import com.cindro.app.ui.theme.TimeZoneField
 import com.cindro.app.ui.theme.effortTitle
 import com.cindro.app.ui.theme.effortDescription
 import com.cindro.app.ui.util.Biometric
@@ -70,11 +73,6 @@ import com.google.gson.JsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.LocalTime
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
-import java.util.Locale
 
 private fun JsonObject.text(key: String) = get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
 private fun JsonObject.flag(key: String) = get(key)?.takeIf { it.isJsonPrimitive }?.asBoolean == true
@@ -275,11 +273,14 @@ fun ExecutiveOnboardingScreen(
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = e.message.orEmpty() }
     }
-    LaunchedEffect(sid, online) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(sid, online, lifecycle) {
         if (!online || sid.isBlank()) return@LaunchedEffect
-        while (true) {
-            repo.widgetViewing(sid, active = true, kind = "chat")
-            delay(20_000)
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                repo.widgetViewing(sid, active = true, kind = "chat")
+                delay(20_000)
+            }
         }
     }
     LaunchedEffect(ordered.size) {
@@ -778,7 +779,7 @@ private fun AccessOptions(
     ChoiceField("Permission", decisions, current("decision")) { change("decision", it) }
 }
 
-private fun connectorAccessTitle(scope: String): String {
+internal fun connectorAccessTitle(scope: String): String {
     val parts = scope.split(Regex("[.:]"))
     val service = when (parts.firstOrNull()) {
         "calendar" -> "Google Calendar"
@@ -798,19 +799,9 @@ private fun connectorAccessTitle(scope: String): String {
 
 @Composable
 private fun BriefingOptions(time: String, days: String, zone: String, change: (String, String) -> Unit) {
-    val context = LocalContext.current
-    val local = remember(time) { runCatching { LocalTime.parse(time) }.getOrDefault(LocalTime.of(8, 0)) }
-    val timeLabel = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(Locale.getDefault()).format(local)
-    val zones = remember {
-        (ZoneId.getAvailableZoneIds() + "UTC").sorted().map { it to it.replace('_', ' ').replace("/", " / ") }
-    }
-    TextButton(onClick = {
-        TimePickerDialog(context, { _, hour, minute ->
-            change("time", String.format(Locale.ROOT, "%02d:%02d", hour, minute))
-        }, local.hour, local.minute, DateFormat.is24HourFormat(context)).show()
-    }) { Text("Time · $timeLabel") }
+    TimeField("Time", time) { change("time", it) }
     ChoiceField("Repeats", listOf("daily" to "Every day", "weekdays" to "Weekdays"), days) { change("days", it) }
-    ChoiceField("Time zone", zones, zone, searchable = true) { change("tz", it) }
+    TimeZoneField(zone) { change("tz", it) }
 }
 
 @Composable

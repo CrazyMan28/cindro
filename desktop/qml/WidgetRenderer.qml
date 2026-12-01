@@ -478,6 +478,7 @@ Item {
             presentationActive: root.presentationActive
             node: {
                 const chart = Object.assign({}, root.node)
+                chart.snapshot = !!root.stateContext.node.snapshot
                 chart.series = root.asArray(chart.series).map(series => {
                     const source = series.values && series.values.get ? root.evaluate(series.values) : series.values
                     const values = root.asArray(source).map(value => {
@@ -909,7 +910,8 @@ Item {
             implicitHeight: 8
             Accessible.role: Accessible.ProgressBar
             Accessible.name: String(root.prop("label", qsTr("Progress")))
-            Accessible.description: measured === null ? qsTr("Waiting for data") : String(measured)
+            Accessible.description: measured === null ? root.stateContext.node.snapshot
+                ? qsTr("No captured value") : qsTr("Waiting for data") : String(measured)
             Rectangle {
                 id: track
                 anchors.fill: parent
@@ -955,7 +957,8 @@ Item {
                     wrapMode: Text.Wrap
                 }
                 Text {
-                    text: gauge.measured === null ? qsTr("Waiting for data") : String(gauge.measured)
+                    text: gauge.measured === null ? root.stateContext.node.snapshot
+                          ? qsTr("No captured value") : qsTr("Waiting for data") : String(gauge.measured)
                           + (root.node.unit ? " " + root.node.unit : "")
                     textFormat: Text.PlainText
                     color: Theme.text
@@ -969,7 +972,8 @@ Item {
                 Layout.preferredHeight: 7
                 Accessible.role: Accessible.ProgressBar
                 Accessible.name: String(root.prop("label", qsTr("Value")))
-                Accessible.description: gauge.measured === null ? qsTr("Waiting for data") : String(gauge.measured)
+                Accessible.description: gauge.measured === null ? root.stateContext.node.snapshot
+                    ? qsTr("No captured value") : qsTr("Waiting for data") : String(gauge.measured)
                 radius: 4
                 color: Theme.surfaceStrong
                 Rectangle {
@@ -1102,7 +1106,7 @@ Item {
                 x: gcont.pad; y: gcont.pad
                 width: Math.max(0, gcont.width - gcont.pad * 2)
                 columns: root.localActionsOnly ? Math.max(1, Math.min(
-                    root.numOr(root.node.cols, 2), Math.floor(width / 145)))
+                    root.numOr(root.node.cols, 2), Math.floor(width / 185)))
                     : Math.max(1, root.numOr(root.node.cols, 2))
                 uniformCellWidths: root.localActionsOnly
                 rowSpacing: root.numOr(root.node ? root.node.gap : undefined, 8)

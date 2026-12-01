@@ -114,10 +114,11 @@ QString rasterPreview(const QByteArray &base64, int maxEncodedSize)
 
 QString Bridge::formatChatMarkdown(const QString &markdown, const QColor &linkColor) const
 {
+    constexpr int maxDisplayChars = 12000;
     QTextDocument document;
     auto features = QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub);
     features.setFlag(QTextDocument::MarkdownNoHTML);
-    document.setMarkdown(markdown.left(12000), features);
+    document.setMarkdown(markdown.left(maxDisplayChars), features);
 
     // Qt's Markdown parser understands reference links and entities. Inspect its
     // normalized formats instead of filtering Markdown with a URL regex.
@@ -173,12 +174,18 @@ QString Bridge::formatChatMarkdown(const QString &markdown, const QColor &linkCo
         else
             cursor.insertText(it->replacement, it->format);
     }
+    if (markdown.size() > maxDisplayChars) {
+        QTextCursor cursor(&document);
+        cursor.movePosition(QTextCursor::End);
+        cursor.insertBlock(QTextBlockFormat{}, QTextCharFormat{});
+        cursor.insertText(tr("… This message was shortened for display."));
+    }
     const QString html = document.toHtml();
     const auto start = html.indexOf(QLatin1String("<body"));
     const auto content = html.indexOf(QLatin1Char('>'), start) + 1;
     const auto end = html.lastIndexOf(QLatin1String("</body>"));
     return start >= 0 && content > start && end >= content
-        ? html.mid(content, end - content) : markdown.left(12000).toHtmlEscaped();
+        ? html.mid(content, end - content) : markdown.left(maxDisplayChars).toHtmlEscaped();
 }
 
 void Bridge::loadChatAttachment(const QString &sessionId, const QString &fileId)
@@ -5129,6 +5136,12 @@ void Bridge::onTextMessageReceived(const QString &message)
             if (sid != m_sessionId)
                 return;
         }
+        // A detached widget can keep a second chat subscribed. Only its widget
+        // events belong in this window; the other chat must not clear an active
+        // desktop overlay or produce turn notifications through this route.
+        if (sid != m_sessionId && sid != m_voiceSessionId && sid != m_coworkerSessionId
+            && m_poppedWidgetSessions.values().contains(sid))
+            return;
         // COMPUTER-page events (agent_pointer / driving.state / mirror.state) are
         // consumed by the overlay + video poller and are NOT chat transcript rows.
         if (handleComputerEvent(sid, evMap))

@@ -134,6 +134,8 @@ void expectCurrentSchema(Probe &p, const char *label)
           p.col("schedules", "webhook_token"),
       "schedules workflow columns");
     c(p.col("events", "message_id"), "user messages have a stable ID column");
+    c(p.col("events", "widget_id") && p.col("events", "widget_live") && p.col("events", "attachment_id"),
+      "widgets and attachments have scoped event index columns");
     c(p.col("audit", "prev_hash") && p.col("audit", "hash") && p.col("audit", "actor"),
       "audit chain + actor columns");
     c(p.count(QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE name IN "
@@ -157,8 +159,8 @@ int main(int argc, char **argv)
         expectCurrentSchema(p, "fresh");
         check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_version")) == 5,
               "fresh: one schema_version row per component");
-        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 12,
-              "fresh: twelve schema steps logged");
+        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 13,
+              "fresh: thirteen schema steps logged");
         check(p.str(QStringLiteral("SELECT description FROM schema_migrations WHERE component='sessions' AND version=1"))
                   .indexOf(QStringLiteral("adopted")) < 0,
               "fresh: baseline not marked as adopted");

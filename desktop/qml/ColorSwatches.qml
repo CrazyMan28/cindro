@@ -12,7 +12,7 @@ ColumnLayout {
     signal picked(string value)
     signal previewed(string value)
     readonly property var colors: [
-        [qsTr("Pearl"), "#f4f4f5"], [qsTr("Sky"), "#6aa8ff"], [qsTr("Iris"), "#b095f5"],
+        [qsTr("Pearl"), "#e8eaed"], [qsTr("Sky"), "#6aa8ff"], [qsTr("Iris"), "#b095f5"],
         [qsTr("Rose"), "#f087a8"], [qsTr("Saffron"), "#f5b958"], [qsTr("Mint"), "#70d5ad"],
         [qsTr("Lagoon"), "#42c5cc"], [qsTr("Copper"), "#dc916e"]
     ]

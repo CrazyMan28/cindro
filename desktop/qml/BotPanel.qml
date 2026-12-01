@@ -23,7 +23,7 @@ Rectangle {
     readonly property var ident: bot.identity || ({})
     readonly property var face: panel.face || ({})
     readonly property bool pinned: ((bridge.uiPrefs || {}).pins || []).indexOf(botId) >= 0
-    readonly property var stateWord: ({ idle: "Idle", thinking: "Thinking", working: "Working", talking: "Talking", blocked: "Needs you",
+    readonly property var stateWord: ({ idle: "Idle", thinking: "Thinking", working: "Working", using_tool: "Using a tool", approval: "Waiting for approval", talking: "Talking", blocked: "Needs you",
                                        happy: "Done", sleeping: "Paused", alert: "Urgent", listening: "Listening", offline: "Offline" })
     function roleOf(k) { return k === "executive" ? "Executive" : k === "worker" ? "Worker" : "Specialist" }
 

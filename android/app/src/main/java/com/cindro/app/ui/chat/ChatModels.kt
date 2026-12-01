@@ -67,7 +67,12 @@ sealed interface ChatItem {
     ) : ChatItem
 
     @Immutable
-    data class ConnectorSettings(override val id: String) : ChatItem
+    data class ConnectorSettings(
+        override val id: String,
+        val service: String = "",
+        val botId: String = "",
+        val purpose: String = "",
+    ) : ChatItem
 
     @Immutable
     data class SetupReview(override val id: String, val name: String?, val specialistCardId: String? = null) : ChatItem

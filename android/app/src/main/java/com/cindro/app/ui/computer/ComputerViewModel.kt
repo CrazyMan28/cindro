@@ -24,6 +24,7 @@ data class ComputerUiState(
     val sessions: List<Session> = emptyList(),
     val selected: String? = null,
     val mirroring: Boolean = false,
+    val connecting: Boolean = false,
     val frame: Bitmap? = null,
     val sourceWidth: Int = 0,
     val sourceHeight: Int = 0,
@@ -40,6 +41,7 @@ class ComputerViewModel(private val repo: JarvisRepository, private val botSessi
 
     private val _uiState = MutableStateFlow(ComputerUiState(selected = botSessionId.ifBlank { null }))
     val uiState: StateFlow<ComputerUiState> = _uiState.asStateFlow()
+    private var streamGeneration = 0L
 
     val connection: StateFlow<DeviceClient.State> =
         repo.connectionState.stateIn(
@@ -51,17 +53,20 @@ class ComputerViewModel(private val repo: JarvisRepository, private val botSessi
         // Decode binary mirror frames for the selected session into bitmaps.
         viewModelScope.launch {
             repo.frames.collect { frame ->
-                if (frame.sessionId == _uiState.value.selected) {
+                val current = _uiState.value
+                if (current.selected == frame.sessionId && (current.connecting || current.mirroring)) {
                     val bmp = withContext(Dispatchers.Default) {
                         runCatching { BitmapFactory.decodeByteArray(frame.jpeg, 0, frame.jpeg.size) }.getOrNull()
                     }
                     if (bmp != null) {
-                        _uiState.update {
-                            it.copy(
-                                frame = bmp,
-                                sourceWidth = bmp.width,
-                                sourceHeight = bmp.height,
-                            )
+                        _uiState.update { latest ->
+                            if (latest.selected == frame.sessionId && (latest.connecting || latest.mirroring)) {
+                                latest.copy(
+                                    frame = bmp,
+                                    sourceWidth = bmp.width,
+                                    sourceHeight = bmp.height,
+                                )
+                            } else latest
                         }
                     }
                 }
@@ -93,32 +98,45 @@ class ComputerViewModel(private val repo: JarvisRepository, private val botSessi
 
     /** Caller MUST have cleared the BiometricPrompt (mirror.start is biometric tier). */
     fun startMirror() {
-        val sid = _uiState.value.selected ?: return
-        _uiState.update { it.copy(status = "Connecting…", error = null) }
+        val current = _uiState.value
+        val sid = current.selected ?: return
+        if (current.connecting || current.mirroring) return
+        val generation = ++streamGeneration
+        _uiState.update { it.copy(connecting = true, status = "Connecting", error = null) }
         viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { repo.mirrorStart(sid) } }
-                .onSuccess { (w, h) ->
-                    _uiState.update {
-                        it.copy(mirroring = true, status = "Live", sourceWidth = w, sourceHeight = h)
-                    }
+            val result = runCatching { withContext(Dispatchers.IO) { repo.mirrorStart(sid) } }
+            if (generation != streamGeneration) {
+                val latest = _uiState.value
+                if (result.isSuccess && (latest.selected != sid || (!latest.connecting && !latest.mirroring))) {
+                    repo.mirrorStop(sid)
                 }
-                .onFailure { e -> _uiState.update { it.copy(error = e.message, status = null) } }
+                return@launch
+            }
+            result.onSuccess { (w, h) ->
+                _uiState.update {
+                    it.copy(connecting = false, mirroring = true, status = "Live", sourceWidth = w, sourceHeight = h)
+                }
+            }.onFailure { e ->
+                _uiState.update { it.copy(connecting = false, frame = null, error = e.message, status = null) }
+            }
         }
     }
 
     fun stopMirror() {
-        val sid = _uiState.value.selected
-        if (sid != null && _uiState.value.mirroring) {
-            viewModelScope.launch { repo.mirrorStop(sid) }
+        streamGeneration++
+        val current = _uiState.value
+        if (current.selected != null && current.mirroring) {
+            viewModelScope.launch { repo.mirrorStop(current.selected) }
         }
-        _uiState.update { it.copy(mirroring = false, status = null) }
+        _uiState.update { it.copy(connecting = false, mirroring = false, status = null, frame = null, sourceWidth = 0, sourceHeight = 0) }
     }
 
     /** Remote tap at source-normalized coords (0..1) -> input.event into the desktop. */
     fun remoteTap(nx: Float, ny: Float) {
-        val sid = _uiState.value.selected ?: return
-        val w = _uiState.value.sourceWidth
-        val h = _uiState.value.sourceHeight
+        val current = _uiState.value
+        val sid = current.selected?.takeIf { current.mirroring } ?: return
+        val w = current.sourceWidth
+        val h = current.sourceHeight
         if (w <= 0 || h <= 0) return
         val params = JsonObject().apply {
             addProperty("x", (nx * w).toInt())
@@ -129,9 +147,10 @@ class ComputerViewModel(private val repo: JarvisRepository, private val botSessi
     }
 
     fun remoteScroll(nx: Float, ny: Float, dy: Float) {
-        val sid = _uiState.value.selected ?: return
-        val w = _uiState.value.sourceWidth
-        val h = _uiState.value.sourceHeight
+        val current = _uiState.value
+        val sid = current.selected?.takeIf { current.mirroring } ?: return
+        val w = current.sourceWidth
+        val h = current.sourceHeight
         if (w <= 0 || h <= 0) return
         val params = JsonObject().apply {
             addProperty("x", (nx * w).toInt())

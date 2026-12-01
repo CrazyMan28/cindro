@@ -68,6 +68,9 @@ internal fun OnboardingConnections(
     val purpose = card?.get("purpose")?.asString.orEmpty()
     var botName by remember(botId) { mutableStateOf("") }
     var connections by remember { mutableStateOf(emptyList<JsonObject>()) }
+    var grants by remember { mutableStateOf(JsonObject()) }
+    var botNames by remember { mutableStateOf(emptyMap<String, String>()) }
+    var accessOpen by remember { mutableStateOf(false) }
     var services by remember(requested) { mutableStateOf(setOf(requested.takeIf { it in googleServices } ?: "calendar")) }
     var googleConfigured by remember { mutableStateOf<Boolean?>(null) }
     var googleAdvanced by remember { mutableStateOf(false) }
@@ -86,7 +89,11 @@ internal fun OnboardingConnections(
         val response = repo.rpc("connector.list")
         connections = response.getAsJsonArray("connections")?.filter { it.isJsonObject }?.map { it.asJsonObject }.orEmpty()
         googleConfigured = response.get("google_oauth_configured")?.takeIf { it.isJsonPrimitive }?.asBoolean
-        if (botId.isNotBlank()) botName = repo.listBots(false).firstOrNull { it.id == botId }?.name.orEmpty()
+        grants = response.get("grants")?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
+        if (botId.isNotBlank() || grants.size() > 0) {
+            botNames = repo.listBots(false).associate { it.id to it.name }
+            botName = botNames[botId].orEmpty()
+        }
     }
     fun configure(block: suspend () -> Unit) {
         scope.launch {
@@ -220,6 +227,35 @@ internal fun OnboardingConnections(
                 }
             }) { Text("Disconnect GitHub") }
         }
+      }
+      if (requested.isEmpty()) {
+          TextButton(onClick = { accessOpen = !accessOpen }) {
+              Text(if (accessOpen) "Hide bot account access" else "Manage bot account access")
+          }
+          if (accessOpen) {
+              if (grants.size() == 0) Text("No bots have account access.", style = MaterialTheme.typography.bodySmall)
+              grants.entrySet().sortedBy { botNames[it.key] }.forEach { (id, access) ->
+                  val title = if (id == "*") "All bots" else botNames[id] ?: "Unavailable bot"
+                  Text(title, style = MaterialTheme.typography.titleSmall)
+                  access.takeIf { it.isJsonArray }?.asJsonArray?.forEach { value ->
+                      val capability = value.takeIf { it.isJsonPrimitive }?.asString ?: return@forEach
+                      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                          Text(connectorAccessTitle(capability), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                          TextButton(enabled = enabled && !busy, onClick = {
+                              configure {
+                                  if (Biometric.authenticate(activity, "Remove account access", "Confirm this access change for $title.")) {
+                                      repo.rpc("connector.ungrant", JsonObject().apply {
+                                          addProperty("bot", id)
+                                          addProperty("scope", capability)
+                                      })
+                                      message = "Access removed."
+                                  }
+                              }
+                          }) { Text("Remove access") }
+                      }
+                  }
+              }
+          }
       }
       if (busy) Text("Waiting for account confirmation…", color = JarvisPalette.TextSecondary)
       if (message.isNotEmpty()) Text(message, color = JarvisPalette.TextSecondary)

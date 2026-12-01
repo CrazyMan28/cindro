@@ -254,18 +254,22 @@ Item {
             }
         }
 
-        // ---- preview + transcript ------------------------------------------
-        RowLayout {
+        // Keep the live desktop above its activity on narrow windows.
+        GridLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 14
+            columns: page.width < 700 ? 1 : 2
+            columnSpacing: 14
+            rowSpacing: 10
 
             // ===== LIVE PREVIEW of the nested agent desktop ==================
             Rectangle {
                 // plain black-first panel (was HudFrame)
                 Layout.fillHeight: true
-                Layout.preferredWidth: parent.width * 0.62
-                Layout.minimumWidth: 260
+                Layout.fillWidth: true
+                Layout.preferredWidth: page.width * 0.58
+                Layout.minimumWidth: 0
+                Layout.minimumHeight: 158
                 color: Tokens.s2
                 radius: Tokens.radiusR2
                 border.width: 1
@@ -281,7 +285,7 @@ Item {
                         Layout.fillWidth: true
                         spacing: 8
                         Text {
-                            text: "NESTED AGENT DESKTOP"
+                            text: qsTr("Companion desktop")
                             color: Theme.accent
                             opacity: 0.85
                             font.family: Theme.fontDisplay
@@ -452,7 +456,7 @@ Item {
                 // plain black-first panel (was HudFrame)
                 Layout.fillHeight: true
                 Layout.fillWidth: true
-                Layout.minimumWidth: 200
+                Layout.minimumWidth: 0
                 color: Tokens.s2
                 radius: Tokens.radiusR2
                 border.width: 1

@@ -588,7 +588,7 @@ Item {
             // working: two satellites orbiting the body centre
             Item {
                 id: orbit
-                visible: face.st === "working"
+                visible: face.st === "working" || face.st === "using_tool"
                 width: 100; height: 100
                 transform: Rotation { origin.x: 50; origin.y: 50; angle: face.animating ? face.decorP * 360 : 0 }
                 Repeater {

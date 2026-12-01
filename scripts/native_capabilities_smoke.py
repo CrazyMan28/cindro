@@ -32,12 +32,15 @@ FIXTURE_CALL = r'''
                 with urllib.request.urlopen(req, timeout=10) as reply:
                     return json.load(reply)["result"]
 
-            catalog = mcp("tools/list", {})
-            assert any(t["name"] == "native__context_budget" for t in catalog["tools"]), catalog
-            context = mcp("tools/call", {"name": "native__context_budget", "arguments": {}})
-            assert not context.get("isError", True), context
-            assert json.loads(context["content"][0]["text"])["window"] > 0, context
-            response = "Native context returned to the provider."
+            try:
+                catalog = mcp("tools/list", {})
+                assert any(t["name"] == "native__context_budget" for t in catalog["tools"]), catalog
+                context = mcp("tools/call", {"name": "native__context_budget", "arguments": {}})
+                assert not context.get("isError", True), context
+                assert json.loads(context["content"][0]["text"])["window"] > 0, context
+                response = "Native context returned to the provider."
+            except Exception as error:
+                response = f"Native fixture failure: {type(error).__name__}: {error}"
 '''
 PROVIDER = FIXTURE.replace("        emit(id=rid, result=result)", FIXTURE_CALL + "        emit(id=rid, result=result)")
 
@@ -99,16 +102,29 @@ async def run(daemon, server):
     phone = await approval_phone(daemon, adm, "native-capabilities-phone")
     await until(lambda: adm.call("onboarding.get"), lambda s: not s.get("busy"), timeout=90)
     events = await turn(adm, sid, "NATIVE_CONTEXT. Search for the smoke-history marker.")
-    ok(any("Native context returned" in item["ev"].get("text", "") for item in events),
-       "the isolated Codex adapter discovers and invokes a native tool during its turn")
+    replies = [item["ev"].get("text") for item in events if item["ev"].get("role") == "assistant"]
+    ok(any(text and "Native context returned" in text for text in replies),
+       "the isolated Codex adapter discovers and invokes a native tool during its turn", replies)
 
     auth = await adm.call("mcp.gateway.token", {"session_id": sid})
+
+    async def consent(name, args):
+        result = await call(auth, name, args)
+        if isinstance(result, dict) and result.get("state") == "needs_approval":
+            approved = await phone.approve(result["approval_id"], session_id=sid)
+            if "__error__" in approved:
+                raise AssertionError(approved)
+            return await call(auth, name, args)
+        return result
+
     tools = await catalog(auth)
     native = {name for name in tools if name.startswith("native__")}
     print(f"Standing executive catalog: {len(tools - native)} other tools, {len(native)} capability registry tools, {len(tools)} total")
     ok(len(native) >= 25 and "native__canvas_courses" not in native, "catalog exposes working Core tools and hides unconfigured connectors")
     ok("__error__" in await eng.call("mcp.studio.native"), "engine token cannot inspect user tool administration")
     matrix = (await adm.call("mcp.studio.native"))["native_tools"]
+    ok((await phone.rpc.call("mcp.studio.native")).get("native_tools") == matrix,
+       "paired devices receive the same human-facing access matrix")
     ok(any(t["id"] == "native__canvas_courses" and t["access"][0]["status"] == "configuration" for t in matrix),
        "Tool Studio reports the missing connection separately")
     other = await adm.call("session.create", {"profile": "coder", "brain": "codex", "title": "Different audience"})
@@ -146,6 +162,9 @@ async def run(daemon, server):
     rows = (await adm.call("workspace.list", {"bot": "exec"}))["roots"]
     path = Path(next(w["server_path"] for w in rows if w["id"] == root))
     ok("server_path" not in json.dumps(workspaces), "workspace discovery omits server paths")
+    sync = await call(auth, "workspace_sync_status", {"root_id": root})
+    ok(isinstance(sync, dict) and sync.get("transport") == "native",
+       "workspace synchronization status is read through the authorized root", sync)
     path.joinpath("notes.txt").write_text("A chord is two or more notes.", encoding="utf-8")
     path.joinpath(".env").write_text("Test exclusion.")
     path.joinpath("linked.txt").symlink_to(path / "notes.txt")
@@ -168,8 +187,24 @@ async def run(daemon, server):
     if isinstance(write, dict) and write.get("approval_id"):
         await phone.approve(write["approval_id"], session_id=sid)
         write = await call(auth, "workspace_write", write_args)
-    ok(isinstance(write, dict) and write.get("sha256") and (path / "lesson.txt").read_text() == write_args["text"],
-       "broker writes the approved text exactly", write)
+    ok(isinstance(write, dict) and len(write.get("revision", "")) == 67
+       and (path / "lesson.txt").read_text() == write_args["text"], "broker writes the approved text exactly", write)
+    if isinstance(write, dict) and write.get("revision"):
+        revision = await call(auth, "workspace_read", {"root_id": root, "path": "lesson.txt"})
+        ok(revision.get("revision") == write["revision"], "the native response preserves the broker's revision")
+        update_args = {**write_args, "text": "Practice on Thursday.", "revision": revision["revision"]}
+        update = await call(auth, "workspace_write", update_args)
+        if isinstance(update, dict) and update.get("approval_id"):
+            await phone.approve(update["approval_id"], session_id=sid)
+            update = await call(auth, "workspace_write", update_args)
+        ok(isinstance(update, dict) and update.get("revision") != revision["revision"]
+           and (path / "lesson.txt").read_text() == update_args["text"], "matching revision updates the file", update)
+        stale = await call(auth, "workspace_write", update_args)
+        if isinstance(stale, dict) and stale.get("approval_id"):
+            await phone.approve(stale["approval_id"], session_id=sid)
+            stale = await call(auth, "workspace_write", update_args)
+        ok(isinstance(stale, str), "a stale revision cannot overwrite the newer file", stale)
+        write_args["text"] = update_args["text"]
     proposal = await call(auth, "workspace_request", {"name": "Music plans"})
     ok(proposal.get("needs_approval") and "Music plans" not in json.dumps(await call(auth, "workspace_list")),
        "a managed workspace request appears only after approval", proposal)
@@ -180,16 +215,31 @@ async def run(daemon, server):
     schedule_args = {"name": "Music reminder", "when": f"daily {evening}",
                      "tz": "UTC", "prompt": "Remind me to practise."}
     pending = await call(auth, "schedule_create", schedule_args)
-    ok(pending.get("state") == "needs_approval" and not (await call(auth, "schedule_list"))["schedules"],
+    ok(pending.get("state") == "needs_approval" and "identical arguments" in pending.get("next_step", "")
+       and not (await call(auth, "schedule_list"))["schedules"],
        "scheduling requires a bound approval and cannot run before it")
     if pending.get("approval_id"):
         ok("__error__" in await eng.call("approval.respond", {"approval_id": pending["approval_id"], "decision": "allow"}),
            "engine cannot forge a schedule approval")
         response = await phone.approve(pending["approval_id"], session_id=sid)
         ok("__error__" not in response, "the user approves the exact schedule", response)
+        changed = await call(auth, "schedule_create", {**schedule_args, "prompt": "Different purpose."})
+        ok(isinstance(changed, dict) and changed.get("state") == "needs_approval"
+           and not (await call(auth, "schedule_list"))["schedules"],
+           "an approval for one schedule cannot be spent on changed text")
+        if isinstance(changed, dict) and changed.get("approval_id"):
+            await phone.approve(changed["approval_id"], session_id=sid, decision="deny")
         scheduled = await call(auth, "schedule_create", schedule_args)
         ok(isinstance(scheduled, dict) and scheduled.get("bot_id") == "exec",
            "the approved schedule is persisted and bound to the executive", scheduled)
+        if isinstance(scheduled, dict) and scheduled.get("id"):
+            paused = await consent("schedule_update", {"id": scheduled["id"], "enabled": False})
+            ok(isinstance(paused, dict) and paused.get("enabled") is False,
+               "a signed edit pauses the schedule", paused)
+            cancelled = await consent("schedule_cancel", {"id": scheduled["id"]})
+            ok(isinstance(cancelled, dict) and cancelled.get("cancelled")
+               and not (await call(auth, "schedule_list"))["schedules"],
+               "a signed cancellation removes the schedule", cancelled)
 
     drafted = await call_raw(auth, "team__propose_specialist", {
         "name": "Practice Coach", "responsibilities": "Help the user review music practice.",
@@ -220,6 +270,34 @@ async def run(daemon, server):
     directory = await call(auth, "team_directory")
     ok(any(b["id"] == bot["id"] for b in directory["teammates"]), "the executive can discover the active specialist")
 
+    sent = await consent("inbox_send", {"to": bot["id"], "kind": "msg", "body": "Please prepare a chord practice outline."})
+    ok(isinstance(sent, dict) and sent.get("id"), "a message can be delegated to an eligible teammate", sent)
+    inbox = await call(specialist, "inbox_list")
+    matching = [item for item in inbox.get("messages", []) if item["id"] == sent.get("id")]
+    ok(bool(matching), "the follow-up appears in that bot's inbox")
+    if matching:
+        thread = await call(specialist, "inbox_thread", {"thread": sent["thread"]})
+        ok(any(item["id"] == sent["id"] for item in thread.get("messages", [])),
+           "the inbox thread is visible to its recipient")
+
+    skill = await consent("skill_create", {"name": "Chords for practice", "description": "Organize a short chord rehearsal.",
+                                           "body": "## Rehearsal\n\nPlay each chord slowly."})
+    ok(isinstance(skill, dict) and skill.get("ok"), "the executive can create a reviewed Markdown skill", skill)
+    discovered = await call(auth, "skills_list")
+    notes = await call(auth, "skill_read", {"name": "Chords for practice"})
+    ok(any(row["name"] == "Chords for practice" for row in discovered.get("skills", []))
+       and "Play each chord slowly" in notes.get("markdown", ""), "the new skill is discoverable and readable")
+
+    briefing = await consent("briefing_run", {})
+    ok(isinstance(briefing, dict) and briefing.get("id"), "the executive can publish a scoped briefing", briefing)
+    if isinstance(briefing, dict) and briefing.get("id"):
+        latest = await call(auth, "briefing_get", {"id": briefing["id"]})
+        ok(isinstance(latest, dict) and latest.get("native_session") == sid,
+           "briefing is read back through its owning conversation")
+    metrics = await call(auth, "core_resources")
+    ok(isinstance(metrics, dict) and {"cpu_percent", "memory_percent", "storage_percent", "uptime_hours"}.issubset(metrics),
+       "Core resource metrics come from the shared live meter")
+
     # Configure a real local HTTP account endpoint. The only fixture data is the
     # remote response, which is dispatched through ConnectorBroker and scoped MCP.
     connected = await adm.call("connector.canvas.set", {"base_url": f"http://127.0.0.1:{server.server_port}",
@@ -231,6 +309,14 @@ async def run(daemon, server):
     courses = await call(auth, "canvas_courses")
     ok(isinstance(courses, dict) and courses["courses"][0]["name"] == "Introduction to Music"
        and CANVAS_TOKEN not in json.dumps(courses), "native connector read is live and keeps the bearer server-side", courses)
+    await adm.call("connector.github.token.set", {"token": "github-smoke-only-auth"})
+    await adm.call("connector.grant", {"bot": "exec", "scope": "github.read"})
+    denied = await adm.call("policy.rules.add", {"rule": {"id": "native-github-deny", "layer": "deny",
+        "match": {"tool": "github.*"}}})
+    ok("__error__" not in denied and "native__github_pulls" not in await catalog(auth),
+       "GitHub-specific policy removes the connected capability from discovery")
+    ok(isinstance(await call(auth, "github_pulls", {"repo": "sample/music"}), str),
+       "a connected GitHub account does not bypass the tool policy")
     server.block = True
     in_flight = asyncio.create_task(call(auth, "canvas_courses"))
     ok(await asyncio.to_thread(server.waiting.wait, 10), "connector request reached the test server")

@@ -22,7 +22,7 @@ Rectangle {
     implicitHeight: content.implicitHeight + 24
 
     function fetch() {
-        if (!loadPreview || !bridge.connected || !fileId || !sessionId || !isImage || requested)
+        if (!loadPreview || !bridge || !bridge.connected || !fileId || !sessionId || !isImage || requested)
             return
         requested = true
         error = ""

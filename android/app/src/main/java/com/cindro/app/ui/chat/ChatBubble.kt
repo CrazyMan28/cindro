@@ -78,6 +78,7 @@ fun ChatBubble(
     onStreamReveal: () -> Unit = {},
     onWidgetAction: (com.google.gson.JsonObject) -> Unit = {},
     onOpenConnectors: (() -> Unit)? = null,
+    onOpenContextualConnector: ((ChatItem.ConnectorSettings) -> Unit)? = null,
     onOpenSetup: (() -> Unit)? = null,
     onReviewSpecialist: ((String) -> Unit)? = null,
 ) {
@@ -102,8 +103,20 @@ fun ChatBubble(
             is ChatItem.Approval -> ApprovalCard(item, onApprove)
             is ChatItem.ConnectorSettings -> GlowCard(modifier = Modifier.fillMaxWidth()) {
                 Column {
-                    Text("Connect accounts", style = MaterialTheme.typography.titleMedium)
-                    if (onOpenConnectors != null) {
+                    val title = when (item.service) {
+                        "calendar" -> "Google Calendar"
+                        "gmail" -> "Gmail"
+                        "drive" -> "Google Drive"
+                        "github" -> "GitHub"
+                        "canvas" -> "Canvas"
+                        else -> ""
+                    }
+                    Text(if (title.isBlank()) "Connect accounts" else "Connect $title", style = MaterialTheme.typography.titleMedium)
+                    if (item.purpose.isNotBlank()) Text(item.purpose, style = MaterialTheme.typography.bodySmall,
+                        color = JarvisPalette.TextSecondary, modifier = Modifier.padding(vertical = 4.dp))
+                    if (title.isNotBlank() && onOpenContextualConnector != null) {
+                        HapticOutlinedButton(onClick = { onOpenContextualConnector(item) }) { Text("Review connection") }
+                    } else if (onOpenConnectors != null) {
                         HapticOutlinedButton(onClick = onOpenConnectors) { Text("Open connector settings") }
                     }
                 }
@@ -292,10 +305,9 @@ private fun MessageBubble(
     // renderer (tool output .take(2000), diff .take(400)) is capped for exactly this
     // reason; message + thinking text were the two that weren't. The full text stays
     // in item.text, so long-press → select → copy still yields the whole thing.
-    val display = if (shown.length > MAX_MESSAGE_RENDER_CHARS)
-        shown.take(MAX_MESSAGE_RENDER_CHARS) +
-            "\n\n… (${item.text.length} chars — long message truncated for display; long-press to copy the full text)"
-    else shown
+    val display = shown.take(MAX_MESSAGE_RENDER_CHARS)
+    val truncation = "This message has ${item.text.length} characters. Long-press to copy the full text."
+        .takeIf { shown.length > MAX_MESSAGE_RENDER_CHARS }
 
     val shape = RoundedCornerShape(
         topStart = 18.dp, topEnd = 18.dp,
@@ -324,8 +336,11 @@ private fun MessageBubble(
                 it.copy(fontSize = it.fontSize * (appearance.chatScale / 100f),
                     lineHeight = it.lineHeight * (appearance.chatScale / 100f))
             }
-            if (isUser) Text(display, modifier, color = JarvisPalette.TextPrimary, style = style, fontWeight = FontWeight.Medium)
-            else ChatMarkdown(display, modifier, style = style, color = JarvisPalette.TextPrimary)
+            Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (isUser) Text(display, color = JarvisPalette.TextPrimary, style = style, fontWeight = FontWeight.Medium)
+                else ChatMarkdown(display, style = style, color = JarvisPalette.TextPrimary)
+                if (truncation != null) Text(truncation, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }

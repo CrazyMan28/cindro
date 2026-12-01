@@ -431,7 +431,9 @@ fun AppNav(
 
             composable(Routes.PROACTIVE) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
-                    com.cindro.app.ui.proactive.ProactiveScreen(repo = app.repository, onBack = ::goBack)
+                    com.cindro.app.ui.proactive.ProactiveScreen(
+                        repo = app.repository, onBack = ::goBack, onConnectors = { nav.navigate(Routes.CONNECTORS) },
+                    )
                 }
             }
             composable(Routes.BRAINS) {

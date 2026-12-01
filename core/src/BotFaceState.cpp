@@ -8,7 +8,7 @@ namespace jarvis {
 namespace {
 
 // face-spec.json "states" order — keep in sync (bot_face_state_test asserts it).
-constexpr std::array<std::pair<BotFaceState::State, const char *>, 11> kNames{{
+constexpr std::array<std::pair<BotFaceState::State, const char *>, 13> kNames{{
     {BotFaceState::State::Idle, "idle"},
     {BotFaceState::State::Listening, "listening"},
     {BotFaceState::State::Thinking, "thinking"},
@@ -20,6 +20,8 @@ constexpr std::array<std::pair<BotFaceState::State, const char *>, 11> kNames{{
     {BotFaceState::State::Alert, "alert"},
     {BotFaceState::State::Sleeping, "sleeping"},
     {BotFaceState::State::Offline, "offline"},
+    {BotFaceState::State::Approval, "approval"},
+    {BotFaceState::State::UsingTool, "using_tool"},
 }};
 
 // True when `atMs` happened within the last `windowMs` of `nowMs`. "Never" (0)
@@ -41,6 +43,8 @@ BotFaceState::State BotFaceState::compute(const Signals &s)
     if (s.urgentIncident)
         return State::Alert;
     if (s.decisionPending)
+        return State::Approval;
+    if (s.inputPending)
         return State::Blocked;
     if (s.paused || s.quietHours || s.desktopSuspended)
         return State::Sleeping;
@@ -48,7 +52,9 @@ BotFaceState::State BotFaceState::compute(const Signals &s)
         return State::Listening;
     if (s.speaking || s.streamingReply)
         return State::Talking;
-    if (s.toolRunning || s.workerRunning)
+    if (s.toolRunning)
+        return State::UsingTool;
+    if (s.workerRunning)
         return State::Working;
     if (s.turnInProgress)
         return State::Thinking;

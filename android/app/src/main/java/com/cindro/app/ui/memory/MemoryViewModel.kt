@@ -6,7 +6,10 @@ import androidx.lifecycle.viewModelScope
 import com.cindro.app.JarvisApp
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.protocol.MemoryEntry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,27 +35,30 @@ class MemoryViewModel(private val repo: JarvisRepository) : ViewModel() {
     private val _uiState = MutableStateFlow(MemoryUiState())
     val uiState: StateFlow<MemoryUiState> = _uiState.asStateFlow()
 
+    private var searchJob: Job? = null
+
     init { refresh() }
 
-    fun refresh() {
-        _uiState.update { it.copy(loading = true, error = null) }
-        viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { repo.listMemory() } }
-                .onSuccess { list -> _uiState.update { it.copy(entries = list, loading = false) } }
-                .onFailure { e -> _uiState.update { it.copy(loading = false, error = e.message) } }
-        }
+    fun refresh() = search()
+
+    fun setQuery(q: String) {
+        _uiState.update { it.copy(query = q) }
+        search(delayMs = 260L)
     }
 
-    fun setQuery(q: String) = _uiState.update { it.copy(query = q) }
-
-    fun search() {
-        val q = _uiState.value.query.trim()
-        if (q.isBlank()) { refresh(); return }
-        _uiState.update { it.copy(loading = true) }
-        viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { repo.searchMemory(q) } }
-                .onSuccess { list -> _uiState.update { it.copy(entries = list, loading = false) } }
-                .onFailure { e -> _uiState.update { it.copy(loading = false, error = e.message) } }
+    fun search(delayMs: Long = 0L) {
+        val query = _uiState.value.query.trim()
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            _uiState.update { it.copy(loading = true, error = null) }
+            try {
+                val entries = withContext(Dispatchers.IO) {
+                    if (query.isBlank()) repo.listMemory() else repo.searchMemory(query)
+                }
+                _uiState.update { it.copy(entries = entries, loading = false) }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _uiState.update { it.copy(loading = false, error = e.message) } }
         }
     }
 
@@ -102,9 +108,9 @@ class MemoryViewModel(private val repo: JarvisRepository) : ViewModel() {
             runCatching { withContext(Dispatchers.IO) { repo.rpc("memory.revisions", com.cindro.app.protocol.Params.of("id" to e.id)) } }
                 .onSuccess { r ->
                     val revs = r.getAsJsonArray("revisions")?.map { v -> "was: " + (v.asJsonObject.get("text")?.asString ?: "") }.orEmpty()
-                    _uiState.update { it.copy(revisions = revs.ifEmpty { listOf("No earlier versions.") }) }
+                    _uiState.update { if (it.openId == e.id) it.copy(revisions = revs.ifEmpty { listOf("No earlier versions.") }) else it }
                 }
-                .onFailure { e -> _uiState.update { it.copy(revisions = listOf("Couldn't load history: ${e.message}")) } }
+                .onFailure { e -> _uiState.update { if (it.openId == e.id) it.copy(revisions = listOf("Could not load history.")) else it } }
         }
     }
 

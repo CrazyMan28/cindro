@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
@@ -220,7 +223,7 @@ private fun ColorPickerDialog(value: String, onDismiss: () -> Unit, onApply: (St
         onDismissRequest = onDismiss,
         title = { Text("Custom color") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Surface(Modifier.fillMaxWidth().height(28.dp), shape = RoundedCornerShape(8.dp), color = tint) {}
                 ColorPlane(hue, saturation, brightness) { sat, bright ->
                     saturation = sat

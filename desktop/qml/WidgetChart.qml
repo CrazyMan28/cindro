@@ -110,7 +110,7 @@ ColumnLayout {
         Text {
             anchors.centerIn: parent
             visible: !chart.hasSamples
-            text: qsTr("Waiting for data")
+            text: chart.node.snapshot ? qsTr("No captured samples") : qsTr("Waiting for data")
             color: Theme.textMuted
             font.family: Theme.fontSans
             font.pixelSize: 13
@@ -137,8 +137,20 @@ ColumnLayout {
 
             HoverHandler {
                 id: pointer
-                onHoveredChanged: if (!hovered && !plot.activeFocus) chart.focusIndex = -1
-                onPointChanged: if (hovered) plot.inspect(point.position)
+                property point lastScenePoint: Qt.point(-1, -1)
+                onHoveredChanged: {
+                    if (!hovered) {
+                        lastScenePoint = Qt.point(-1, -1)
+                        if (!plot.activeFocus) chart.focusIndex = -1
+                    }
+                }
+                onPointChanged: {
+                    const scene = point.scenePosition
+                    if (hovered && (scene.x !== lastScenePoint.x || scene.y !== lastScenePoint.y)) {
+                        lastScenePoint = scene
+                        plot.inspect(point.position)
+                    }
+                }
             }
             TapHandler {
                 onTapped: function(point) {

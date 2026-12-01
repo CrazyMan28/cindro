@@ -287,7 +287,8 @@ QJsonObject ControlServer::botFaceJson(const BotRow &b)
     if (b.kind == QStringLiteral("executive")) {
         state = executiveFaceState();
     } else {
-        static const QStringList urgency = {QStringLiteral("alert"), QStringLiteral("blocked"), QStringLiteral("working"),
+        static const QStringList urgency = {QStringLiteral("alert"), QStringLiteral("approval"), QStringLiteral("blocked"),
+                                            QStringLiteral("using_tool"), QStringLiteral("working"),
                                             QStringLiteral("talking"), QStringLiteral("thinking"), QStringLiteral("listening"),
                                             QStringLiteral("surprised"), QStringLiteral("happy"), QStringLiteral("idle"),
                                             QStringLiteral("sleeping")};

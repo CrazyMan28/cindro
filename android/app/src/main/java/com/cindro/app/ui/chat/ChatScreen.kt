@@ -9,12 +9,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ModalBottomSheet
+import com.google.gson.JsonObject
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -89,6 +93,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.cindro.app.ui.theme.JarvisPalette
@@ -133,6 +140,25 @@ fun ChatScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val appearance = LocalAppearance.current
     var specialistReview by remember(state.sessionId) { mutableStateOf<String?>(null) }
+    var scopedConnector by remember(state.sessionId) { mutableStateOf<ChatItem.ConnectorSettings?>(null) }
+    scopedConnector?.let { request ->
+        ModalBottomSheet(onDismissRequest = { scopedConnector = null }) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                com.cindro.app.ui.setup.OnboardingConnections(
+                    (activity.application as com.cindro.app.JarvisApp).repository,
+                    activity, enabled = !readOnly,
+                    card = JsonObject().apply {
+                        addProperty("service", request.service)
+                        addProperty("bot_id", request.botId)
+                        addProperty("purpose", request.purpose)
+                    },
+                )
+                if (onOpenConnectors != null) TextButton(onClick = { scopedConnector = null; onOpenConnectors() }) {
+                    Text("Manage all accounts")
+                }
+            }
+        }
+    }
     specialistReview?.let { id ->
         com.cindro.app.ui.setup.SpecialistReviewSheet(
             (activity.application as com.cindro.app.JarvisApp).repository, activity, id, state.sessionId,
@@ -140,6 +166,10 @@ fun ChatScreen(
         )
     }
     val connection by viewModel.connectionState.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewModel, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.watchLiveWidgets() }
+    }
     val voicePhase by viewModel.voicePhase.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     var showMemInfo by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
@@ -360,6 +390,7 @@ fun ChatScreen(
                         ChatBubble(
                             item = item,
                             onOpenConnectors = onOpenConnectors?.takeUnless { readOnly },
+                            onOpenContextualConnector = if (readOnly) null else ({ scopedConnector = it }),
                             onOpenSetup = onOpenSetup?.takeUnless { readOnly },
                             onReviewSpecialist = if (readOnly) null else ({ specialistReview = it }),
                             onApprove = { approval, decision ->
@@ -480,6 +511,7 @@ fun ChatScreen(
                     busy = state.busy,
                     hasAttachment = state.pending.isNotEmpty(),
                     voicePhase = voicePhase,
+                    voiceLevel = viewModel.voiceLevel,
                     slashAgents = state.slashAgents,
                     slashSkills = state.slashSkills,
                     onSlashPick = { draft = it },
@@ -674,6 +706,27 @@ private fun copyToClipboard(context: Context, text: String) {
 }
 
 @Composable
+private fun RecordingMeter(source: kotlinx.coroutines.flow.StateFlow<Float>) {
+    val appearance = LocalAppearance.current
+    val signal by source.collectAsStateWithLifecycle()
+    val magnitude by animateFloatAsState(
+        signal.coerceIn(0f, 1f), tween(appearance.duration(110)), label = "microphone amplitude",
+    )
+    val accent = JarvisPalette.Accent
+    androidx.compose.foundation.Canvas(Modifier.size(width = 28.dp, height = 20.dp)) {
+        listOf(0.53f, 0.76f, 1f, 0.76f, 0.53f).forEachIndexed { index, weight ->
+            val height = size.height * (0.14f + magnitude * 0.82f) * weight
+            val x = size.width * (index + 1f) / 6f
+            drawLine(
+                accent, androidx.compose.ui.geometry.Offset(x, (size.height - height) / 2f),
+                androidx.compose.ui.geometry.Offset(x, (size.height + height) / 2f),
+                strokeWidth = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 fun InputRow(
     draft: String,
@@ -684,6 +737,7 @@ fun InputRow(
     // text) is valid and must still be sendable, not just gated on draft text.
     hasAttachment: Boolean = false,
     voicePhase: com.cindro.app.voice.VoiceController.Phase,
+    voiceLevel: kotlinx.coroutines.flow.StateFlow<Float>? = null,
     slashAgents: List<com.cindro.app.protocol.Agent>,
     slashSkills: List<com.cindro.app.protocol.Skill>,
     onSlashPick: (String) -> Unit,
@@ -699,19 +753,23 @@ fun InputRow(
     val recording = voicePhase == com.cindro.app.voice.VoiceController.Phase.RECORDING
     val transcribing = voicePhase == com.cindro.app.voice.VoiceController.Phase.TRANSCRIBING
     val speaking = voicePhase == com.cindro.app.voice.VoiceController.Phase.SPEAKING
+    val preparing = voicePhase == com.cindro.app.voice.VoiceController.Phase.PREPARING
 
     Column(Modifier.fillMaxWidth()) {
-        if (recording || transcribing || speaking) {
+        if (recording || transcribing || speaking || preparing) {
             val label = when {
                 recording -> "Listening… release to send"
-                transcribing -> "Transcribing via Voxtral…"
+                transcribing -> "Converting speech to text…"
+                preparing -> "Preparing audio…"
                 else -> "Speaking…"
             }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
+                if (recording && voiceLevel != null) {
+                    RecordingMeter(voiceLevel)
+                } else Icon(
                     Icons.Filled.GraphicEq,
                     contentDescription = null,
                     tint = JarvisPalette.Accent,
@@ -719,7 +777,7 @@ fun InputRow(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(label, color = JarvisPalette.Accent, style = MaterialTheme.typography.bodySmall)
-                if (speaking) {
+                if (speaking || preparing) {
                     Spacer(Modifier.width(8.dp))
                     HapticIconButton(onClick = onStopSpeaking, modifier = Modifier.size(22.dp)) {
                         Icon(Icons.Filled.VolumeOff, contentDescription = "Stop voice", tint = JarvisPalette.Error)

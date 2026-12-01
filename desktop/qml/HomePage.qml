@@ -82,7 +82,8 @@ Item {
         bridge.loadSettings()
     }
     Component.onCompleted: refresh()
-    Timer { interval: 30000; running: bridge.connected; repeat: true; onTriggered: { home.nowDate = new Date(); home.refresh() } }
+    onVisibleChanged: if (visible) refresh()
+    Timer { interval: 30000; running: home.visible && bridge.connected; repeat: true; onTriggered: { home.nowDate = new Date(); home.refresh() } }
     Connections {
         target: bridge
         function onConnectedChanged() { home.refresh() }

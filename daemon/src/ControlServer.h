@@ -1189,6 +1189,7 @@ private:
     QJsonArray gatewayTools(const QString &sessionId);
     QJsonArray nativeToolsForSession(const SessionRow &row);
     QJsonArray nativeToolMatrix();
+    static QJsonObject redactNativeToolResult(const QJsonObject &result);
     QString nativeToolPrerequisite(const SessionRow &row, const QString &family,
                                    bool executive, const QString &scope);
     CanonicalAction nativeToolAction(const SessionRow &row, const QString &name, const QJsonObject &args);

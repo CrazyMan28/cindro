@@ -324,7 +324,7 @@ Rectangle {
                         Layout.fillWidth: true
                         name: setup.executive.name || qsTr("Cindro")
                         body: setup.firstAppearance.body || setup.face.body || "blob"
-                        colour: setup.firstAppearance.colour || setup.face.colour || "#f4f4f5"
+                        colour: setup.firstAppearance.colour || setup.face.colour || "#e8eaed"
                         personality: setup.firstAppearance.personality || setup.executive.personality || qsTr("Calm & direct")
                         onEdited: (key, value) => setup.firstAppearance = Object.assign({}, setup.firstAppearance, {[key]: value})
                     }

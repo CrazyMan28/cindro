@@ -546,13 +546,11 @@ QJsonObject renderTool()
         return QJsonObject{{u"type"_s, u"object"_s}, {u"properties"_s, properties},
             {u"required"_s, QJsonArray{u"type"_s}}, {u"additionalProperties"_s, true}};
     };
-    // Concrete properties help tool-choice models produce actual component
-    // trees. The server validator remains authoritative at every depth.
-    for (int depth = 0; depth < 2; ++depth) {
-        const QJsonObject children = array(node());
-        properties.insert(u"children"_s, children);
-        properties.insert(u"pages"_s, children);
-    }
+    // Advertise structural fields without repeating a recursive schema in every
+    // model context. Deeper descendants use the same validator and component rules.
+    const QJsonObject children = array(node());
+    properties.insert(u"children"_s, children);
+    properties.insert(u"pages"_s, children);
     properties.insert(u"state"_s, object);
     properties.insert(u"bindings"_s, object);
     const QJsonObject specSchema = node();

@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import CindroSidebar
+import "WidgetState.js" as WidgetState
 
 Rectangle {
     id: card
@@ -16,11 +17,22 @@ Rectangle {
     property bool presentationActive: visible
     property bool saved: false
     property bool saveError: false
+    readonly property bool hasLiveData: Boolean(spec && spec.bindings && Object.keys(spec.bindings).length > 0)
+    readonly property string stateIdentity: sessionId + "/" + widgetId
     signal actionRequested(var action)
     signal draftChangedByUser(var values)
 
     onSpecChanged: { saved = false; saveError = false }
-    onWidgetIdChanged: { saved = false; saveError = false }
+    onStateIdentityChanged: {
+        saved = false
+        saveError = false
+        // A recycled transcript delegate must not carry control state or a
+        // pending quiz action into the next widget, even if their DSL types match.
+        if (rendererHost && rendererHost.item) {
+            rendererHost.active = false
+            rendererHost.active = true
+        }
+    }
     implicitHeight: content.implicitHeight + 28
     color: Theme.panel
     clip: true
@@ -75,11 +87,13 @@ Rectangle {
             }
             CardAction {
                 text: card.saved ? qsTr("Saved to Widgets")
-                    : card.saveError ? qsTr("Couldn't save. Try again") : qsTr("Save to Widgets")
+                    : card.saveError ? qsTr("Couldn't save. Try again")
+                    : card.hasLiveData ? qsTr("Save snapshot to Widgets") : qsTr("Save to Widgets")
                 glyph: card.saved ? "check" : card.saveError ? "alert" : "pin"
                 enabled: !card.saved
                 onClicked: {
-                    card.saved = bridge.saveWidget(card.title || qsTr("Canvas"), card.spec)
+                    const snapshot = WidgetState.snapshot(card.spec, card.draft, card.liveValues)
+                    card.saved = bridge.saveWidget(card.title || qsTr("Canvas"), snapshot)
                     card.saveError = !card.saved
                 }
             }
@@ -90,15 +104,18 @@ Rectangle {
                                                card.published ? card.sessionId : "", card.liveValues, card.draft)
             }
         }
-        WidgetRenderer {
+        Loader {
+            id: rendererHost
             Layout.fillWidth: true
-            node: card.spec
-            stateSeed: card.draft
-            serverState: card.liveValues
-            presentationActive: card.presentationActive
-            localActionsOnly: card.published
-            onActionRequested: function(action) { card.actionRequested(action) }
-            onStateEdited: function(values) { card.draftChangedByUser(values) }
+            sourceComponent: WidgetRenderer {
+                node: card.spec
+                stateSeed: card.draft
+                serverState: card.liveValues
+                presentationActive: card.presentationActive
+                localActionsOnly: card.published
+                onActionRequested: function(action) { card.actionRequested(action) }
+                onStateEdited: function(values) { card.draftChangedByUser(values) }
+            }
         }
     }
 }

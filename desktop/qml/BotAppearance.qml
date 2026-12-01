@@ -15,6 +15,7 @@ ColumnLayout {
     property bool editPersonality: true
     property string previewState: "idle"
     property string colorPreview: ""
+    readonly property color displayedColour: Qt.color(colorPreview.length > 0 ? colorPreview : colour)
     signal edited(string key, string value)
 
     readonly property var shapes: [
@@ -41,7 +42,7 @@ ColumnLayout {
                 size: 82
                 track: true
                 bodyName: design.body
-                color: design.colorPreview || design.colour
+                color: design.displayedColour
                 personality: design.personality
                 state: design.previewState
             }
@@ -108,7 +109,7 @@ ColumnLayout {
                         anchors.horizontalCenter: parent.horizontalCenter
                         size: 32
                         bodyName: shape.modelData[0]
-                        color: design.colorPreview || design.colour
+                        color: design.displayedColour
                         still: true
                         Accessible.ignored: true
                     }

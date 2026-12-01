@@ -203,7 +203,7 @@ Item {
             }
             ListView {
                 Layout.fillWidth: true
-                Layout.preferredHeight: contentHeight > 0 ? Math.min(270, contentHeight) : 0
+                Layout.preferredHeight: Math.min(270, companionTools.searchResults.length * 70)
                 visible: companionTools.expanded && !companionTools.loading
                 clip: true
                 spacing: 4

@@ -50,6 +50,7 @@ qt_add_qml_module(cindro-sidebar
         qml/NavRail.qml
         qml/CommandPalette.qml
         qml/PageHeader.qml
+        qml/EmptyState.qml
         qml/Widgets.qml
         qml/JarvisPanel.qml
         qml/ChatDelegate.qml

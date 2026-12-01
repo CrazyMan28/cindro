@@ -257,8 +257,8 @@ class FaceMotionTest {
         assertEquals("surprised", FaceStates.from(FaceSignals(newEventRecently = true)))
         assertEquals("idle", FaceStates.from(FaceSignals()))
         assertEquals("offline", FaceStates.forConnection(false))
-        assertEquals("blocked", FaceStates.forNotificationKind("approval_needed"))
-        assertEquals("blocked", FaceStates.forNotificationKind("auth"))
+        assertEquals("approval", FaceStates.forNotificationKind("approval_needed"))
+        assertEquals("approval", FaceStates.forNotificationKind("auth"))
         assertEquals("happy", FaceStates.forNotificationKind("task_done"))
         assertEquals("surprised", FaceStates.forNotificationKind("session_opened"))
         // Every state the mapping can produce is a spec state.

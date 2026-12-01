@@ -1,6 +1,16 @@
 package com.cindro.app.ui.proactive
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.Button
+import androidx.compose.ui.platform.LocalContext
+import androidx.fragment.app.FragmentActivity
+import com.cindro.app.ui.theme.ChoiceField
+import com.cindro.app.ui.theme.TimeField
+import com.cindro.app.ui.theme.TimeZoneField
+import com.cindro.app.ui.theme.formatScheduleTime
+import com.cindro.app.ui.util.Biometric
+import java.time.LocalTime
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -50,18 +60,21 @@ private fun JsonObject.b(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asB
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProactiveScreen(repo: JarvisRepository, onBack: () -> Unit) {
+fun ProactiveScreen(repo: JarvisRepository, onBack: () -> Unit, onConnectors: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val activity = LocalContext.current as? FragmentActivity
     var tick by remember { mutableStateOf(0) }
     var cfg by remember { mutableStateOf<JsonObject?>(null) }
     var mode by remember { mutableStateOf<JsonObject?>(null) }
     var modes by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var checkins by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var proposals by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
-    var conns by remember { mutableStateOf<JsonObject?>(null) }
+    var schedulesOpen by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
-    fun call(method: String, p: JsonObject = JsonObject()) = scope.launch {
+    fun call(method: String, p: JsonObject = JsonObject(), confirm: String? = null) = scope.launch {
+        if (confirm != null && (activity == null || !Biometric.authenticate(activity, confirm, "Confirm this change."))) return@launch
         runCatching { withContext(Dispatchers.IO) { repo.rpc(method, p) } }
             .onSuccess { tick++ }.onFailure { error = it.message }
     }
@@ -73,7 +86,6 @@ fun ProactiveScreen(repo: JarvisRepository, onBack: () -> Unit) {
                 modes = repo.rpc("mode.list").getAsJsonArray("modes")?.map { it.asJsonObject }.orEmpty()
                 checkins = repo.rpc("checkin.list").getAsJsonArray("checkins")?.map { it.asJsonObject }.orEmpty()
                 proposals = repo.rpc("review.list").getAsJsonArray("proposals")?.map { it.asJsonObject }.orEmpty()
-                conns = repo.rpc("connector.list")
             }
         }.onFailure { error = it.message }
     }
@@ -111,13 +123,34 @@ fun ProactiveScreen(repo: JarvisRepository, onBack: () -> Unit) {
             }
             Section("Rules") {
                 val rules = cfg?.getAsJsonObject("rules")
-                Text("Briefing ${cfg?.s("briefing_time")} · recap ${cfg?.s("recap_time")} · prep ${cfg?.s("prep_time")} · quiet ${cfg?.s("quiet_start")}–${cfg?.s("quiet_end")}",
-                    style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                TextButton(onClick = { schedulesOpen = !schedulesOpen }) {
+                    Text(if (schedulesOpen) "Hide timing controls" else "Change times and time zone")
+                }
+                AnimatedVisibility(schedulesOpen) {
+                    val config = cfg
+                    if (config != null) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("briefing_time" to "Morning briefing", "recap_time" to "Daily recap",
+                            "prep_time" to "Preparation", "quiet_start" to "Quiet hours start",
+                            "quiet_end" to "Quiet hours end").forEach { (key, label) ->
+                            TimeField(label, config.s(key)) { value ->
+                                call("proactive.set", Params.of(key to value), confirm = "Change $label")
+                            }
+                        }
+                        ChoiceField("Briefing repeats", listOf("daily" to "Every day", "weekdays" to "On weekdays"),
+                            config.s("briefing_days")) { value ->
+                            call("proactive.set", Params.of("briefing_days" to value), confirm = "Change briefing days")
+                        }
+                        TimeZoneField(config.s("tz")) { value ->
+                            call("proactive.set", Params.of("tz" to value), confirm = "Change time zone")
+                        }
+                    }
+                }
                 rules?.entrySet()?.forEach { (k, v) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(k.replace('_', ' '), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Text(k.replace('_', ' ').replaceFirstChar(Char::titlecase), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = v.takeIf { it.isJsonPrimitive }?.asBoolean ?: false, onCheckedChange = { on ->
-                            call("proactive.set", Params.of("rules" to JsonObject().apply { addProperty(k, on) }))
+                            call("proactive.set", Params.of("rules" to JsonObject().apply { addProperty(k, on) }),
+                                confirm = if (on) "Enable this rule" else "Pause this rule")
                         })
                     }
                 }
@@ -125,15 +158,41 @@ fun ProactiveScreen(repo: JarvisRepository, onBack: () -> Unit) {
             Section("Check-ins") {
                 if (checkins.isEmpty()) Text("None yet.", style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
                 checkins.forEach { c ->
+                    val id = c.s("id")
+                    val schedule = simpleSchedule(c.s("cron"))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(c.s("name"), style = MaterialTheme.typography.bodyMedium)
-                            Text(c.s("cron"), style = MaterialTheme.typography.labelSmall, color = JarvisPalette.TextSecondary)
+                            val summary = if (schedule != null) {
+                                val repeat = if (schedule.second == "1-5") "Weekdays" else "Every day"
+                                "$repeat · ${formatScheduleTime(schedule.first)}"
+                            } else "Custom repeat"
+                            Text(summary, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
                         }
                         Switch(checked = c.b("enabled"), onCheckedChange = { on ->
-                            call("checkin.update", Params.of("id" to c.s("id"), "enabled" to on))
+                            call("checkin.update", Params.of("id" to id, "enabled" to on), confirm = "Change this check-in")
                         })
-                        if (c.s("kind") == "checkin") TextButton(onClick = { call("checkin.remove", Params.of("id" to c.s("id"))) }) { Text("Remove") }
+                    }
+                    if (c.s("kind") == "checkin") {
+                        Row {
+                            TextButton(onClick = { editing = if (editing == id) "" else id }) {
+                                Text(if (editing == id) "Close schedule" else "Edit schedule")
+                            }
+                            TextButton(onClick = { call("checkin.remove", Params.of("id" to id)) }) { Text("Remove") }
+                        }
+                        AnimatedVisibility(editing == id) {
+                            var time by remember(id) { mutableStateOf((schedule?.first ?: LocalTime.of(8, 0)).toString()) }
+                            var repeats by remember(id) { mutableStateOf(schedule?.second ?: "*") }
+                            Column {
+                                TimeField("Time", time) { time = it }
+                                ChoiceField("Repeats", listOf("*" to "Every day", "1-5" to "Weekdays"), repeats) { repeats = it }
+                                Button(onClick = {
+                                    val local = LocalTime.parse(time)
+                                    call("checkin.update", Params.of("id" to id, "cron" to "${local.minute} ${local.hour} * * $repeats"),
+                                        confirm = "Save check-in schedule")
+                                }) { Text("Save schedule") }
+                            }
+                        }
                     }
                 }
             }
@@ -144,35 +203,26 @@ fun ProactiveScreen(repo: JarvisRepository, onBack: () -> Unit) {
                         Text("${p.s("kind")}: ${payload.s("text").ifBlank { payload.s("name").ifBlank { payload.s("summary") } }}",
                             modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2)
                         val pid = p.get("id")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
-                        TextButton(onClick = { call("review.approve", Params.of("id" to pid)) }) { Text("Approve") }
+                        TextButton(onClick = { call("review.approve", Params.of("id" to pid), confirm = "Approve this proposal") }) { Text("Approve") }
                         TextButton(onClick = { call("review.reject", Params.of("id" to pid)) }) { Text("Reject") }
                     }
                 }
             }
-            Section("Connections") {
-                val c = conns
-                c?.getAsJsonArray("connections")?.map { it.asJsonObject }?.forEach { x ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${x.s("provider")} — ${x.s("account")} (${x.s("status")})", modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall)
-                        if (x.s("status") == "connected")
-                            TextButton(onClick = { call("connector.revoke", Params.of("id" to x.s("id"))) }) { Text("Revoke") }
-                    }
-                }
-                val grants = c?.getAsJsonObject("grants")
-                grants?.entrySet()?.forEach { (bot, arr) ->
-                    (arr as? com.google.gson.JsonArray)?.forEach { sc ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("$bot · ${sc.asString}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
-                            TextButton(onClick = { call("connector.ungrant", Params.of("bot" to bot, "scope" to sc.asString)) }) { Text("Revoke") }
-                        }
-                    }
-                }
-                Text("Connect new accounts from Settings on your laptop.", style = MaterialTheme.typography.labelSmall,
+            Section("Connected accounts") {
+                Text("Manage account access from Connect accounts.", style = MaterialTheme.typography.bodySmall,
                     color = JarvisPalette.TextSecondary)
+                TextButton(onClick = onConnectors) { Text("Open account settings") }
             }
         }
     }
+}
+
+private fun simpleSchedule(expression: String): Pair<LocalTime, String>? {
+    val parts = expression.trim().split(Regex("\\s+"))
+    if (parts.size != 5 || parts[2] != "*" || parts[3] != "*" || parts[4] !in listOf("*", "1-5")) return null
+    val minute = parts[0].toIntOrNull() ?: return null
+    val hour = parts[1].toIntOrNull() ?: return null
+    return runCatching { LocalTime.of(hour, minute) to parts[4] }.getOrNull()
 }
 
 @Composable

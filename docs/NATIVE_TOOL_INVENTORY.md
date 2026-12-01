@@ -10,6 +10,9 @@ The standing executive previously had six team tools during active onboarding.
 An available isolated desktop could add seven baseline tools. The previous count
 was therefore six with the desktop asleep and thirteen with those desktop tools
 present. Configured phone tools and user-added MCP servers can change either count.
+The Linux smoke observed 41 discoverable tools with no graphical desktop or
+configured connectors. That count includes 34 capability registry operations,
+six setup/team tools and the separate widget tool.
 
 The capability registry defines 42 typed operations. Tool Studio reports the
 available subset for each actual companion, including policy restrictions,

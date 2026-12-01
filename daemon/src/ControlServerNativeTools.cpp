@@ -28,6 +28,7 @@ struct NativeField {
     int bound;
     bool required = false;
     QStringList choices;
+    bool allowEmpty = false;
 };
 
 struct NativeTool {
@@ -112,8 +113,8 @@ const QList<NativeTool> &registry()
          {root, word("path", "Relative folder path. Leave out to show the root.", 1024), word("q", "Optional filename filter.", 160), limit}},
         {"workspace_read", "Read a workspace file", "Read a UTF-8 document in an authorized workspace. Keep the returned revision when editing the file.", "workspace.read", Family::Workspace, {root, path}},
         {"workspace_write", "Write a workspace file", "Create or update a small UTF-8 document in an authorized writable workspace. An existing file requires its current revision.", "workspace.write", Family::Workspace,
-         {root, path, word("text", "Complete UTF-8 file contents (may be empty).", 64000),
-          word("base_sha", "Revision from the last read. Omit to create a new file.", 64)}},
+         {root, path, NativeField{"text", Kind::String, "Complete UTF-8 file contents (may be empty).", 64000, true, {}, true},
+          word("revision", "Revision from the last read. Omit to create a new file.", 67)}},
         {"workspace_request", "Request a workspace", "Ask the user to create a new managed workspace for this bot. The user chooses whether to grant access.",
          "workspace.request_root", Family::Workspace, {name}},
         {"workspace_sync_status", "Check workspace sync", "Check synchronization for a granted workspace.", "workspace.sync_status", Family::Workspace, {root}},
@@ -142,6 +143,14 @@ const QList<NativeTool> &registry()
 }
 
 QString nameOf(const NativeTool &tool) { return QStringLiteral("native__") + QLatin1String(tool.name); }
+
+QJsonObject waitingForApproval(const QString &id)
+{
+    return {{QStringLiteral("state"), QStringLiteral("needs_approval")}, {QStringLiteral("approval_id"), id},
+            {QStringLiteral("next_step"), QStringLiteral(
+                "Tell the user this is waiting for approval. Once they approve, repeat this call with identical arguments. "
+                "Cindro matches the approval ID on the server.")}};
+}
 
 QString category(Family family)
 {
@@ -172,7 +181,7 @@ QJsonObject schemaFor(const NativeTool &tool)
                              {QStringLiteral("description"), QString::fromUtf8(field.description)}};
         if (field.type == Kind::String) {
             property.insert(QStringLiteral("maxLength"), field.bound);
-            if (field.required)
+            if (field.required && !field.allowEmpty)
                 property.insert(QStringLiteral("minLength"), 1);
             if (!field.choices.isEmpty())
                 property.insert(QStringLiteral("enum"), QJsonArray::fromStringList(field.choices));
@@ -206,7 +215,7 @@ bool validArgs(const NativeTool &tool, const QJsonObject &args)
         case Kind::String: {
             const QString t = value.toString();
             if (!value.isString() || t.size() > field.bound || t.contains(QChar::Null)
-                || (field.required && t.trimmed().isEmpty())
+                || (field.required && !field.allowEmpty && t.trimmed().isEmpty())
                 || (!field.choices.isEmpty() && !field.choices.contains(t)))
                 return false;
             break;
@@ -229,7 +238,42 @@ QString redactedField(QString text, qsizetype limit)
     return Redactor::redact(text).left(limit);
 }
 
+QJsonValue redactValue(const QJsonValue &value, int depth = 0)
+{
+    if (depth >= 48)
+        return QJsonValue::Null;
+    if (value.isString())
+        return Redactor::redact(value.toString());
+    if (value.isArray()) {
+        QJsonArray result;
+        for (const auto &entry : value.toArray())
+            result.append(redactValue(entry, depth + 1));
+        return result;
+    }
+    if (value.isObject()) {
+        static const QRegularExpression secretField(QStringLiteral(
+            R"((?:^|[_.-])(?:passw(?:or)?d|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?code|credential|session[_-]?key|cookie)(?:$|[_.-]))"),
+            QRegularExpression::CaseInsensitiveOption);
+        QJsonObject result;
+        const QJsonObject object = value.toObject();
+        for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+            const QString key = Redactor::redact(it.key());
+            if (secretField.match(it.key()).hasMatch())
+                result.insert(key, Redactor::marker());
+            else
+                result.insert(key, redactValue(it.value(), depth + 1));
+        }
+        return result;
+    }
+    return value;
+}
+
 } // namespace
+
+QJsonObject ControlServer::redactNativeToolResult(const QJsonObject &result)
+{
+    return redactValue(result).toObject();
+}
 
 QString ControlServer::nativeToolPrerequisite(const SessionRow &row, const QString &family,
                                                bool executive, const QString &scope)
@@ -273,8 +317,6 @@ CanonicalAction ControlServer::nativeToolAction(const SessionRow &row, const QSt
     action.args = args;
     action.actor = sessionBot(row.id);
     action.channel = QStringLiteral("gateway");
-    if (const auto bot = m_team.bot(row.standingBotId))
-        action.actorDomain = gatewayTeamAllowed(row) ? QStringLiteral("executive") : bot->trustDomain;
     return action;
 }
 
@@ -287,8 +329,13 @@ QJsonArray ControlServer::nativeToolsForSession(const SessionRow &row)
         const auto decision = decideAction(nativeToolAction(row, QLatin1String(tool.method), {}), row.id, true);
         if (decision.decision == QStringLiteral("deny"))
             continue;
+        QString instructions = QString::fromUtf8(tool.description);
+        if (QLatin1String(tool.name) == QLatin1String("workspace_request"))
+            instructions += QStringLiteral(" The workspace is created by the approval. Do not call the tool again for the same request.");
+        else if (PolicyEngine::isMutation(QLatin1String(tool.method)) || decision.decision == QStringLiteral("ask"))
+            instructions += QStringLiteral(" If a request needs approval, wait for the user and repeat the call with identical arguments.");
         tools.append(QJsonObject{{QStringLiteral("name"), nameOf(tool)},
-                                 {QStringLiteral("description"), QString::fromUtf8(tool.description)},
+                                 {QStringLiteral("description"), instructions},
                                  {QStringLiteral("inputSchema"), schemaFor(tool)}});
     }
     return tools;
@@ -315,8 +362,10 @@ QJsonArray ControlServer::nativeToolMatrix()
                     ? QStringLiteral("Every change needs your approval.") : decision.reason;
             } else if (row && *tool.scope && reason == m_broker.refusal(bot.id, QLatin1String(tool.scope))) {
                 const auto connection = m_broker.connection(ConnectorBroker::providerOfScope(QLatin1String(tool.scope)));
-                status = connection && connection->status == QStringLiteral("connected")
-                    ? QStringLiteral("permission") : QStringLiteral("configuration");
+                const bool connected = connection && connection->status == QStringLiteral("connected");
+                status = connected ? QStringLiteral("permission") : QStringLiteral("configuration");
+                reason = connected ? QStringLiteral("Review this companion's permission in Connected accounts.")
+                                   : QStringLiteral("Set up this service in Connected accounts.");
             }
             access.append(QJsonObject{{QStringLiteral("bot"), bot.name}, {QStringLiteral("bot_id"), bot.id},
                                       {QStringLiteral("status"), status},
@@ -375,7 +424,9 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         const WorkspaceAccess need = write ? WorkspaceAccess::Write : WorkspaceAccess::Read;
         if (!owner || owner->archived || !m_workspaces.canAccess(root, botId, need))
             return fail("forbidden", QStringLiteral("Your bot does not have access to this workspace."));
-        action.dataDomain = owner->trustDomain;
+        action.dataDomain = m_domains.domainOf(QStringLiteral("agent"), owner->id);
+        if (action.dataDomain.isEmpty())
+            action.dataDomain = owner->trustDomain;
         action.target = QStringLiteral("workspace:") + root;
 #ifdef Q_OS_UNIX
         const QString relative = args.value(QStringLiteral("path")).toString();
@@ -400,7 +451,9 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             return fail("forbidden", QStringLiteral("Choose an active teammate you are allowed to message."));
         params.insert(QStringLiteral("to"), target->id);
         action.target = QStringLiteral("bot:") + target->id;
-        action.dataDomain = target->trustDomain;
+        action.dataDomain = m_domains.domainOf(QStringLiteral("agent"), target->id);
+        if (action.dataDomain.isEmpty())
+            action.dataDomain = target->trustDomain;
     }
     if (method == QStringLiteral("memory.edit")) {
         const auto memory = m_memory.get(id);
@@ -469,8 +522,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             if (pending->state == QStringLiteral("allow") && !pending->consumed && redeemBound(previous, action)) {
                 m_gatewayApprovals.remove(key);
             } else if (pending->isPending()) {
-                return ok({{QStringLiteral("state"), QStringLiteral("needs_approval")},
-                           {QStringLiteral("approval_id"), previous}});
+                return ok(waitingForApproval(previous));
             } else {
                 return fail("approval_refused", QStringLiteral("This action was not approved or the approval no longer applies."));
             }
@@ -501,7 +553,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             QStringList details;
             for (const auto &field : tool.fields) {
                 const QLatin1String key(field.key);
-                if (key == QLatin1String("base_sha") || !action.args.contains(key))
+                if (key == QLatin1String("revision") || !action.args.contains(key))
                     continue;
                 const auto value = action.args.value(key);
                 details << QStringLiteral("%1\n%2").arg(QString::fromUtf8(field.description), value.toVariant().toString().left(1200));
@@ -522,8 +574,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             if (approval.isEmpty())
                 return fail("approval_unavailable", QStringLiteral("Cindro could not create the approval request."));
             m_gatewayApprovals.insert(key, approval);
-            return ok({{QStringLiteral("state"), QStringLiteral("needs_approval")},
-                       {QStringLiteral("approval_id"), approval}});
+            return ok(waitingForApproval(approval));
         }
     }
 
@@ -737,17 +788,19 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     }
     case Family::Workspace: {
         if (toolName == QLatin1String("workspace_write")) {
-            if (!args.contains(QStringLiteral("text")))
-                return fail("bad_arguments", QStringLiteral("Supply the file contents, even if empty."));
-            const QString revision = args.value(QStringLiteral("base_sha")).toString();
-            static const QRegularExpression hex(QStringLiteral("\\A[0-9a-f]{64}\\z"));
-            if (!revision.isEmpty() && !hex.match(revision).hasMatch())
+            QString revision = params.take(QStringLiteral("revision")).toString();
+            static const QRegularExpression version(QStringLiteral(R"(\A[0-9a-f]{16}(?:\.[0-9a-f]{16}){3}\z)"));
+            if (!revision.isEmpty() && !version.match(revision).hasMatch())
                 return fail("bad_arguments", QStringLiteral("Use the file revision returned by your last read."));
+            revision.remove(QLatin1Char('.'));
             params.insert(QStringLiteral("base_sha"), revision);
             params.insert(QStringLiteral("data_b64"),
                 QString::fromLatin1(params.take(QStringLiteral("text")).toString().toUtf8().toBase64()));
         }
         Response result = dispatchWorkspace({0, method, params}, botId);
+        if (result.ok && workspaceRequest)
+            result.result.insert(QStringLiteral("next_step"), QStringLiteral(
+                "The user needs to approve this. Cindro will create the workspace after approval without another tool call."));
         if (result.ok && toolName == QLatin1String("workspace_files")) {
             QJsonArray entries;
             for (const auto &entry : result.result.value(QStringLiteral("entries")).toArray()) {
@@ -759,8 +812,19 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             }
             result.result.insert(QStringLiteral("entries"), entries);
         }
-        if (!result.ok || toolName != QLatin1String("workspace_read"))
+        if (!result.ok || (toolName != QLatin1String("workspace_read") && toolName != QLatin1String("workspace_write")))
             return result;
+        const QString revision = result.result.take(QStringLiteral("sha256")).toString();
+        // Keep the broker digest retriable but distinguish it from bare
+        // high-entropy hex credentials filtered by the generic redactor.
+        QStringList segments;
+        for (qsizetype i = 0; i < revision.size(); i += 16)
+            segments << revision.mid(i, 16);
+        const QString formatted = segments.join(QLatin1Char('.'));
+        if (toolName == QLatin1String("workspace_write")) {
+            result.result.insert(QStringLiteral("revision"), formatted);
+            return result;
+        }
         const QByteArray bytes = QByteArray::fromBase64(result.result.value(QStringLiteral("data_b64")).toString().toLatin1());
         QStringDecoder decoder(QStringDecoder::Utf8);
         const QString contents = decoder(bytes);
@@ -770,7 +834,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             return fail("too_large", QStringLiteral("That text is too large to edit through this tool."));
         if (MemoryStore::looksLikeCredential(contents) || Redactor::redact(contents) != contents)
             return fail("credential_refused", QStringLiteral("This file appears to contain credentials."));
-        return ok({{QStringLiteral("text"), contents}, {QStringLiteral("sha256"), result.result.value(QStringLiteral("sha256"))}});
+        return ok({{QStringLiteral("text"), contents}, {QStringLiteral("revision"), formatted}});
     }
     case Family::Connector: {
         if (scope.isEmpty()) {

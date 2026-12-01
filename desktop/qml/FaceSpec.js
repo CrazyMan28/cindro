@@ -240,7 +240,9 @@ var spec = {
   "blocked",
   "alert",
   "sleeping",
-  "offline"
+  "offline",
+  "approval",
+  "using_tool"
  ],
  "stateLabels": {
   "idle": "Idle",
@@ -253,7 +255,9 @@ var spec = {
   "blocked": "Needs you",
   "alert": "Urgent",
   "sleeping": "Paused",
-  "offline": "Offline"
+  "offline": "Offline",
+  "approval": "Waiting for approval",
+  "using_tool": "Using a tool"
  },
  "truthfulStates": {
   "comment": "Map real agent signals to a face state. Never invent one. First match wins.",
@@ -267,7 +271,11 @@ var spec = {
     "state": "alert"
    },
    {
-    "when": "approval or decision waiting on the user",
+    "when": "an approval is waiting on the user",
+    "state": "approval"
+   },
+   {
+    "when": "the bot needs an answer to continue",
     "state": "blocked"
    },
    {
@@ -283,7 +291,11 @@ var spec = {
     "state": "talking"
    },
    {
-    "when": "tool call or worker running",
+    "when": "a tool call is in flight",
+    "state": "using_tool"
+   },
+   {
+    "when": "a worker is running",
     "state": "working"
    },
    {
@@ -527,6 +539,30 @@ var spec = {
    "grayscale": 1,
    "brightness": 0.6,
    "opacity": 0.55
+  },
+  "approval": {
+   "badge": [
+    86,
+    16,
+    6
+   ],
+   "color": "amber"
+  },
+  "using_tool": {
+   "orbit": [
+    [
+     50,
+     0,
+     3
+    ],
+    [
+     50,
+     180,
+     2.4
+    ]
+   ],
+   "spinMs": 1850,
+   "tempoScaled": true
   }
  },
  "layers": {
@@ -796,6 +832,56 @@ var spec = {
   "offline": {
    "ms": 0,
    "frames": [],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
+   ]
+  },
+  "approval": {
+   "ms": 2400,
+   "frames": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.5,
+     "ty": -1,
+     "sx": 1.03,
+     "sy": 0.98
+    },
+    {
+     "t": 1
+    }
+   ],
+   "curve": [
+    0.42,
+    0,
+    0.58,
+    1
+   ]
+  },
+  "using_tool": {
+   "ms": 1350,
+   "tempo": true,
+   "frames": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.28,
+     "rot": -3,
+     "ty": -1.5
+    },
+    {
+     "t": 0.65,
+     "rot": 2
+    },
+    {
+     "t": 1
+    }
+   ],
    "curve": [
     0.42,
     0,

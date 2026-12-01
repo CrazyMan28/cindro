@@ -460,7 +460,7 @@ Item {
                 { id: "ledger", identity: { name: "Ledger", body: "drop", colour: "#2dd4bf", personality: "Strict coach" } }] : []
             property string sel: bots.length ? bots[0].id : ""
             readonly property var b: { for (var i = 0; i < bots.length; i++) if (bots[i].id === sel) return bots[i].identity || {}; return {} }
-            readonly property var states: [["idle", "Idle"], ["listening", "Listening"], ["thinking", "Thinking"], ["talking", "Talking"], ["working", "Working"],
+            readonly property var states: [["idle", "Idle"], ["listening", "Listening"], ["thinking", "Thinking"], ["talking", "Talking"], ["working", "Working"], ["using_tool", "Using a tool"], ["approval", "Waiting for approval"],
                                            ["happy", "Done"], ["surprised", "Surprised"], ["blocked", "Needs you"], ["alert", "Urgent"], ["sleeping", "Paused"], ["offline", "Offline"]]
             function setId(patch) {
                 // optimistic locally, then the server (which broadcasts bots.changed)

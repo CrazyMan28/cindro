@@ -31,6 +31,32 @@ function keepUnchangedBindings(previous, next, live) {
     return result
 }
 
+function snapshot(spec, draft, live) {
+    const copy = JSON.parse(JSON.stringify(spec))
+    if (copy.state)
+        copy.state = stateFor(copy.state, draft, {})
+    const bindings = copy.bindings || {}
+    if (!Object.keys(bindings).length)
+        return copy
+
+    function freeze(value) {
+        if (Array.isArray(value))
+            return value.map(freeze)
+        if (!value || typeof value !== "object")
+            return value
+        if (typeof value.get === "string" && own(bindings, value.get))
+            return sample(own(live, value.get) ? live[value.get] : null)
+        for (const key of Object.keys(value))
+            value[key] = freeze(value[key])
+        return value
+    }
+    for (const key of Object.keys(bindings))
+        if (copy.state) delete copy.state[key]
+    delete copy.bindings
+    copy.snapshot = true
+    return freeze(copy)
+}
+
 function stateFor(initial, seed, edits) {
     const result = Object.create(null)
     if (!initial || typeof initial !== "object")

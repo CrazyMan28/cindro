@@ -16,6 +16,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
@@ -76,7 +78,8 @@ class ChatViewModel(
     private val closedCards = mutableSetOf<String>()
 
     /** Push-to-talk / TTS phase, surfaced to the mic button. */
-    val voicePhase = voice.phase
+    val voicePhase = voice.phase.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), VoiceController.Phase.IDLE)
+    val voiceLevel = voice.level
     val connectionState = repo.connectionState
 
     /** Whether subtle chat haptics are on (Settings toggle; default ON). */
@@ -119,7 +122,6 @@ class ChatViewModel(
         loadHistory()
         loadSessionInfo()
         subscribe()
-        holdWidgetViewingLease()
     }
 
     private fun loadSessionInfo() {
@@ -135,20 +137,13 @@ class ChatViewModel(
         }
     }
 
-    /**
-     * While this chat is open, hold a live-widget viewer lease for its session so
-     * the session's live widgets keep updating (battery: when you leave the chat the
-     * ViewModel is cleared, the heartbeat stops, and the lease TTLs out in ~45s so
-     * those widgets idle). ~20s cadence stays inside the daemon's 45s lease TTL.
-     */
-    private fun holdWidgetViewingLease() {
-        val sid = _uiState.value.sessionId
+    /** The currently visible chat renews its lease. Hidden destinations let it expire. */
+    suspend fun watchLiveWidgets() {
+        val sid = liveState.value.sessionId
         if (sid.isBlank()) return
-        viewModelScope.launch {
-            while (true) {
-                repo.widgetViewing(sid, active = true, kind = "chat")
-                delay(20_000)
-            }
+        while (true) {
+            repo.widgetViewing(sid, active = true, kind = "chat")
+            delay(20_000)
         }
     }
 
@@ -627,7 +622,12 @@ class ChatViewModel(
                         val spec = ev.fields.get("spec")?.takeIf { it.isJsonObject } ?: return
                         upsertWidget(ChatItem.Widget("widget-$id", ev.str("title").orEmpty(), spec.toString(), serverOwned = true))
                     }
-                    "connectors" -> appendItem(ChatItem.ConnectorSettings("card-$id"))
+                    "connectors" -> {
+                        val card = ev.fields.get("card")?.takeIf { it.isJsonObject }?.asJsonObject
+                        appendItem(ChatItem.ConnectorSettings(
+                            "card-$id", card?.str("service").orEmpty(), card?.str("bot_id").orEmpty(), card?.str("purpose").orEmpty(),
+                        ))
+                    }
                     "setup_review", "specialist_review" -> {
                         val name = ev.obj("card")?.get("name")?.asString?.takeIf { it.isNotBlank() }
                         val reviewId = id.takeIf { ev.str("card_type") == "specialist_review" }

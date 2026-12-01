@@ -9,11 +9,13 @@
 //
 //    1. device or bot unavailable                      -> offline
 //    2. urgent incident or failed critical task         -> alert
-//    3. approval or decision waiting on the user        -> blocked
+//    3. approval waiting on the user                    -> approval
+//       response to a question needed to continue       -> blocked
 //    4. paused, quiet hours or desktop suspended        -> sleeping
 //    5. voice input open for this bot                   -> listening
 //    6. speaking (TTS) or streaming a reply             -> talking
-//    7. tool call or worker running                     -> working
+//    7. tool call in flight                             -> using_tool
+//       worker running                                 -> working
 //    8. model turn in progress without tools            -> thinking
 //    9. task verified in the last 30 s                  -> happy
 //   10. new event arrived in the last 1 s               -> surprised
@@ -52,6 +54,8 @@ public:
         Alert,
         Sleeping,
         Offline,
+        Approval,
+        UsingTool,
     };
 
     // face-spec.json timing windows.
@@ -63,7 +67,8 @@ public:
         // reachability is talking to a live bot (it got the signals somehow).
         bool available = true;
         bool urgentIncident = false;   // rule 2: urgent incident / failed critical task
-        bool decisionPending = false;  // rule 3: approval / ask_user / plan approval waiting
+        bool decisionPending = false;  // rule 3: approval waiting
+        bool inputPending = false;     // rule 3: awaiting an answer or information
         bool paused = false;           // rule 4: user paused the bot
         bool quietHours = false;       // rule 4
         bool desktopSuspended = false; // rule 4

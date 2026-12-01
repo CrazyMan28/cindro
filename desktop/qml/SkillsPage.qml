@@ -19,6 +19,12 @@ Item {
     ListModel { id: skillModel }
     ListModel { id: archivedModel }
 
+    function displayName(name) {
+        if (!name) return ""
+        if (name === "builtin") return qsTr("Built in")
+        return name.replace(/[_-]+/g, " ").replace(/^./, first => first.toUpperCase())
+    }
+
     function refresh() { bridge.skillsList(); bridge.skillsListArchived() }
     Component.onCompleted: if (bridge.connected) refresh()
 
@@ -67,7 +73,7 @@ Item {
             PageHeader {
                 Layout.fillWidth: true
                 title: "Skills"
-                subtitle: "Reusable playbooks Cindro can run — and author for itself. /invoke drops one into Chat."
+                subtitle: qsTr("Create, organize and reuse procedures in your conversations.")
             }
             Widgets.PillButton {
                 label: "+ New Skill"
@@ -77,42 +83,14 @@ Item {
             }
         }
 
-        // ---- empty state ---------------------------------------------------
-        Item {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+        EmptyState {
             visible: skillModel.count === 0
-
-            ColumnLayout {
-                anchors.centerIn: parent
-                spacing: 12
-                width: parent.width - 60
-
-                BotFace {
-                    Layout.alignment: Qt.AlignHCenter
-                    size: 84
-                    state: "idle"
-                }
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: "NO SKILLS YET"
-                    color: Theme.accentBright
-                    font.family: Theme.fontDisplay
-                    font.pixelSize: 15
-                    font.weight: Font.DemiBold
-                    font.letterSpacing: Theme.trackMid
-                }
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    text: "Author a skill to teach Cindro a repeatable task once. It saves a SKILL.md and the skill becomes invokable from Chat."
-                    color: Theme.textFaint
-                    font.family: Theme.fontSans
-                    font.pixelSize: 13
-                    lineHeight: 1.3
-                }
-            }
+            icon: "layers"
+            title: qsTr("Your skill library is empty")
+            message: qsTr("Teach Cindro a repeatable procedure and use it again in a conversation.")
+            action: qsTr("Create a skill")
+            actionEnabled: bridge.connected
+            onActivated: createDialog.openFresh()
         }
 
         // ---- archived skills (jarvis#76 item 2) -----------------------------
@@ -249,10 +227,10 @@ Item {
                         }
 
                         Text {
-                            text: row.name
+                            text: page.displayName(row.name)
                             color: Theme.text
-                            font.family: Theme.fontMono
-                            font.pixelSize: 14
+                            font.family: Theme.fontSans
+                            font.pixelSize: 15
                             font.weight: Font.Medium
                         }
 
@@ -268,7 +246,7 @@ Item {
                             Text {
                                 id: saTxt
                                 anchors.centerIn: parent
-                                text: "self-authored"
+                                text: qsTr("Learned")
                                 color: Theme.violet
                                 font.family: Theme.fontSans
                                 font.pixelSize: 9
@@ -286,7 +264,7 @@ Item {
                             Text {
                                 id: grpTxt
                                 anchors.centerIn: parent
-                                text: row.group
+                                text: page.displayName(row.group)
                                 color: Theme.accent
                                 font.family: Theme.fontSans
                                 font.pixelSize: 9

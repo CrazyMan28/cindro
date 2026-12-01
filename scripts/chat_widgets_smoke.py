@@ -11,6 +11,7 @@ import json
 from urllib.error import HTTPError
 from urllib.request import Request, ProxyHandler, build_opener
 
+from onboarding_smoke import NATIVE_CARD_FIXTURE, start
 from smoke_lib import Daemon, control, find_jarvisd, finish, ok, pair_device, wait_for
 
 
@@ -121,6 +122,40 @@ async def run(daemon):
         await asyncio.sleep(5.5)
         ok(len(events(desktop, sid, "widget_state")) == before, "leaving the conversation stops live sampling")
 
+        appearance = {"theme": "light", "accent": "#315da8", "density": "compact",
+                      "chat_scale": 115, "animation_intensity": 70, "motion": "reduced", "ambient": True}
+        saved = await desktop.call("ui.prefs.set", {"prefs": appearance})
+        ok(all(saved.get(key) == value for key, value in appearance.items()),
+           "appearance preferences save through the desktop protocol")
+        invalid = await desktop.call("ui.prefs.set", {"prefs": {"chat_scale": 999, "theme": "dark"}})
+        unchanged = await desktop.call("ui.prefs.get")
+        ok(invalid.get("__error__") and unchanged.get("theme") == "light",
+           "invalid appearance settings leave the previous preference intact")
+
+        async def team_card(name, arguments):
+            status, response = await mcp(auth, "tools/call", {"name": name, "arguments": arguments})
+            result = response.get("result", {})
+            assert status == 200 and not result.get("isError"), result
+            return json.loads(result["content"][0]["text"])
+
+        candidate = {"name": "Calendar Helper", "responsibilities": "Help schedule school events.",
+                     "personality": "Warm & encouraging"}
+        proposal = await team_card("team__propose_specialist", candidate)
+        proposal_id = proposal["card_id"]
+        revised = await team_card("team__propose_specialist", {
+            **candidate, "replace_card_id": proposal_id, "body": "cloud"})
+        proposal_state = (await desktop.call("onboarding.get"))["cards"][proposal_id]
+        denied_revision = await desktop.call("onboarding.card", {
+            "card_id": proposal_id, "card_revision": 1, "action": "apply"})
+        ok(revised.get("card_id") == proposal_id and proposal_state.get("revision") == 2
+           and proposal_state.get("body") == "cloud"
+           and denied_revision.get("__error__", {}).get("code") == "stale_proposal",
+           "the standing executive revises one proposal and an old visible version cannot be applied")
+        specialist_messages = [entry for entry in events(desktop, sid, "chat_card")
+                               if entry["ev"].get("card_type") == "specialist_review"]
+        ok(len(specialist_messages) == 1 and specialist_messages[0]["ev"]["card_id"] == proposal_id,
+           "ordinary executive chat contains one trusted specialist review entry")
+
         await desktop.close()
         await engine.close()
         await phone.close()
@@ -133,6 +168,9 @@ async def run(daemon):
         replay = cards(await phone.call("session.history", {"session_id": sid, "compact": True}))
         ok(len(replay) == 1 and replay[0]["ev"]["card_id"] == first["card_id"] and replay[0]["ev"]["spec"] == live,
            "paired device restores the same widget after daemon restart")
+        persisted = await phone.call("ui.prefs.get")
+        ok(all(persisted.get(key) == value for key, value in appearance.items()),
+           "appearance choices survive server restart and are visible on the paired phone")
     finally:
         await desktop.close()
         await engine.close()
@@ -156,10 +194,117 @@ async def try_real_model(daemon, model):
             final_before = len(events(desktop, sid, "final"))
             sent = await desktop.call("session.send", {"session_id": sid, "text": goal})
             assert not sent.get("__error__"), sent
-            await wait_for(lambda: len(events(desktop, sid, "final")) > final_before, 150, .3)
+            completed = await wait_for(lambda: len(events(desktop, sid, "final")) > final_before, 240, .3)
             added = events(desktop, sid, "chat_card")[before:]
             ok(bool(added), f"real {model} generated a valid widget through MCP for: {goal}",
-               [item["ev"]["spec"].get("type") for item in added])
+               [item["ev"]["spec"].get("type") for item in added] if completed else "model turn timed out")
+            if not completed:
+                await desktop.call("session.cancel", {"session_id": sid})
+                break
+    finally:
+        await desktop.close()
+
+
+async def prove_setup_widget(daemon):
+    desktop = await control(daemon)
+    try:
+        setup = await start(desktop, False)
+        sid = setup["session_id"]
+        assert setup["phase"] == "active", setup
+        auth = await desktop.call("mcp.gateway.token", {"session_id": sid})
+        created = await publish(auth, {"type": "text", "text": "Welcome to Cindro"}, "welcome")
+        ok(created.get("published"), "the executive can publish a widget during active setup")
+
+        async def ready():
+            return not (await desktop.call("onboarding.get")).get("busy")
+
+        assert await wait_for(ready, 20), "setup provider did not finish the welcome turn"
+        done = await desktop.call("onboarding.finish")
+        after = (await desktop.call("bots.standing", {"id": "exec"}))["session_id"]
+        history = cards(await desktop.call("session.history", {"session_id": after, "compact": True}))
+        ok(done.get("phase") == "completed" and sid == after and
+           any(row["ev"]["card_id"] == created.get("card_id") for row in history),
+           "the setup widget survives into the same permanent executive conversation")
+    finally:
+        await desktop.close()
+
+
+async def try_real_tool_calls(daemon, model):
+    """Check the exact schema and MCP validation with a small local model.
+
+    This targeted path presents one real tool to keep CPU-hosted models usable.
+    The --model path also exercises the complete production conversation loop.
+    """
+    desktop = await control(daemon)
+    try:
+        sid = (await desktop.call("bots.standing", {"id": "exec"}))["session_id"]
+        auth = await desktop.call("mcp.gateway.token", {"session_id": sid})
+        _, catalog = await mcp(auth, "tools/list")
+        widget = next(tool for tool in catalog["result"]["tools"] if tool["name"] == "render_widget")
+        function = {"type": "function", "function": {"name": widget["name"], "description": widget["description"],
+                                                       "parameters": widget["inputSchema"]}}
+        prompts = [
+            ("quiz", "Help me study basic networking with a one-question quiz I can answer in place. Choose an example yourself."),
+            ("gauge", "How much RAM is Cindro Core using? I'd like a live memory gauge I can glance at."),
+        ]
+
+        def nodes(spec):
+            yield spec
+            for field in ("children", "pages"):
+                for child in spec.get(field, []):
+                    yield from nodes(child)
+
+        for expected, prompt in prompts:
+            messages = [{"role": "system", "content": "You are Cindro. Use the supplied tool for useful interactive replies. "
+                         "Quizzes have buttons with true or false action.correct. Live gauges bind a null state key "
+                         "to the measured value. Never use invented readings for a live metric."},
+                        {"role": "user", "content": prompt}]
+            payload = {"model": model, "stream": False, "max_tokens": 400, "tools": [function], "messages": messages,
+                       "chat_template_kwargs": {"enable_thinking": False}}
+            request = Request("http://127.0.0.1:11434/v1/chat/completions", method="POST",
+                              headers={"Content-Type": "application/json"}, data=json.dumps(payload).encode())
+
+            def infer():
+                with build_opener(ProxyHandler({})).open(request, timeout=180) as response:
+                    return json.load(response)["choices"][0]["message"]
+
+            message = await asyncio.to_thread(infer)
+            accepted = []
+            errors = []
+            for tool in message.get("tool_calls", []):
+                call = tool["function"]
+                arguments = json.loads(call["arguments"]) if isinstance(call["arguments"], str) else call["arguments"]
+                status, result = await mcp(auth, "tools/call", {"name": call["name"], "arguments": arguments})
+                if status == 200 and not result["result"].get("isError"):
+                    spec = arguments["spec"]
+                    if expected == "quiz":
+                        answers = [node.get("action", {}).get("correct") for node in nodes(spec) if node["type"] == "button"]
+                        if True in answers and False in answers:
+                            accepted.append(spec["type"])
+                    elif "core.memory_percent" in spec.get("bindings", {}).values() and any(
+                        node["type"] == "gauge" for node in nodes(spec)
+                    ):
+                        accepted.append(spec["type"])
+                else:
+                    errors.append(result.get("result", {}).get("content", []))
+            ok(bool(accepted), f"real {model} generated an accepted MCP widget for: {prompt}", accepted or errors)
+    finally:
+        await desktop.close()
+
+
+async def prove_publication_policy(daemon):
+    # Restart so no active turn can cause a separate cancellation-based deny.
+    daemon.stop()
+    daemon.start()
+    await daemon.wait_ready()
+    desktop = await control(daemon)
+    try:
+        sid = (await desktop.call("bots.standing", {"id": "exec"}))["session_id"]
+        auth = await desktop.call("mcp.gateway.token", {"session_id": sid})
+        stopped = await desktop.call("killswitch.set", {"scope": "agent", "id": "cindro", "reason": "Widget smoke"})
+        assert stopped.get("ok"), stopped
+        denied = await publish(auth, {"type": "text", "text": "Stopped bot must stay stopped"}, "blocked")
+        ok("current permissions block" in denied.get("error", ""), "standing bot policy kill switch blocks widget publication")
     finally:
         await desktop.close()
 
@@ -169,19 +314,24 @@ if __name__ == "__main__":
     parser.add_argument("--jarvisd")
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("--model", help="Optional real model in the loopback Ollama catalog, e.g. qwen3:1.7b")
+    parser.add_argument("--model-tool-probe", help="Try native widget generation with this local model and only the widget tool in context")
     args = parser.parse_args()
     binary = find_jarvisd(args.jarvisd)
     if not binary:
         parser.error("no built jarvisd found; pass --jarvisd")
 
     async def main():
-        daemon = Daemon(binary, "cindro-chat-widgets-")
+        daemon = Daemon(binary, "cindro-chat-widgets-", fake_codex=NATIVE_CARD_FIXTURE)
         daemon.start()
         try:
             await daemon.wait_ready()
             await run(daemon)
+            await prove_setup_widget(daemon)
             if args.model:
                 await try_real_model(daemon, args.model)
+            if args.model_tool_probe:
+                await try_real_tool_calls(daemon, args.model_tool_probe)
+            await prove_publication_policy(daemon)
         except Exception as error:
             ok(False, f"smoke raised {type(error).__name__}: {error}")
         return finish(daemon, args.keep)

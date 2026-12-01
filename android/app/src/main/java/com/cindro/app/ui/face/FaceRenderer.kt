@@ -200,8 +200,8 @@ object FaceRenderer {
         val d = spec.decor
         val det = spec.details
         when (state) {
-            "working" -> withTransform({ rotate(pose.orbitDeg, Offset(50f, 50f)) }) {
-                d.orbit.forEach { drawCircle(color, it.r, Offset(it.cx, it.cy), alpha = det.orbitOpacity) }
+            "working", "using_tool" -> withTransform({ rotate(pose.orbitDeg, Offset(50f, 50f)) }) {
+                d.orbits[state]?.circles?.forEach { drawCircle(color, it.r, Offset(it.cx, it.cy), alpha = det.orbitOpacity) }
             }
             "thinking" -> d.thinkDots.forEachIndexed { i, c ->
                 drawCircle(color, c.r, Offset(c.cx, c.cy), alpha = pose.thinkDotAlpha.getOrElse(i) { 1f })
