@@ -82,7 +82,8 @@ Item {
         bridge.loadSettings()
     }
     Component.onCompleted: refresh()
-    Timer { interval: 30000; running: bridge.connected; repeat: true; onTriggered: { home.nowDate = new Date(); home.refresh() } }
+    onVisibleChanged: if (visible) refresh()
+    Timer { interval: 30000; running: home.visible && bridge.connected; repeat: true; onTriggered: { home.nowDate = new Date(); home.refresh() } }
     Connections {
         target: bridge
         function onConnectedChanged() { home.refresh() }
@@ -129,7 +130,7 @@ Item {
         contentHeight: page.implicitHeight + 76
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar { width: 8; contentItem: Rectangle { implicitWidth: 8; radius: 4; color: Tokens.s4 } }
+        ScrollBar.vertical: CindroScrollBar { width: 8; contentItem: Rectangle { implicitWidth: 8; radius: 4; color: Tokens.s4 } }
 
         ColumnLayout {
             id: page
@@ -239,10 +240,12 @@ Item {
                 order: 2
                 Layout.fillWidth: true
                 implicitHeight: row2.implicitHeight
-                RowLayout {
+                GridLayout {
                     id: row2
                     width: parent.width
-                    spacing: 14
+                    columns: width < 850 ? 1 : 2
+                    columnSpacing: 14
+                    rowSpacing: 14
                     Card {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 125
@@ -302,8 +305,15 @@ Item {
                                             onClicked: home.openBot(modelData.id) }
                             }
                         }
-                        Text { visible: !home.demo && home.bots.length <= 1; text: "Just Cindro so far. Hire a specialist from Settings → Bots."
-                               color: Tokens.mut; font.pixelSize: 13; font.family: Theme.fontSans }
+                        Text {
+                            Layout.fillWidth: true
+                            visible: !home.demo && home.bots.length <= 1
+                            text: qsTr("Just Cindro so far. Ask Cindro to suggest a specialist.")
+                            color: Tokens.mut
+                            font.pixelSize: 13
+                            font.family: Theme.fontSans
+                            wrapMode: Text.WordWrap
+                        }
                     }
                 }
             }
@@ -313,10 +323,12 @@ Item {
                 order: 3
                 Layout.fillWidth: true
                 implicitHeight: row3.implicitHeight
-                RowLayout {
+                GridLayout {
                     id: row3
                     width: parent.width
-                    spacing: 14
+                    columns: width < 650 ? 1 : 2
+                    columnSpacing: 14
+                    rowSpacing: 14
                     DevicesCard { Layout.fillWidth: true; Layout.preferredWidth: 125; Layout.alignment: Qt.AlignTop; demo: home.demo }
                     Card {
                         Layout.fillWidth: true
@@ -341,7 +353,7 @@ Item {
                                     ColumnLayout {
                                         Layout.fillWidth: true; spacing: 0
                                         Text { text: modelData[2]; color: Tokens.fg; font.pixelSize: 13; font.family: Theme.fontSans }
-                                        Text { text: modelData[3]; color: Tokens.faint; font.pixelSize: 12; font.family: Theme.fontSans }
+                                        Text { Layout.fillWidth: true; text: modelData[3]; color: Tokens.faint; font.pixelSize: 12; font.family: Theme.fontSans; elide: Text.ElideRight }
                                     }
                                     Icon { name: "right"; size: 14; color: Tokens.faint }
                                 }

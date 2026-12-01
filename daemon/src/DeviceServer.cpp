@@ -621,7 +621,9 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
     // A client may ask the SERVER to prove its identity: sign its nonce + our
     // challenge with the daemon key it pinned at pairing (review fix).
     const QByteArray nonce = QByteArray::fromBase64(obj.value(QStringLiteral("client_nonce")).toString().toLatin1());
+    c.previewNonce.clear();
     if (nonce.size() == 32) {
+        c.previewNonce = nonce;
         const QByteArray msg = QByteArrayLiteral("cindro-server-auth-v1") + nonce + c.challenge;
         ch.insert(QStringLiteral("server_sig"),
                   QString::fromLatin1(m_control->devices().signWithIdentity(msg).toBase64()));
@@ -651,7 +653,6 @@ void DeviceServer::handleChallengeResponse(QWebSocket *client, Conn &c, const QJ
     }
 
     c.authed = true;
-    c.challenge.clear();
     m_control->devices().touch(c.deviceId);
 
     QJsonObject ack;
@@ -664,6 +665,16 @@ void DeviceServer::handleChallengeResponse(QWebSocket *client, Conn &c, const QJ
     ack.insert(QStringLiteral("fp"), m_control->devices().identityFingerprint());
     ack.insert(QStringLiteral("capabilities"), capabilityMap());
     ack.insert(QStringLiteral("heartbeat_ms"), heartbeatMs()); // E04.02
+    // Issue the positive grant only after validating the client's challenge
+    // response and checking the current device stop policy.
+    if (!c.previewNonce.isEmpty() && m_control->allowsLauncherPreview(c.deviceId)) {
+        const QByteArray grant = QByteArrayLiteral("cindro-launcher-preview-v1")
+            + c.previewNonce + c.challenge + c.deviceId.toLatin1();
+        ack.insert(QStringLiteral("launcher_preview_sig"),
+                   QString::fromLatin1(m_control->devices().signWithIdentity(grant).toBase64()));
+    }
+    c.previewNonce.clear();
+    c.challenge.clear();
     sendJson(client, ack);
     onDeviceAuthed(client, c);
     // E15.05: an offline phone gets what it missed (sent, not yet acked) — the
@@ -866,10 +877,11 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("settings.get") ||
         method == QStringLiteral("model.list") ||
         method == QStringLiteral("mcp.list") ||
+        method == QStringLiteral("mcp.studio.native") ||
         method == QStringLiteral("plugins.catalog") ||
         method == QStringLiteral("devices.list") ||
         method == QStringLiteral("agent_desktop.info") ||
-        method == QStringLiteral("file.get") ||
+        method == QStringLiteral("file.get") || method == QStringLiteral("attachment.get") ||
         method == QStringLiteral("approval.pending") ||
         method == QStringLiteral("killswitch.list") || method == QStringLiteral("incidents.list") ||
         method == QStringLiteral("domains.list") || method == QStringLiteral("snapshot.list") ||
@@ -1141,6 +1153,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("settings.get"),    QStringLiteral("settings.set"),
         QStringLiteral("model.list"),
         QStringLiteral("mcp.list"),        QStringLiteral("mcp.add"),
+        QStringLiteral("mcp.studio.native"),
         QStringLiteral("mcp.remove"),      QStringLiteral("mcp.set_enabled"),
         QStringLiteral("mcp.test"),
         QStringLiteral("plugins.catalog"), QStringLiteral("plugins.install"),
@@ -1166,7 +1179,7 @@ QJsonObject DeviceServer::capabilityMap()
         // biometric-tier per tierFor(); list/test are read tier.
         QStringLiteral("phone.policy.list"),  QStringLiteral("phone.policy.set"),
         QStringLiteral("phone.policy.reset"), QStringLiteral("phone.policy.test"),
-        QStringLiteral("file.push"),       QStringLiteral("file.get"),
+        QStringLiteral("file.push"),       QStringLiteral("file.get"), QStringLiteral("attachment.get"),
         // Live-widget viewer leases + home-screen widget pin/unpin.
         QStringLiteral("widget.viewing"),  QStringLiteral("widget.pin"),
         QStringLiteral("widget.unpin"),
@@ -1227,6 +1240,12 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         QStringLiteral("device.approval_key.challenge"), QStringLiteral("device.approval_key.register"),
     };
     const auto selfRow = m_control->devices().get(c.deviceId);
+    if (m == QStringLiteral("attachment.get") &&
+        (!selfRow || (selfRow->role != QStringLiteral("client") && selfRow->role != QStringLiteral("phone")))) {
+        sendResponse(clientGuard, Response::failure(req.id, QStringLiteral("forbidden"),
+                                                    QStringLiteral("Chat attachments are available on your paired apps.")));
+        return;
+    }
     if (selfRow && selfRow->role == QStringLiteral("client")
         && (m == QStringLiteral("auth.approve") || m == QStringLiteral("auth.deny")
             || m == QStringLiteral("emergency.resume"))) {
@@ -1331,6 +1350,11 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devApprovalRespond(req);
     } else if (m == QStringLiteral("approval.pending")) {
         resp = m_control->dispatchRequest(nullptr, req);
+    } else if (m == QStringLiteral("mcp.studio.native")) {
+        resp = selfRow && selfRow->role == QStringLiteral("phone")
+            ? m_control->dispatchRequest(nullptr, req)
+            : Response::failure(req.id, QStringLiteral("forbidden"),
+                                QStringLiteral("Tool access is available on your paired apps."));
     } else if (m == QStringLiteral("device.approval_key.challenge")) {
         resp = m_control->approvalKeyChallenge(req, c.deviceId);
     } else if (m == QStringLiteral("device.approval_key.register")) {
@@ -1872,6 +1896,8 @@ Response DeviceServer::devWidgetViewing(Conn &c, const Request &req)
         m_control->widgetLeases().touch(scope, kind, source);
         if (scope != QStringLiteral("all") && !scope.startsWith(QStringLiteral("widget:")))
             c.subscribedSessions.insert(scope); // a session scope == a session id
+        if (kind == QStringLiteral("chat"))
+            m_control->observeChatWidgets(scope);
     } else {
         m_control->widgetLeases().clear(scope, source);
     }
@@ -2062,8 +2088,14 @@ void DeviceServer::onSessionEvent(const QString &sessionId, const NormalizedBrai
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
     for (auto it = m_conns.begin(); it != m_conns.end(); ++it) {
         Conn &c = it.value();
-        if (c.authed && c.subscribedSessions.contains(sessionId))
-            it.key()->sendTextMessage(payload);
+        if (!c.authed || !c.subscribedSessions.contains(sessionId))
+            continue;
+        if (ev.kind == NormalizedBrainEvent::Kind::Attachment || ev.kind == NormalizedBrainEvent::Kind::WidgetState) {
+            const auto device = m_control->devices().get(c.deviceId);
+            if (!device || (device->role != QStringLiteral("client") && device->role != QStringLiteral("phone")))
+                continue;
+        }
+        it.key()->sendTextMessage(payload);
     }
 
     // Push on attention-needing events: an approval is required, a turn

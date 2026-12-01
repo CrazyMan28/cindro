@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import re
+from pathlib import Path
 import shutil
 import subprocess
 import time
 import xml.etree.ElementTree as ET
 
+from chat_widgets_smoke import mcp
 from onboarding_smoke import NATIVE_CARD_FIXTURE, history, start, until
 from smoke_lib import Daemon, approval_phone, control
 
@@ -18,11 +21,24 @@ PROMPT = "Please create a calendar specialist"
 NORMAL_MESSAGE = "Check that this message appears once"
 CONNECTORS = "Show the connector settings"
 NAME = "Calendar Pilot"
+PREVIEW_TITLE = "Calendar at a glance"
+PREVIEW_VALUE = "Two calendar events this week"
+
 
 class Device:
-    def __init__(self, adb):
+    def __init__(self, adb, captures=None):
         self.adb = adb
+        self.captures = captures
         self.last_labels = []
+        self.last_xml = None
+        if captures:
+            captures.mkdir(parents=True, exist_ok=True)
+
+    async def capture(self, name):
+        if self.captures:
+            data = await self.run("exec-out", "screencap", "-p")
+            if data.startswith(b"\x89PNG\r\n\x1a\n"):
+                (self.captures / f"{name}.png").write_bytes(data)
 
     async def run(self, *args):
         completed = await asyncio.to_thread(subprocess.run, [self.adb, *args],
@@ -37,6 +53,7 @@ class Device:
         if b"dumped to" not in response:
             return []
         xml = await self.run("exec-out", "cat", "/sdcard/cindro-smoke.xml")
+        self.last_xml = xml
         nodes = list(ET.fromstring(xml).iter("node"))
         self.last_labels = [self.label(node) for node in nodes if self.label(node)]
         return nodes
@@ -57,9 +74,20 @@ class Device:
         raise AssertionError(f"Missing Android control {label!r}. Visible labels: {self.last_labels}")
 
     async def tap(self, label, **options):
-        node = await self.wait(label, **options)
+        await self.tap_node(await self.wait(label, **options))
+
+    async def tap_node(self, node):
         left, top, right, bottom = map(int, re.findall(r"\d+", node.attrib["bounds"]))
         await self.run("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+
+    async def wait_matching(self, description, predicate, *, timeout=25):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for node in await self.screen():
+                if predicate(node):
+                    return node
+            await asyncio.sleep(0.25)
+        raise AssertionError(f"Missing {description}. Visible labels: {self.last_labels}")
 
     async def type(self, field, text, *, previous=""):
         await self.tap(field, resource=True)
@@ -73,6 +101,118 @@ class Device:
         bubbles = [node for node in await self.screen() if self.label(node) == text
                    and node.attrib.get("class") != "android.widget.EditText"]
         assert len(bubbles) == 1, (len(bubbles), self.last_labels)
+
+
+async def verify_launcher_preview(admin, device, session_id):
+    stage = "resolve the emulator's default launcher"
+    try:
+        resolved = await device.run(
+            "shell", "cmd", "package", "resolve-activity", "--brief", "--user", "current",
+            "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME",
+        )
+        component = re.search(r"^([\w.]+)/[^\s]+$", resolved.decode(errors="replace"), re.MULTILINE)
+        assert component, resolved.decode(errors="replace")
+        launcher = component.group(1)
+        print(f"Android launcher probe using {launcher}.")
+
+        stage = "start the launcher and return to the same specialist chat"
+        await device.run("shell", "input", "keyevent", "KEYCODE_HOME")
+        await device.wait_matching("default launcher", lambda n: n.get("package") == launcher)
+        await device.run("shell", "am", "start", "-W", "--activity-single-top", "-n",
+                         f"{APP}/com.cindro.app.MainActivity")
+        await device.wait(NAME)
+        await device.wait("conversation-composer", resource=True)
+
+        stage = "publish the display-only widget through the specialist's Core MCP session"
+        authority = await admin.call("mcp.gateway.token", {"session_id": session_id})
+        status, response = await mcp(authority, "tools/call", {
+            "name": "render_widget", "arguments": {
+                "id": "android-launcher-preview-smoke", "title": PREVIEW_TITLE,
+                "spec": {"type": "text", "text": PREVIEW_VALUE},
+            },
+        })
+        tool = response.get("result", {})
+        assert status == 200 and not tool.get("isError"), response
+        widget = json.loads(tool["content"][0]["text"])
+        assert widget.get("published") is True, widget
+        assert any(row["ev"].get("card_id") == widget["card_id"] and row["ev"].get("title") == PREVIEW_TITLE
+                   for row in await history(admin, session_id)), widget
+
+        stage = "review the exact read-only preview and its privacy consent"
+        await device.wait(PREVIEW_VALUE, scroll=True)
+        await device.tap("Pin preview", scroll=True)
+        await device.wait("Pin a read-only preview?")
+        await device.wait_matching(
+            "home-screen privacy disclosure",
+            lambda n: n.get("package") == APP and
+                "Anyone who can see your home screen can read this copy." in device.label(n),
+        )
+        await device.wait_matching(
+            "consent containing the exact preview value",
+            lambda n: n.get("package") == APP and PREVIEW_VALUE in device.label(n),
+        )
+        await device.capture("08-widget-pin-consent")
+
+        stage = "confirm placement in the native launcher"
+        await device.tap("Save preview")
+        add_labels = {"add to home screen", "add automatically", "add widget", "add"}
+        add_ids = {"add_button", "button_add", "add_automatically", "add_to_home_screen", "button_positive"}
+
+        def is_add_button(node):
+            return (
+                node.get("package") == launcher and node.get("clickable") == "true" and
+                (device.label(node).strip().casefold() in add_labels or
+                 node.get("resource-id", "").rsplit("/", 1)[-1] in add_ids)
+            )
+
+        add = await device.wait_matching("launcher Add confirmation", is_add_button, timeout=35)
+        await device.capture("09-native-pin-confirmation")
+        await device.tap_node(add)
+        await device.wait_matching(
+            "confirmation closing after Add",
+            lambda n: (n.get("package") == APP and n.get("resource-id") == "conversation-composer") or
+                (n.get("package") == launcher and n.get("resource-id", "").endswith(":id/workspace")),
+        )
+
+        stage = "find the bound widget on the home screen"
+        await device.run("shell", "input", "keyevent", "KEYCODE_HOME")
+
+        def shows_preview(node):
+            desc = node.get("content-desc", "")
+            return (
+                node.get("package") in {launcher, APP} and PREVIEW_TITLE in desc and PREVIEW_VALUE in desc and
+                "Open conversation in Cindro" in desc
+            )
+
+        # Automatic placement may choose the next empty page on the default
+        # Pixel launcher. Search the current page before paging through it.
+        tile = None
+        for page in range(4):
+            try:
+                tile = await device.wait_matching("placed widget with its exact accessible preview", shows_preview,
+                                                  timeout=12 if page == 0 else 5)
+                break
+            except AssertionError:
+                if page == 3:
+                    raise
+                await device.run("shell", "input", "swipe", "600", "800", "120", "800", "350")
+        assert tile is not None
+        await device.capture("10-launcher-pinned-preview")
+
+        stage = "tap the launcher widget and verify its original read-only transcript"
+        await device.tap_node(tile)
+        await device.wait_matching(
+            "read-only transcript header in Cindro",
+            lambda n: n.get("package") == APP and device.label(n) == "Past transcript",
+        )
+        await device.wait(PREVIEW_VALUE, scroll=True)
+        assert not any(n.get("resource-id") == "conversation-composer" for n in await device.screen())
+        await device.capture("11-preview-origin-transcript")
+        print("Android placed the consented preview through its launcher and opened the original read-only transcript.")
+    except Exception as error:
+        if device.captures and device.last_xml:
+            (device.captures / "launcher-preview-failure-ui.xml").write_bytes(device.last_xml)
+        raise AssertionError(f"Android launcher acceptance failed while trying to {stage}: {error}") from error
 
 
 async def test(d, device, apk):
@@ -91,15 +231,27 @@ async def test(d, device, apk):
     await device.run("reverse", "tcp:8796", f"tcp:{d.dport}")
     activity = await device.run("shell", "am", "start", "-W", "-n", f"{APP}/com.cindro.app.MainActivity")
     assert b"Status: ok" in activity, activity.decode(errors="replace")
+    await device.wait("Scan pairing code")
+    await device.capture("01-pairing")
+    await device.tap("Enter pairing details manually")
+    await device.wait("pairing-code", resource=True)
     await device.type("pairing-code", pair["code"])
     await device.tap("Pair")
     for _ in range(5):
         await device.tap("Later")
         await asyncio.sleep(0.5)
     await device.tap("Open executive setup")
+    await device.wait("executive-setup-composer", resource=True)
+    await device.capture("02-executive-setup")
+    recording = None
+    if device.captures:
+        recording = subprocess.Popen([device.adb, "shell", "screenrecord", "--time-limit", "35",
+                                      "--size", "720x1488", "/sdcard/cindro-onboarding-review.mp4"])
     await device.type("executive-setup-composer", PROMPT)
     await device.tap("Send")
     await device.wait("Proposed specialist", scroll=True)
+    await device.capture("03-specialist-proposal")
+    await device.wait("proposal-bot-name", resource=True, scroll=True)
     await device.type("proposal-bot-name", NAME, previous="Calendar Helper")
     await device.tap("Request hire approval", scroll=True)
 
@@ -108,6 +260,7 @@ async def test(d, device, apk):
     proposal = next(a for a in pending["approvals"] if a["session_id"] == sid)
     await device.tap(proposal["question"])
     await device.wait("Approve with fingerprint")
+    await device.capture("04-signed-approval")
     # A separately paired test device signs the real challenge. No biometric
     # enrollment or authenticator state of the Android client is emulated.
     accepted = await signer.approve(proposal["approval_id"], session_id=sid)
@@ -125,8 +278,13 @@ async def test(d, device, apk):
     await device.type("conversation-composer", CONNECTORS)
     await device.tap("Send")
     await device.wait("Open connector settings")
+    await device.capture("05-connector-card")
     assert any(row["ev"].get("kind") == "chat_card" and row["ev"].get("card_type") == "connectors"
                for row in await history(admin, sid))
+    await device.tap("Open connector settings")
+    await device.wait("Google")
+    await device.capture("06-connected-accounts")
+    await device.run("shell", "input", "keyevent", "4")
 
     await device.run("shell", "input", "keyevent", "4")
     await device.tap("Bots")
@@ -143,8 +301,14 @@ async def test(d, device, apk):
     await until(lambda: admin.call("session.history", {"session_id": standing}),
                 lambda result: any(row["ev"].get("role") == "user" and row["ev"].get("text") == greeting
                                    for row in result.get("events", [])))
+    await device.capture("07-specialist-conversation")
+    if recording:
+        await asyncio.to_thread(recording.wait, 40)
+        if recording.returncode == 0:
+            await device.run("pull", "/sdcard/cindro-onboarding-review.mp4", str(device.captures / "onboarding-review.mp4"))
     print("Android rendered the native proposal, edited and hired the bot with signed approval, "
           "opened its permanent chat, and rendered one executive user bubble.")
+    await verify_launcher_preview(admin, device, standing)
 
 
 def main():
@@ -152,17 +316,19 @@ def main():
     parser.add_argument("--jarvisd", required=True)
     parser.add_argument("--apk", required=True)
     parser.add_argument("--adb", default="adb")
+    parser.add_argument("--captures", type=Path, help="write Android screenshots and a short recording here")
     args = parser.parse_args()
 
     async def run():
         daemon = Daemon(args.jarvisd, "android-onboarding-", fake_codex=NATIVE_CARD_FIXTURE)
-        device = Device(args.adb)
+        device = Device(args.adb, args.captures)
         daemon.start()
         try:
             await daemon.wait_ready()
             await test(daemon, device, args.apk)
         except Exception:
             try:
+                await device.capture("failure")
                 crash = await device.run("logcat", "-b", "crash", "-d", "-t", "70")
                 if crash:
                     print(crash.decode(errors="replace"))

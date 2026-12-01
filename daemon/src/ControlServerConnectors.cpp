@@ -261,7 +261,7 @@ Response ControlServer::connectorQuery(const Request &req)
     const QString scope = source == QStringLiteral("github") ? QStringLiteral("github.read") : source + QStringLiteral(".read");
     if (const QString why = m_broker.refusal(bot, scope); !why.isEmpty())
         return Response::failure(req.id, QStringLiteral("forbidden"), why);
-    if (!m_replyCtx.socket)
+    if (!m_replyCtx.socket && !m_replyCtx.nativeReply)
         return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("connector queries need a live connection"));
     const ReplyCtx rc = m_replyCtx;
     auto done = [this, rc](const Response &r) { completeDeferred(rc, r); };
@@ -461,9 +461,13 @@ Response ControlServer::dispatchConnectors(const Request &req)
         QJsonArray conns;
         for (const Connection &c : m_broker.connections())
             conns.append(c.toJson()); // config + scopes only — never a token
-        return ok(QJsonObject{{QStringLiteral("connections"), conns},
-                              {QStringLiteral("grants"), human ? m_broker.grants() : QJsonObject()},
-                              {QStringLiteral("scopes"), QJsonArray::fromStringList(ConnectorBroker::knownScopes())}});
+        QJsonObject info{{QStringLiteral("connections"), conns},
+            {QStringLiteral("grants"), human ? m_broker.grants() : QJsonObject()},
+            {QStringLiteral("scopes"), QJsonArray::fromStringList(ConnectorBroker::knownScopes())}};
+        if (human)
+            info.insert(QStringLiteral("google_oauth_configured"),
+                        !m_broker.secret(QStringLiteral("google"), QStringLiteral("client_id")).isEmpty());
+        return ok(info);
     }
     if (m == QStringLiteral("connector.scopes"))
         return ok(QJsonObject{{QStringLiteral("grants"), m_broker.grants()}});
@@ -634,6 +638,8 @@ Response ControlServer::dispatchConnectors(const Request &req)
         pr.session = str(p, "session_id");
         pr.payload = p.value(QStringLiteral("event")).toObject();
         const qint64 id = m_proactive.propose(pr);
+        if (!id)
+            return fail(QStringLiteral("store_error"), QStringLiteral("Could not save the calendar suggestion."));
         notifyUser(QStringLiteral("exec"), QStringLiteral("review"), QStringLiteral("low"), QStringLiteral("Calendar suggestion"),
                    pr.payload.value(QStringLiteral("summary")).toString(), QJsonObject{{QStringLiteral("proposal_id"), id}},
                    QStringLiteral("proposal:%1").arg(id));

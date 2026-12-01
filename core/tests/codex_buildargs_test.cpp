@@ -2,8 +2,11 @@
 
 #include "jarvis/CodexBrain.h"
 
+#include <QCoreApplication>
+#include <QEventLoop>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 
 #include <cstdio>
 
@@ -32,10 +35,46 @@ bool hasPair(const QStringList &args, const QString &flag, const QString &value)
     return false;
 }
 
+void checkTurn(const QString &mode, bool succeeds)
+{
+    CodexBrain::Options opts;
+    opts.program = QCoreApplication::applicationFilePath();
+    opts.extraEnv.insert(QStringLiteral("CINDRO_CODEX_TEST_TURN"), mode);
+    CodexBrain brain(opts);
+    QEventLoop loop;
+    int errors = 0;
+    int finals = 0;
+    QObject::connect(&brain, &CodexBrain::event, &loop, [&](const QString &, const jarvis::NormalizedBrainEvent &ev) {
+        if (ev.kind == jarvis::NormalizedBrainEvent::Kind::Error)
+            ++errors;
+        if (ev.kind == jarvis::NormalizedBrainEvent::Kind::Final)
+            ++finals;
+    });
+    QObject::connect(&brain, &CodexBrain::turnFinished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    brain.send(QStringLiteral("Test the Codex process lifecycle"));
+    if (brain.isBusy())
+        loop.exec();
+    check(!brain.isBusy() && finals == (succeeds ? 1 : 0) && errors == (succeeds ? 0 : 1),
+          qPrintable(mode));
+}
+
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+    const QByteArray testTurn = qgetenv("CINDRO_CODEX_TEST_TURN");
+    if (!testTurn.isEmpty()) {
+        if (testTurn == "protocol failure exits zero") {
+            std::fputs("{\"type\":\"turn.failed\",\"error\":{\"message\":\"Provider unavailable\"}}", stdout);
+            return 0;
+        }
+        std::puts("{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":5}}");
+        std::fflush(stdout);
+        std::fputs("WARN: routine Codex stderr diagnostic\n", stderr);
+        return testTurn == "process fails after reporting usage" ? 4 : 0;
+    }
+    QCoreApplication app(argc, argv);
     const QString prompt = QStringLiteral("open foot and type echo CODEX_DRIVES");
 
     {
@@ -128,6 +167,10 @@ int main()
         check(hasPair(args, QStringLiteral("-c"), QStringLiteral("features.apps=false")),
               "ChatGPT apps are disabled");
     }
+
+    checkTurn(QStringLiteral("success with routine stderr"), true);
+    checkTurn(QStringLiteral("process fails after reporting usage"), false);
+    checkTurn(QStringLiteral("protocol failure exits zero"), false);
 
     if (g_failures == 0)
         std::fprintf(stderr, "codex_buildargs_test: ALL PASS\n");

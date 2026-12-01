@@ -12,6 +12,55 @@ Two concepts:
 Everything is rendered by the safe `WidgetRenderer` (desktop QML) — the spec is
 DATA, interpreted node-by-node, never `eval`'d.
 
+## Widgets in permanent conversations
+
+The session-scoped Cindro MCP gateway exposes `render_widget(spec, title?, id?)`
+to authorized standing bots, including the executive during setup. It needs no
+desktop engine. A successful call returns `published: true` and a model-facing
+`id`. Use that ID to update the same widget in the same conversation. Cindro
+stores the card before confirming publication and restores the newest revision
+at its original position in the transcript.
+
+Build each spec from typed nodes. `card`, `section`, `form`, `row`, `column` and
+`grid` take `children`. `tabs`, `pager`, `accordion` and `carousel` take `pages`
+and can display page labels. Headings, Markdown, lists, tables, timelines,
+charts, progress indicators, small inline PNGs and simple vector graphics fit
+inside these layouts. The gateway limits each widget to 48 KiB, 96 component
+nodes and ten levels of nesting. Use ordinary chat text for ordinary replies.
+
+Declare local inputs in the root `state`. A control's `bind` is its state key.
+An expression can read a state key or apply a bounded operation. For example,
+this calculator recomputes whenever the quantity changes.
+
+```json
+{
+  "type": "card",
+  "title": "Estimate",
+  "state": {"quantity": 2, "price": 12},
+  "children": [
+    {"type": "slider", "label": "Quantity", "bind": "quantity", "min": 1, "max": 12, "step": 1},
+    {"type": "text", "text": {"op": "concat", "args": ["Total $", {"op": "multiply", "args": [{"get": "quantity"}, {"get": "price"}]}]}}
+  ]
+}
+```
+
+Use `action.set` to update declared local keys, `action.validate` to validate a
+form, and `action.correct` with `action.next`/`prev`/`goto` for quizzes and page
+navigation. Local actions stay on the client. Credentials, approvals and grants
+are handled by Cindro's trusted application cards.
+
+Live values use `bindings` from a state key initialized to `null` to one of
+`core.cpu_percent`, `core.memory_percent`, `core.storage_percent`,
+`core.uptime_hours`, and `bot.status`. For example, a gauge with `min: 0`,
+`max: 100`, `state: {"ram": null}`, `bindings: {"ram": "core.memory_percent"}`
+and `value: {"get": "ram"}` shows real memory usage. Show a waiting state until a
+sample arrives. Cindro samples each source once for all active viewers and
+sends only changed state. Leaving the chat or closing a popped-out widget
+releases its lease. These data sources never run scripts or shell commands.
+For a live chart, bind a state key to `core.cpu_samples` or `core.memory_samples`
+and set a series `values` to `{"get": "theStateKey"}`. Cindro supplies the most
+recent 60 samples gathered while the chart is being viewed.
+
 ## The bus
 
 `render_widget` (and friends) append one JSON line per record to

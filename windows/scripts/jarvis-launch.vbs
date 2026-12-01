@@ -12,6 +12,14 @@ Set sh  = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 dir = fso.GetParentFolderName(WScript.ScriptFullName)
 
+' Present an existing window before starting any local services.
+Dim sidebar, presentationStatus
+sidebar = dir & "\cindro-sidebar.exe"
+If fso.FileExists(sidebar) Then
+    presentationStatus = sh.Run("""" & sidebar & """ --present-if-running", 0, True)
+    If presentationStatus <> 1 Then WScript.Quit presentationStatus
+End If
+
 ' E22.01: THIN CLIENT. Bots run on cindro-core; this PC is a client that lends
 ' tools while it's on. When it's paired with a server (remote_server.json, written
 ' by the app's connect setup) or the installer chose "connect to my Cindro server"
@@ -30,8 +38,7 @@ If Not thin And fso.FileExists(thinIni) Then
     If InStr(1, thinS, "mode=client", 1) > 0 Then thin = True
 End If
 If thin Then
-    p = dir & "\cindro-sidebar.exe"
-    If fso.FileExists(p) Then sh.Run """" & p & """", 1, True
+    If fso.FileExists(sidebar) Then sh.Run """" & sidebar & """", 1, False
     WScript.Quit 0
 End If
 
@@ -95,5 +102,4 @@ If fso.FileExists(p) Then sh.Run """" & p & """", 0, False
 WScript.Sleep 1500
 
 ' 4. the UI (normal window)
-p = dir & "\cindro-sidebar.exe"
-If fso.FileExists(p) Then sh.Run """" & p & """", 1, True
+If fso.FileExists(sidebar) Then sh.Run """" & sidebar & """", 1, False

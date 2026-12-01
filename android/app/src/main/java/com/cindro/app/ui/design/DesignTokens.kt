@@ -13,7 +13,7 @@ object DesignTokens {
     val line2 = Color(0xFF2A2A2F)
     val fg = Color(0xFFEDEDEF)
     val mut = Color(0xFF8D8D95)
-    val faint = Color(0xFF56565D)
+    val faint = Color(0xFF777780)
     val amber = Color(0xFFF5A524)
     val red = Color(0xFFFF5A5F)
     val green = Color(0xFF3DDC97)
@@ -25,6 +25,46 @@ object DesignTokens {
     val faceInk = Color(0xFF141416)
     val blush = Color(0xFFFF6B9A)
     val heart = Color(0xFFFF3B6B)
+    val light = Palette(
+        bg = Color(0xFFF6F7FA),
+        s1 = Color(0xFFFFFFFF),
+        s2 = Color(0xFFEDF0F5),
+        s3 = Color(0xFFE4E8EF),
+        s4 = Color(0xFFDCE1EA),
+        line = Color(0xFFD9DEE7),
+        line2 = Color(0xFFBDC5D2),
+        fg = Color(0xFF1A2130),
+        mut = Color(0xFF50596C),
+        faint = Color(0xFF616D82),
+        amber = Color(0xFF9E5607),
+        red = Color(0xFFB1283C),
+        green = Color(0xFF11734F),
+        blue = Color(0xFF2559B3),
+        amberDim = Color(0x1FBA6C12),
+        redDim = Color(0x1FC03449),
+        greenDim = Color(0x1F18855E),
+        blueDim = Color(0x1F3164BA),
+    )
+    data class Palette(
+        val bg: Color,
+        val s1: Color,
+        val s2: Color,
+        val s3: Color,
+        val s4: Color,
+        val line: Color,
+        val line2: Color,
+        val fg: Color,
+        val mut: Color,
+        val faint: Color,
+        val amber: Color,
+        val red: Color,
+        val green: Color,
+        val blue: Color,
+        val amberDim: Color,
+        val redDim: Color,
+        val greenDim: Color,
+        val blueDim: Color,
+    )
     val botPalette = listOf(Color(0xFFF4F4F5), Color(0xFFFF9F1C), Color(0xFF3B82F6), Color(0xFFA855F7), Color(0xFF22C55E), Color(0xFF2DD4BF), Color(0xFFC0763A), Color(0xFFEF4444), Color(0xFFFACC15), Color(0xFFF472B6))
     const val fontSans = "Geist"
     const val fontMono = "Geist Mono"

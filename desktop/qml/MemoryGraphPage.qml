@@ -180,7 +180,7 @@ Item {
         PageHeader {
             Layout.fillWidth: true
             title: "Knowledge Graph"
-            subtitle: "Entities and relationships auto-extracted from memory. Drag empty space to pan, drag a node to move it, click to inspect, double-click to re-center."
+            subtitle: qsTr("Explore how your saved memories connect. Select a point to see its relationships.")
         }
 
         RowLayout {
@@ -383,8 +383,13 @@ Item {
         // ---- selected-node detail card -----------------------------------
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: detailContent.implicitHeight + 24
-            visible: page.selectedNode !== null
+            property real reveal: page.selectedNode !== null ? 1 : 0
+            property real detailHeight: detailContent.implicitHeight + 24
+            Layout.preferredHeight: reveal * detailHeight
+            visible: reveal > 0
+            opacity: reveal
+            clip: true
+            Behavior on reveal { NumberAnimation { duration: Theme.animatedDuration(180); easing.type: Easing.OutCubic } }
             radius: Theme.radius
             color: Theme.panelSoft
             border.color: Theme.hairlineSoft
@@ -421,7 +426,7 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     visible: page.selectedRelated.length > 0
-                    text: "Linked: " + page.selectedRelated.map(function(r) {
+                    text: qsTr("Related memories") + " · " + page.selectedRelated.map(function(r) {
                               return r.kind === "entity" ? r.name : (r.text ? r.text.substring(0, 30) : "")
                           }).join(", ")
                     color: Theme.textFaint

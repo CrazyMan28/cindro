@@ -126,7 +126,7 @@ Item {
             model: agentModel
             boundsBehavior: Flickable.StopAtBounds
 
-            ScrollBar.vertical: ScrollBar {
+            ScrollBar.vertical: CindroScrollBar {
                 policy: ScrollBar.AsNeeded
                 width: 5
                 background: Item {}
@@ -290,7 +290,7 @@ Item {
     }
 
     // ===== View agent dialog (agents.get) ==================================
-    Popup {
+    CindroPopup {
         id: viewDialog
         anchors.centerIn: Overlay.overlay
         width: Math.min(page.width - 36, 560)
@@ -365,7 +365,7 @@ Item {
                 Layout.topMargin: 12
                 clip: true
                 contentHeight: bodyCol.implicitHeight
-                ScrollBar.vertical: ScrollBar { width: 5 }
+                ScrollBar.vertical: CindroScrollBar { width: 5 }
 
                 ColumnLayout {
                     id: bodyCol
@@ -433,7 +433,7 @@ Item {
     }
 
     // ===== Dispatch dialog (agents.dispatch) ===============================
-    Popup {
+    CindroPopup {
         id: dispatchDialog
         anchors.centerIn: Overlay.overlay
         width: Math.min(page.width - 36, 480)
@@ -487,7 +487,7 @@ Item {
                     anchors.fill: parent
                     anchors.margins: 10
                     clip: true
-                    TextArea {
+                    CindroTextArea {
                         id: taskField
                         placeholderText: "What should this agent do?"
                         placeholderTextColor: Theme.textFaint
@@ -521,7 +521,7 @@ Item {
     }
 
     // ===== Create agent dialog (agents.create — self-authoring) ============
-    Popup {
+    CindroPopup {
         id: createDialog
         anchors.centerIn: Overlay.overlay
         width: Math.min(page.width - 36, 560)
@@ -621,7 +621,7 @@ Item {
                         anchors.fill: parent
                         anchors.margins: 10
                         clip: true
-                        TextArea {
+                        CindroTextArea {
                             id: promptField
                             placeholderText: "You are a meticulous research agent. Always cite sources…"
                             placeholderTextColor: Theme.textFaint

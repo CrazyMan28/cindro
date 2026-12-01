@@ -149,6 +149,10 @@ public:
     // the desktop drive one coherent session world.
     SessionStore &store() { return m_store; }
     DeviceRegistry &devices() { return m_deviceReg; }
+    bool allowsLauncherPreview(const QString &deviceId) const
+    {
+        return !m_kills.corrupt() && !m_kills.isKilled(QStringLiteral("device"), deviceId);
+    }
     PairingManager &pairing() { return m_pairing; }
     FcmSender *fcm() { return m_fcm.get(); }
     Response phoneEventSubscriptionResponse(const Request &req, bool on) const;
@@ -171,6 +175,7 @@ public:
     // leases here too, so a live widget runs only while a desktop/phone viewer or
     // a home-screen pin is watching it.
     WidgetLeaseRegistry &widgetLeases() { return m_widgetLeases; }
+    void observeChatWidgets(const QString &sessionId, bool refreshedDefinition = false);
 
     // Contract A v3 method dispatch shared with the device channel mirror. Each
     // returns the Response for the request; the device server forwards these so
@@ -258,6 +263,7 @@ public:
     // Read a previously pushed file back (for the phone's download). Returns
     // {name,mime,b64} or ok=false.
     Response handleFileGet(const Request &req);
+    Response handleAttachmentGet(const Request &req);
 
     // Build a "what I'm working on today" digest from project-tracker MCP
     // (project_list / agent_checkin), recent sessions, and recent memories.
@@ -457,6 +463,7 @@ public:
         QPointer<QWebSocket> socket;
         Request req;
         QString actor;
+        std::function<void(const Response &)> nativeReply;
     };
     void setReplyCtx(QWebSocket *socket, const Request &req, const QString &actor);
     void forgetSocket(QWebSocket *client);
@@ -1177,12 +1184,26 @@ private:
     QHash<QString, QString> m_gatewayApprovals;         // session|action hash -> approval id
     void startGateway();
     void onGatewayConnection();
-    QJsonObject gatewayHandle(const QString &sessionId, const QJsonObject &rpc);
+    QJsonObject gatewayHandle(const QString &sessionId, const QJsonObject &rpc,
+                              const std::function<void(const QJsonObject &)> &reply);
     McpServerRow resolveMcpUpstream(McpServerRow server) const;
     std::optional<McpServerRow> gatewayDesktop(const QString &sessionId, const QString &key);
     bool gatewayTeamAllowed(const SessionRow &row);
     Response dispatchBrainTeam(const QString &sessionId, const QString &tool, const QJsonObject &args);
     QJsonArray gatewayTools(const QString &sessionId);
+    QJsonArray nativeToolsForSession(const SessionRow &row);
+    QJsonArray nativeToolMatrix();
+    static QJsonObject redactNativeToolResult(const QJsonObject &result);
+    QString nativeToolPrerequisite(const SessionRow &row, const QString &family,
+                                   bool executive, const QString &scope);
+    CanonicalAction nativeToolAction(const SessionRow &row, const QString &name, const QJsonObject &args);
+    Response callNativeTool(const SessionRow &row, const QString &name, const QJsonObject &args,
+                            const std::function<void(const Response &)> &complete);
+    Response renderChatWidget(const SessionRow &row, const QJsonObject &args);
+    Response shareDesktopScreenshot(const SessionRow &row, const QJsonObject &args);
+    void updateChatWidgetViews();
+    QJsonValue coreWidgetMetric(const QString &metric);
+    QJsonObject coreResourceSummary();
     void loadToolPins();
     void saveToolPins();
     Response dispatchGateway(const Request &req);
@@ -1511,6 +1532,16 @@ private:
     // widgets.jsonl file directly — so it never double-renders. Empty by default.
     QSet<QWebSocket *> m_widgetClients;
     QTimer *m_widgetTimer = nullptr;
+    struct ChatWidgetView {
+        QHash<QString, QJsonObject> bindings;
+        QHash<QString, QJsonObject> values;
+        bool refresh = true;
+    };
+    QHash<QString, ChatWidgetView> m_chatWidgetViews;
+    QTimer *m_chatWidgetTimer = nullptr;
+    quint64 m_lastWidgetCpuTotal = 0;
+    quint64 m_lastWidgetCpuIdle = 0;
+    QHash<QString, QJsonArray> m_liveChartSamples;
     qint64 m_widgetOffset = 0;
     // Newest widget-record `ts` we've already broadcast. Used ONLY on bus
     // rotation to dedup the retained tail (which mixes already-sent records with
@@ -1536,8 +1567,7 @@ private:
     struct FaceTrack {
         qint64 lastEventMs = 0;   // any event (surprised window)
         qint64 completedAtMs = 0; // last CLEAN turn end (happy window)
-        bool toolRunning = false; // ToolCall seen, its ToolResult not yet
-        bool askingUser = false;  // the in-flight tool is ask_user (blocked)
+        QHash<QString, bool> tools; // active call ID -> whether it is waiting for an answer
         bool turnErrored = false; // an Error arrived this turn (no "done")
     };
     QHash<QString, FaceTrack> m_faceTrack;
@@ -1621,7 +1651,7 @@ private:
                       const QString &body, const QJsonObject &payload, const QString &dedupe);
     void deliverNotifications();
     void noteTurnDone(const QString &sid, const NormalizedBrainEvent &ev);
-    QJsonObject runBriefing(const QString &kind);
+    QJsonObject runBriefing(const QString &kind, const QString &nativeSession = {});
     Response ingestEvent(const Request &req);
     QList<BusEvent> githubWebhookEvents(const QString &ghEvent, const QString &delivery, const QJsonObject &j);
     void onBusPublished();
@@ -1652,7 +1682,7 @@ public:
     static bool isOnboardingMethod(const QString &m);
     // E21.09: a bot's server workspace, synced both ways with a laptop folder.
     static bool isWorkspaceMethod(const QString &m);
-    Response dispatchWorkspace(const Request &req);
+    Response dispatchWorkspace(const Request &req, const QString &nativeBot = {});
     QString botWorkspaceRoot(const QString &botId);
     std::optional<WorkspaceRoot> primaryWorkspace(const QString &botId, QString *error = nullptr);
     bool applyWorkspaceSyncPeer(const QJsonObject &action, QString *error);
@@ -1688,7 +1718,7 @@ public:
     static bool isExecutiveConversation(const SessionRow &row);
     bool isExecutiveSetup(const SessionRow &row) const;
     bool isActiveOnboarding(const QString &sid) const;
-    QJsonObject presentOnboardingCard(const QString &sid, const QJsonObject &proposal);
+    QJsonObject presentOnboardingCard(const QString &sid, const QJsonObject &proposal, bool standingReview = false);
     void refreshExecutiveConversation();
     QJsonObject m_onboarding;
     QHash<QString, QJsonArray> m_onboardingCards;

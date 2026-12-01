@@ -116,7 +116,7 @@ Type: files; Name: "{app}\cindro-tui.exe"
 ; The shortcut launches the WHOLE stack (engine + phone + daemon + UI) via the
 ; HIDDEN VBS launcher (wscript) — so jarvisd + the engine start with NO console
 ; window; only cindro-sidebar (the GUI) appears. Cindro icon kept.
-Name: "{group}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\jarvis-launch.vbs"""; IconFilename: "{app}\{#MyAppExeName}"
+Name: "{group}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\jarvis-launch.vbs"""; IconFilename: "{app}\{#MyAppExeName}"; AppUserModelID: "Cindro.Desktop"
 ; Terminal UI v2 — launched via cindro-tui.cmd, which brings the daemon (+engine)
 ; up first if they aren't running (the TUI is a control-WS client; launched cold
 ; after a reboot the raw exe would open offline) and then runs cindro-tui.exe.
@@ -128,7 +128,7 @@ Name: "{group}\Cindro Terminal (TUI)"; Filename: "{app}\cindro-tui.cmd"; IconFil
 ; server.ts (a partially-staged payload would otherwise show a broken shortcut).
 Name: "{group}\Cindro Web Dashboard"; Filename: "{app}\cindro-web.cmd"; IconFilename: "{app}\{#MyAppExeName}"; Check: WebDashboardStaged
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\jarvis-launch.vbs"""; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\jarvis-launch.vbs"""; IconFilename: "{app}\{#MyAppExeName}"; AppUserModelID: "Cindro.Desktop"; Tasks: desktopicon
 
 [Run]
 ; Bring up the full stack with NO terminal: engine + phone + daemon (all hidden) +

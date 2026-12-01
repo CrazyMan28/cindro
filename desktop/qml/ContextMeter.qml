@@ -63,7 +63,7 @@ Item {
         }
     }
 
-    Popup {
+    CindroPopup {
         id: pop
         y: chip.height + 6
         width: 420

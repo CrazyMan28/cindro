@@ -424,6 +424,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             repo.disconnect()
             pairingStore.clearPairing()
+            com.cindro.app.widget.WidgetPreviewStore.clear(app)
             _uiState.update { it.copy(paired = false) }
             onDone()
         }

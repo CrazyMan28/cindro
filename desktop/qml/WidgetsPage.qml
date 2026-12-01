@@ -90,7 +90,7 @@ Item {
             model: savedModel
             boundsBehavior: Flickable.StopAtBounds
 
-            ScrollBar.vertical: ScrollBar {
+            ScrollBar.vertical: CindroScrollBar {
                 policy: ScrollBar.AsNeeded
                 contentItem: Rectangle { implicitWidth: 4; radius: 2; color: Theme.hairline; opacity: 0.5 }
             }

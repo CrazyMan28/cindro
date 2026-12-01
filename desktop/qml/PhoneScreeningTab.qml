@@ -176,7 +176,7 @@ Item {
                 visible: transcriptModel.count > 0
                 model: transcriptModel
                 spacing: 6; clip: true
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
 
                 delegate: Item {
                     id: _scBubble

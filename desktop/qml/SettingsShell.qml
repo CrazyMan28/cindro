@@ -4,15 +4,16 @@ import QtQuick.Controls.Basic
 
 // M4 / E18.11: Grok-style Settings, the prototype LSettings. One black list of
 // plain rows (icon, title, one-line description); each opens a focused panel.
-// Appearance and Bot Studio are native here; panels whose page already exists
-// host that page; the rest say plainly what isn't available yet (E18.16).
+// Settings links to existing feature pages and provides dedicated panels for
+// preferences that belong to the current Core.
 Item {
     id: set
     property string cur: "appearance"
     property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
 
     readonly property var sets: [
-        ["appearance", "sliders", "Appearance", "Simple or detailed, motion, start-up"],
+        ["appearance", "sliders", "Appearance", "Theme, text size and animation"],
+        ["connections", "link", "Connections", "Accounts and companion access"],
         ["bots", "spark", "Bot Studio", "Looks and personalities"],
         ["models", "brain", "Models", "Who thinks with what, where"],
         ["permissions", "shield", "Permissions", "Auto mode, your rules, the security judge"],
@@ -24,11 +25,11 @@ Item {
         ["skills", "layers", "Skill Studio", "Shared with Claude Code"],
         ["mcp", "grid", "Tools & MCP", "One gateway for every bot"],
         ["usage", "gauge", "Usage", "Limits, budgets, reserves"],
-        ["modes", "moon", "Modes", "School, Competition, Family…"],
+        ["modes", "moon", "Modes", "Manage when Cindro interrupts you"],
         ["automations", "flow", "Automations", "Triggers, rules, workflows"],
         ["phone", "phone", "Phone tools", "What the phone lets bots do"],
-        ["security", "lock", "Security center", "Audit, revoke, emergency stop"],
-        ["backups", "backup", "Backups & recovery", "Snapshots, restore tests, upgrades"],
+        ["security", "lock", "Security center", "Stop status, activity history and access"],
+        ["backups", "backup", "Backups & recovery", "Find saved file copies on your Core"],
         ["server", "server", "Server setup", "The cindro-core VM"]
     ]
     // E18.15: pages the server declares in ui.manifest that the desktop has no
@@ -47,23 +48,114 @@ Item {
         return sets[0]
     }
     function open(id) { if (id !== cur) { cur = id; paneT.t = 0; paneIn.restart() } }
+    function revealControl(viewport, control) {
+        const top = control.mapToItem(viewport.contentItem, 0, 0).y
+        if (top < viewport.contentY)
+            viewport.contentY = top
+        else if (top + control.height > viewport.contentY + viewport.height)
+            viewport.contentY = top + control.height - viewport.height
+    }
     Component.onCompleted: {
         var a = Qt.application.arguments, i = a.indexOf("--settings")
         if (i >= 0 && i + 1 < a.length) cur = a[i + 1]
         if (bridge.connected && !(bridge.uiManifest || {}).pages) bridge.loadUiManifest()
     }
 
+    readonly property bool narrow: width < 620
+
+    component SectionButton: AbstractButton {
+        id: sectionButton
+        required property string title
+        required property string summary
+        required property string glyph
+        required property bool current
+        required property Flickable viewport
+        implicitHeight: 52
+        leftPadding: 12
+        rightPadding: 12
+        topPadding: 0
+        bottomPadding: 0
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: title
+        Accessible.description: summary
+        Accessible.checkable: true
+        Accessible.checked: current
+        Keys.onReturnPressed: clicked()
+        onActiveFocusChanged: if (activeFocus) set.revealControl(viewport, sectionButton)
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        background: Rectangle {
+            radius: 12
+            color: sectionButton.current ? Tokens.s3 : sectionButton.hovered ? Tokens.s2 : "transparent"
+            border.width: sectionButton.activeFocus ? 1 : 0
+            border.color: Tokens.blue
+            Behavior on color { ColorAnimation { duration: Theme.animatedDuration(150) } }
+        }
+        contentItem: RowLayout {
+            spacing: 12
+            Rectangle {
+                Layout.preferredWidth: 30
+                Layout.preferredHeight: 30
+                radius: 9
+                color: Tokens.s2
+                border.width: 1
+                border.color: Tokens.line
+                Icon { anchors.centerIn: parent; name: sectionButton.glyph; size: 15; color: Tokens.mut }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text {
+                    Layout.fillWidth: true
+                    text: sectionButton.title
+                    color: Tokens.fg
+                    elide: Text.ElideRight
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: sectionButton.summary
+                    color: Tokens.faint
+                    elide: Text.ElideRight
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                }
+            }
+        }
+    }
+
+    ModelChoice {
+        id: compactSettings
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 12
+        visible: set.narrow
+        label: qsTr("Settings section")
+        key: set.cur
+        options: set.sets.map(row => ({key: row[0], label: row[2]})).concat(
+            set.manifestPages.map(page => ({key: "m:" + page.id, label: page.title})))
+        onPicked: value => set.open(value)
+    }
+
     RowLayout {
-        anchors.fill: parent
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: set.narrow ? compactSettings.bottom : parent.top
+        anchors.bottom: parent.bottom
         spacing: 0
 
         // ---- .set-list ----
         Rectangle {
-            Layout.preferredWidth: 300
+            visible: !set.narrow
+            Layout.preferredWidth: Math.max(150, Math.min(260, set.width * 0.3))
             Layout.fillHeight: true
             color: Tokens.bg
             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Tokens.line }
             Flickable {
+                id: sectionList
                 anchors.fill: parent
                 anchors.rightMargin: 1
                 contentHeight: list.implicitHeight + 36
@@ -78,54 +170,30 @@ Item {
                            font.family: Theme.fontSans; font.pixelSize: 20; font.weight: Font.DemiBold; font.letterSpacing: -0.4 }
                     Repeater {
                         model: set.sets
-                        delegate: Rectangle {
+                        delegate: SectionButton {
                             required property var modelData
-                            readonly property bool on: set.cur === modelData[0]
                             Layout.fillWidth: true
-                            implicitHeight: 52
-                            radius: 12
-                            color: on ? Tokens.s3 : (rowMa.containsMouse ? Tokens.s2 : "transparent")
-                            Behavior on color { ColorAnimation { duration: 150 } }
-                            RowLayout {
-                                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
-                                Rectangle {
-                                    width: 30; height: 30; radius: 9
-                                    color: Tokens.s2; border.width: 1; border.color: Tokens.line
-                                    Icon { anchors.centerIn: parent; name: modelData[1]; size: 15; color: Tokens.mut }
-                                }
-                                ColumnLayout {
-                                    Layout.fillWidth: true; spacing: 1
-                                    Text { text: modelData[2]; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
-                                    Text { Layout.fillWidth: true; text: modelData[3]; color: Tokens.faint; elide: Text.ElideRight
-                                           font.family: Theme.fontSans; font.pixelSize: 12 }
-                                }
-                            }
-                            MouseArea { id: rowMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: set.open(modelData[0]) }
+                            title: modelData[2]
+                            summary: modelData[3]
+                            glyph: modelData[1]
+                            current: set.cur === modelData[0]
+                            viewport: sectionList
+                            onClicked: set.open(modelData[0])
                         }
                     }
                     Text { visible: set.manifestPages.length > 0; Layout.leftMargin: 12; Layout.topMargin: 16; Layout.bottomMargin: 6
-                           text: "FROM THE SERVER"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.Medium; font.letterSpacing: 0.8 }
+                           text: qsTr("ADDITIONAL PAGES"); color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.Medium; font.letterSpacing: 0.8 }
                     Repeater {
                         model: set.manifestPages
-                        delegate: Rectangle {
+                        delegate: SectionButton {
                             required property var modelData
-                            readonly property bool on: set.cur === "m:" + modelData.id
                             Layout.fillWidth: true
-                            implicitHeight: 52
-                            radius: 12
-                            color: on ? Tokens.s3 : (mRowMa.containsMouse ? Tokens.s2 : "transparent")
-                            RowLayout {
-                                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
-                                Rectangle { width: 30; height: 30; radius: 9; color: Tokens.s2; border.width: 1; border.color: Tokens.line
-                                    Icon { anchors.centerIn: parent; name: "grid"; size: 15; color: Tokens.mut } }
-                                ColumnLayout { Layout.fillWidth: true; spacing: 1
-                                    Text { text: modelData.title || modelData.id; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
-                                    Text { text: modelData.source === "custom" ? "Custom page" : "From the manifest"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
-                                }
-                            }
-                            MouseArea { id: mRowMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: set.open("m:" + modelData.id) }
+                            title: modelData.title || modelData.id
+                            summary: modelData.source === "custom" ? qsTr("Custom page") : qsTr("Added by your server")
+                            glyph: "grid"
+                            current: set.cur === "m:" + modelData.id
+                            viewport: sectionList
+                            onClicked: set.open("m:" + modelData.id)
                         }
                     }
                 }
@@ -141,7 +209,7 @@ Item {
             property real t: 1
             opacity: t
             transform: Translate { y: (1 - paneT.t) * 10 }
-            NumberAnimation { id: paneIn; target: paneT; property: "t"; to: 1; duration: Theme.reducedMotion ? 0 : 420
+            NumberAnimation { id: paneIn; target: paneT; property: "t"; to: 1; duration: Theme.animatedDuration(210)
                               easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0.8, 0.2, 1, 1, 1] }
 
             // header — only for native panels; hosted pages bring their own
@@ -150,8 +218,8 @@ Item {
                 id: head
                 visible: !paneT.hosted
                 height: visible ? implicitHeight : 0
-                x: 36; y: paneT.hosted ? 0 : 28
-                width: Math.min(780, parent.width - 72)
+                x: set.narrow ? 14 : 32; y: paneT.hosted ? 0 : 20
+                width: Math.min(780, parent.width - 2 * x)
                 spacing: 2
                 Text { text: set.meta(set.cur)[2]; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 24
                        font.weight: Font.DemiBold; font.letterSpacing: -0.6 }
@@ -167,6 +235,7 @@ Item {
                 sourceComponent: {
                     switch (set.cur) {
                     case "appearance": return appearanceComp
+                    case "connections": return connectedAccountsComp
                     case "bots": return botStudioComp
                     case "desktops": return desktopsComp
                     case "models":
@@ -177,11 +246,14 @@ Item {
                     case "skills": return skillsPage
                     case "mcp": return mcpPage
                     case "automations": return schedulesPage
+                    case "modes": return modesComp
+                    case "security": return securityComp
+                    case "backups": return backupsComp
                     case "phone": return phonePage
                     case "server": return serverPage
                     case "files": return filesComp
                     case "computer": return computerComp
-                    default: return set.cur.indexOf("m:") === 0 ? manifestComp : notYetComp
+                    default: return set.cur.indexOf("m:") === 0 ? manifestComp : appearanceComp
                     }
                 }
             }
@@ -194,11 +266,17 @@ Item {
         property string title: ""
         property string desc: ""
         Layout.fillWidth: true
-        implicitHeight: Math.max(64, optCol.implicitHeight + 28)
+        implicitHeight: Math.max(64, optBody.implicitHeight + 20)
         color: "transparent"
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Tokens.line }
-        RowLayout {
-            anchors.fill: parent; spacing: 18
+        GridLayout {
+            id: optBody
+            anchors.fill: parent
+            anchors.topMargin: 8
+            anchors.bottomMargin: 8
+            columns: width < 435 ? 1 : 2
+            rowSpacing: 6
+            columnSpacing: 14
             ColumnLayout {
                 id: optCol
                 Layout.fillWidth: true; spacing: 3
@@ -209,34 +287,168 @@ Item {
             Item { id: slot; implicitWidth: childrenRect.width; implicitHeight: childrenRect.height }
         }
     }
-    component Toggle: Rectangle {
+    component Toggle: CindroSwitch {
+        id: toggle
         property bool on: false
-        signal toggled(bool v)
-        width: 40; height: 24; radius: 12
-        color: on ? Tokens.fg : Tokens.s4
-        Behavior on color { ColorAnimation { duration: 180 } }
-        Rectangle {
-            width: 18; height: 18; radius: 9; y: 3
-            x: parent.on ? 19 : 3
-            color: parent.on ? "#000000" : Tokens.mut
-            Behavior on x { NumberAnimation { duration: Theme.reducedMotion ? 0 : 220; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.34, 1.56, 0.64, 1, 1, 1] } }
+        property string label: ""
+        checked: on
+        Accessible.name: label
+        padding: 0
+        implicitWidth: 44
+        implicitHeight: 30
+        indicator: Rectangle {
+            x: 0; y: (toggle.height - height) / 2
+            width: 44; height: 26; radius: 13
+            color: toggle.checked ? Tokens.accent : Tokens.s4
+            border.color: toggle.activeFocus ? Tokens.blue : Tokens.line2
+            Behavior on color { ColorAnimation { duration: Theme.animatedDuration(160) } }
+            Rectangle {
+                width: 18; height: 18; radius: 9; y: 4
+                x: toggle.checked ? 22 : 4
+                color: toggle.checked ? Theme.inkOnAccent : Tokens.mut
+                Behavior on x { NumberAnimation { duration: Theme.animatedDuration(170); easing.type: Easing.OutCubic } }
+            }
         }
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: parent.toggled(!parent.on) }
+    }
+
+    Component {
+        id: connectedAccountsComp
+        ScrollView {
+            clip: true
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: Math.max(0, Math.min(780, parent.width - 48))
+                x: 24
+                ConnectionsCard { Layout.fillWidth: true }
+            }
+        }
     }
 
     // ---- Appearance (ui.prefs, synced to every device) ----
     Component {
         id: appearanceComp
         Flickable {
+            id: appearance
             contentHeight: apCol.implicitHeight + 40
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             readonly property var prefs: bridge.uiPrefs || ({})
+            readonly property bool dirty: Object.keys(Tokens.preview).length > 0
+            function change(key, value) {
+                Tokens.preview = Object.assign({}, Tokens.preview, {[key]: value})
+            }
+            Component.onDestruction: Tokens.preview = ({})
+            onVisibleChanged: if (!visible) Tokens.preview = ({})
             ColumnLayout {
                 id: apCol
-                x: 36
-                width: Math.min(780, parent.width - 72)
+                x: set.narrow ? 14 : 32
+                width: Math.min(780, parent.width - 2 * x)
                 spacing: 0
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Btn {
+                        text: qsTr("Save appearance")
+                        variant: "pri"
+                        enabledBtn: appearance.dirty && bridge.connected
+                        onClicked: {
+                            bridge.setUiPrefs(Tokens.preview)
+                            Tokens.preview = ({})
+                        }
+                    }
+                    Btn {
+                        text: qsTr("Discard preview")
+                        variant: "ghost"
+                        enabledBtn: appearance.dirty
+                        onClicked: Tokens.preview = ({})
+                    }
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 10
+                    spacing: 8
+                    Repeater {
+                        model: [
+                            [qsTr("Obsidian"), "dark", ""],
+                            [qsTr("Dawn"), "light", "#315da8"],
+                            [qsTr("Deep sea"), "dark", "#70d5ad"]
+                        ]
+                        delegate: Btn {
+                            required property var modelData
+                            text: modelData[0]
+                            onClicked: Tokens.preview = Object.assign({}, Tokens.preview,
+                                {theme: modelData[1], accent: modelData[2]})
+                        }
+                    }
+                }
+                Opt {
+                    title: qsTr("Theme")
+                    desc: qsTr("Use a light or dark palette, or follow this computer.")
+                    Seg {
+                        small: true
+                        options: [["light", qsTr("Light")], ["dark", qsTr("Dark")], ["system", qsTr("System")]]
+                        value: Theme.preference("theme", "dark")
+                        onPicked: value => appearance.change("theme", value)
+                    }
+                }
+                ColorSwatches {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 12
+                    Layout.bottomMargin: 8
+                    title: qsTr("Accent color")
+                    allowDefault: true
+                    value: Theme.preference("accent", "")
+                    onControlFocused: control => set.revealControl(appearance, control)
+                    onPicked: value => appearance.change("accent", value)
+                }
+                Opt {
+                    title: qsTr("Layout spacing")
+                    Seg {
+                        small: true
+                        options: [["compact", qsTr("Compact")], ["comfortable", qsTr("Standard")], ["spacious", qsTr("Roomy")]]
+                        value: Theme.preference("density", "comfortable")
+                        onPicked: value => appearance.change("density", value)
+                    }
+                }
+                Opt {
+                    title: qsTr("Chat text size")
+                    desc: qsTr("Preview the text size here before saving.")
+                    RowLayout {
+                        CindroSlider {
+                            from: 85; to: 140; stepSize: 5
+                            value: Theme.preference("chat_scale", 100)
+                            implicitWidth: 112
+                            Accessible.name: qsTr("Chat text size")
+                            onMoved: appearance.change("chat_scale", value)
+                        }
+                        Text {
+                            text: qsTr("%1%").arg(Theme.preference("chat_scale", 100))
+                            color: Tokens.fg
+                            font.family: Theme.fontSans
+                            font.pixelSize: Math.round(13 * Theme.chatScale)
+                        }
+                    }
+                }
+                Opt {
+                    title: qsTr("Animation intensity")
+                    desc: qsTr("Set the duration of interface motion.")
+                    RowLayout {
+                        CindroSlider {
+                            from: 50; to: 100; stepSize: 10
+                            value: Theme.preference("animation_intensity", 100)
+                            implicitWidth: 112
+                            Accessible.name: qsTr("Animation intensity")
+                            enabled: !Theme.reducedMotion
+                            onMoved: appearance.change("animation_intensity", value)
+                        }
+                        Text { text: qsTr("%1%").arg(Theme.preference("animation_intensity", 100)); color: Tokens.fg }
+                    }
+                }
+                Opt {
+                    title: qsTr("Ambient effects")
+                    desc: qsTr("Add a quiet accent to the edges of your workspace.")
+                    Toggle { label: qsTr("Ambient effects"); on: Theme.ambient; onToggled: appearance.change("ambient", checked) }
+                }
                 Opt {
                     title: "Detail level"
                     desc: "Simple shows faces and plain updates. Detailed adds tool calls, workers, policy decisions and logs. Approvals and failures always show. Saved for you on every device."
@@ -246,18 +458,18 @@ Item {
                 Opt {
                     title: "Start-up animation"
                     desc: "Black screen, the bot wakes up, the team checks in."
-                    Toggle { on: (bridge.uiPrefs || {}).boot !== false; onToggled: function (v) { bridge.setUiPrefs({ "boot": v }) } }
+                    Toggle { label: qsTr("Start-up animation"); on: (bridge.uiPrefs || {}).boot !== false; onToggled: bridge.setUiPrefs({"boot": checked}) }
                 }
                 Opt {
                     title: "Faces follow your pointer"
                     desc: "Desktop only."
-                    Toggle { on: (bridge.uiPrefs || {}).track !== false; onToggled: function (v) { bridge.setUiPrefs({ "track": v }) } }
+                    Toggle { label: qsTr("Faces follow your pointer"); on: (bridge.uiPrefs || {}).track !== false; onToggled: bridge.setUiPrefs({"track": checked}) }
                 }
                 Opt {
                     title: "Motion"
                     desc: "Reduced keeps state changes but drops idle animation."
-                    Seg { small: true; options: [["full", "Full"], ["reduced", "Reduced"]]; value: (bridge.uiPrefs || {}).motion || "full"
-                          onPicked: function (v) { bridge.setUiPrefs({ "motion": v }) } }
+                    Seg { small: true; options: [["full", "Full"], ["reduced", "Reduced"]]; value: Theme.preference("motion", "full")
+                          onPicked: value => appearance.change("motion", value) }
                 }
                 Opt {
                     title: "Replay start-up"
@@ -299,11 +511,6 @@ Item {
                 { id: "ledger", identity: { name: "Ledger", body: "drop", colour: "#2dd4bf", personality: "Strict coach" } }] : []
             property string sel: bots.length ? bots[0].id : ""
             readonly property var b: { for (var i = 0; i < bots.length; i++) if (bots[i].id === sel) return bots[i].identity || {}; return {} }
-            readonly property var shapes: ["blob", "cloud", "star", "clover", "flower", "drop", "circle"]
-            readonly property var colours: ["#f4f4f5", "#ff9f1c", "#3b82f6", "#a855f7", "#22c55e", "#2dd4bf", "#c0763a", "#ef4444", "#facc15", "#f472b6"]
-            readonly property var vibes: ["Calm & direct", "Warm & encouraging", "Dry & funny", "Strict coach", "Shy & careful", "Big & dramatic", "Curious"]
-            readonly property var states: [["idle", "Idle"], ["listening", "Listening"], ["thinking", "Thinking"], ["talking", "Talking"], ["working", "Working"],
-                                           ["happy", "Done"], ["surprised", "Surprised"], ["blocked", "Needs you"], ["alert", "Urgent"], ["sleeping", "Paused"], ["offline", "Offline"]]
             function setId(patch) {
                 // optimistic locally, then the server (which broadcasts bots.changed)
                 var copy = bots.slice()
@@ -327,8 +534,8 @@ Item {
             }
             ColumnLayout {
                 id: bsCol
-                x: 36
-                width: Math.min(780, parent.width - 72)
+                x: set.narrow ? 14 : 32
+                width: Math.min(780, parent.width - 2 * x)
                 spacing: 16
                 Text { visible: bs.bots.length === 0; text: bridge.connected ? "Loading your team…" : "Bot Studio needs cindro-core. It isn’t reachable right now."
                        color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 13 }
@@ -336,13 +543,36 @@ Item {
                     Layout.fillWidth: true; spacing: 8
                     Repeater {
                         model: bs.bots
-                        delegate: Rectangle {
+                        delegate: AbstractButton {
+                            id: companionButton
                             required property var modelData
-                            width: 56; height: 56; radius: 14
-                            color: bs.sel === modelData.id ? Tokens.s3 : (pkMa.containsMouse ? Tokens.s2 : "transparent")
-                            border.width: bs.sel === modelData.id ? 1 : 0; border.color: Tokens.line2
-                            BotFace { anchors.centerIn: parent; size: 40; bodyName: (modelData.identity || {}).body || "blob"; color: (modelData.identity || {}).colour || "#f4f4f5" }
-                            MouseArea { id: pkMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: bs.sel = modelData.id }
+                            readonly property var identity: modelData.identity || ({})
+                            readonly property bool current: bs.sel === modelData.id
+                            width: 56
+                            height: 56
+                            hoverEnabled: true
+                            focusPolicy: Qt.StrongFocus
+                            Accessible.name: identity.name || qsTr("Companion")
+                            Accessible.checkable: true
+                            Accessible.checked: current
+                            Keys.onReturnPressed: clicked()
+                            onClicked: bs.sel = modelData.id
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            background: Rectangle {
+                                radius: 14
+                                color: companionButton.current ? Tokens.s3 : companionButton.hovered ? Tokens.s2 : "transparent"
+                                border.width: companionButton.current || companionButton.activeFocus ? 1 : 0
+                                border.color: companionButton.activeFocus ? Tokens.blue : Tokens.line2
+                            }
+                            BotFace {
+                                anchors.centerIn: parent
+                                size: 40
+                                bodyName: companionButton.identity.body || "blob"
+                                color: companionButton.identity.colour || "#f4f4f5"
+                                still: true
+                                reducedMotion: true
+                                Accessible.ignored: true
+                            }
                         }
                     }
                 }
@@ -355,82 +585,29 @@ Item {
                         id: card
                         x: 18; y: 18; width: parent.width - 36
                         spacing: 16
-                        RowLayout {
-                            spacing: 18
-                            BotFace { size: 104; track: true; bodyName: bs.b.body || "blob"; color: bs.b.colour || "#f4f4f5" }
-                            ColumnLayout {
-                                Layout.fillWidth: true; spacing: 8
-                                TextField {
-                                    Layout.fillWidth: true
-                                    text: bs.b.name || ""
-                                    color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15
-                                    background: Rectangle { radius: 10; color: Tokens.s2; border.width: 1; border.color: parent.activeFocus ? Tokens.faint : Tokens.line2 }
-                                    onEditingFinished: if (text.trim().length && text.trim() !== bs.b.name) bs.setId({ "name": text.trim() })
-                                }
-                                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12
-                                       text: (bs.b.name || "It") + " moves on its own: how it blinks, glances, hops and reacts comes from its personality, and it acts out whatever it’s doing right now." }
-                            }
+                        CindroTextField {
+                            id: companionName
+                            Layout.fillWidth: true
+                            text: bs.b.name || ""
+                            Accessible.name: qsTr("Companion name")
+                            color: Tokens.fg
+                            font.family: Theme.fontSans
+                            font.pixelSize: 15
+                            background: Rectangle { radius: 10; color: Tokens.s2; border.color: companionName.activeFocus ? Tokens.blue : Tokens.line2 }
+                            onEditingFinished: if (text.trim().length && text.trim() !== bs.b.name) bs.setId({name: text.trim()})
                         }
-                        Text { text: "SHAPE"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.letterSpacing: 0.8 }
-                        Flow {
-                            Layout.fillWidth: true; spacing: 6
-                            Repeater {
-                                model: bs.shapes
-                                delegate: Rectangle {
-                                    required property string modelData
-                                    width: 62; height: 66; radius: 12
-                                    color: (bs.b.body || "blob") === modelData ? Tokens.s3 : "transparent"
-                                    border.width: (bs.b.body || "blob") === modelData ? 1 : 0; border.color: Tokens.line2
-                                    Column {
-                                        anchors.centerIn: parent; spacing: 2
-                                        BotFace { anchors.horizontalCenter: parent.horizontalCenter; size: 38; bodyName: modelData; color: bs.b.colour || "#f4f4f5" }
-                                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: modelData; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 10 }
-                                    }
-                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: bs.setId({ "body": modelData }) }
-                                }
-                            }
-                        }
-                        Text { text: "COLOUR"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.letterSpacing: 0.8 }
-                        Flow {
-                            Layout.fillWidth: true; spacing: 8
-                            Repeater {
-                                model: bs.colours
-                                delegate: Rectangle {
-                                    required property string modelData
-                                    width: 28; height: 28; radius: 14; color: modelData
-                                    border.width: (bs.b.colour || "") === modelData ? 2 : 0; border.color: Tokens.fg
-                                    scale: swMa.containsMouse ? 1.12 : 1
-                                    Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutBack } }
-                                    MouseArea { id: swMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: bs.setId({ "colour": modelData }) }
-                                }
-                            }
-                        }
-                        Text { text: "PERSONALITY"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.letterSpacing: 0.8 }
-                        Flow {
-                            Layout.fillWidth: true; spacing: 6
-                            Repeater {
-                                model: bs.vibes
-                                delegate: Btn { required property string modelData; small: true; text: modelData
-                                                variant: (bs.b.personality || "") === modelData ? "pri" : ""
-                                                onClicked: bs.setId({ "personality": modelData }) }
-                            }
+                        BotAppearance {
+                            viewport: bs
+                            Layout.fillWidth: true
+                            name: bs.b.name || ""
+                            body: bs.b.body || "blob"
+                            colour: bs.b.colour || "#f4f4f5"
+                            personality: bs.b.personality || ""
+                            onEdited: (key, value) => bs.setId({[key]: value})
                         }
                         // E21.09: the bot's folder on this laptop, synced both ways with its server workspace
                         Text { text: "FOLDER ON THIS LAPTOP"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.letterSpacing: 0.8 }
                         BotFolderRow { Layout.fillWidth: true; botId: bs.sel; botName: bs.b.name || "Bot" }
-                        Text { text: "WHAT IT DOES IN EACH MOMENT"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.letterSpacing: 0.8 }
-                        Flow {
-                            Layout.fillWidth: true; spacing: 14
-                            Repeater {
-                                model: bs.states
-                                delegate: Column {
-                                    required property var modelData
-                                    spacing: 4
-                                    BotFace { anchors.horizontalCenter: parent.horizontalCenter; size: 50; bodyName: bs.b.body || "blob"; color: bs.b.colour || "#f4f4f5"; state: modelData[0] }
-                                    Text { anchors.horizontalCenter: parent.horizontalCenter; text: modelData[1]; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11 }
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -459,8 +636,8 @@ Item {
             }
             ColumnLayout {
                 id: dkCol
-                x: 36
-                width: Math.min(780, parent.width - 72)
+                x: set.narrow ? 14 : 32
+                width: Math.min(780, parent.width - 2 * x)
                 spacing: 14
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12
                        text: "Each bot has its own desktop on cindro-core. It sleeps until a task needs it, then streams here and in the bot’s panel. Open one to watch it full size." }
@@ -542,8 +719,8 @@ Item {
             }
             ColumnLayout {
                 id: tcCol
-                x: 36
-                width: Math.min(780, parent.width - 72)
+                x: set.narrow ? 14 : 32
+                width: Math.min(780, parent.width - 2 * x)
                 spacing: 10
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
                        text: bridge.remoteConfigured || set.demo
@@ -600,8 +777,8 @@ Item {
             }
             ColumnLayout {
                 id: fsCol
-                x: 36
-                width: Math.min(780, parent.width - 72)
+                x: set.narrow ? 14 : 32
+                width: Math.min(780, parent.width - 2 * x)
                 spacing: 10
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
                        text: "Each bot works in its own workspace on cindro-core. Give it a folder here and the two stay in sync both ways: what you drop in shows up for the bot, what it makes shows up here. Edited on both sides? Both copies are kept." }
@@ -620,24 +797,16 @@ Item {
         }
     }
 
-    // ---- honest "not available yet" (E18.16) ----
     Component {
-        id: notYetComp
-        Item {
-            ColumnLayout {
-                x: 36
-                width: Math.min(780, parent.width - 72)
-                spacing: 10
-                NotYet {
-                    icon: set.meta(set.cur)[1]
-                    text: ({
-                                usage: "Usage limits are enforced on the server; this panel for budgets and reserves isn't built yet.",
-                                modes: "Modes work from the mode chip; this panel for editing them isn't built yet.",
-                                security: "Emergency stop works from the title bar; the audit and revoke views aren't built yet.",
-                                backups: "Snapshots and restore tests aren't wired into the app yet."
-                            })[set.cur] || "This panel isn't built yet."
-                }
-            }
-        }
+        id: modesComp
+        CoreSettings { section: "modes"; narrow: set.narrow }
+    }
+    Component {
+        id: securityComp
+        CoreSettings { section: "security"; narrow: set.narrow; onOpenSection: name => set.open(name) }
+    }
+    Component {
+        id: backupsComp
+        CoreSettings { section: "backups"; narrow: set.narrow }
     }
 }

@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import QtQuick.Effects
 import CindroSidebar
+import "WidgetState.js" as WidgetState
 
 // VoiceMode — the "spinny thing": a full-page voice UI built around a big glowing
 // ORB (the bot face wrapped in a reactive concentric-ring Canvas). The orb's
@@ -15,115 +16,99 @@ import CindroSidebar
 //
 // Push-to-talk: press-and-hold the button (or hold Space) to startListening,
 // release to stopListening. The transcript and Jarvis's reply render under the
-// orb. Model-rendered widgets (bridge.widgetRendered) pop near the orb via the
-// shared WidgetRenderer, so "show me a duck" appears right beside the reactor.
+// orb. Conversation widgets use the same renderer as the chat transcript.
 Item {
     id: page
     focus: true
+    property bool activePage: visible && enabled
 
     // ---- voice state (mirrors bridge.voiceState) ---------------------------
-    readonly property string vstate: bridge.voiceState   // idle|listening|thinking|speaking
+    readonly property string vstate: bridge.connected ? bridge.voiceState : "offline"
     property string heardText: ""        // last transcript (sttText)
     property string replyText: ""        // last assistant message
     property string voiceError: ""       // capture/playback failure surfaced to the user
 
-    // Which brain + model backs the voice session (mirrors the chat picker). The
-    // model list repopulates per brain via bridge.listModels.
-    property string selectedBrain: "codex"
+    property string selectedBrain: ""
+    property var providers: [{key: "", label: qsTr("Default provider")}]
     property var modelOptions: []
     property string selectedModel: ""
-    // Output sinks for the speaker picker: [{index,name,isDefault}].
     property var speakers: []
+    property var voices: []
+    property string voice: ""
 
-    // Whimsical "thinking" phrases (mirrors JarvisPanel WORK_PHRASES idea).
-    property var thinkingPhrases: [
-        "Conquering the world", "Just chillin", "Pondering the universe", "Cooking", "Summoning electrons",
-        "Reticulating splines", "Bending spacetime", "Consulting the oracle", "Doing crimes (legal ones)", "Vibing",
-        "Untangling the matrix", "Herding photons", "Caffeinating neurons", "Computing the meaning of life", "Manifesting",
-        "Hacking the mainframe", "Plotting world domination", "Aligning the stars", "Overthinking it", "Galaxy-braining",
-        "Locking in", "Spinning up the hamster wheel", "Bribing the compiler", "Negotiating with the GPU", "Untangling spaghetti code",
-        "Counting to infinity (twice)", "Dividing by almost-zero", "Asking the rubber duck", "Polishing the pixels", "Warming up the flux capacitor",
-        "Rerouting the neutrinos", "Feeding the neural net", "Petting the algorithm", "Convincing the linter", "Wrangling tensors",
-        "Buffering enthusiasm", "Defragmenting thoughts", "Compiling brilliance", "Loading the vibes", "Tuning the antennae",
-        "Charging the arc reactor", "Greasing the gears", "Whispering to the kernel", "Consulting ancient scrolls", "Brewing more coffee",
-        "Sharpening the pencils", "Rolling for initiative", "Aligning the chakras", "Untwisting the logic", "Counting electrons",
-        "Stretching before the sprint", "Booting the brain cells", "Summoning the muse", "Crunching the numbers", "Cross-referencing the cosmos",
-        "Tickling the transistors", "Asking nicely", "Reading the fine print", "Triangulating the answer", "Synthesizing wisdom",
-        "Doing the math (carrying the one)", "Politely arguing with physics", "Folding the proteins", "Dusting off the manual", "Calibrating the vibes",
-        "Reverse-engineering reality", "Threading the needle", "Untangling the headphones", "Chasing the bug", "Following the breadcrumbs",
-        "Connecting the dots", "Spinning plates", "Juggling chainsaws (safely)", "Pondering orbs", "Decrypting the universe",
-        "Loading the enthusiasm", "Looking busy", "Pretending to think", "Actually thinking", "Thinking very hard",
-        "Doing a little dance", "Consulting the spreadsheet", "Counting sheep (the smart ones)", "Rebooting the imagination", "Stacking the bytes",
-        "Optimizing the optimizer", "Refactoring the cosmos", "Untangling causality", "Negotiating with entropy", "Bargaining with the deadline",
-        "Warming the tubes", "Spooling up", "Engaging warp drive", "Plotting a course", "Scanning the horizon",
-        "Reading the room", "Doing recon", "Gathering intel", "Assembling the squad", "Sharpening the axe",
-        "Filing the paperwork", "Stamping the forms", "Convincing myself", "Double-checking twice", "Triple-checking once",
-        "Measuring twice, cutting once", "Untying the Gordian knot", "Solving for x", "Carrying the remainder", "Rounding up the usual suspects",
-        "Herding cats", "Counting the cats", "Naming the cats", "Befriending the firewall", "Sweet-talking the database",
-        "Coaxing the cache", "Flattering the framework", "Whittling the wood", "Sketching the blueprint", "Drafting the masterplan",
-        "Consulting my notes", "Remembering where I put it", "Finding the thing", "Locating the other thing", "Cross-stitching the logic",
-        "Knitting the threads", "Weaving the tapestry", "Tightening the bolts", "Oiling the joints", "Spinning the dials",
-        "Flipping the switches", "Pulling the levers", "Pressing the big red button (carefully)", "Reading the tea leaves", "Shaking the magic 8-ball",
-        "Rolling the dice", "Drawing the cards", "Casting the runes", "Channeling the energy", "Focusing the beam",
-        "Adjusting the dials", "Fine-tuning the model", "Annealing the network", "Backpropagating vibes", "Gradient-descending",
-        "Climbing the loss landscape", "Escaping a local minimum", "Avoiding the saddle point", "Embedding the meaning", "Tokenizing the thoughts",
-        "Attention is all I need", "Sampling the distribution", "Lowering the temperature", "Raising the stakes", "Doubling down",
-        "Hedging my bets", "Reading ahead", "Skipping to the good part", "Saving the best for last", "Connecting to the hive mind",
-        "Pinging the satellites", "Bouncing off the moon", "Phoning a friend", "Asking the audience", "Going with my gut",
-        "Trusting the process", "Embracing the chaos", "Taming the chaos", "Befriending the chaos", "Surfing the data stream",
-        "Riding the wave", "Catching the current", "Sailing the seven C's", "Charting the unknown", "Mapping the territory",
-        "Drawing the map", "Folding the map", "Reading the compass", "Finding true north", "Recalculating the route",
-        "Taking the scenic path", "Avoiding the traffic", "Beating the rush", "Catching the train of thought", "Boarding the idea express",
-        "Connecting the flights", "Packing light", "Checking the luggage", "Going through customs", "Stamping the passport",
-        "Touching grass (virtually)", "Stretching the legs", "Taking a deep breath", "Centering myself", "Finding my zen",
-        "Channeling my inner genius", "Unleashing the kraken", "Releasing the hounds", "Wrapping it up", "Sprinkling in some magic"
-    ]
-    property string thinkingPhrase: thinkingPhrases[0]
-    // Random interval each change (not a fixed beat) — organic drift.
-    function randPhraseMs() { return 5000 + Math.floor(Math.random() * 9000) }
-    Timer {
-        id: phraseRoll
-        interval: 7000; repeat: true
-        running: page.vstate === "thinking"
-        onRunningChanged: if (running) { interval = page.randPhraseMs(); phraseRoll.triggered() }
-        onTriggered: {
-            page.thinkingPhrase =
-                page.thinkingPhrases[Math.floor(Math.random() * page.thinkingPhrases.length)]
-            interval = page.randPhraseMs()
-        }
+    property var latestWidget: null
+    property int widgetRevision: -1
+    property var widgetValues: ({})
+    property var widgetDraft: ({})
+
+    Component.onCompleted: {
+        if (bridge.connected) bridge.loadSettings()
+        Qt.callLater(page.refreshWidgets)
+        page.speakers = bridge.audioOutputs()
     }
 
-    // Latest model-rendered widget node, shown beside the orb.
-    property var widgetNode: undefined
-    property string widgetTitle: ""
+    function refreshWidgets() {
+        if (activePage && bridge.connected)
+            bridge.loadVoiceWidgets()
+    }
 
-    // Ensure a dedicated voice session exists when the page first appears, so the
-    // model can answer "what's on my screen" via the computer-use screenshot tool.
-    Component.onCompleted: {
-        if (bridge.connected) {
-            bridge.listModels(page.selectedBrain)
-            bridge.setVoicePreferences(page.selectedBrain, page.selectedModel)
+    function clearWidget() {
+        latestWidget = null
+        widgetRevision = -1
+        widgetValues = ({})
+        widgetDraft = ({})
+    }
+
+    function acceptWidget(event, seq) {
+        if (event.kind === "widget_state" && latestWidget && event.card_id === latestWidget.card_id) {
+            widgetValues = event.values || ({})
+            return
         }
-        page.speakers = bridge.audioOutputs()
+        if (event.kind !== "chat_card" || event.card_type !== "widget" || !event.card_id || !event.spec
+                || seq <= widgetRevision)
+            return
+        if (latestWidget && event.card_id === latestWidget.card_id) {
+            widgetValues = WidgetState.keepUnchangedBindings(latestWidget.spec, event.spec, widgetValues)
+        } else {
+            widgetValues = ({})
+            widgetDraft = ({})
+        }
+        widgetRevision = seq
+        latestWidget = event
     }
 
     Connections {
         target: bridge
         function onConnectedChanged() {
             if (bridge.connected) {
-                bridge.listModels(page.selectedBrain)
-                bridge.setVoicePreferences(page.selectedBrain, page.selectedModel)
+                bridge.loadSettings()
+                Qt.callLater(page.refreshWidgets)
             }
         }
-        // Populate the voice model picker for the selected brain.
-        function onModelsListed(brain, models) {
-            if (brain && brain.length > 0 && brain !== page.selectedBrain)
-                return
-            if (models && models.length > 0) {
-                page.modelOptions = models
-                page.selectedModel = models[0]
-                bridge.setVoicePreferences(page.selectedBrain, page.selectedModel)
+        function onVoiceSessionIdChanged() {
+            page.clearWidget()
+            Qt.callLater(page.refreshWidgets)
+        }
+        function onVoiceWidgetHistory(events) {
+            if (!page.activePage) return
+            for (const row of events) {
+                if (row.ev && typeof row.seq === "number")
+                    page.acceptWidget(row.ev, row.seq)
             }
+            // The first live sample may have arrived before the definition.
+            if (page.latestWidget)
+                bridge.setPageViewing(bridge.voiceSessionId, "chat")
+        }
+        function onSettingsLoaded(settings) {
+            const available = settings.available_brains || {}
+            page.providers = [{key: "", label: qsTr("Default provider")}].concat(
+                [{key: "codex", label: "Codex"}, {key: "claude", label: "Claude"}]
+                    .filter(option => available[option.key] === true))
+            page.voice = settings.tts_voice || ""
+        }
+        function onVoicesListed(rows) { page.voices = rows || [] }
+        function onModelsListed(brain, models) {
+            if (brain === page.selectedBrain) page.modelOptions = models || []
         }
         // Push-to-talk transcript.
         function onSttText(text) { page.heardText = text; page.voiceError = "" }
@@ -136,9 +121,9 @@ Item {
         }
         // Assistant reply: show it AND read it back via TTS (drives "speaking").
         function onSessionEvent(ev) {
-            // ONLY react while actively in a hands-free voice conversation. VoiceMode
-            // stays instantiated across the app, so without this guard a normal MAIN
-            // CHAT reply would get spoken here — ignoring the chat's speaker toggle.
+            if (!page.activePage || !bridge.voiceSessionId || ev.session_id !== bridge.voiceSessionId)
+                return
+            page.acceptWidget(ev, typeof ev.seq === "number" ? ev.seq : -1)
             if (!bridge.handsFree)
                 return
             var kind = ev.kind !== undefined ? ev.kind : ""
@@ -149,8 +134,6 @@ Item {
                 bridge.speak(ev.text)
             }
         }
-        // Model-rendered widgets are handled by the FloatingWidgetLayer below (they
-        // pop up beside the orb and can be dragged anywhere).
     }
 
     // ---- Space-to-talk -----------------------------------------------------
@@ -158,19 +141,126 @@ Item {
     // doesn't re-trigger startListening.
     // Space toggles the hands-free conversation on/off (no holding).
     Keys.onPressed: function(e) {
-        if (e.key === Qt.Key_Space && !e.isAutoRepeat) {
+        if (bridge.connected && e.key === Qt.Key_Space && !e.isAutoRepeat) {
             if (bridge.handsFree) bridge.stopConversation()
             else bridge.startConversation()
             e.accepted = true
         }
     }
-    // Start listening hands-free as soon as the page is shown; stop when it leaves.
-    onVisibleChanged: {
-        if (visible) {
-            page.forceActiveFocus()
-            if (bridge.connected) bridge.startConversation()
-        } else {
-            bridge.stopConversation()
+    onActivePageChanged: {
+        if (!activePage) {
+            voiceSettings.close()
+            return
+        }
+        page.forceActiveFocus()
+        Qt.callLater(page.refreshWidgets)
+    }
+
+    CindroDialog {
+        id: voiceSettings
+        anchors.centerIn: Overlay.overlay
+        title: qsTr("Voice settings")
+        modal: true
+        width: Math.min(560, page.width - 24)
+        height: Math.min(implicitHeight, page.height - 24)
+        standardButtons: Dialog.Close
+        onOpened: if (bridge.connected) bridge.listVoices()
+
+        contentItem: Flickable {
+            id: settingsScroll
+            clip: true
+            implicitHeight: settingsGrid.implicitHeight
+            contentWidth: width
+            contentHeight: settingsGrid.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: CindroScrollBar {}
+            GridLayout {
+                id: settingsGrid
+                width: Math.max(0, settingsScroll.width - 8)
+                columns: width >= 550 ? 2 : 1
+                columnSpacing: 8
+                rowSpacing: 6
+                ModelChoice {
+                    label: qsTr("Provider")
+                    key: page.selectedBrain
+                    options: page.providers
+                    onPicked: value => {
+                        page.selectedBrain = value
+                        page.selectedModel = ""
+                        page.modelOptions = []
+                        if (value) bridge.listModels(value)
+                        bridge.setVoicePreferences(value, "")
+                        bridge.resetVoiceSession()
+                    }
+                }
+                ModelChoice {
+                    label: qsTr("Model")
+                    key: page.selectedModel
+                    options: [{key: "", label: qsTr("Default model")}].concat(page.modelOptions.map(value => ({key: value, label: value})))
+                    onPicked: value => {
+                        page.selectedModel = value
+                        bridge.setVoicePreferences(page.selectedBrain, value)
+                        bridge.resetVoiceSession()
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    ModelChoice {
+                        label: qsTr("Speaking voice")
+                        key: page.voice
+                        options: [{key: "", label: qsTr("Default voice")}].concat(page.voices.map(row => ({key: row.id, label: row.label})))
+                        onPicked: value => bridge.saveSettings({tts_voice: value})
+                    }
+                    Btn {
+                        text: qsTr("Play")
+                        Layout.alignment: Qt.AlignBottom
+                        enabledBtn: bridge.connected
+                        onClicked: bridge.previewVoice(page.voice)
+                    }
+                }
+                ModelChoice {
+                    label: qsTr("Audio output")
+                    key: "-1"
+                    options: [{key: "-1", label: qsTr("System default")}].concat(page.speakers.map((row, index) => ({key: String(index), label: row.name})))
+                    onPicked: value => {
+                        key = value
+                        bridge.setTtsOutput(Number(value))
+                    }
+                }
+            }
+        }
+    }
+
+    Component {
+        id: conversationWidget
+        ChatWidget {
+            widgetId: page.latestWidget?.card_id || ""
+            sessionId: bridge.voiceSessionId
+            title: page.latestWidget?.title || ""
+            spec: page.latestWidget?.spec || ({})
+            published: true
+            draft: page.widgetDraft
+            liveValues: page.widgetValues
+            onDraftChangedByUser: values => page.widgetDraft = values
+        }
+    }
+
+    Component {
+        id: sideWidget
+        Flickable {
+            id: widgetViewport
+            clip: true
+            implicitHeight: 190
+            contentWidth: width
+            contentHeight: widgetCard.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: CindroScrollBar {}
+
+            Loader {
+                id: widgetCard
+                width: Math.max(0, widgetViewport.width - 8)
+                sourceComponent: conversationWidget
+            }
         }
     }
 
@@ -183,193 +273,239 @@ Item {
         }
     }
 
-    ColumnLayout {
+    Flickable {
+        id: voiceViewport
         anchors.fill: parent
-        anchors.margins: 18
-        spacing: 14
+        clip: true
+        contentWidth: width
+        contentHeight: Math.max(height, voiceContent.implicitHeight + 36)
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: CindroScrollBar {}
 
-        PageHeader {
-            Layout.fillWidth: true
-            title: "Voice Mode"
-            subtitle: "Just talk — Cindro is listening. Tap the orb or Space to start/stop."
-        }
+        ColumnLayout {
+            id: voiceContent
+            x: 18
+            y: 18
+            width: Math.max(0, voiceViewport.width - 36)
+            height: voiceViewport.contentHeight - 36
+            spacing: 14
 
-        // ---- which AI backs the voice session: brain + model ----------------
-        RowLayout {
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 8
-
-            Text {
-                text: "BRAIN"
-                color: Theme.textFaint
-                font.family: Theme.fontDisplay
-                font.pixelSize: 9
-                font.letterSpacing: Theme.trackWide
-                Layout.alignment: Qt.AlignVCenter
+            PageHeader {
+                Layout.fillWidth: true
+                title: "Voice Mode"
+                subtitle: qsTr("Tap your companion or press Space to start or stop listening.")
             }
-            ComboBox {
-                id: vBrainPicker
-                Layout.preferredWidth: 112
-                Layout.preferredHeight: 30
-                model: ["codex", "claude"]
-                currentIndex: Math.max(0, model.indexOf(page.selectedBrain))
-                onActivated: {
-                    page.selectedBrain = currentText
-                    page.modelOptions = []
-                    page.selectedModel = ""
-                    bridge.listModels(currentText)
-                    bridge.setVoicePreferences(currentText, "")
-                    bridge.resetVoiceSession()
-                }
-                background: Rectangle {
-                    radius: Theme.radiusSm; color: Theme.surfaceInput
-                    border.width: 1; border.color: Theme.hairlineSoft
-                }
-                contentItem: Text {
-                    leftPadding: 10; rightPadding: 24
-                    text: vBrainPicker.displayText; color: Theme.text
-                    font.pixelSize: 12; font.family: Theme.fontSans
-                    verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
-                }
+
+            Btn {
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("Voice settings")
+                variant: "ghost"
+                onClicked: voiceSettings.open()
             }
-            Text {
-                text: "MODEL"
-                color: Theme.textFaint
-                font.family: Theme.fontDisplay
-                font.pixelSize: 9
-                font.letterSpacing: Theme.trackWide
-                Layout.alignment: Qt.AlignVCenter
-            }
-            ComboBox {
-                id: vModelPicker
-                Layout.preferredWidth: 196
-                Layout.preferredHeight: 30
-                model: page.modelOptions
-                enabled: page.modelOptions.length > 0
-                onActivated: {
-                    page.selectedModel = currentText
-                    bridge.setVoicePreferences(page.selectedBrain, currentText)
-                    bridge.resetVoiceSession()
-                }
-                background: Rectangle {
-                    radius: Theme.radiusSm; color: Theme.surfaceInput
-                    border.width: 1; border.color: Theme.hairlineSoft
-                }
-                contentItem: Text {
-                    leftPadding: 10; rightPadding: 24
-                    text: vModelPicker.displayText.length > 0 ? vModelPicker.displayText : "default"
-                    color: Theme.text
-                    font.pixelSize: 12; font.family: Theme.fontSans
-                    verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
-                }
-            }
-            Text {
-                text: "SPEAKER"
-                color: Theme.textFaint
-                font.family: Theme.fontDisplay
-                font.pixelSize: 9
-                font.letterSpacing: Theme.trackWide
-                Layout.alignment: Qt.AlignVCenter
-            }
-            ComboBox {
-                id: vSpeakerPicker
-                Layout.preferredWidth: 210
-                Layout.preferredHeight: 30
-                model: page.speakers.map(function(s) { return s.name })
-                onActivated: bridge.setTtsOutput(currentIndex)
-                background: Rectangle {
-                    radius: Theme.radiusSm; color: Theme.surfaceInput
-                    border.width: 1; border.color: Theme.hairlineSoft
-                }
-                contentItem: Text {
-                    leftPadding: 10; rightPadding: 24
-                    text: vSpeakerPicker.displayText.length > 0 ? vSpeakerPicker.displayText : "default"
-                    color: Theme.text
-                    font.pixelSize: 12; font.family: Theme.fontSans
-                    verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
-                }
-            }
-        }
+            // ---- center stage: orb and the latest conversation widget ----------
+            GridLayout {
+                id: stage
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                readonly property bool showsWidget: page.latestWidget !== null
+                readonly property bool sideBySide: showsWidget && width >= 700
+                Layout.minimumHeight: showsWidget && !sideBySide ? 254 : 155
+                columns: sideBySide ? 2 : 1
+                columnSpacing: 16
+                rowSpacing: 8
 
-        // ---- center stage: orb + (optional) widget beside it ---------------
-        Item {
-            id: stage
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+                Item {
+                    id: orbArea
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: stage.sideBySide ? stage.width * 0.52 : stage.width
+                    Layout.preferredHeight: stage.showsWidget && !stage.sideBySide ? 114 : 190
 
-            // The glowing orb cluster, centered.
-            Item {
-                id: orbCluster
-                anchors.centerIn: parent
-                width: Math.min(stage.width, stage.height) * 0.62
-                height: width
+                    // The glowing orb cluster, centered.
+                    Item {
+                        id: orbCluster
+                        anchors.centerIn: parent
+                        width: Math.min(orbArea.width, orbArea.height) * 0.72
+                        height: width
 
-                // --- reactive concentric-ring Canvas (the "spinny" halo) -----
-                // A set of pulsing rings whose radius/alpha animate off `phase`.
-                // The animation cadence depends on voiceState.
-                property real phase: 0.0
-                NumberAnimation on phase {
-                    from: 0.0; to: Math.PI * 2
-                    duration: page.vstate === "listening" ? 1100
-                              : page.vstate === "thinking" ? 950
-                              : page.vstate === "speaking" ? 900 : 2600
-                    loops: Animation.Infinite
-                    running: page.visible
-                }
-                onPhaseChanged: rings.requestPaint()
-
-                Canvas {
-                    id: rings
-                    anchors.fill: parent
-                    onPaint: {
-                        var ctx = getContext("2d"); ctx.reset()
-                        var cx = width / 2, cy = height / 2
-                        var base = Math.min(width, height) / 2
-                        var ph = orbCluster.phase
-                        var st = page.vstate
-
-                        // accent color from theme
-                        var ar = Theme.accent.r, ag = Theme.accent.g, ab = Theme.accent.b
-
-                        // number of rings + how much they breathe depends on state
-                        var ringCount = (st === "listening" || st === "speaking") ? 5 : 4
-                        for (var i = 0; i < ringCount; i++) {
-                            var t = i / ringCount
-                            // breathing offset; "listening" ripples outward fast
-                            var breathe
-                            if (st === "listening")
-                                breathe = 0.10 * Math.sin(ph - i * 0.9)
-                            else if (st === "speaking")
-                                breathe = 0.07 * Math.sin(ph * 1.6 - i * 0.6)
-                            else if (st === "thinking")
-                                breathe = 0.04 * Math.sin(ph - i * 0.5)
-                            else
-                                breathe = 0.03 * Math.sin(ph - i * 0.4)
-                            var r = base * (0.42 + 0.50 * t) * (1.0 + breathe)
-                            if (r <= 0) continue
-                            var a = (0.30 - 0.22 * t) * (st === "idle" ? 0.7 : 1.0)
-                            ctx.beginPath()
-                            ctx.strokeStyle = Qt.rgba(ar, ag, ab, Math.max(0, a))
-                            ctx.lineWidth = Math.max(1, base * 0.012)
-                            ctx.arc(cx, cy, r, 0, Math.PI * 2)
-                            ctx.stroke()
+                        readonly property real microphone: page.vstate === "listening" ? bridge.voiceLevel : 0
+                        property real phase: 0
+                        NumberAnimation on phase {
+                            from: 0; to: Math.PI * 2
+                            duration: page.vstate === "speaking" ? 1450 : 1750
+                            loops: Animation.Infinite
+                            running: page.visible && page.enabled && !Theme.reducedMotion
+                                && ["speaking", "thinking"].includes(page.vstate)
                         }
+                        Repeater {
+                            model: 3
+                            delegate: Rectangle {
+                                required property int index
+                                readonly property bool responding: ["speaking", "thinking"].includes(page.vstate)
+                                readonly property real pulse: responding && !Theme.reducedMotion ? Math.sin(orbCluster.phase - index * 0.65) : 0
+                                anchors.centerIn: parent
+                                width: orbCluster.width * (0.62 + index * 0.14 + 0.028 * pulse)
+                                height: width
+                                radius: width / 2
+                                color: "transparent"
+                                border.width: 1
+                                border.color: page.vstate === "listening" ? Tokens.blue : Tokens.accent
+                                opacity: page.vstate === "offline" ? 0.04 : page.vstate === "idle" ? 0.12 : 0.32 - index * 0.07
+                                scale: Theme.reducedMotion ? 1 : 1 + orbCluster.microphone * (0.07 + index * 0.025)
+                                Behavior on scale { NumberAnimation { duration: Theme.animatedDuration(115) } }
+                                Behavior on opacity { NumberAnimation { duration: Theme.animatedDuration(160) } }
+                            }
+                        }
+
+                        // --- the bot face (brand centerpiece; state = the voice state) ---
+                        BotFace {
+                            id: reactor
+                            anchors.centerIn: parent
+                            size: orbCluster.width * 0.66
+                            state: page.vstate === "offline" ? "offline" : page.vstate === "listening" ? "listening" : page.vstate === "thinking" ? "thinking" : page.vstate === "speaking" ? "talking" : "idle"
+                        }
+
+                        // tap the orb to start/stop the hands-free conversation
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: bridge.connected
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                page.forceActiveFocus()
+                                if (bridge.handsFree) bridge.stopConversation()
+                                else bridge.startConversation()
+                            }
+                        }
+                    }
+
+                    FloatingWidgetLayer {
+                        anchors.fill: parent
+                        maxCards: 4
+                        sessionId: bridge.voiceSessionId
                     }
                 }
 
-                // --- the bot face (brand centerpiece; state = the voice state) ---
-                // thinking == orbiting dots; spinning always on so idle has motion.
-                BotFace {
-                    id: reactor
-                    anchors.centerIn: parent
-                    size: orbCluster.width * 0.66
-                    state: page.vstate === "listening" ? "listening" : page.vstate === "thinking" ? "thinking" : page.vstate === "speaking" ? "talking" : "idle"
+                Loader {
+                    id: widgetRegion
+                    Layout.fillWidth: true
+                    Layout.fillHeight: stage.sideBySide
+                    Layout.minimumWidth: 0
+                    Layout.minimumHeight: stage.sideBySide ? 0 : widgetRegion.implicitHeight
+                    Layout.preferredWidth: stage.sideBySide ? stage.width * 0.48 : stage.width
+                    Layout.preferredHeight: widgetRegion.implicitHeight
+                    visible: stage.showsWidget
+                    active: visible && page.activePage
+                    sourceComponent: stage.sideBySide ? sideWidget : conversationWidget
+                }
+            }
+
+            // ---- status line under the orb: state + rotating phrase ------------
+            Text {
+                Layout.alignment: Qt.AlignHCenter
+                horizontalAlignment: Text.AlignHCenter
+                color: Theme.accent
+                opacity: 0.9
+                font.family: Theme.fontDisplay
+                font.pixelSize: 13
+                font.letterSpacing: Theme.trackMid
+                text: {
+                    switch (page.vstate) {
+                    case "offline": return qsTr("Offline")
+                    case "listening": return "LISTENING…"
+                    case "thinking":  return qsTr("Thinking…")
+                    case "speaking":  return qsTr("Speaking…")
+                    default:          return qsTr("Ready")
+                    }
+                }
+            }
+
+            // Capture failure (e.g. no microphone) — so voice mode is never silently dead.
+            Text {
+                visible: page.voiceError.length > 0
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.alignment: Qt.AlignHCenter
+                Layout.maximumWidth: 520
+                horizontalAlignment: Text.AlignHCenter
+                text: "⚠ " + page.voiceError
+                textFormat: Text.PlainText
+                color: Theme.danger
+                font.family: Theme.fontSans
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+
+            // ---- transcript + reply --------------------------------------------
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 640
+                Layout.alignment: Qt.AlignHCenter
+                spacing: 6
+
+                Text {
+                    visible: page.heardText.length > 0
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: "“" + page.heardText + "”"
+                    textFormat: Text.PlainText
+                    color: Theme.textMuted
+                    font.family: Theme.fontSans
+                    font.pixelSize: 14
+                    font.italic: true
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    visible: page.replyText.length > 0
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: page.replyText
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    font.family: Theme.fontSans
+                    font.pixelSize: 15
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 6
+                    elide: Text.ElideRight
+                }
+            }
+
+            // ---- conversation toggle (hands-free; no holding) ------------------
+            Item {
+                id: pttWrap
+                Layout.alignment: Qt.AlignHCenter
+                implicitWidth: 240
+                implicitHeight: 56
+
+                Rectangle {
+                    id: ptt
+                    anchors.fill: parent
+                    radius: height / 2
+                    color: bridge.handsFree ? Theme.accentDim : Theme.surface
+                    border.width: 1
+                    border.color: Theme.accentGlow
+                    layer.enabled: bridge.handsFree
+                    layer.effect: MultiEffect {
+                        blurEnabled: true
+                        blur: 0.6
+                        blurMax: 24
+                        brightness: 0.2
+                    }
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: !bridge.connected ? qsTr("Offline") : bridge.handsFree ? qsTr("Stop") : qsTr("Start talking")
+                        color: Theme.text
+                        font.family: Theme.fontDisplay
+                        font.pixelSize: 13
+                        font.letterSpacing: Theme.trackMid
+                        font.weight: Font.DemiBold
+                    }
                 }
 
-                // tap the orb to start/stop the hands-free conversation
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
+                    enabled: bridge.connected
                     onClicked: {
                         page.forceActiveFocus()
                         if (bridge.handsFree) bridge.stopConversation()
@@ -378,133 +514,19 @@ Item {
                 }
             }
 
-            // --- draggable widgets the model pops up, floating over/beside the orb ---
-            // Jarvis can "show me a duck" / pop up a calendar etc. right here in voice
-            // mode; each card is draggable. The CANVAS tab keeps the full list.
-            FloatingWidgetLayer {
-                anchors.fill: parent
-                maxCards: 4
-            }
-        }
-
-        // ---- status line under the orb: state + rotating phrase ------------
-        Text {
-            Layout.alignment: Qt.AlignHCenter
-            horizontalAlignment: Text.AlignHCenter
-            color: Theme.accent
-            opacity: 0.9
-            font.family: Theme.fontDisplay
-            font.pixelSize: 13
-            font.letterSpacing: Theme.trackMid
-            text: {
-                switch (page.vstate) {
-                case "listening": return "LISTENING…"
-                case "thinking":  return page.thinkingPhrase.toUpperCase() + "…"
-                case "speaking":  return "SPEAKING…"
-                default:          return "READY"
-                }
-            }
-        }
-
-        // Capture failure (e.g. no microphone) — so voice mode is never silently dead.
-        Text {
-            visible: page.voiceError.length > 0
-            Layout.alignment: Qt.AlignHCenter
-            Layout.maximumWidth: 520
-            horizontalAlignment: Text.AlignHCenter
-            text: "⚠ " + page.voiceError
-            color: Theme.danger
-            font.family: Theme.fontSans
-            font.pixelSize: 12
-            wrapMode: Text.WordWrap
-        }
-
-        // ---- transcript + reply --------------------------------------------
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.maximumWidth: 640
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 6
-
+            // ---- hint line ------------------------------------------------------
             Text {
-                visible: page.heardText.length > 0
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.alignment: Qt.AlignHCenter
+                Layout.bottomMargin: 4
                 horizontalAlignment: Text.AlignHCenter
-                text: "“" + page.heardText + "”"
-                color: Theme.textMuted
+                text: qsTr("Ask Cindro for a visual aid during your conversation.")
+                color: Theme.textFaint
                 font.family: Theme.fontSans
-                font.pixelSize: 14
-                font.italic: true
+                font.pixelSize: 12
                 wrapMode: Text.WordWrap
             }
-            Text {
-                visible: page.replyText.length > 0
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignHCenter
-                text: page.replyText
-                color: Theme.text
-                font.family: Theme.fontSans
-                font.pixelSize: 15
-                wrapMode: Text.WordWrap
-                maximumLineCount: 6
-                elide: Text.ElideRight
-            }
-        }
-
-        // ---- conversation toggle (hands-free; no holding) ------------------
-        Item {
-            id: pttWrap
-            Layout.alignment: Qt.AlignHCenter
-            implicitWidth: 240
-            implicitHeight: 56
-
-            Rectangle {
-                id: ptt
-                anchors.fill: parent
-                radius: height / 2
-                color: bridge.handsFree ? Theme.accentDim : Theme.surface
-                border.width: 1
-                border.color: Theme.accentGlow
-                layer.enabled: bridge.handsFree
-                layer.effect: MultiEffect {
-                    blurEnabled: true
-                    blur: 0.6
-                    blurMax: 24
-                    brightness: 0.2
-                }
-
-                Text {
-                    anchors.centerIn: parent
-                    text: bridge.handsFree ? "STOP" : "START TALKING"
-                    color: Theme.text
-                    font.family: Theme.fontDisplay
-                    font.pixelSize: 13
-                    font.letterSpacing: Theme.trackMid
-                    font.weight: Font.DemiBold
-                }
-            }
-
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    page.forceActiveFocus()
-                    if (bridge.handsFree) bridge.stopConversation()
-                    else bridge.startConversation()
-                }
-            }
-        }
-
-        // ---- hint line ------------------------------------------------------
-        Text {
-            Layout.alignment: Qt.AlignHCenter
-            Layout.bottomMargin: 4
-            horizontalAlignment: Text.AlignHCenter
-            text: "Just talk — Cindro listens and replies. Try: \"what's on my screen\" or \"show me a duck\"."
-            color: Theme.textFaint
-            font.family: Theme.fontSans
-            font.pixelSize: 12
-            wrapMode: Text.WordWrap
         }
     }
 }

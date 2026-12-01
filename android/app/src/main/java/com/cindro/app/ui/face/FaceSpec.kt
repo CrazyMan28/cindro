@@ -136,11 +136,10 @@ class FaceSpec(
     )
 
     data class Badge(val circle: Circle, val color: String)
+    data class Orbit(val circles: List<Circle>, val spinMs: Long, val tempoScaled: Boolean)
 
     data class StateDecor(
-        val orbit: List<Circle>,
-        val orbitSpinMs: Long,
-        val orbitTempoScaled: Boolean,
+        val orbits: Map<String, Orbit>,
         val thinkDots: List<Circle>,
         val thinkStaggerMs: Long,
         val thinkCycleMs: Long,
@@ -314,9 +313,11 @@ class FaceSpec(
                     thinkingLook = ex.arr("thinkingLook").vec(),
                 ),
                 decor = StateDecor(
-                    orbit = sd.obj("working").arr("orbit").map { it.asJsonArray.circle() },
-                    orbitSpinMs = sd.obj("working").long("spinMs"),
-                    orbitTempoScaled = sd.obj("working").get("tempoScaled")?.asBoolean ?: false,
+                    orbits = listOf("working", "using_tool").associateWith { state ->
+                        val orbit = sd.obj(state)
+                        Orbit(orbit.arr("orbit").map { it.asJsonArray.circle() }, orbit.long("spinMs"),
+                            orbit.get("tempoScaled")?.asBoolean ?: false)
+                    },
                     thinkDots = sd.obj("thinking").arr("dots").map { it.asJsonArray.circle() },
                     thinkStaggerMs = sd.obj("thinking").long("staggerMs"),
                     thinkCycleMs = sd.obj("thinking").long("cycleMs"),
@@ -325,7 +326,7 @@ class FaceSpec(
                     wavesStaggerMs = sd.obj("listening").long("staggerMs"),
                     zz = sd.obj("sleeping").arr("zz").map { it.asJsonArray.vec() },
                     zzCycleMs = sd.obj("sleeping").long("cycleMs"),
-                    badges = listOf("blocked", "alert").associateWith { s ->
+                    badges = listOf("blocked", "approval", "alert").associateWith { s ->
                         val b = sd.obj(s)
                         Badge(b.arr("badge").circle(), b.get("color").asString)
                     },

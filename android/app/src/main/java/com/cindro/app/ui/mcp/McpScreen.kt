@@ -48,6 +48,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.cindro.app.protocol.CliMcp
 import com.cindro.app.protocol.McpServer
+import com.cindro.app.ui.theme.ChoiceField
 import com.cindro.app.ui.theme.GlowCard
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.util.Biometric
@@ -59,19 +60,27 @@ fun McpScreen(viewModel: McpViewModel, activity: FragmentActivity, onBack: () ->
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var showAdd by remember { mutableStateOf(false) }
+    var showCapabilities by remember { mutableStateOf(false) }
+    var companion by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    val companions = state.nativeTools.firstOrNull()?.access.orEmpty()
+    val selectedBot = companions.firstOrNull { it.botId == companion } ?: companions.firstOrNull()
 
     Scaffold(
         containerColor = JarvisPalette.Background,
         topBar = {
             TopAppBar(
-                title = { Text("MCP servers") },
+                title = { Text("Tool Studio") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
-                    IconButton(onClick = viewModel::refresh) {
+                    IconButton(onClick = {
+                        viewModel.refresh()
+                        if (showCapabilities) viewModel.refreshNativeTools()
+                    }) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
                     }
                 },
@@ -92,17 +101,70 @@ fun McpScreen(viewModel: McpViewModel, activity: FragmentActivity, onBack: () ->
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            if (state.servers.isEmpty() && state.cliServers.isEmpty()) {
-                Text(
-                    state.error ?: "No MCP servers configured.",
-                    color = if (state.error != null) JarvisPalette.Error else JarvisPalette.TextSecondary,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            } else {
-                LazyColumn(
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+            LazyColumn(
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item(key = "companion-tools") {
+                    GlowCard {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Companion tools", style = MaterialTheme.typography.titleMedium)
+                            Text("See which tools each companion can use.", color = JarvisPalette.TextSecondary)
+                            TextButton(onClick = {
+                                showCapabilities = !showCapabilities
+                                if (showCapabilities) viewModel.refreshNativeTools()
+                            }) {
+                                Text(if (showCapabilities) "Hide tools" else "Browse tools")
+                            }
+                            if (showCapabilities && state.nativeLoading) Text("Checking access…")
+                            if (showCapabilities) state.nativeError?.let { Text(it, color = JarvisPalette.Error) }
+                            if (showCapabilities && companions.isNotEmpty()) {
+                                ChoiceField(
+                                    label = "Companion",
+                                    choices = companions.map { it.botId to it.botName },
+                                    value = selectedBot?.botId.orEmpty(),
+                                    onSelect = { companion = it },
+                                )
+                                OutlinedTextField(
+                                    value = query, onValueChange = { query = it },
+                                    label = { Text("Search companion tools") }, singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (showCapabilities) {
+                    val results = state.nativeTools.filter {
+                        "${it.label} ${it.category} ${it.description}".contains(query.trim(), ignoreCase = true)
+                    }
+                    items(results, key = { "companion-tool-${it.id}" }) { tool ->
+                        val access = tool.access.firstOrNull { it.botId == selectedBot?.botId }
+                        val stateLabel = when (access?.status) {
+                            "available" -> "Available"
+                            "approval" -> "Approval required"
+                            "permission" -> "Permission required"
+                            "configuration" -> "Needs a connection"
+                            "blocked" -> "Blocked"
+                            else -> "Unavailable"
+                        }
+                        GlowCard {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(tool.label, style = MaterialTheme.typography.titleSmall)
+                                Text("${tool.category} · $stateLabel", style = MaterialTheme.typography.labelMedium,
+                                    color = if (access?.status == "blocked") JarvisPalette.Error else JarvisPalette.TextSecondary)
+                                Text(if (access == null || access.status == "available") tool.description else access.reason,
+                                    style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                            }
+                        }
+                    }
+                }
+                if (state.error != null) item {
+                    Text(state.error.orEmpty(), color = JarvisPalette.Error)
+                }
+                if (!state.loading && state.servers.isEmpty() && state.cliServers.isEmpty()) item {
+                    Text("No additional tool servers connected.", color = JarvisPalette.TextSecondary)
+                }
                     items(state.servers, key = { it.name }) { server ->
                         McpRow(
                             server = server,
@@ -152,7 +214,6 @@ fun McpScreen(viewModel: McpViewModel, activity: FragmentActivity, onBack: () ->
                             }
                         }
                     }
-                }
             }
         }
     }

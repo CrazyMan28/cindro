@@ -58,11 +58,11 @@ Rectangle {
         cursorShape: Qt.PointingHandCursor
         onClicked: menu.popup()
     }
-    Menu {
+    CindroMenu {
         id: menu
         Repeater {
             model: chip.modes
-            delegate: MenuItem {
+            delegate: CindroMenuItem {
                 required property var modelData
                 text: modelData.name === "normal" ? "Back to normal" : modelData.label + " (1 h)"
                 onTriggered: modelData.name === "normal"

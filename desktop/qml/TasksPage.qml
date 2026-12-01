@@ -84,7 +84,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
-            TextField {
+            CindroTextField {
                 id: newTask
                 Layout.fillWidth: true
                 placeholderText: "Describe a task — say “on my laptop” or “use my real screen” to place it"
@@ -110,25 +110,10 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
-            Repeater {
-                model: ["open", "done", "all"]
-                delegate: Rectangle {
-                    id: chip
-                    required property string modelData
-                    radius: Theme.radiusSm
-                    implicitWidth: ctext.implicitWidth + 22; implicitHeight: 28
-                    color: page.filter === chip.modelData ? Theme.accentFaint : Theme.surface
-                    border.width: 1
-                    border.color: page.filter === chip.modelData ? Theme.accent : Theme.hairlineSoft
-                    Text {
-                        id: ctext; anchors.centerIn: parent
-                        text: chip.modelData.toUpperCase()
-                        color: page.filter === chip.modelData ? Theme.accentBright : Theme.textMuted
-                        font.family: Theme.fontDisplay; font.pixelSize: 10; font.letterSpacing: Theme.trackMid
-                    }
-                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                onClicked: { page.filter = chip.modelData; page.refresh() } }
-                }
+            Seg {
+                options: [["open", qsTr("Open")], ["done", qsTr("Finished")], ["all", qsTr("All tasks")]]
+                value: page.filter
+                onPicked: value => { page.filter = value; page.refresh() }
             }
             Item { Layout.fillWidth: true }
             Text {
@@ -141,20 +126,12 @@ Item {
             }
         }
 
-        Item {
-            Layout.fillWidth: true; Layout.fillHeight: true
+        EmptyState {
             visible: taskModel.count === 0
-            ColumnLayout {
-                anchors.centerIn: parent; width: parent.width - 60; spacing: 12
-                BotFace { Layout.alignment: Qt.AlignHCenter; size: 84; state: "idle" }
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: page.filter === "done" ? "NOTHING FINISHED YET" : "NO OPEN TASKS"
-                    color: Theme.accentBright
-                    font.family: Theme.fontDisplay; font.pixelSize: 15; font.weight: Font.DemiBold
-                    font.letterSpacing: Theme.trackMid
-                }
-            }
+            icon: "check"
+            title: page.filter === "done" ? qsTr("No finished tasks yet") : qsTr("No open tasks")
+            message: page.filter === "done" ? qsTr("Finished work will appear here.")
+                : qsTr("Give a companion a task to follow its progress here.")
         }
 
         ListView {
@@ -163,6 +140,10 @@ Item {
             clip: true; spacing: 7
             model: taskModel
             boundsBehavior: Flickable.StopAtBounds
+            displaced: Transition {
+                enabled: !Theme.reducedMotion
+                SpringAnimation { property: "y"; spring: 3; damping: 0.72 }
+            }
             delegate: Rectangle {
                 id: row
                 required property string tid

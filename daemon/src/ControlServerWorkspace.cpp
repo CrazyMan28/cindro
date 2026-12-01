@@ -551,6 +551,18 @@ bool ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QStr
     const bool transitionInProgress = m_workspaceSyncTransition;
     QScopedValueRollback<bool> transition(m_workspaceSyncTransition, true);
     const auto bot = m_team.bot(owner);
+    const QString nativeSession = action.value(QStringLiteral("native_session")).toString();
+    if (!nativeSession.isEmpty()) {
+        const auto row = m_store.get(nativeSession);
+        const auto policy = row ? decideAction(nativeToolAction(*row, QStringLiteral("workspace.request_root"),
+                                        {{QStringLiteral("name"), action.value(QStringLiteral("name"))}}), nativeSession, true) : Decision{};
+        if (!row || row->standingBotId != owner ||
+            !nativeToolPrerequisite(*row, QStringLiteral("Workspaces"), false, {}).isEmpty() ||
+            policy.decision == QStringLiteral("deny")) {
+            *failure = QStringLiteral("This companion can no longer request a workspace.");
+            return false;
+        }
+    }
     if (transitionInProgress) {
         error = QStringLiteral("a workspace is already changing sync configuration");
     } else if (!bot || bot->archived || bot->kind == QStringLiteral("worker")) {
@@ -622,24 +634,49 @@ bool ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QStr
     return applied;
 }
 
-Response ControlServer::dispatchWorkspace(const Request &req)
+Response ControlServer::dispatchWorkspace(const Request &req, const QString &nativeBot)
 {
     const QJsonObject p = req.params;
     const auto fail = [&](const QString &c, const QString &why) { return Response::failure(req.id, c, why); };
     const QString actor = currentActor();
-    if (!(actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"))))
+    const bool native = !nativeBot.isEmpty();
+    const QString method = req.method;
+    if (native) {
+        static const QSet<QString> brokered = {QStringLiteral("workspace.list"), QStringLiteral("workspace.files.list"),
+            QStringLiteral("workspace.read"), QStringLiteral("workspace.write"), QStringLiteral("workspace.sync_status"),
+            QStringLiteral("workspace.request_root")};
+        if (!brokered.contains(method))
+            return fail(QStringLiteral("forbidden"), QStringLiteral("Only the user changes workspace access."));
+    } else if (!(actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:")))) {
         return fail(QStringLiteral("forbidden"), QStringLiteral("only your own apps manage workspace roots"));
+    }
     QString error;
     if (!m_workspaces.open(&error))
         return fail(QStringLiteral("unavailable"), error);
 
-    const QString method = req.method;
-    const QString botSelector = p.value(QStringLiteral("bot")).toString();
+    const QString botSelector = native ? nativeBot : p.value(QStringLiteral("bot")).toString();
     const auto selectedBot = botSelector.isEmpty() ? std::nullopt : m_team.bot(botSelector);
     if (!botSelector.isEmpty() && (!selectedBot || selectedBot->archived))
         return fail(QStringLiteral("no_bot"), QStringLiteral("unknown or inactive bot"));
     const QString bot = selectedBot ? selectedBot->id : QString();
     const QString rootId = p.value(QStringLiteral("root_id")).toString();
+    if (native && method == QStringLiteral("workspace.list")) {
+        primaryWorkspace(bot, &error);
+        QJsonArray roots;
+        for (const WorkspaceRoot &root : m_workspaces.rootsFor(bot)) {
+            const auto owner = m_team.bot(root.owner);
+            if (!owner || owner->archived)
+                continue;
+            const WorkspaceAccess access = rootAccess(root, bot);
+            // An explicit share is necessary. A specialist also cannot use a
+            // root owned by a different trust domain.
+            if (selectedBot->kind != QStringLiteral("executive") && selectedBot->trustDomain != owner->trustDomain)
+                continue;
+            roots.append(QJsonObject{{QStringLiteral("id"), root.id}, {QStringLiteral("name"), root.name},
+                                     {QStringLiteral("access"), WorkspaceRegistry::accessName(access)}});
+        }
+        return Response::success(req.id, {{QStringLiteral("roots"), roots}});
+    }
     if (method == QStringLiteral("workspace.list") || method == QStringLiteral("workspace.folder.get")) {
         QJsonObject folders;
         for (const BotRow &row : m_team.bots(false, false)) {
@@ -676,7 +713,7 @@ Response ControlServer::dispatchWorkspace(const Request &req)
             if (name.isEmpty() || *access == WorkspaceAccess::None)
                 return fail(QStringLiteral("bad_request"), QStringLiteral("choose a name and access for the folder"));
             const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-            const bool existing = p.contains(QStringLiteral("server_path"));
+            const bool existing = !native && p.contains(QStringLiteral("server_path"));
             const QString path = existing ? selectableRoot(p.value(QStringLiteral("server_path")).toString())
                                           : dataDir() + QStringLiteral("/workspaces/") + id;
             if (path.isEmpty())
@@ -738,6 +775,9 @@ Response ControlServer::dispatchWorkspace(const Request &req)
             question = QStringLiteral("Set %1’s access to “%2” to %3?")
                        .arg(recipient->name, root->name, WorkspaceRegistry::accessName(*access));
         }
+        const QString requestSession = native ? p.value(QStringLiteral("session_id")).toString() : QString();
+        if (!requestSession.isEmpty())
+            action.insert(QStringLiteral("native_session"), requestSession);
         CanonicalAction canonical;
         canonical.tool = method;
         canonical.actor = actor;
@@ -752,18 +792,22 @@ Response ControlServer::dispatchWorkspace(const Request &req)
         const QJsonObject payload{{QStringLiteral("workspace_action"), action}, {QStringLiteral("card"), card},
             {QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), canonical.toJson()},
                 {QStringLiteral("action_hash"), canonical.hash()}, {QStringLiteral("policy_rev"), decision.policyRev}}}};
-        const QString approval = registerAsk(QStringLiteral("ask"), QStringLiteral("workspace"), {}, question,
+        const QString approval = registerAsk(QStringLiteral("ask"), QStringLiteral("workspace"), requestSession, question,
             QJsonArray{QStringLiteral("Approve"), QStringLiteral("Deny")}, QStringLiteral("high"), payload, 15 * 60 * 1000);
         return Response::success(req.id, {{QStringLiteral("needs_approval"), true},
                                           {QStringLiteral("approval_id"), approval}});
     }
 
+    if (native && rootId.isEmpty())
+        return fail(QStringLiteral("bad_request"), QStringLiteral("Choose a workspace from the list."));
     const auto record = rootId.isEmpty() ? primaryWorkspace(bot, &error) : m_workspaces.root(rootId);
     if (!record)
         return fail(QStringLiteral("no_workspace"), error.isEmpty() ? QStringLiteral("unknown workspace") : error);
     const auto owner = m_team.bot(record->owner);
     if (!owner || owner->archived)
         return fail(QStringLiteral("no_workspace"), QStringLiteral("workspace owner is inactive"));
+    if (native && selectedBot->kind != QStringLiteral("executive") && selectedBot->trustDomain != owner->trustDomain)
+        return fail(QStringLiteral("forbidden"), QStringLiteral("This workspace is in a different trust domain."));
     const QString root = record->serverPath;
     if (!bot.isEmpty()) {
         const auto access = (method == QStringLiteral("workspace.write") || method == QStringLiteral("workspace.remove"))
@@ -802,7 +846,24 @@ Response ControlServer::dispatchWorkspace(const Request &req)
     }
 
 #ifdef Q_OS_UNIX
-    const FileBroker broker(root, kMaxFile);
+    const FileBroker broker(root, native ? 512 * 1024 : kMaxFile);
+    if (native && method == QStringLiteral("workspace.files.list")) {
+        const QString path = p.value(QStringLiteral("path")).toString();
+        QString clean;
+        if (!path.isEmpty() && (!FileBroker::validPath(path) || !safeRel(path, &clean)))
+            return fail(QStringLiteral("bad_path"), QStringLiteral("Choose a relative folder inside this workspace."));
+        const auto result = broker.list(path, p.value(QStringLiteral("q")).toString(),
+                                        p.value(QStringLiteral("limit")).toInt(20));
+        if (result.status != FileBroker::Status::Ok)
+            return fail(QStringLiteral("inaccessible"), QStringLiteral("Could not browse that folder."));
+        QJsonArray entries;
+        for (const auto &entry : result.entries)
+            entries.append(QJsonObject{{QStringLiteral("name"), entry.name},
+                                       {QStringLiteral("folder"), entry.directory},
+                                       {QStringLiteral("bytes"), entry.size}});
+        return Response::success(req.id, {{QStringLiteral("entries"), entries},
+                                          {QStringLiteral("truncated"), result.truncated}});
+    }
 #endif
     if (method == QStringLiteral("workspace.sync_status")) {
         const auto registry = syncState(&error);
@@ -815,8 +876,15 @@ Response ControlServer::dispatchWorkspace(const Request &req)
             const auto status = manager ? manager->folderStatus(record->id, &error) : QJsonObject{};
             result.insert(QStringLiteral("status"), status);
         }
+        if (native) {
+            const auto details = result.take(QStringLiteral("status")).toObject();
+            for (const auto &key : {QStringLiteral("state"), QStringLiteral("globalFiles"),
+                                    QStringLiteral("needFiles"), QStringLiteral("localFiles")})
+                if (details.contains(key))
+                    result.insert(key, details.value(key));
+        }
         if (!error.isEmpty())
-            result.insert(QStringLiteral("error"), error);
+            result.insert(QStringLiteral("error"), native ? QStringLiteral("Sync status is temporarily unavailable.") : error);
         return Response::success(req.id, result);
     }
 

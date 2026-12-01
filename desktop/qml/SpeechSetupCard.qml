@@ -51,7 +51,7 @@ ColumnLayout {
     RowLayout {
         visible: card.enteringKey
         Layout.fillWidth: true
-        TextField {
+        CindroTextField {
             id: apiKey
             Layout.fillWidth: true
             placeholderText: "Mistral API key"

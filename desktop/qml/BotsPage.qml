@@ -44,7 +44,8 @@ Item {
     function f(b) {
         var i = b.identity || {}
         return { id: b.id, name: i.name || b.name || "Cindro", body: i.body || b.body || "blob", colour: i.colour || b.colour || "#f4f4f5",
-                 state: (b.face || {}).state || "idle", line: b.personality || "" }
+                 state: !bridge.connected && !page.demo ? "offline" : (b.face || {}).state || "idle",
+                 personality: i.personality || b.personality || "", line: b.personality || "" }
     }
     function botOf(id) { for (var i = 0; i < allBots.length; i++) if (allBots[i].id === id) return f(allBots[i]); return f({ id: id }) }
     readonly property var pinnedBots: demo ? [allBots[0], allBots[1], allBots[2]]
@@ -111,7 +112,7 @@ Item {
 
         // ---- left: pinned + chats ----
         Rectangle {
-            Layout.preferredWidth: 240
+            Layout.preferredWidth: page.width < 760 ? 154 : 218
             Layout.fillHeight: true
             color: Tokens.bg
             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Tokens.line }
@@ -144,11 +145,11 @@ Item {
                                 implicitHeight: 80
                                 radius: 14
                                 color: on ? Tokens.s2 : (pinMa.containsMouse ? Tokens.s1 : "transparent")
-                                Behavior on color { ColorAnimation { duration: 180 } }
+                                Behavior on color { ColorAnimation { duration: Theme.animatedDuration(150) } }
                                 ColumnLayout {
                                     anchors.centerIn: parent
                                     spacing: 6
-                                    BotFace { Layout.alignment: Qt.AlignHCenter; size: 44; bodyName: fb.body; color: fb.colour; state: fb.state }
+                                    BotFace { Layout.alignment: Qt.AlignHCenter; size: 44; bodyName: fb.body; color: fb.colour; personality: fb.personality; state: fb.state }
                                     Text { Layout.alignment: Qt.AlignHCenter; text: fb.name; color: on ? Tokens.fg : Tokens.mut
                                            font.family: Theme.fontSans; font.pixelSize: 12; elide: Text.ElideRight }
                                 }
@@ -169,10 +170,10 @@ Item {
                             implicitHeight: 60
                             radius: 12
                             color: on ? Tokens.s2 : (rowMa.containsMouse ? Tokens.s1 : "transparent")
-                            Behavior on color { ColorAnimation { duration: 180 } }
+                            Behavior on color { ColorAnimation { duration: Theme.animatedDuration(150) } }
                             RowLayout {
                                 anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 6; spacing: 10
-                                BotFace { size: 26; bodyName: fb.body; color: fb.colour; state: fb.state }
+                                BotFace { size: 26; bodyName: fb.body; color: fb.colour; personality: fb.personality; state: fb.state }
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 1
                                     Text { text: fb.name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
@@ -209,14 +210,14 @@ Item {
                 Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Tokens.line }
                 RowLayout {
                     anchors.fill: parent; anchors.leftMargin: 24; anchors.rightMargin: 24; spacing: 10
-                    BotFace { size: 30; bodyName: page.botOf(page.botId).body; color: page.botOf(page.botId).colour; state: page.botOf(page.botId).state }
+                    BotFace { size: 30; bodyName: page.botOf(page.botId).body; color: page.botOf(page.botId).colour; personality: page.botOf(page.botId).personality; state: page.botOf(page.botId).state }
                     ColumnLayout {
                         Layout.fillWidth: true; spacing: 0
                         Text { text: page.viewingTask ? "Task session" : page.botOf(page.botId).name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold }
                         Text { text: page.viewingTask ? "" : (page.botId === "exec" ? "Executive" : "Specialist") + " · thinks on cindro-core"
                                color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
                     }
-                    Btn { small: true; variant: "ghost"; icon: "panel"; text: page.botOf(page.botId).name
+                    Btn { small: true; variant: "ghost"; icon: "panel"; text: qsTr("Companion details"); visible: page.width >= 790
                           onClicked: page.showPanel = !page.showPanel }
                 }
             }
@@ -229,8 +230,33 @@ Item {
                 wrapMode: Text.WordWrap
                 color: Tokens.mut
             }
+            Item {
+                id: loadingConversation
+                visible: page.resolving
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Column {
+                    x: 22; y: 26
+                    spacing: 12
+                    Repeater {
+                        model: [0.44, 0.65, 0.33]
+                        delegate: Rectangle {
+                            required property real modelData
+                            width: Math.max(0, (loadingConversation.width - 44) * modelData)
+                            height: 18
+                            radius: 9
+                            color: Tokens.s2
+                        }
+                    }
+                }
+                Accessible.name: qsTr("Opening conversation")
+            }
             JarvisPanel {
                 id: chatPanel
+                property real reveal: conversationReady ? 1 : 0
+                opacity: reveal
+                transform: Translate { x: (1 - chatPanel.reveal) * 8 }
+                Behavior on reveal { NumberAnimation { duration: Theme.animatedDuration(175); easing.type: Easing.OutCubic } }
                 compact: true
                 conversationReady: page.demo || page.hasStandingChat || page.viewingTask
                 serverEcho: page.hasStandingChat
@@ -253,7 +279,7 @@ Item {
 
         // ---- right: the bot panel ----
         BotPanel {
-            Layout.preferredWidth: page.showPanel ? 300 : 0
+            Layout.preferredWidth: page.showPanel && page.width >= 790 ? Math.min(300, page.width * 0.3) : 0
             Layout.fillHeight: true
             visible: Layout.preferredWidth > 1
             clip: true
@@ -265,7 +291,7 @@ Item {
                                   suggestions: [{ text: "Create a routine" }, { text: "Plan my evening" }],
                                   activity: { label: "Watching today. Two things need you." },
                                   voice_brain: { voice: "Default 1.0×", brain: "claude" } }) : ({})
-            Behavior on Layout.preferredWidth { NumberAnimation { duration: Theme.reducedMotion ? 0 : 320; easing.type: Easing.OutCubic } }
+            Behavior on Layout.preferredWidth { NumberAnimation { duration: Theme.animatedDuration(225); easing.type: Easing.OutCubic } }
             onOpenComputer: function (sid) { page.openBig("desk") }
             onSay: function (text) { page.pick(page.botId, text) }
         }

@@ -92,7 +92,7 @@ QtObject {
             Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
         }
 
-        TextField {
+        CindroTextField {
             id: tf
             anchors.fill: parent
             anchors.leftMargin: 12
@@ -146,7 +146,7 @@ QtObject {
     }
 
     // ---- StyledCombo --------------------------------------------------------
-    component StyledCombo: ComboBox {
+    component StyledCombo: CindroComboBox {
         id: cb
         implicitHeight: 38
         property color fieldColor: Theme.surfaceInput
@@ -179,7 +179,7 @@ QtObject {
                 ctx.beginPath(); ctx.moveTo(1,1); ctx.lineTo(5,5); ctx.lineTo(9,1); ctx.stroke()
             }
         }
-        popup: Popup {
+        popup: CindroPopup {
             y: cb.height + 6
             width: cb.width
             implicitHeight: Math.min(contentItem.implicitHeight + 10, 280)
@@ -198,7 +198,7 @@ QtObject {
                 ScrollIndicator.vertical: ScrollIndicator {}
             }
         }
-        delegate: ItemDelegate {
+        delegate: CindroItemDelegate {
             id: itemDel
             required property var modelData
             required property int index

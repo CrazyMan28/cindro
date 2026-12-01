@@ -403,7 +403,7 @@ Item {
                     model: _txModel; spacing: 5; clip: true
                     // Auto-scroll to the newest message.
                     onCountChanged: Qt.callLater(function() { _txList.positionViewAtEnd() })
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
 
                     delegate: Item {
                         id: _txRow

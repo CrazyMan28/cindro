@@ -3,6 +3,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Effects
 import CindroSidebar
+import "WidgetState.js" as WidgetState
 
 // The full Jarvis content panel: model picker + chat transcript + composer.
 // Instantiated ONCE in Main.qml and reparented between the floating window and
@@ -38,6 +39,47 @@ Item {
     // True while the model's turn is in flight (between a sent message / first live
     // event and the turn's "final"/"error"). Drives the composer's Stop button.
     property bool busy: false
+    property bool loadingConversation: false
+    property string pendingPartial: ""
+    property var widgetDrafts: ({})
+    property var widgetStates: ({})
+    onChatSessionIdChanged: {
+        widgetDrafts = ({})
+        widgetStates = ({})
+        pendingPartial = ""
+    }
+    Timer {
+        id: partialCommit
+        interval: 46
+        onTriggered: panel.flushPartial()
+    }
+
+    function rowWithId(kind, id) {
+        if (!id) return -1
+        for (var i = chatModel.count - 1; i >= 0; --i) {
+            const row = chatModel.get(i)
+            if (row.kind === kind && row.callId === id) return i
+        }
+        return -1
+    }
+    function flushPartial() {
+        if (!pendingPartial) return
+        const index = rowWithId("message", "__partial__")
+        if (index < 0)
+            chatModel.append({kind: "message", role: "assistant", text: pendingPartial,
+                              callId: "__partial__", toolName: "", approvalId: "", risk: "",
+                              ok: true, streaming: true})
+        else
+            chatModel.setProperty(index, "text", pendingPartial)
+        Qt.callLater(panel.followTail)
+    }
+    function finishPartial() {
+        const index = rowWithId("message", "__partial__")
+        pendingPartial = ""
+        if (index < 0) return
+        chatModel.setProperty(index, "streaming", false)
+        chatModel.setProperty(index, "callId", "")
+    }
     // Whether the transcript should follow new output. True while the user is at
     // (or near) the bottom; scrolling up (wheel, drag, flick, scrollbar) clears it
     // so live tool calls / streamed text stop yanking the view back down. Scrolling
@@ -175,64 +217,6 @@ Item {
     // said" bug). Any OTHER session change still wipes.
     property bool pendingNewSession: false
 
-    // Whimsical "working" status — a spinning mark + a rotating funny phrase shown
-    // while busy (Claude-Code flavored). Pure cosmetics.
-    property var thinkingPhrases: [
-        "Conquering the world", "Just chillin", "Pondering the universe", "Cooking", "Summoning electrons",
-        "Reticulating splines", "Bending spacetime", "Consulting the oracle", "Doing crimes (legal ones)", "Vibing",
-        "Untangling the matrix", "Herding photons", "Caffeinating neurons", "Computing the meaning of life", "Manifesting",
-        "Hacking the mainframe", "Plotting world domination", "Aligning the stars", "Overthinking it", "Galaxy-braining",
-        "Locking in", "Spinning up the hamster wheel", "Bribing the compiler", "Negotiating with the GPU", "Untangling spaghetti code",
-        "Counting to infinity (twice)", "Dividing by almost-zero", "Asking the rubber duck", "Polishing the pixels", "Warming up the flux capacitor",
-        "Rerouting the neutrinos", "Feeding the neural net", "Petting the algorithm", "Convincing the linter", "Wrangling tensors",
-        "Buffering enthusiasm", "Defragmenting thoughts", "Compiling brilliance", "Loading the vibes", "Tuning the antennae",
-        "Charging the arc reactor", "Greasing the gears", "Whispering to the kernel", "Consulting ancient scrolls", "Brewing more coffee",
-        "Sharpening the pencils", "Rolling for initiative", "Aligning the chakras", "Untwisting the logic", "Counting electrons",
-        "Stretching before the sprint", "Booting the brain cells", "Summoning the muse", "Crunching the numbers", "Cross-referencing the cosmos",
-        "Tickling the transistors", "Asking nicely", "Reading the fine print", "Triangulating the answer", "Synthesizing wisdom",
-        "Doing the math (carrying the one)", "Politely arguing with physics", "Folding the proteins", "Dusting off the manual", "Calibrating the vibes",
-        "Reverse-engineering reality", "Threading the needle", "Untangling the headphones", "Chasing the bug", "Following the breadcrumbs",
-        "Connecting the dots", "Spinning plates", "Juggling chainsaws (safely)", "Pondering orbs", "Decrypting the universe",
-        "Loading the enthusiasm", "Looking busy", "Pretending to think", "Actually thinking", "Thinking very hard",
-        "Doing a little dance", "Consulting the spreadsheet", "Counting sheep (the smart ones)", "Rebooting the imagination", "Stacking the bytes",
-        "Optimizing the optimizer", "Refactoring the cosmos", "Untangling causality", "Negotiating with entropy", "Bargaining with the deadline",
-        "Warming the tubes", "Spooling up", "Engaging warp drive", "Plotting a course", "Scanning the horizon",
-        "Reading the room", "Doing recon", "Gathering intel", "Assembling the squad", "Sharpening the axe",
-        "Filing the paperwork", "Stamping the forms", "Convincing myself", "Double-checking twice", "Triple-checking once",
-        "Measuring twice, cutting once", "Untying the Gordian knot", "Solving for x", "Carrying the remainder", "Rounding up the usual suspects",
-        "Herding cats", "Counting the cats", "Naming the cats", "Befriending the firewall", "Sweet-talking the database",
-        "Coaxing the cache", "Flattering the framework", "Whittling the wood", "Sketching the blueprint", "Drafting the masterplan",
-        "Consulting my notes", "Remembering where I put it", "Finding the thing", "Locating the other thing", "Cross-stitching the logic",
-        "Knitting the threads", "Weaving the tapestry", "Tightening the bolts", "Oiling the joints", "Spinning the dials",
-        "Flipping the switches", "Pulling the levers", "Pressing the big red button (carefully)", "Reading the tea leaves", "Shaking the magic 8-ball",
-        "Rolling the dice", "Drawing the cards", "Casting the runes", "Channeling the energy", "Focusing the beam",
-        "Adjusting the dials", "Fine-tuning the model", "Annealing the network", "Backpropagating vibes", "Gradient-descending",
-        "Climbing the loss landscape", "Escaping a local minimum", "Avoiding the saddle point", "Embedding the meaning", "Tokenizing the thoughts",
-        "Attention is all I need", "Sampling the distribution", "Lowering the temperature", "Raising the stakes", "Doubling down",
-        "Hedging my bets", "Reading ahead", "Skipping to the good part", "Saving the best for last", "Connecting to the hive mind",
-        "Pinging the satellites", "Bouncing off the moon", "Phoning a friend", "Asking the audience", "Going with my gut",
-        "Trusting the process", "Embracing the chaos", "Taming the chaos", "Befriending the chaos", "Surfing the data stream",
-        "Riding the wave", "Catching the current", "Sailing the seven C's", "Charting the unknown", "Mapping the territory",
-        "Drawing the map", "Folding the map", "Reading the compass", "Finding true north", "Recalculating the route",
-        "Taking the scenic path", "Avoiding the traffic", "Beating the rush", "Catching the train of thought", "Boarding the idea express",
-        "Connecting the flights", "Packing light", "Checking the luggage", "Going through customs", "Stamping the passport",
-        "Touching grass (virtually)", "Stretching the legs", "Taking a deep breath", "Centering myself", "Finding my zen",
-        "Channeling my inner genius", "Unleashing the kraken", "Releasing the hounds", "Wrapping it up", "Sprinkling in some magic"
-    ]
-    property string thinkingPhrase: thinkingPhrases[0]
-    // A RANDOM interval each time (not a fixed beat) so the quips drift in
-    // organically — feels alive, like Claude Code / Codex.
-    function randPhraseMs() { return 5000 + Math.floor(Math.random() * 9000) }
-    Timer {
-        id: thinkRoll
-        interval: 7000; repeat: true; running: panel.busy
-        onRunningChanged: if (running) { interval = panel.randPhraseMs(); thinkRoll.triggered() }
-        onTriggered: {
-            panel.thinkingPhrase =
-                panel.thinkingPhrases[Math.floor(Math.random() * panel.thinkingPhrases.length)]
-            interval = panel.randPhraseMs()   // reschedule the NEXT change at a random time
-        }
-    }
     // Poll the sub-agent tree while the right panel is open so dispatched subagents
     // (and their status) stay live in the pop-out. Cheap (session.list). Runs while
     // a turn is in flight too, so a subagent the MODEL dispatches (agent_start, via
@@ -330,9 +314,20 @@ Item {
     function appendEvent(ev, live) {
         var kind = ev.kind !== undefined ? ev.kind : ""
         // Any live event other than the turn terminators means the model is working.
-        if (live && kind !== "final" && kind !== "error")
+        if (live && ["turn_started", "thinking", "message_delta", "tool_call"].includes(kind))
             panel.busy = true
         switch (kind) {
+        case "turn_started":
+            panel.finishPartial()
+            break
+        case "message_delta":
+            panel.freezeThinkingRow()
+            panel.thinking = false
+            if (live && typeof ev.text === "string") {
+                panel.pendingPartial = (panel.pendingPartial + ev.text).slice(0, 12000)
+                if (!partialCommit.running) partialCommit.start()
+            }
+            break
         case "thinking": {
             panel.thinking = true
             var thinkChunk = ev.text !== undefined ? ("" + ev.text) : ""
@@ -367,14 +362,19 @@ Item {
             panel.freezeThinkingRow()
             panel.thinking = false
             var msgRole = ev.role !== undefined ? ev.role : "assistant"
+            var partialIndex = msgRole === "assistant" ? panel.rowWithId("message", "__partial__") : -1
+            if (msgRole === "assistant") panel.pendingPartial = ""
+            if (partialIndex >= 0) {
+                chatModel.setProperty(partialIndex, "text", ev.text || "")
+                panel.finishPartial()
+                break
+            }
             chatModel.append({
                 "kind": "message",
                 "role": msgRole,
                 "text": ev.text !== undefined ? ev.text : "",
                 "callId": "", "toolName": "", "approvalId": "", "risk": "", "ok": true,
-                // Stream (typewriter reveal) ONLY for live assistant messages — not
-                // history replay, not user echoes.
-                "streaming": (live === true && msgRole === "assistant")
+                "streaming": false
             })
             break
         case "tool_call":
@@ -440,11 +440,35 @@ Item {
         }
         case "chat_card":
             panel.freezeThinkingRow()
+            if (ev.card_type === "widget" && ev.card_id && ev.spec) {
+                const at = panel.rowWithId("generated_widget", ev.card_id)
+                const spec = JSON.stringify(ev.spec)
+                if (at >= 0) {
+                    if (widgetStates[ev.card_id]) {
+                        const previous = JSON.parse(chatModel.get(at).text)
+                        const current = WidgetState.keepUnchangedBindings(previous, ev.spec, widgetStates[ev.card_id])
+                        widgetStates = Object.assign({}, widgetStates, {[ev.card_id]: current})
+                    }
+                    chatModel.setProperty(at, "text", spec)
+                    chatModel.setProperty(at, "toolName", ev.title || "")
+                } else {
+                    chatModel.append({kind: "generated_widget", role: "tool", text: spec,
+                                      callId: ev.card_id, toolName: ev.title || "",
+                                      approvalId: "", risk: "", ok: true, streaming: false})
+                }
+                break
+            }
             chatModel.append({
                 "kind": "chat_card", "role": "system", "text": JSON.stringify(ev),
                 "callId": "" + ev.card_id, "toolName": "", "approvalId": "" + ev.card_id,
                 "risk": "", "ok": true, "streaming": false
             })
+            break
+        case "attachment":
+            if (ev.file_id && panel.rowWithId("attachment", ev.file_id) < 0)
+                chatModel.append({kind: "attachment", role: "tool", text: JSON.stringify(ev),
+                                  callId: ev.file_id, toolName: "", approvalId: "",
+                                  risk: "", ok: true, streaming: false})
             break
         case "approval":
             panel.freezeThinkingRow()
@@ -468,6 +492,7 @@ Item {
             })
             break
         case "error":
+            panel.finishPartial()
             panel.freezeThinkingRow()
             panel.thinking = false
             panel.busy = false
@@ -479,6 +504,7 @@ Item {
             })
             break
         case "final":
+            panel.finishPartial()
             panel.freezeThinkingRow()
             panel.thinking = false
             panel.busy = false
@@ -495,7 +521,9 @@ Item {
     // {rows, running, openThinkId}: `running` = a turn_started with no final yet.
     function foldHistory(events) {
         var rows = []
-        var byCall = ({})          // call_id -> index in rows (tool result merge)
+        var byCall = Object.create(null)
+        var byWidget = Object.create(null)
+        var byAttachment = Object.create(null)
         var thinkIdx = -1          // open thinking row
         var thinkData = null
         var running = false
@@ -581,8 +609,26 @@ Item {
             }
             case "chat_card":
                 closeThink(ts)
+                if (ev.card_type === "widget" && ev.card_id && ev.spec) {
+                    const row = mk("generated_widget", "tool", JSON.stringify(ev.spec),
+                                   {callId: ev.card_id, toolName: ev.title || ""})
+                    const at = byWidget[ev.card_id]
+                    if (at !== undefined)
+                        rows[at] = row
+                    else {
+                        byWidget[ev.card_id] = rows.length
+                        rows.push(row)
+                    }
+                    break
+                }
                 rows.push(mk("chat_card", "system", JSON.stringify(ev),
                              { "callId": "" + ev.card_id, "approvalId": "" + ev.card_id }))
+                break
+            case "attachment":
+                if (ev.file_id && byAttachment[ev.file_id] === undefined) {
+                    byAttachment[ev.file_id] = rows.length
+                    rows.push(mk("attachment", "tool", JSON.stringify(ev), {callId: ev.file_id}))
+                }
                 break
             case "approval":
                 closeThink(ts)
@@ -826,6 +872,7 @@ Item {
         // Opening a stored session from the Sessions page: clear + replay.
         function onSessionOpened(sessionId) {
             chatModel.clear()
+            panel.loadingConversation = true
             panel.thinking = false
             panel.thinkingRowId = ""
             panel.busy = false
@@ -839,6 +886,7 @@ Item {
                 return
             panel.thinkingRowId = ""
             panel.thinking = false
+            panel.loadingConversation = false
             panel.chatSessionId = sessionId   // the transcript now represents this session
             // History replay (windowed): fold the page into rows in plain JS, then
             // hand the ListModel ONE batch. The old path appended event-by-event,
@@ -859,6 +907,7 @@ Item {
             // not in the event history) so reopening a session brings them back.
             bridge.replaySessionWidgets(sessionId)
             panel.scrollChatToEnd()
+            if (panel.visible) chatSwitchAnim.restart()
             // A short page that doesn't fill the view: keep pulling older ones.
             Qt.callLater(panel.maybeLoadOlder)
         }
@@ -875,6 +924,15 @@ Item {
                 var r = fold.rows[i]
                 if (r.kind === "tool" && r.callId.length > 0 && panel.mergeOlderCall(r))
                     continue
+                if (r.kind === "generated_widget" || r.kind === "attachment") {
+                    const at = panel.rowWithId(r.kind, r.callId)
+                    if (at >= 0) {
+                        const latest = chatModel.get(at)
+                        r.text = latest.text
+                        r.toolName = latest.toolName
+                        chatModel.remove(at)
+                    }
+                }
                 keep.push(r)
             }
             for (var k = keep.length - 1; k >= 0; k--)
@@ -896,11 +954,29 @@ Item {
         }
 
         function onErrorOccurred(message) {
+            appendError(message, "")
+        }
+
+        function onConnectionErrorOccurred(message, trustFailure) {
+            appendError(message, trustFailure ? "connection-trust" : "connection")
+        }
+
+        function appendError(message, category) {
+            panel.loadingConversation = false
             panel.freezeThinkingRow()
             panel.busy = false
+            const lastIndex = chatModel.count - 1
+            if (category.length && lastIndex >= 0) {
+                const last = chatModel.get(lastIndex)
+                if (last.kind === "error" && last.toolName === category) {
+                    if (last.text.length < 1400 && !last.text.includes(message))
+                        chatModel.setProperty(lastIndex, "text", last.text + "\n" + message)
+                    return
+                }
+            }
             chatModel.append({
                 "kind": "error", "role": "system", "text": message,
-                "callId": "", "toolName": "", "approvalId": "", "risk": "", "ok": true,
+                "callId": "", "toolName": category, "approvalId": "", "risk": "", "ok": true,
                 "streaming": false
             })
             panel.followTail()
@@ -1016,6 +1092,10 @@ Item {
             // never leak into the chat the user is looking at.
             if (ev.session_id !== undefined && ev.session_id !== bridge.sessionId)
                 return
+            if (ev.kind === "widget_state" && ev.card_id && ev.values) {
+                panel.widgetStates = Object.assign({}, panel.widgetStates, {[ev.card_id]: ev.values})
+                return
+            }
             // This live turn belongs to the current session; the transcript now
             // represents it (covers the type-on-fresh-chat create-then-stream path).
             panel.chatSessionId = bridge.sessionId
@@ -1052,7 +1132,9 @@ Item {
         // Shrink to make room for the agent peek panel (a root-level sibling overlay
         // anchored to the right). Reliable here at the root, unlike inside the transcript panel.
         anchors.rightMargin: 16 + (panel.peekOpen ? panel.peekWidth + 22 : 0)
-        Behavior on anchors.rightMargin { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on anchors.rightMargin {
+            NumberAnimation { duration: Theme.animatedDuration(220); easing.type: Easing.OutCubic }
+        }
         anchors.topMargin: 6
         anchors.bottomMargin: 16
         spacing: 12
@@ -1154,7 +1236,7 @@ Item {
                     }
                 }
 
-                Popup {
+                CindroPopup {
                     id: sessionPicker
                     y: switchBtn.height + 8
                     x: 0
@@ -1348,7 +1430,7 @@ Item {
 
             // brain picker — codex / claude. Changing it re-queries model.list so
             // the model picker repopulates with that brain's models.
-            ComboBox {
+            CindroComboBox {
                 id: brainPicker
                 Layout.preferredWidth: 108
                 Layout.preferredHeight: 32
@@ -1393,7 +1475,7 @@ Item {
                         ctx.beginPath(); ctx.moveTo(1,1); ctx.lineTo(5,5); ctx.lineTo(9,1); ctx.stroke()
                     }
                 }
-                popup: Popup {
+                popup: CindroPopup {
                     y: brainPicker.height + 6
                     width: brainPicker.width
                     implicitHeight: Math.min(contentItem.implicitHeight + 10, 300)
@@ -1412,7 +1494,7 @@ Item {
                         ScrollIndicator.vertical: ScrollIndicator {}
                     }
                 }
-                delegate: ItemDelegate {
+                delegate: CindroItemDelegate {
                     required property var modelData
                     required property int index
                     width: brainPicker.width - 10
@@ -1443,7 +1525,7 @@ Item {
             }
 
             // model picker — fully restyled ComboBox (no default Qt look)
-            ComboBox {
+            CindroComboBox {
                 id: modelPicker
                 Layout.preferredWidth: 188
                 Layout.preferredHeight: 32
@@ -1496,7 +1578,7 @@ Item {
                         ctx.beginPath(); ctx.moveTo(1,1); ctx.lineTo(5,5); ctx.lineTo(9,1); ctx.stroke()
                     }
                 }
-                popup: Popup {
+                popup: CindroPopup {
                     y: modelPicker.height + 6
                     width: modelPicker.width
                     implicitHeight: Math.min(contentItem.implicitHeight + 10, 300)
@@ -1515,7 +1597,7 @@ Item {
                         ScrollIndicator.vertical: ScrollIndicator {}
                     }
                 }
-                delegate: ItemDelegate {
+                delegate: CindroItemDelegate {
                     required property var modelData
                     required property int index
                     width: modelPicker.width - 10
@@ -1555,7 +1637,7 @@ Item {
                 anchors.rightMargin: 8
                 spacing: 8
                 Text { text: "⌕"; color: Theme.accent; font.pixelSize: 15 }
-                TextField {
+                CindroTextField {
                     id: searchField
                     Layout.fillWidth: true
                     placeholderText: "Search this chat…  (Enter = next, Esc = close)"
@@ -1599,15 +1681,11 @@ Item {
                 // Animated session switch: fade + slide the transcript in when the
                 // session changes (e.g. opening a subagent or jumping back).
                 transform: Translate { id: chatSlide; y: 0 }
-                Connections {
-                    target: bridge
-                    function onSessionIdChanged() { chatSwitchAnim.restart() }
-                }
                 SequentialAnimation {
                     id: chatSwitchAnim
                     ParallelAnimation {
-                        NumberAnimation { target: chatView; property: "opacity"; from: 0.0; to: 1.0; duration: 240; easing.type: Easing.OutCubic }
-                        NumberAnimation { target: chatSlide; property: "y"; from: 14; to: 0; duration: 260; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: chatView; property: "opacity"; from: 0.55; to: 1.0; duration: Theme.animatedDuration(165); easing.type: Easing.OutCubic }
+                        NumberAnimation { target: chatSlide; property: "y"; from: 8; to: 0; duration: Theme.animatedDuration(205); easing.type: Easing.OutCubic }
                     }
                 }
                 // Keep a smaller off-screen buffer so a long transcript doesn't keep
@@ -1690,7 +1768,7 @@ Item {
                     }
                 }
 
-                ScrollBar.vertical: ScrollBar {
+                ScrollBar.vertical: CindroScrollBar {
                     id: chatScrollBar
                     policy: ScrollBar.AsNeeded
                     onPressedChanged: if (!pressed) panel.updateChatPinned()
@@ -1706,7 +1784,7 @@ Item {
                 // empty-state hint — the large bot face centerpiece
                 Item {
                     anchors.fill: parent
-                    visible: chatModel.count === 0
+                    visible: chatModel.count === 0 && !panel.loadingConversation
                     ColumnLayout {
                         anchors.centerIn: parent
                         width: parent.width - 50
@@ -1715,12 +1793,14 @@ Item {
                         BotFace {
                             Layout.alignment: Qt.AlignHCenter
                             size: 132
+                            bodyName: panel.botBody
+                            color: Qt.color(panel.botColour)
                             state: bridge.connected ? "idle" : "offline"
                         }
                         Text {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
-                            text: bridge.connected ? "HOW CAN I HELP?" : "LINKING TO JARVISD"
+                            text: bridge.connected ? qsTr("How can I help?") : qsTr("Connecting to Cindro")
                             color: Theme.accentBright
                             font.family: Theme.fontDisplay
                             font.pixelSize: 17
@@ -1732,8 +1812,8 @@ Item {
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.WordWrap
                             text: bridge.connected
-                                  ? "Select a model and transmit a message to spin up a session."
-                                  : "Status: " + bridge.status
+                                  ? qsTr("Send a message to start a conversation.")
+                                  : qsTr("Your conversation will be available when the connection returns.")
                             color: Theme.textFaint
                             font.family: Theme.fontSans
                             font.pixelSize: 13
@@ -1749,11 +1829,48 @@ Item {
                     }
                 }
 
+                Column {
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.margins: 16
+                    spacing: 23
+                    visible: panel.loadingConversation && chatModel.count === 0
+                    Accessible.name: qsTr("Loading conversation")
+                    Repeater {
+                        model: 4
+                        delegate: Row {
+                            required property int index
+                            width: parent.width
+                            spacing: 12
+                            Rectangle { width: 30; height: 30; radius: 12; color: Theme.surfaceStrong }
+                            Column {
+                                width: parent.width - 52
+                                spacing: 8
+                                Rectangle { width: 82; height: 10; radius: 5; color: Theme.surfaceStrong }
+                                Rectangle {
+                                    width: parent.width * (index % 2 ? 0.61 : 0.8)
+                                    height: 12; radius: 6; color: Theme.surface
+                                }
+                            }
+                        }
+                    }
+                }
+
                 delegate: ChatDelegate {
+                    id: chatRow
                     width: chatView.width
                     botName: panel.botName
                     botBody: panel.botBody
                     botColour: panel.botColour
+                    sessionId: panel.chatSessionId
+                    presentationActive: panel.visible && y + height > chatView.contentY
+                                         && y < chatView.contentY + chatView.height
+                    widgetDraft: callId ? (panel.widgetDrafts[callId] || {}) : ({})
+                    widgetState: callId ? (panel.widgetStates[callId] || {}) : ({})
+                    onWidgetDraftEdited: function(values) {
+                        panel.widgetDrafts = Object.assign({}, panel.widgetDrafts, {[callId]: values})
+                    }
                     // Entrance fade only for the row appended a moment ago -- never for
                     // delegates recreated by scrolling / re-pinning to the bottom.
                     animateIn: index === chatView.count - 1
@@ -1763,18 +1880,11 @@ Item {
                     onAlways: function(approvalId) { bridge.respondApproval(approvalId, "always") }
                     // A button inside an inline render_widget fired its action.
                     onWidgetAction: function(action) { panel.handleWidgetAction(action) }
-                    // Keep the transcript pinned to the bottom while a streaming
-                    // assistant message types itself in (only if already at/near end).
+                    // Attachment and widget contents can resize after the row renders.
                     onGrew: {
                         if (panel.chatPinned)
                             Qt.callLater(panel.followTail)  // coalesce per-tick relayouts
                     }
-                    // Typewriter finished → latch this row as no-longer-streaming, so a
-                    // recycled delegate (reuseItems/cacheBuffer) can't replay the
-                    // word-by-word reveal when the message scrolls back into view. The
-                    // flag was set once at append (never cleared before), which is why
-                    // the reveal used to re-run on every scroll-in.
-                    onRevealed: chatModel.setProperty(index, "streaming", false)
                 }
 
                 // thinking indicator (footer): the spinning Jarvis orb with a rotating
@@ -1795,11 +1905,13 @@ Item {
                         BotFace {
                             anchors.verticalCenter: parent.verticalCenter
                             size: 46
+                            bodyName: panel.botBody
+                            color: Qt.color(panel.botColour)
                             state: "thinking"
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: panel.thinkingPhrase + "…"
+                            text: qsTr("Thinking…")
                             color: Theme.accent
                             opacity: 0.92
                             font.family: Theme.fontDisplay
@@ -1890,7 +2002,7 @@ Item {
                     Layout.fillHeight: true
                     clip: true
 
-                    TextArea {
+                    CindroTextArea {
                         id: inputArea
                         placeholderText: bridge.sessionId.length > 0
                                          ? "Message " + panel.botName
@@ -2341,7 +2453,7 @@ Item {
                         contentWidth: width
                         contentHeight: docText.implicitHeight
                         boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
                         Text {
                             id: docText
                             width: parent.width

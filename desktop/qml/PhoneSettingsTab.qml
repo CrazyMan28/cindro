@@ -498,7 +498,7 @@ Item {
             anchors.fill: parent
             contentWidth: width; contentHeight: _diagCol.implicitHeight + 24; clip: true
             visible: tab.subScreen === "diagnostics"
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
 
             ColumnLayout {
                 id: _diagCol; width: parent.width; spacing: 10
@@ -624,7 +624,7 @@ Item {
             anchors.fill: parent
             contentWidth: width; contentHeight: _settingsCol.implicitHeight + 24; clip: true
             visible: tab.subScreen === ""
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
 
             ColumnLayout {
                 id: _settingsCol; width: parent.width; spacing: 14
@@ -709,7 +709,7 @@ Item {
                                 Text { text: "Account SID"; color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11; Layout.fillWidth: true }
                                 Text { text: tab.cfgTwHasSid ? "SET" : "NOT SET"; color: tab.cfgTwHasSid ? Theme.success : Theme.textFaint; font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: 1.0 }
                             }
-                            TextField {
+                            CindroTextField {
                                 id: _cfgSidField; Layout.fillWidth: true; echoMode: TextInput.Password
                                 placeholderText: tab.cfgTwHasSid ? "•••• set — type to replace" : "ACxxxxxxxx… (not set)"
                                 background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _cfgSidField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
@@ -722,7 +722,7 @@ Item {
                                 Text { text: "Auth Token"; color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11; Layout.fillWidth: true }
                                 Text { text: tab.cfgTwHasAuth ? "SET" : "NOT SET"; color: tab.cfgTwHasAuth ? Theme.success : Theme.textFaint; font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: 1.0 }
                             }
-                            TextField {
+                            CindroTextField {
                                 id: _cfgAuthField; Layout.fillWidth: true; echoMode: TextInput.Password
                                 placeholderText: tab.cfgTwHasAuth ? "•••• set — type to replace" : "auth token (not set)"
                                 background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _cfgAuthField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
@@ -732,7 +732,7 @@ Item {
                         // From Number (plain)
                         ColumnLayout { Layout.fillWidth: true; spacing: 4
                             Text { text: "From Number"; color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11 }
-                            TextField {
+                            CindroTextField {
                                 id: _cfgFromField; Layout.fillWidth: true; placeholderText: "+1XXXXXXXXXX"
                                 background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _cfgFromField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                                 color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32
@@ -741,7 +741,7 @@ Item {
                         // Twilio public base URL (plain) — where Twilio reaches your webhooks
                         ColumnLayout { Layout.fillWidth: true; spacing: 4
                             Text { text: "Public Base URL (Twilio webhooks)"; color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11 }
-                            TextField {
+                            CindroTextField {
                                 id: _cfgTwUrlField; Layout.fillWidth: true; placeholderText: "https://your-tunnel.example.com"
                                 background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _cfgTwUrlField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                                 color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32
@@ -751,7 +751,7 @@ Item {
                         RowLayout { Layout.fillWidth: true; spacing: 8
                             ColumnLayout { Layout.fillWidth: true; spacing: 4
                                 Text { text: "Inbound extension"; color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11 }
-                                TextField {
+                                CindroTextField {
                                     id: _cfgInboundField; Layout.fillWidth: true; placeholderText: "101"
                                     background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _cfgInboundField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                                     color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32
@@ -759,7 +759,7 @@ Item {
                             }
                             ColumnLayout { Layout.fillWidth: true; spacing: 4
                                 Text { text: "Screening extension"; color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11 }
-                                TextField {
+                                CindroTextField {
                                     id: _cfgScreeningField; Layout.fillWidth: true; placeholderText: "(optional)"
                                     background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _cfgScreeningField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                                     color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32
@@ -776,7 +776,7 @@ Item {
                         RowLayout { Layout.fillWidth: true; spacing: 8
                             ColumnLayout { Layout.preferredWidth: 90; spacing: 4
                                 Text { text: "Port"; color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11 }
-                                TextField {
+                                CindroTextField {
                                     id: _cfgPortField; Layout.fillWidth: true; placeholderText: "8801"
                                     inputMethodHints: Qt.ImhDigitsOnly
                                     background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _cfgPortField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
@@ -785,7 +785,7 @@ Item {
                             }
                             ColumnLayout { Layout.fillWidth: true; spacing: 4
                                 Text { text: "Server public base URL"; color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11 }
-                                TextField {
+                                CindroTextField {
                                     id: _cfgServerUrlField; Layout.fillWidth: true; placeholderText: "http://127.0.0.1:8801"
                                     background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _cfgServerUrlField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                                     color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32
@@ -798,7 +798,7 @@ Item {
                                 Text { text: "Admin token"; color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11; Layout.fillWidth: true }
                                 Text { text: tab.cfgHasAdminToken ? "SET" : "NOT SET"; color: tab.cfgHasAdminToken ? Theme.success : Theme.textFaint; font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: 1.0 }
                             }
-                            TextField {
+                            CindroTextField {
                                 id: _cfgAdminField; Layout.fillWidth: true; echoMode: TextInput.Password
                                 placeholderText: tab.cfgHasAdminToken ? "•••• set — type to replace" : "not set"
                                 background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _cfgAdminField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
@@ -810,7 +810,7 @@ Item {
                                 Text { text: "Device token"; color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11; Layout.fillWidth: true }
                                 Text { text: tab.cfgHasDeviceToken ? "SET" : "NOT SET"; color: tab.cfgHasDeviceToken ? Theme.success : Theme.textFaint; font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: 1.0 }
                             }
-                            TextField {
+                            CindroTextField {
                                 id: _cfgDeviceField; Layout.fillWidth: true; echoMode: TextInput.Password
                                 placeholderText: tab.cfgHasDeviceToken ? "•••• set — type to replace" : "not set"
                                 background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _cfgDeviceField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
@@ -822,7 +822,7 @@ Item {
                                 Text { text: "Agent token"; color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11; Layout.fillWidth: true }
                                 Text { text: tab.cfgHasAgentToken ? "SET" : "NOT SET"; color: tab.cfgHasAgentToken ? Theme.success : Theme.textFaint; font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: 1.0 }
                             }
-                            TextField {
+                            CindroTextField {
                                 id: _cfgAgentField; Layout.fillWidth: true; echoMode: TextInput.Password
                                 placeholderText: tab.cfgHasAgentToken ? "•••• set — type to replace" : "not set"
                                 background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _cfgAgentField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
@@ -919,7 +919,7 @@ Item {
                 Text { text: "USER PHONE NUMBER"; color: Theme.textFaint; font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: 2.0; font.weight: Font.DemiBold }
                 RowLayout {
                     Layout.fillWidth: true; spacing: 8
-                    TextField {
+                    CindroTextField {
                         id: _unField; Layout.fillWidth: true; placeholderText: "+1XXXXXXXXXX"
                         background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _unField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                         color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32
@@ -952,12 +952,12 @@ Item {
                         // number + label + verify
                         RowLayout {
                             Layout.fillWidth: true; spacing: 8
-                            TextField {
+                            CindroTextField {
                                 id: _vcNumField; Layout.fillWidth: true; placeholderText: "+1XXXXXXXXXX"
                                 background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _vcNumField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                                 color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32
                             }
-                            TextField {
+                            CindroTextField {
                                 id: _vcLabelField; Layout.preferredWidth: 120; placeholderText: "label (optional)"
                                 background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _vcLabelField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                                 color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32
@@ -1322,7 +1322,7 @@ Item {
                 }
                 RowLayout {
                     Layout.fillWidth: true; spacing: 8
-                    TextField {
+                    CindroTextField {
                         id: _addNumField; Layout.fillWidth: true; placeholderText: "+1XXXXXXXXXX  (optional label)"
                         background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _addNumField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                         color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32
@@ -1352,17 +1352,17 @@ Item {
                         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
                         spacing: 8
                         Text { text: "Mint an extension + token and register an inbound agent."; color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 10; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                        TextField {
+                        CindroTextField {
                             id: _enrollExt; Layout.fillWidth: true; placeholderText: "Extension (e.g. 106)"
                             background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _enrollExt.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                             color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32
                         }
-                        TextField {
+                        CindroTextField {
                             id: _enrollName; Layout.fillWidth: true; placeholderText: "Agent name"
                             background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _enrollName.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                             color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32
                         }
-                        TextField {
+                        CindroTextField {
                             id: _enrollToken; Layout.fillWidth: true; placeholderText: "Token (leave blank to auto-generate)"
                             echoMode: TextInput.Password
                             background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _enrollToken.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
@@ -1403,7 +1403,7 @@ Item {
                         }
                         RowLayout {
                             Layout.fillWidth: true; spacing: 8
-                            TextField {
+                            CindroTextField {
                                 id: _alertMsgField; Layout.fillWidth: true; placeholderText: "Alert message…"
                                 background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _alertMsgField.activeFocus ? Theme.danger : Theme.hairlineSoft; border.width: 1 }
                                 color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32

@@ -55,6 +55,7 @@ import com.cindro.app.ui.theme.SectionHeader
 import com.cindro.app.ui.theme.StatusDot
 import com.cindro.app.ui.theme.StatusPill
 
+@Composable
 private fun brainColor(brain: String?): Color = when (brain?.lowercase()) {
     "codex" -> JarvisPalette.Accent
     "claude" -> JarvisPalette.Warning
@@ -62,6 +63,7 @@ private fun brainColor(brain: String?): Color = when (brain?.lowercase()) {
     else -> JarvisPalette.TextSecondary
 }
 
+@Composable
 private fun stateColor(state: String?): Color = when (state?.lowercase()) {
     "working", "running", "busy" -> JarvisPalette.Success
     "paused" -> JarvisPalette.Warning

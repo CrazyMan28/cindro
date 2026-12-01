@@ -385,7 +385,7 @@ Item {
                     Layout.fillHeight: true
                     model: messageModel
                     spacing: 6; clip: true
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
                     // auto-scroll to latest message on every model change
                     onCountChanged: Qt.callLater(positionViewAtEnd)
 
@@ -485,7 +485,7 @@ Item {
                     Layout.fillWidth: true
                     spacing: 6
 
-                    TextField {
+                    CindroTextField {
                         id: _replyField
                         Layout.fillWidth: true
                         placeholderText: "Reply to thread…"
@@ -536,12 +536,12 @@ Item {
                 id: _composeCol
                 anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
                 spacing: 8
-                TextField {
+                CindroTextField {
                     id: _nTitle; Layout.fillWidth: true; placeholderText: "Title"
                     background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _nTitle.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                     color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; height: 32
                 }
-                TextField {
+                CindroTextField {
                     id: _nMsg; Layout.fillWidth: true; placeholderText: "Message"
                     background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _nMsg.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                     color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; height: 32
@@ -655,7 +655,7 @@ Item {
                     }
                 }
 
-                TextField {
+                CindroTextField {
                     id: _ncMsg; Layout.fillWidth: true
                     placeholderText: "First message…"
                     background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _ncMsg.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }

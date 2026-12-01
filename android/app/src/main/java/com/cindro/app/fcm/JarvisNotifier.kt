@@ -241,8 +241,7 @@ object JarvisNotifier {
                 putExtra(com.cindro.app.approvals.ApprovalActivity.EXTRA_APPROVAL_ID, c.approvalId)
                 putExtra(com.cindro.app.approvals.ApprovalActivity.EXTRA_SESSION_ID, c.sessionId.orEmpty())
             }, flags)
-        val body = listOf(c.why, c.what + if (c.target.isNotBlank()) " → ${c.target}" else "")
-            .filter { it.isNotBlank() }.joinToString(" · ").ifBlank { c.question }
+        val body = c.question.ifBlank { c.why }
         val public = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("Cindro needs your approval")

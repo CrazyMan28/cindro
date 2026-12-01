@@ -1,54 +1,39 @@
 package com.cindro.app.ui.theme
 
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import com.cindro.app.ui.design.DesignTokens
 
-/**
- * Cindro black-first palette (CINDRO_PLAN 034/035), straight from the generated
- * [DesignTokens] (`design/tokens.json`). True black ground, near-black raised surfaces,
- * hairline borders, off-white text; colour comes from the bots and from four semantic
- * hues only: amber = needs you, red = failed, green = verified, blue = info/link.
- *
- * The old names (Accent, Surface, TextPrimary…) are kept so every screen still compiles;
- * "Accent" is now the off-white primary (white button, dark label) — the cyan HUD accent
- * is gone. Dark-only.
- */
+/** Theme-adaptive aliases for the shared design roles used across Compose surfaces. */
 internal object JarvisPalette {
-    // Ground + surfaces.
-    val Background = DesignTokens.bg
-    val BackgroundElevated = DesignTokens.s1
-    val Surface = DesignTokens.s2
-    val SurfaceVariant = DesignTokens.s3
-    val SurfaceHigh = DesignTokens.s4
+    val Background @Composable get() = MaterialTheme.colorScheme.background
+    val BackgroundElevated @Composable get() = MaterialTheme.colorScheme.surfaceContainerLow
+    val Surface @Composable get() = MaterialTheme.colorScheme.surfaceContainer
+    val SurfaceVariant @Composable get() = MaterialTheme.colorScheme.surfaceContainerHigh
+    val SurfaceHigh @Composable get() = MaterialTheme.colorScheme.surfaceContainerHighest
+    val Outline @Composable get() = MaterialTheme.colorScheme.outlineVariant
+    val Outline2 @Composable get() = MaterialTheme.colorScheme.outline
+    val Accent @Composable get() = MaterialTheme.colorScheme.primary
+    val Accent2 @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+    val AccentDim @Composable get() = MaterialTheme.colorScheme.secondaryContainer
+    val OnAccent @Composable get() = MaterialTheme.colorScheme.onPrimary
+    val TextPrimary @Composable get() = MaterialTheme.colorScheme.onSurface
+    val TextSecondary @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+    val TextFaint @Composable get() = if (isLight()) DesignTokens.light.faint else MaterialTheme.colorScheme.onSurfaceVariant
+    val Error @Composable get() = MaterialTheme.colorScheme.error
+    val Success @Composable get() = if (isLight()) DesignTokens.light.green else DesignTokens.green
+    val Warning @Composable get() = if (isLight()) DesignTokens.light.amber else DesignTokens.amber
+    val Info @Composable get() = MaterialTheme.colorScheme.tertiary
+    val ErrorDim @Composable get() = MaterialTheme.colorScheme.errorContainer
+    val SuccessDim @Composable get() = if (isLight()) DesignTokens.light.greenDim else DesignTokens.greenDim
+    val WarningDim @Composable get() = if (isLight()) DesignTokens.light.amberDim else DesignTokens.amberDim
+    val InfoDim @Composable get() = MaterialTheme.colorScheme.tertiaryContainer
+    val Violet @Composable get() = Info
+    val Pink @Composable get() = if (isLight()) Color(0xff963c78) else DesignTokens.blush
+    val White = Color.White
 
-    // Hairlines.
-    val Outline = DesignTokens.line
-    val Outline2 = DesignTokens.line2
-
-    // Primary = off-white on black (prototype `.btn.pri`).
-    val Accent = DesignTokens.fg
-    val Accent2 = DesignTokens.mut
-    val AccentDim = DesignTokens.s4
-    val OnAccent = DesignTokens.bg
-
-    // Text.
-    val TextPrimary = DesignTokens.fg
-    val TextSecondary = DesignTokens.mut
-    val TextFaint = DesignTokens.faint
-
-    // Semantic.
-    val Error = DesignTokens.red
-    val Success = DesignTokens.green
-    val Warning = DesignTokens.amber
-    val Info = DesignTokens.blue
-    val ErrorDim = DesignTokens.redDim
-    val SuccessDim = DesignTokens.greenDim
-    val WarningDim = DesignTokens.amberDim
-    val InfoDim = DesignTokens.blueDim
-
-    // Legacy decorative tints, folded onto the token set (no new hues in the chrome).
-    val Violet = DesignTokens.blue
-    val Pink = DesignTokens.blush
-
-    val White = Color(0xFFFFFFFF)
+    @Composable
+    private fun isLight() = Background.luminance() > 0.5f
 }

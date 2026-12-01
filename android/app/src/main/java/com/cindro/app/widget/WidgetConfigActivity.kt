@@ -2,6 +2,7 @@ package com.cindro.app.widget
 
 import android.app.Activity
 import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -20,6 +21,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.cindro.app.ui.theme.JarvisTheme
@@ -41,12 +45,34 @@ class WidgetConfigActivity : ComponentActivity() {
         appWidgetId = intent?.extras?.getInt(
             AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID
         ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
-        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) { finish(); return }
+        val manager = AppWidgetManager.getInstance(this)
+        val provider = manager.getAppWidgetInfo(appWidgetId)?.provider
+        val isPreview = provider == WidgetPreviewProvider.component(this)
+        val liveProviders = listOf(
+            JarvisWidgetProvider::class.java, JarvisWidgetCompactProvider::class.java,
+            JarvisWidgetTallProvider::class.java, JarvisWidgetXTallProvider::class.java,
+        )
+        if (!isPreview && liveProviders.none { provider == ComponentName(this, it) }) {
+            finish()
+            return
+        }
 
-        val entries = WidgetCatalog.list(this)
         setContent {
             JarvisTheme {
-                ConfigScreen(entries) { entry -> bindAndFinish(entry) }
+                val revision by WidgetPreviewStore.changes.collectAsStateWithLifecycle()
+                val entries = remember(revision) {
+                    if (isPreview) WidgetPreviewStore.saved(this).map {
+                        CatalogEntry(it.id, it.title, it.spec, it.savedAt)
+                    } else WidgetCatalog.list(this)
+                }
+                ConfigScreen(entries, isPreview) { entry ->
+                    if (isPreview) {
+                        if (WidgetPreviewStore.place(this, appWidgetId, entry.id)) {
+                            JarvisWidgetProvider.renderInto(this, manager, appWidgetId, previewTile = true)
+                            completePlacement()
+                        } else finish()
+                    } else bindAndFinish(entry)
+                }
             }
         }
     }
@@ -56,6 +82,10 @@ class WidgetConfigActivity : ComponentActivity() {
         WidgetBindings.setSpec(this, appWidgetId, entry.specJson, entry.title)
         JarvisWidgetProvider.renderInto(this, AppWidgetManager.getInstance(this), appWidgetId)
         com.cindro.app.net.JarvisConnectionService.requestPin(this, entry.id)
+        completePlacement()
+    }
+
+    private fun completePlacement() {
         setResult(Activity.RESULT_OK,
             Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
         finish()
@@ -63,13 +93,15 @@ class WidgetConfigActivity : ComponentActivity() {
 }
 
 @Composable
-private fun ConfigScreen(entries: List<CatalogEntry>, onPick: (CatalogEntry) -> Unit) {
+private fun ConfigScreen(entries: List<CatalogEntry>, previews: Boolean, onPick: (CatalogEntry) -> Unit) {
     Scaffold { pad ->
         Column(Modifier.fillMaxSize().padding(pad).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Pick a widget to pin", style = MaterialTheme.typography.titleMedium)
+            Text(if (previews) "Choose a saved preview" else "Choose a live widget",
+                style = MaterialTheme.typography.titleMedium)
             if (entries.isEmpty()) {
-                Text("No widgets yet. Open Cindro and render a canvas, then add the widget again.",
+                Text(if (previews) "Save a preview from a widget in a Cindro conversation first."
+                    else "Open Cindro and create a live canvas, then add the widget again.",
                     style = MaterialTheme.typography.bodyMedium)
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -79,9 +111,9 @@ private fun ConfigScreen(entries: List<CatalogEntry>, onPick: (CatalogEntry) -> 
                             modifier = Modifier.fillMaxWidth().clickable { onPick(e) },
                         ) {
                             Column(Modifier.padding(14.dp)) {
-                                Text(e.title.ifBlank { e.id },
-                                    style = MaterialTheme.typography.titleSmall)
-                                Text(e.id, style = MaterialTheme.typography.bodySmall)
+                                Text(e.title.ifBlank { "Cindro widget" }, style = MaterialTheme.typography.titleSmall)
+                                Text(if (previews) "Read-only preview" else "Live canvas",
+                                    style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }

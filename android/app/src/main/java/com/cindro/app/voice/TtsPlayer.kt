@@ -27,14 +27,18 @@ class TtsPlayer(context: Context) {
     private val appContext = context.applicationContext
     private val lock = Any()
     private var player: MediaPlayer? = null
-    private val queue = ArrayDeque<File>()   // pending clip files, in arrival order
+    private data class Clip(val file: File, val owner: String?)
+    private val queue = ArrayDeque<Clip>()
+    private var active: Clip? = null
     private var playing = false
 
     private val _speaking = MutableStateFlow(false)
     val speaking: StateFlow<Boolean> = _speaking
+    private val _playingOwner = MutableStateFlow<String?>(null)
+    val playingOwner: StateFlow<String?> = _playingOwner
 
     /** Decode [audioB64], stage it, and ENQUEUE it. Plays now only if idle. */
-    fun play(audioB64: String, mime: String) {
+    fun play(audioB64: String, mime: String, owner: String? = null) {
         val bytes = runCatching { Base64.decode(audioB64, Base64.NO_WRAP) }.getOrNull() ?: return
         if (bytes.isEmpty()) return
         val ext = when {
@@ -51,21 +55,22 @@ class TtsPlayer(context: Context) {
         }.getOrNull() ?: return
 
         synchronized(lock) {
-            queue.addLast(f)
+            queue.addLast(Clip(f, owner))
             if (!playing) playNextLocked()
         }
     }
 
     /** Pop the head of the queue and play it. Caller holds [lock]. */
     private fun playNextLocked() {
-        val f = queue.removeFirstOrNull()
-        if (f == null) {
+        val clip = queue.removeFirstOrNull()
+        active = clip
+        _speaking.value = false
+        _playingOwner.value = null
+        if (clip == null) {
             playing = false
-            _speaking.value = false
             return
         }
         playing = true
-        _speaking.value = true
 
         // Reuse a single player: reset between clips instead of creating new ones.
         val mp = player ?: MediaPlayer().also { player = it }
@@ -77,50 +82,62 @@ class TtsPlayer(context: Context) {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
-            mp.setOnCompletionListener { onClipDone(f) }
-            mp.setOnErrorListener { _, _, _ -> onClipDone(f); true }
+            mp.setOnCompletionListener { onClipDone(clip) }
+            mp.setOnErrorListener { _, _, _ -> onClipDone(clip); true }
             // Prepare OFF the main thread: play() is driven from the UI/ViewModel, and a
             // synchronous prepare() on a network/large clip blocks the main looper → ANR.
             // prepareAsync() decodes on a background thread and starts in onPrepared.
             // (runCatching guards a start() that races a stop()/reset() barge-in.)
-            mp.setOnPreparedListener { p -> runCatching { p.start() } }
-            mp.setDataSource(f.absolutePath)
+            mp.setOnPreparedListener { p ->
+                synchronized(lock) {
+                    if (active === clip) runCatching { p.start() }.onSuccess {
+                        _speaking.value = true
+                        _playingOwner.value = clip.owner
+                    }.onFailure { onClipDone(clip) }
+                }
+            }
+            mp.setDataSource(clip.file.absolutePath)
             mp.prepareAsync()
         }.onFailure {
             // Couldn't play this clip — drop it and advance so the queue never stalls.
-            onClipDone(f)
+            onClipDone(clip)
         }
     }
 
     /** A clip finished (or errored): clean it up and advance to the next. */
-    private fun onClipDone(finished: File) {
+    private fun onClipDone(finished: Clip) {
         synchronized(lock) {
-            runCatching { finished.delete() }
+            if (active !== finished) return
+            runCatching { finished.file.delete() }
             playNextLocked()
         }
+    }
+
+    private fun clearClips() {
+        queue.forEach { runCatching { it.file.delete() } }
+        queue.clear()
+        active?.let { runCatching { it.file.delete() } }
+        active = null
+        playing = false
+        _speaking.value = false
+        _playingOwner.value = null
     }
 
     /** Barge-in: drop everything queued and silence the player. */
     fun stop() {
         synchronized(lock) {
-            queue.forEach { runCatching { it.delete() } }
-            queue.clear()
-            playing = false
+            clearClips()
             player?.runCatching { if (isPlaying) stop() }
             player?.runCatching { reset() }
-            _speaking.value = false
         }
     }
 
     fun release() {
         synchronized(lock) {
-            queue.forEach { runCatching { it.delete() } }
-            queue.clear()
-            playing = false
+            clearClips()
             player?.runCatching { reset() }
             player?.release()
             player = null
-            _speaking.value = false
         }
     }
 }

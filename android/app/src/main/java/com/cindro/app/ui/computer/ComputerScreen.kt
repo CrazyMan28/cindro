@@ -1,6 +1,11 @@
 package com.cindro.app.ui.computer
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.graphics.graphicsLayer
+import com.cindro.app.ui.theme.LocalAppearance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -61,6 +66,9 @@ fun ComputerScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val conn by viewModel.connection.collectAsStateWithLifecycle()
     val scope = rememberScope()
+    val appearance = LocalAppearance.current
+    val hasFrame = state.frame != null && state.mirroring
+    val reveal by animateFloatAsState(if (hasFrame) 1f else 0f, tween(appearance.duration(260)), label = "first desktop frame")
 
     Scaffold(
         containerColor = JarvisPalette.Background,
@@ -133,11 +141,12 @@ fun ComputerScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     val frame = state.frame
-                    if (frame != null) {
+                    if (frame != null && state.mirroring) {
                         val image = frame.asImageBitmap()
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .graphicsLayer { alpha = reveal }
                                 .pointerInputGestures(
                                     onTap = { fx, fy -> viewModel.remoteTap(fx, fy) },
                                 ),
@@ -159,15 +168,27 @@ fun ComputerScreen(
                             }
                         }
                     } else {
-                        Text(
-                            if (state.mirroring) "Waiting for first frame…" else "Tap Start to mirror",
-                            color = JarvisPalette.TextSecondary,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(14.dp),
+                        ) {
+                            Text(when {
+                                state.connecting -> "Connecting to the desktop"
+                                state.mirroring -> "Waiting for the first frame"
+                                else -> "Desktop preview paused"
+                            }, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleMedium)
+                            Text(if (state.connecting || state.mirroring) "The preview will open when the desktop is ready."
+                                else "Start the preview to see the bot’s desktop.",
+                                color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                            if ((state.connecting || state.mirroring) && !appearance.reducedMotion) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth(0.65f))
+                            }
+                        }
                     }
 
-                    state.status?.let {
-                        StatusPill(it.uppercase(), JarvisPalette.Accent)
+                    if (hasFrame) {
+                        Box(Modifier.align(Alignment.TopEnd).padding(9.dp)) { StatusPill("Live", JarvisPalette.Success) }
                     }
                 }
             }
@@ -190,11 +211,11 @@ fun ComputerScreen(
                                 if (ok) viewModel.startMirror()
                             }
                         },
-                        enabled = state.selected != null,
+                        enabled = state.selected != null && !state.connecting,
                         colors = ButtonDefaults.buttonColors(containerColor = JarvisPalette.Accent, contentColor = JarvisPalette.OnAccent),
                     ) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                        Text("  Start")
+                        Text(if (state.connecting) "  Opening…" else "  Start preview")
                     }
                 } else {
                     Button(
@@ -205,7 +226,7 @@ fun ComputerScreen(
                         ),
                     ) {
                         Icon(Icons.Filled.Stop, contentDescription = null)
-                        Text("  Stop")
+                        Text("  Stop preview")
                     }
                 }
             }
@@ -229,7 +250,7 @@ fun ComputerScreen(
                     containerColor = JarvisPalette.Accent.copy(alpha = 0.16f),
                     contentColor = JarvisPalette.Accent,
                 ),
-            ) { Text("TAKE OVER MY SCREEN") }
+            ) { Text("Control my computer") }
         }
     }
 }

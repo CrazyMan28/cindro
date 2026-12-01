@@ -23,6 +23,7 @@
 //    OpenPr, handleApprovalRespond) before wiring them up for real — these
 //    are live actions, not stubs.
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -38,6 +39,10 @@ import { createStore, produce } from "solid-js/store"
 import { useApp } from "../core/app-context"
 import { getPages, type PageDef } from "../core/router"
 import type { ControlClient } from "../core/control-client"
+import { chatScreenshot, screenshotBlob, type ChatScreenshot } from "../core/chat-attachments"
+import {
+  coreWidgetCard, coreWidgetId, coreWidgetPreview, widgetBindings, widgetLiveValues, type LiveWidgetState,
+} from "../core/chat-widgets"
 import { ArcReactor } from "../components/ArcReactor"
 import { NavIcon } from "../components/NavIcon"
 import { WidgetTree, type WidgetAction } from "../components/WidgetRenderer"
@@ -84,6 +89,9 @@ type ChatItem =
       resolved?: "allow" | "always" | "deny"
     }
   | { id: number; kind: "widget"; title: string; spec: Record<string, unknown> }
+  | { id: number; kind: "core_widget"; cardId: string; title: string; spec: Record<string, unknown>;
+      live: LiveWidgetState; revision: number }
+  | { id: number; kind: "screenshot"; attachment: ChatScreenshot }
   | {
       id: number
       kind: "todo"
@@ -232,10 +240,14 @@ class ChatController {
   private pumpGen = 0
   private offWidget?: () => void
   private currentThinkingId: number | null = null
+  private historyLastSeq = -1
+  private widgetScope = ""
+  private widgetHeartbeat?: ReturnType<typeof setInterval>
 
   constructor(
     private client: ControlClient,
     private onError: (message: string) => void,
+    private isVisible: () => boolean,
   ) {
     const [items, setItems] = createStore<ChatItem[]>([])
     this.items = items
@@ -255,6 +267,8 @@ class ChatController {
     >(null)
     this.pendingApproval = pendingApproval
     this.setPendingApproval = setPendingApproval
+    document.addEventListener("visibilitychange", this.syncWidgetViewing)
+    createEffect(this.syncWidgetViewing)
 
     // Session-scoped widget.render broadcasts fold into the transcript (the
     // GUI ChatDelegate "widget" kind) — ONLY when session_id explicitly
@@ -288,6 +302,39 @@ class ChatController {
   dispose(): void {
     this.pumpGen++
     this.offWidget?.()
+    document.removeEventListener("visibilitychange", this.syncWidgetViewing)
+    this.releaseWidgetViewing()
+    this.client.clearReplayCursor(this.sessionId())
+  }
+
+  private sendWidgetViewing(scope: string, active: boolean): void {
+    if (this.client.connected)
+      void this.client.call("widget.viewing", { scope, kind: "chat", active }, 5000).catch(() => {})
+  }
+
+  private releaseWidgetViewing(): void {
+    if (this.widgetHeartbeat !== undefined) clearInterval(this.widgetHeartbeat)
+    this.widgetHeartbeat = undefined
+    if (this.widgetScope) this.sendWidgetViewing(this.widgetScope, false)
+    this.widgetScope = ""
+  }
+
+  private syncWidgetViewing = () => {
+    const hasLiveWidget = this.items.some((item) => item.kind === "core_widget" &&
+      Object.keys(widgetBindings(item.spec)).length > 0)
+    const next = this.isVisible() && document.visibilityState === "visible" && hasLiveWidget ? this.sessionId() : ""
+    if (this.widgetScope === next) return
+    this.releaseWidgetViewing()
+    if (!next) return
+    this.widgetScope = next
+    this.sendWidgetViewing(next, true)
+    this.widgetHeartbeat = setInterval(() => this.sendWidgetViewing(next, true), 15000)
+  }
+
+  private resetWidgetSession(): void {
+    this.releaseWidgetViewing()
+    this.client.clearReplayCursor(this.sessionId())
+    this.historyLastSeq = -1
   }
 
   private push(item: ChatItem): void {
@@ -307,6 +354,7 @@ class ChatController {
     if (!sid) throw new Error("session.create returned no session_id")
     this.setSessionId(sid)
     await this.client.subscribe(sid)
+    this.client.setReplayCursor(sid, -1)
     this.startPump(sid)
     return sid
   }
@@ -319,11 +367,12 @@ class ChatController {
     // session's history into the view that now belongs to a different chat — that
     // was the "another session's plan/history shows up after a fast switch" leak.
     const gen = ++this.pumpGen
-    this.setSessionId(sessionId)
-    this.setPendingApproval(null)
-    this.setBusy(false)
-    this.setItems((items) => {
-      items.length = 0
+    this.resetWidgetSession()
+    batch(() => {
+      this.setSessionId(sessionId)
+      this.setPendingApproval(null)
+      this.setBusy(false)
+      this.setItems((items) => { items.length = 0 })
     })
     this.notice(`— session ${title || sessionId} —`, "info")
     // Subscribe BEFORE fetching history (mirrors ensureSession()'s ordering
@@ -337,13 +386,17 @@ class ChatController {
     try {
       const hist = await this.client.call(
         "session.history",
-        { session_id: sessionId, limit: 40 },
+        { session_id: sessionId, limit: 40, compact: true },
         20000,
       )
       // A newer switch superseded us while history was in flight — drop it.
       if (gen !== this.pumpGen || this.sessionId() !== sessionId) return
+      if (typeof hist.last_seq === "number" && Number.isSafeInteger(hist.last_seq)) {
+        this.historyLastSeq = hist.last_seq
+        this.client.setReplayCursor(sessionId, hist.last_seq)
+      }
       for (const raw of (hist.events ?? []) as Array<Record<string, unknown>>) {
-        this.applyEvent((raw.ev ?? raw) as Record<string, unknown>, true)
+        this.applyEvent({ ...((raw.ev ?? raw) as Record<string, unknown>), seq: raw.seq }, true)
       }
     } catch (e) {
       if (gen !== this.pumpGen || this.sessionId() !== sessionId) return
@@ -355,12 +408,13 @@ class ChatController {
 
   async newSession(): Promise<void> {
     this.pumpGen++
-    this.setSessionId("")
-    this.setPendingApproval(null)
-    this.setBusy(false)
-    this.setStatus("")
-    this.setItems((items) => {
-      items.length = 0
+    this.resetWidgetSession()
+    batch(() => {
+      this.setSessionId("")
+      this.setPendingApproval(null)
+      this.setBusy(false)
+      this.setStatus("")
+      this.setItems((items) => { items.length = 0 })
     })
     await this.ensureSession()
     this.notice("— new session —", "info")
@@ -435,6 +489,49 @@ class ChatController {
   applyEvent(ev: Record<string, unknown>, replay = false): void {
     const kind = String(ev.kind ?? "")
     switch (kind) {
+      case "attachment": {
+        const attachment = chatScreenshot(this.sessionId(), ev)
+        if (!attachment || this.items.some((item) => item.kind === "screenshot" &&
+          item.attachment.fileId === attachment.fileId)) return
+        this.freezeThinking()
+        this.push({ id: mkId(), kind: "screenshot", attachment })
+        return
+      }
+      case "chat_card": {
+        const card = coreWidgetCard(ev)
+        const seq = typeof ev.seq === "number" && Number.isSafeInteger(ev.seq) ? ev.seq : -1
+        if (!card || (!replay && seq >= 0 && seq <= this.historyLastSeq)) return
+        const rev = replay ? Math.max(seq, this.historyLastSeq) : seq
+        this.freezeThinking()
+        this.setItems((items) => {
+          const item = items.find((item) => item.kind === "core_widget" && item.cardId === card.cardId)
+          if (item?.kind === "core_widget") {
+            if (rev >= 0 && rev <= item.revision) return
+            const previous = widgetBindings(item.spec)
+            const next = widgetBindings(card.spec)
+            item.live = Object.fromEntries(Object.entries(item.live).filter(([key]) =>
+              Object.hasOwn(next, key) && next[key] === previous[key]))
+            item.title = card.title
+            item.spec = card.spec
+            item.revision = rev
+          } else {
+            items.push({ ...card, id: mkId(), kind: "core_widget", live: {}, revision: rev })
+          }
+        })
+        this.syncWidgetViewing()
+        return
+      }
+      case "widget_state": {
+        const id = coreWidgetId(ev.card_id)
+        if (!id || this.widgetScope !== this.sessionId() || !this.widgetScope) return
+        this.setItems((items) => {
+          const item = items.find((item) => item.kind === "core_widget" && item.cardId === id)
+          if (item?.kind !== "core_widget") return
+          const patch = widgetLiveValues(item.spec, ev.values)
+          if (Object.keys(patch).length) item.live = { ...item.live, ...patch }
+        })
+        return
+      }
       case "thinking": {
         const chunk = String(ev.text ?? "")
         if (!chunk.trim()) return
@@ -949,6 +1046,125 @@ function WidgetCard(props: { item: Extract<ChatItem, { kind: "widget" }>; onActi
   )
 }
 
+function CoreWidgetCard(props: { item: Extract<ChatItem, { kind: "core_widget" }> }) {
+  const preview = createMemo(() => coreWidgetPreview(props.item.spec, props.item.live))
+  return (
+    <section class="chat-widget-card" aria-label={props.item.title}>
+      <div class="chat-widget-header">{props.item.title}</div>
+      <div class="chat-widget-body">
+        <Show when={preview()} keyed>{(spec) => <WidgetTree spec={spec} />}</Show>
+      </div>
+      <small>Read-only preview. Open the desktop or Android app to interact.</small>
+    </section>
+  )
+}
+
+function ScreenshotCard(props: { attachment: ChatScreenshot; sessionId: () => string }) {
+  const app = useApp()
+  const [inView, setInView] = createSignal(false)
+  const [activeTab, setActiveTab] = createSignal(document.visibilityState === "visible")
+  const [status, setStatus] = createSignal<"waiting" | "loading" | "ready" | "unavailable">("waiting")
+  const [source, setSource] = createSignal("")
+  const [aspect, setAspect] = createSignal("16 / 9")
+  let card!: HTMLElement
+  let objectUrl = ""
+  let requestRevision = 0
+  const active = () => activeTab() && app.page() === "chat" && props.sessionId() === props.attachment.sessionId
+  const canCommit = (revision: number) => revision === requestRevision && active() && document.visibilityState === "visible"
+
+  const releaseImage = () => {
+    if (objectUrl) URL.revokeObjectURL(objectUrl)
+    objectUrl = ""
+    setSource("")
+  }
+  const resetPreview = () => {
+    requestRevision++
+    releaseImage()
+    setStatus("waiting")
+  }
+
+  onMount(() => {
+    const visibility = () => setActiveTab(document.visibilityState === "visible")
+    document.addEventListener("visibilitychange", visibility)
+    onCleanup(() => document.removeEventListener("visibilitychange", visibility))
+  })
+
+  createEffect(() => {
+    if (!active()) return
+    const observer = new IntersectionObserver((entries) => {
+      setInView((entries.at(-1)?.intersectionRatio ?? 0) > 0)
+    }, { threshold: [0, 0.01] })
+    observer.observe(card)
+    onCleanup(() => {
+      observer.disconnect()
+      observer.takeRecords()
+      setInView(false)
+      resetPreview()
+    })
+  })
+
+  createEffect(() => {
+    if (!active() || inView() || !source()) return
+    // Keep a recently scrolled preview briefly to avoid repeated downloads near the viewport edge.
+    const timer = setTimeout(resetPreview, 800)
+    onCleanup(() => clearTimeout(timer))
+  })
+
+  createEffect(() => {
+    const { sessionId, fileId } = props.attachment
+    if (status() !== "waiting" || !inView() || !active()) return
+    const revision = ++requestRevision
+    setStatus("loading")
+    void app.client.call("attachment.get", { session_id: sessionId, file_id: fileId }, 8000)
+      .then((response) => {
+        if (!canCommit(revision)) return
+        if (!inView()) {
+          resetPreview()
+          return
+        }
+        const png = screenshotBlob(props.attachment, response)
+        if (!png) {
+          setStatus("unavailable")
+          return
+        }
+        objectUrl = URL.createObjectURL(png)
+        setSource(objectUrl)
+      })
+      .catch(() => {
+        if (!canCommit(revision)) return
+        setStatus(inView() ? "unavailable" : "waiting")
+      })
+  })
+
+  return (
+    <figure class="chat-screenshot" ref={card} aria-label="Desktop screenshot">
+      <div class="chat-widget-header">Desktop screenshot</div>
+      <div class="chat-screenshot-preview" style={{ "aspect-ratio": aspect() }}>
+        <Show when={status() !== "ready"}>
+          <div class="chat-screenshot-placeholder" role="status">
+            {status() === "unavailable" ? "Screenshot unavailable" : status() === "loading" ? "Loading screenshot…" : "Screenshot"}
+          </div>
+        </Show>
+        <Show when={source()} keyed>{(url) => (
+          <img class="chat-screenshot-image" src={url} alt={props.attachment.caption || "Bot’s private desktop"}
+            hidden={status() !== "ready"} decoding="async" onLoad={(event) => {
+              if (url !== objectUrl || !active()) return
+              setAspect(`${event.currentTarget.naturalWidth} / ${event.currentTarget.naturalHeight}`)
+              setStatus("ready")
+            }} onError={() => {
+              if (url !== objectUrl || !active()) return
+              releaseImage()
+              setStatus("unavailable")
+            }} />
+        )}</Show>
+      </div>
+      <Show when={props.attachment.caption}>
+        <figcaption>{props.attachment.caption}</figcaption>
+      </Show>
+    </figure>
+  )
+}
+
 function TranscriptItemView(props: {
   item: ChatItem
   sessionId: () => string
@@ -1017,6 +1233,13 @@ function TranscriptItemView(props: {
             item={props.item as Extract<ChatItem, { kind: "widget" }>}
             onAction={props.onWidgetAction}
           />
+        </Match>
+        <Match when={props.item.kind === "core_widget"}>
+          <CoreWidgetCard item={props.item as Extract<ChatItem, { kind: "core_widget" }>} />
+        </Match>
+        <Match when={props.item.kind === "screenshot"}>
+          <ScreenshotCard attachment={(props.item as Extract<ChatItem, { kind: "screenshot" }>).attachment}
+            sessionId={props.sessionId} />
         </Match>
         <Match when={props.item.kind === "error"}>
           <div class="chat-error">
@@ -1187,12 +1410,13 @@ function SessionSidebar(props: {
   activeId: () => string
   onSelect: (row: SessionRow) => void
   onNew: () => void
+  panelRef: (element: HTMLElement) => void
 }) {
   return (
-    <div class="chat-sidebar">
+    <aside id="chat-conversations" class="chat-sidebar" aria-label="Conversations" ref={props.panelRef}>
       <div class="chat-sidebar-header">
         <NavIcon glyph="sessions" color="var(--accent)" glow />
-        <span class="hud-label chat-sidebar-title">SESSIONS</span>
+        <span class="hud-label chat-sidebar-title">CONVERSATIONS</span>
       </div>
       <button type="button" class="chat-new-btn" onClick={props.onNew}>
         + New Chat
@@ -1204,6 +1428,7 @@ function SessionSidebar(props: {
               type="button"
               class="chat-session-row"
               classList={{ active: row.id === props.activeId() }}
+              aria-current={row.id === props.activeId() ? "true" : undefined}
               onClick={() => props.onSelect(row)}
             >
               <span class="chat-session-title">{row.title || row.id}</span>
@@ -1217,7 +1442,7 @@ function SessionSidebar(props: {
           )}
         </For>
       </div>
-    </div>
+    </aside>
   )
 }
 
@@ -1227,7 +1452,7 @@ function SessionSidebar(props: {
 
 function SubagentModal(props: { sessionId: string; onClose: () => void }) {
   const app = useApp()
-  const controller = new ChatController(app.client, (m) => app.notify(m, "error"))
+  const controller = new ChatController(app.client, (m) => app.notify(m, "error"), () => app.page() === "chat")
   let alive = true
 
   onMount(() => {
@@ -1289,14 +1514,45 @@ interface PickerState {
 
 function ChatPage() {
   const app = useApp()
-  const controller = new ChatController(app.client, (m) => app.notify(m, "error"))
+  const controller = new ChatController(app.client, (m) => app.notify(m, "error"), () => app.page() === "chat")
   const [sessions, setSessions] = createSignal<SessionRow[]>([])
+  const [sessionsOpen, setSessionsOpen] = createSignal(false)
+  const activeTitle = createMemo(() => {
+    const id = controller.sessionId()
+    return sessions().find((row) => row.id === id)?.title || (id ? "Conversation" : "New conversation")
+  })
   const [connected, setConnected] = createSignal(app.client.connected)
   const [subagentId, setSubagentId] = createSignal("")
   const [picker, setPicker] = createSignal<PickerState | null>(null)
   let alive = true
   let scrollRef: HTMLDivElement | undefined
+  let sessionPanel: HTMLElement | undefined
+  let sessionToggle: HTMLButtonElement | undefined
   let stickBottom = true
+
+  const closeSessions = (restoreFocus = false) => {
+    if (!sessionsOpen()) return
+    setSessionsOpen(false)
+    if (restoreFocus && sessionToggle?.getClientRects().length) sessionToggle.focus()
+  }
+
+  const toggleSessions = () => {
+    if (sessionsOpen()) {
+      closeSessions(true)
+      return
+    }
+    setSessionsOpen(true)
+    queueMicrotask(() => {
+      if (!sessionsOpen()) return
+      const first = sessionPanel?.querySelector<HTMLButtonElement>(".chat-session-row.active") ??
+        sessionPanel?.querySelector<HTMLButtonElement>(".chat-session-row, .chat-new-btn")
+      first?.focus()
+    })
+  }
+
+  createEffect(() => {
+    if (app.page() !== "chat") closeSessions()
+  })
 
   // /provider and /model — ported from tui/src/pages/Chat.tsx's
   // openBrainOrModelPicker: reads settings.get (brain list) or model.list,
@@ -1501,10 +1757,12 @@ function ChatPage() {
   }
 
   const selectRow = (row: SessionRow) => {
+    closeSessions(true)
     void controller.openSession(row.id, row.title || row.id).catch((e) => app.notify(String(e), "error"))
   }
 
   const startNew = () => {
+    closeSessions(true)
     void controller
       .newSession()
       .then(loadSessions)
@@ -1512,14 +1770,25 @@ function ChatPage() {
   }
 
   return (
-    <div class="chat-page page-enter">
-      <SessionSidebar sessions={sessions} activeId={controller.sessionId} onSelect={selectRow} onNew={startNew} />
+    <div class="chat-page page-enter" classList={{ "chat-sessions-open": sessionsOpen() }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && sessionsOpen() && sessionToggle?.getClientRects().length) {
+          event.stopPropagation()
+          closeSessions(true)
+        }
+      }}>
+      <SessionSidebar sessions={sessions} activeId={controller.sessionId} onSelect={selectRow} onNew={startNew}
+        panelRef={(element) => { sessionPanel = element }} />
+      <Show when={sessionsOpen()}>
+        <button class="chat-session-scrim" type="button" tabindex={-1}
+          aria-label="Close conversations" onClick={() => closeSessions(true)} />
+      </Show>
       <div class="chat-main">
         <div class="chat-header">
+          <button ref={(element) => { sessionToggle = element }} class="chat-session-toggle" type="button" onClick={toggleSessions}
+            aria-controls="chat-conversations" aria-expanded={sessionsOpen()}>Chats</button>
           <span class={connected() ? "chat-conn-dot on" : "chat-conn-dot"} />
-          <span class="chat-header-title">
-            {controller.sessionId() ? controller.sessionId().slice(0, 8) : "new conversation"}
-          </span>
+          <span class="chat-header-title">{activeTitle()}</span>
           <Show when={controller.status()}>
             <span class="chat-header-status">{controller.status()}</span>
           </Show>
@@ -1529,7 +1798,7 @@ function ChatPage() {
             <div class="chat-empty-state">
               <ArcReactor size={40} />
               <div class="chat-empty-title">How can I help?</div>
-              <div class="chat-empty-sub">Send a message to start, or pick a session on the left.</div>
+              <div class="chat-empty-sub">Send a message or choose a conversation.</div>
             </div>
           </Show>
           <For each={controller.items}>
@@ -1606,6 +1875,7 @@ function PickerModal(props: { state: PickerState; onClose: () => void }) {
 // ---------------------------------------------------------------------------
 
 const CHAT_CSS = `
+.chat-session-toggle, .chat-session-scrim { display: none; }
 .chat-page {
   display: flex;
   height: 100%;
@@ -1679,6 +1949,57 @@ const CHAT_CSS = `
 @keyframes chat-link-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 .chat-header-title { font-family: var(--font-display); font-size: 12px; letter-spacing: var(--track-mid); color: var(--text); }
 .chat-header-status { margin-left: auto; font-size: 11px; color: var(--accent); font-family: var(--font-mono); }
+
+@media (max-width: 720px) {
+  .chat-page { position: relative; gap: 0; }
+  .chat-page .chat-sidebar {
+    display: none;
+    position: absolute;
+    z-index: 12;
+    inset: 52px auto auto 0;
+    width: min(288px, 100%);
+    max-height: calc(100% - 52px);
+    box-shadow: 0 16px 32px rgba(0, 0, 0, 0.32);
+  }
+  .chat-page.chat-sessions-open .chat-sidebar { display: flex; }
+  .chat-session-scrim {
+    display: block;
+    position: absolute;
+    z-index: 11;
+    inset: 52px 0 0;
+    border: 0;
+    background: rgba(4, 7, 12, 0.48);
+  }
+  .chat-session-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1px solid var(--accent-dim);
+    border-radius: var(--radius-xs);
+    background: var(--accent-faint);
+    color: var(--accent-bright);
+    font: inherit;
+    cursor: pointer;
+  }
+  .chat-session-toggle:focus-visible, .chat-sidebar button:focus-visible {
+    outline: 2px solid var(--accent-bright);
+    outline-offset: -2px;
+  }
+  .chat-sidebar button { box-sizing: border-box; min-height: 44px; }
+  .chat-header { gap: 8px; padding: 3px 6px; }
+  .chat-header-title, .chat-header-status {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chat-header-status { max-width: 44%; }
+  .chat-page .chat-transcript { padding-inline: 0; }
+  .chat-page .chat-widget-card { max-width: 100%; overflow-wrap: anywhere; }
+}
 
 .chat-transcript {
   flex: 1;
@@ -1989,6 +2310,22 @@ const CHAT_CSS = `
   font-size: 8px; color: var(--accent); opacity: 0.75; font-weight: 600; margin-bottom: 8px;
   font-family: var(--font-display); letter-spacing: var(--track-mid); text-transform: uppercase;
 }
+.chat-screenshot {
+  margin: 0; width: min(100%, 640px); padding: 12px;
+  border: 1px solid var(--hairline); border-radius: var(--radius-sm);
+  background: var(--surface-deep); overflow-wrap: anywhere;
+}
+.chat-screenshot-preview {
+  position: relative; min-height: 100px; max-height: 420px; border-radius: var(--radius-xs);
+  background: var(--surface); overflow: hidden;
+}
+.chat-screenshot-placeholder {
+  position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-muted);
+}
+.chat-screenshot-image {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+}
+.chat-screenshot figcaption { margin-top: 8px; color: var(--text-muted); font-size: 12px; }
 
 .chat-error {
   display: flex; align-items: flex-start; gap: 9px;

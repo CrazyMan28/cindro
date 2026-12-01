@@ -380,7 +380,7 @@ Item {
                                     required property string modelData
                                     Layout.fillWidth: true
                                     Copy { text: Models.name(modelData); Layout.fillWidth: true }
-                                    SpinBox {
+                                    CindroSpinBox {
                                         from: 1; to: 12; value: page.caps[modelData]
                                         Accessible.name: "Concurrent requests for " + Models.name(modelData)
                                         onValueModified: bridge.intelCall("capacity.set", { provider_caps: { [modelData]: value }, merge: true })
@@ -392,7 +392,7 @@ Item {
                                 delegate: RowLayout {
                                     required property var modelData
                                     Copy { text: modelData.name + " · daily tokens"; Layout.fillWidth: true }
-                                    TextField {
+                                    CindroTextField {
                                         id: budget
                                         Layout.preferredWidth: 104
                                         placeholderText: "Unlimited"
@@ -410,7 +410,7 @@ Item {
                             subtitle: "Keep slots available when you message a bot while background work is running."
                             RowLayout {
                                 Copy { text: "Slots reserved per provider"; Layout.fillWidth: true }
-                                SpinBox {
+                                CindroSpinBox {
                                     from: 0; to: 4; value: page.capacity.reserved_interactive || 0
                                     Accessible.name: "Slots reserved per provider"
                                     onValueModified: bridge.intelCall("capacity.set", { reserved_interactive: value })
@@ -451,7 +451,7 @@ Item {
         }
     }
 
-    Popup {
+    CindroPopup {
         id: providerPopup
         parent: Overlay.overlay
         x: Math.round((parent.width - width) / 2); y: Math.round((parent.height - height) / 2)
@@ -473,7 +473,7 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     LabelText { text: Models.name(page.providerId); font.pixelSize: 22; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                    ToolButton {
+                    CindroToolButton {
                         id: closeProvider
                         text: "×"; font.pixelSize: 20; palette.buttonText: Tokens.fg
                         Accessible.name: "Close provider"; onClicked: providerPopup.close()
@@ -509,7 +509,7 @@ Item {
                     text: "Enable device-code sign-in in ChatGPT → Settings → Security."
                 }
                 Copy { visible: !!page.error; text: page.error; color: Tokens.amber }
-                TextField {
+                CindroTextField {
                     id: apiKey
                     Layout.fillWidth: true
                     visible: page.providerId.indexOf("api:") === 0
@@ -572,7 +572,7 @@ Item {
         }
         ColumnLayout { id: sectionBody; Layout.fillWidth: true; spacing: 8 }
     }
-    component SurfaceButton: Button {
+    component SurfaceButton: CindroButton {
         id: button
         Layout.fillWidth: true; Layout.preferredWidth: 1
         hoverEnabled: true

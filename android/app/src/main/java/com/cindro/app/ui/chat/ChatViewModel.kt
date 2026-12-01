@@ -16,6 +16,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
@@ -29,6 +31,9 @@ data class ChatUiState(
     val items: List<ChatItem> = emptyList(),
     val pending: List<PendingImage> = emptyList(),
     val sending: Boolean = false,
+    val partial: String = "",
+    val historyLoading: Boolean = true,
+    val completedAt: Long? = null,
     val busy: Boolean = false, // a turn is in flight (between turn_started and final)
     val error: String? = null,
     /** Multi-select mode in the message list (long-press a bubble to enter). */
@@ -73,7 +78,9 @@ class ChatViewModel(
     private val closedCards = mutableSetOf<String>()
 
     /** Push-to-talk / TTS phase, surfaced to the mic button. */
-    val voicePhase = voice.phase
+    val voicePhase = voice.phase.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), VoiceController.Phase.IDLE)
+    val voiceLevel = voice.level
+    val connectionState = repo.connectionState
 
     /** Whether subtle chat haptics are on (Settings toggle; default ON). */
     val hapticsEnabled: Boolean get() = appPrefs.hapticsEnabled
@@ -115,7 +122,6 @@ class ChatViewModel(
         loadHistory()
         loadSessionInfo()
         subscribe()
-        holdWidgetViewingLease()
     }
 
     private fun loadSessionInfo() {
@@ -131,20 +137,13 @@ class ChatViewModel(
         }
     }
 
-    /**
-     * While this chat is open, hold a live-widget viewer lease for its session so
-     * the session's live widgets keep updating (battery: when you leave the chat the
-     * ViewModel is cleared, the heartbeat stops, and the lease TTLs out in ~45s so
-     * those widgets idle). ~20s cadence stays inside the daemon's 45s lease TTL.
-     */
-    private fun holdWidgetViewingLease() {
-        val sid = _uiState.value.sessionId
+    /** The currently visible chat renews its lease. Hidden destinations let it expire. */
+    suspend fun watchLiveWidgets() {
+        val sid = liveState.value.sessionId
         if (sid.isBlank()) return
-        viewModelScope.launch {
-            while (true) {
-                repo.widgetViewing(sid, active = true, kind = "chat")
-                delay(20_000)
-            }
+        while (true) {
+            repo.widgetViewing(sid, active = true, kind = "chat")
+            delay(20_000)
         }
     }
 
@@ -172,9 +171,9 @@ class ChatViewModel(
                     page.events.forEach(::fold)
                     lastSeenSeq = page.lastSeq
                     beforeSeq = page.beforeSeq
-                    _uiState.update { it.copy(hasOlder = beforeSeq != null, busy = page.state == "running") }
+                    _uiState.update { it.copy(hasOlder = beforeSeq != null, busy = page.state == "running", historyLoading = false) }
                 }
-                .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
+                .onFailure { e -> _uiState.update { it.copy(error = e.message, historyLoading = false) } }
             historyReplayed = true
             // Signal in BOTH outcomes so a failed history load can't wedge the live
             // stream forever.
@@ -192,8 +191,12 @@ class ChatViewModel(
                     val older = renderOlder(page.events, cursor)
                     beforeSeq = page.beforeSeq
                     val ids = older.mapTo(mutableSetOf()) { it.id }
-                    _uiState.update { it.copy(items = older + it.items.filterNot { row -> row.id in ids },
-                        hasOlder = beforeSeq != null) }
+                    _uiState.update { state ->
+                        val currentWidgets = state.items.filterIsInstance<ChatItem.Widget>().associateBy { it.id }
+                        val earlierRows = older.map { if (it is ChatItem.Widget) currentWidgets[it.id] ?: it else it }
+                        state.copy(items = earlierRows + state.items.filterNot { row -> row.id in ids },
+                            hasOlder = beforeSeq != null)
+                    }
                 }
                 .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
             _uiState.update { it.copy(loadingOlder = false) }
@@ -294,9 +297,10 @@ class ChatViewModel(
         // place (live updates); remove/clear drop one/all. Scoped to this session.
         viewModelScope.launch {
             repo.widgetEvents.collect { w ->
+                if (w.sessionId != null && w.sessionId != _uiState.value.sessionId) return@collect
                 when (w.op) {
                     "render" -> {
-                        if (w.sessionId != null && w.sessionId != _uiState.value.sessionId) return@collect
+                        if (w.target !in listOf("chat", "both")) return@collect
                         if (w.spec == null) return@collect
                         upsertWidget(
                             ChatItem.Widget(
@@ -307,10 +311,10 @@ class ChatViewModel(
                         )
                     }
                     "remove" -> _uiState.update { st ->
-                        st.copy(items = st.items.filterNot { it is ChatItem.Widget && it.id == w.id })
+                        st.copy(items = st.items.filterNot { it is ChatItem.Widget && !it.serverOwned && it.id == w.id })
                     }
                     "clear" -> _uiState.update { st ->
-                        st.copy(items = st.items.filterNot { it is ChatItem.Widget })
+                        st.copy(items = st.items.filterNot { it is ChatItem.Widget && !it.serverOwned })
                     }
                 }
             }
@@ -343,7 +347,7 @@ class ChatViewModel(
 
     private fun upsertWidget(item: ChatItem.Widget) = _uiState.update { st ->
         val idx = st.items.indexOfFirst { it is ChatItem.Widget && it.id == item.id }
-        if (idx >= 0) st.copy(items = st.items.toMutableList().also { it[idx] = item })
+        if (idx >= 0) st.copy(items = st.items.toMutableList().also { it[idx] = item.copy(liveValues = (st.items[idx] as ChatItem.Widget).liveValues) })
         else st.copy(items = st.items + item)
     }
 
@@ -537,7 +541,7 @@ class ChatViewModel(
         val live = historyReplayed && replayState == null
         // Any live, non-terminal event means the model is working — don't rely on
         // turn_started alone (older daemons never sent one for Claude brains).
-        if (live && ev.kind != "final" && ev.kind != "error" && ev.kind != "usage" && ev.kind != "chat_card"
+        if (live && ev.kind != "final" && ev.kind != "error" && ev.kind !in listOf("usage", "chat_card", "widget_state", "attachment")
             && !_uiState.value.busy) {
             _uiState.update { it.copy(busy = true) }
         }
@@ -547,7 +551,11 @@ class ChatViewModel(
                 // one is somehow still open, leave that item's endedAtMs untouched
                 // (don't fabricate a freeze time for it here).
                 currentThinkingId = null
-                _uiState.update { it.copy(busy = true) }
+                _uiState.update { it.copy(busy = true, partial = "", completedAt = null) }
+            }
+            "message_delta" -> if (live && !ev.text.isNullOrEmpty()) {
+                freezeThinking()
+                _uiState.update { it.copy(partial = (it.partial + ev.text).take(12_000)) }
             }
             "thinking" -> ev.text?.let { chunk -> appendOrAppendThinking(chunk) }
             "message" -> {
@@ -556,7 +564,7 @@ class ChatViewModel(
                 if (role != "user") lastAssistantText = ev.text
                 // Live assistant replies stream in with a typewriter reveal; the
                 // history replay (and user echoes) render fully at once.
-                val streaming = live && role != "user"
+                val streaming = live && role != "user" && _uiState.value.partial.isEmpty()
                 val messageId = ev.str("message_id")?.takeIf { role == "user" && it.isNotBlank() }
                 val item = ChatItem.Message(
                     id = messageId?.let { "message-$it" } ?: nextId(),
@@ -564,10 +572,13 @@ class ChatViewModel(
                     text = ev.text.orEmpty(),
                     streaming = streaming,
                 )
-                if (messageId == null) appendItem(item) else _uiState.update { state ->
-                    val index = state.items.indexOfFirst { it.id == item.id }
-                    state.copy(items = if (index < 0) state.items + item else
-                        state.items.toMutableList().apply { set(index, item) })
+                _uiState.update { state ->
+                    val index = if (messageId == null) -1 else state.items.indexOfFirst { it.id == item.id }
+                    state.copy(
+                        partial = if (role == "user") state.partial else "",
+                        items = if (index < 0) state.items + item else
+                            state.items.toMutableList().apply { set(index, item) },
+                    )
                 }
             }
             "tool_call" -> {
@@ -589,13 +600,47 @@ class ChatViewModel(
                     ChatItem.Diff(nextId(), path = ev.path ?: "(file)", patch = ev.patch.orEmpty()),
                 )
             }
+            "attachment" -> ChatItem.Attachment.from(ev, _uiState.value.sessionId)?.let { attachment ->
+                _uiState.update { state ->
+                    if (state.items.any { it.id == attachment.id }) state else state.copy(items = state.items + attachment)
+                }
+            }
+            "widget_state" -> {
+                val id = ev.str("card_id") ?: return
+                val values = ev.fields.get("values")?.takeIf { it.isJsonObject }?.toString() ?: return
+                _uiState.update { state ->
+                    state.copy(items = state.items.map { item ->
+                        if (item is ChatItem.Widget && item.id == "widget-$id") item.copy(liveValues = values) else item
+                    })
+                }
+            }
             "chat_card" -> {
                 freezeThinking()
                 val id = ev.str("card_id") ?: return
                 when (ev.str("card_type")) {
-                    "connectors" -> appendItem(ChatItem.ConnectorSettings("card-$id"))
-                    "setup_review" -> appendItem(ChatItem.SetupReview("card-$id",
-                        ev.obj("card")?.get("name")?.asString?.takeIf { it.isNotBlank() }))
+                    "widget" -> {
+                        val spec = ev.fields.get("spec")?.takeIf { it.isJsonObject } ?: return
+                        upsertWidget(ChatItem.Widget(
+                            "widget-$id", ev.str("title").orEmpty(), spec.toString(),
+                            serverOwned = true, sessionId = _uiState.value.sessionId,
+                        ))
+                    }
+                    "connectors" -> {
+                        val card = ev.fields.get("card")?.takeIf { it.isJsonObject }?.asJsonObject
+                        appendItem(ChatItem.ConnectorSettings(
+                            "card-$id", card?.str("service").orEmpty(), card?.str("bot_id").orEmpty(), card?.str("purpose").orEmpty(),
+                        ))
+                    }
+                    "setup_review", "specialist_review" -> {
+                        val name = ev.obj("card")?.get("name")?.asString?.takeIf { it.isNotBlank() }
+                        val reviewId = id.takeIf { ev.str("card_type") == "specialist_review" }
+                        _uiState.update { state ->
+                            val item = ChatItem.SetupReview("card-$id", name, reviewId)
+                            val index = state.items.indexOfFirst { it.id == item.id }
+                            state.copy(items = if (index < 0) state.items + item else
+                                state.items.toMutableList().apply { set(index, item) })
+                        }
+                    }
                     "approval" -> {
                         val data = com.google.gson.JsonObject().apply {
                             addProperty("approval_id", id)
@@ -626,12 +671,16 @@ class ChatViewModel(
                 freezeThinking()
                 appendItem(ChatItem.Error(nextId(), ev.message ?: "error"))
                 finishStreaming(hapticComplete = false)
-                _uiState.update { it.copy(busy = false) }
+                _uiState.update { it.copy(busy = false, partial = "") }
             }
             "final" -> {
                 freezeThinking()
                 finishStreaming(hapticComplete = live && ev.bool("cancelled") != true)
-                _uiState.update { it.copy(busy = false) }
+                _uiState.update { st ->
+                    val completed = live && ev.bool("cancelled") != true && ev.bool("success") != false &&
+                        st.items.lastOrNull() !is ChatItem.Error
+                    st.copy(busy = false, partial = "", completedAt = if (completed) System.currentTimeMillis() else null)
+                }
                 // Speak the turn's final assistant message if read-back is on.
                 val reply = lastAssistantText
                 lastAssistantText = null

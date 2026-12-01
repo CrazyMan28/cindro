@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QString>
+#include <QList>
 
 #ifdef Q_OS_UNIX
 namespace jarvis {
@@ -23,7 +24,19 @@ public:
         uint permissions = 0;
     };
 
+    struct Entry {
+        QString name;
+        bool directory = false;
+        qint64 size = 0;
+    };
+    struct Listing {
+        Status status = Status::IoError;
+        QList<Entry> entries;
+        bool truncated = false;
+    };
+
     explicit FileBroker(QString root, qint64 byteLimit);
+    Listing list(const QString &path, const QString &query, qsizetype resultLimit) const;
     Result read(const QString &path) const;
     Result inspect(const QString &path, const QByteArray &knownVersion, const QString &knownHash) const;
     Result write(const QString &path, const QByteArray &contents,

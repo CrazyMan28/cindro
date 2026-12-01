@@ -84,8 +84,9 @@ private:
     Options m_opts;
     QProcess *m_proc = nullptr;
     QByteArray m_stdoutBuf;
+    QByteArray m_stderrTail;
     bool m_busy = false;
-    bool m_sawUsage = false; // ensure we synthesize final after usage exactly once
+    bool m_protocolFailed = false;
     // The codex conversation/thread id from the first turn's `thread.started`.
     // Subsequent turns spawn `codex exec resume <id>` so the model KEEPS the
     // conversation context instead of starting fresh every message.

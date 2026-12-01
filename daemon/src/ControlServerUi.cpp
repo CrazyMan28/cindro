@@ -16,6 +16,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 
 namespace jarvis {
 
@@ -25,6 +26,12 @@ QJsonObject defaultUiPrefs()
     return QJsonObject{{QStringLiteral("detail"), QStringLiteral("simple")},
                        {QStringLiteral("screens"), QJsonObject()},
                        {QStringLiteral("motion"), QStringLiteral("full")},
+                       {QStringLiteral("theme"), QStringLiteral("dark")},
+                       {QStringLiteral("accent"), QString()},
+                       {QStringLiteral("density"), QStringLiteral("comfortable")},
+                       {QStringLiteral("chat_scale"), 100},
+                       {QStringLiteral("animation_intensity"), 100},
+                       {QStringLiteral("ambient"), false},
                        {QStringLiteral("boot"), true},
                        {QStringLiteral("track"), true},
                        {QStringLiteral("pins"), QJsonArray()},
@@ -123,6 +130,40 @@ Response ControlServer::dispatchUi(const Request &req)
             return bad(QStringLiteral("motion must be full | reduced"));
         cur.insert(QStringLiteral("motion"), mo);
     }
+    if (patch.contains(QStringLiteral("theme"))) {
+        const QString value = patch.value(QStringLiteral("theme")).toString();
+        if (!QStringList{QStringLiteral("dark"), QStringLiteral("light"), QStringLiteral("system")}.contains(value))
+            return bad(QStringLiteral("Choose Dark, Light or System."));
+        cur.insert(QStringLiteral("theme"), value);
+    }
+    if (patch.contains(QStringLiteral("accent"))) {
+        const auto value = patch.value(QStringLiteral("accent"));
+        static const QRegularExpression rgb(QStringLiteral("^#[0-9a-fA-F]{6}$"));
+        if (!value.isString() || (!value.toString().isEmpty() && !rgb.match(value.toString()).hasMatch()))
+            return bad(QStringLiteral("Choose a valid accent color."));
+        cur.insert(QStringLiteral("accent"), value.toString().toLower());
+    }
+    if (patch.contains(QStringLiteral("density"))) {
+        const QString value = patch.value(QStringLiteral("density")).toString();
+        if (!QStringList{QStringLiteral("compact"), QStringLiteral("comfortable"), QStringLiteral("spacious")}.contains(value))
+            return bad(QStringLiteral("Choose Compact, Comfortable or Spacious."));
+        cur.insert(QStringLiteral("density"), value);
+    }
+    for (const auto &key : {QStringLiteral("chat_scale"), QStringLiteral("animation_intensity")}) {
+        if (!patch.contains(key))
+            continue;
+        const auto value = patch.value(key);
+        const bool chat = key == QStringLiteral("chat_scale");
+        const int percent = value.toInt();
+        if (percent < (chat ? 85 : 50) || percent > (chat ? 140 : 100))
+            return bad(QStringLiteral("Choose a percentage within the supported range."));
+        cur.insert(key, percent);
+    }
+    if (patch.contains(QStringLiteral("ambient"))) {
+        if (!patch.value(QStringLiteral("ambient")).isBool())
+            return bad(QStringLiteral("Choose whether to show ambient effects."));
+        cur.insert(QStringLiteral("ambient"), patch.value(QStringLiteral("ambient")));
+    }
     if (patch.contains(QStringLiteral("boot"))) {
         if (!patch.value(QStringLiteral("boot")).isBool())
             return bad(QStringLiteral("boot must be true | false"));
@@ -146,13 +187,12 @@ Response ControlServer::dispatchUi(const Request &req)
         cur.insert(QStringLiteral("pins"), pins);
     }
     cur.insert(QStringLiteral("rev"), cur.value(QStringLiteral("rev")).toInt() + 1);
-    m_uiPrefs = cur;
     QDir().mkpath(dataDir());
     QSaveFile f(dataDir() + QStringLiteral("/ui_prefs.json")); // atomic: a crash never loses prefs
-    if (f.open(QIODevice::WriteOnly)) {
-        f.write(QJsonDocument(cur).toJson(QJsonDocument::Indented));
-        f.commit();
-    }
+    const QByteArray data = QJsonDocument(cur).toJson(QJsonDocument::Indented);
+    if (!f.open(QIODevice::WriteOnly) || f.write(data) != data.size() || !f.commit())
+        return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Cindro could not save your appearance settings."));
+    m_uiPrefs = cur;
     broadcastAdminEvent(QStringLiteral("ui.prefs.changed"), cur);
     emit uiPrefsChanged(cur);
     return Response::success(req.id, cur);

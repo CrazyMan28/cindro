@@ -1,16 +1,10 @@
-// windows/shell/main.cpp — Windows COPY of desktop/src/main.cpp, edited (not
-// byte-identical): two Windows-only additions layered on the shared body — a
-// MessageBoxW surfaced when QML fails to load (a silent exit on Windows looks
-// like nothing happened) and a forced windowController->present() on first
-// launch (belt-and-suspenders in case the QML onCompleted show path hiccuped).
-// It is compiled INSTEAD of the original on Windows via include-path
-// precedence: windows/shell/ is searched BEFORE desktop/src/, so #include
-// "WindowController.h" resolves to the Windows controller (tray + global hotkey,
-// no LayerShellQt) while "Bridge.h"/"FrameProvider.h" still resolve to the shared,
-// read-only desktop sources. The Linux original is never edited.
+// Windows entry point for the shared Qt Quick desktop interface.
 
+#include <QCryptographicHash>
+#include <QDeadlineTimer>
 #include <QFont>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
@@ -18,10 +12,14 @@
 #include <QLocalSocket>
 #include <QCommandLineParser>
 #include <QSettings>
+#include <QStandardPaths>
+#include <QThread>
 #include <QObject>
 #include <QTimer>
 #include <QUrl>
 #include <QtQml>
+#include <memory>
+#include <shobjidl.h>
 
 #include "Bridge.h"
 #include "FrameProvider.h"
@@ -29,38 +27,61 @@
 
 namespace {
 
-constexpr auto kIpcName = "cindro-sidebar";
+constexpr wchar_t kAppUserModelId[] = L"Cindro.Desktop";
 
-// Best-effort single-instance toggle: if an instance is already listening on the
-// local socket, send it a "toggle" line and return true (caller should exit).
-bool sendToggleToRunningInstance()
+QString instanceName()
 {
-    QLocalSocket socket;
-    socket.connectToServer(QString::fromLatin1(kIpcName));
-    if (!socket.waitForConnected(300))
-        return false;
-    socket.write("toggle\n");
-    socket.flush();
-    socket.waitForBytesWritten(300);
-    socket.disconnectFromServer();
-    return true;
+    DWORD session = 0;
+    ::ProcessIdToSessionId(::GetCurrentProcessId(), &session);
+    const QByteArray profile = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation).toUtf8();
+    const QByteArray fingerprint = QCryptographicHash::hash(profile, QCryptographicHash::Sha256).toHex();
+    return QStringLiteral("cindro-sidebar-%1-%2").arg(session).arg(QString::fromLatin1(fingerprint));
+}
+
+bool forwardLaunch(const QString &endpoint, const QByteArray &command)
+{
+    // A simultaneous launch may find the first instance before its pipe is ready.
+    QDeadlineTimer deadline(5000);
+    do {
+        QLocalSocket socket;
+        socket.connectToServer(endpoint);
+        if (socket.waitForConnected(100)) {
+            ULONG serverPid = 0;
+            if (::GetNamedPipeServerProcessId(reinterpret_cast<HANDLE>(socket.socketDescriptor()), &serverPid))
+                ::AllowSetForegroundWindow(serverPid);
+
+            socket.write(command + '\n');
+            socket.flush();
+            if (!socket.canReadLine())
+                socket.waitForReadyRead(5000);
+            return socket.readLine() == "ok\n";
+        }
+        QThread::msleep(30);
+    } while (!deadline.hasExpired());
+    return false;
 }
 
 } // namespace
 
 int main(int argc, char **argv)
 {
+    ::SetCurrentProcessExplicitAppUserModelID(kAppUserModelId);
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("cindro-sidebar"));
+    app.setApplicationDisplayName(QStringLiteral("Cindro"));
     app.setOrganizationName(QStringLiteral("cindro"));
     app.setOrganizationDomain(QStringLiteral("cindro.local"));
+    app.setWindowIcon(QIcon(QStringLiteral(":/jarvis.ico")));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Cindro desktop app"));
     parser.addHelpOption();
     QCommandLineOption toggleOpt(QStringLiteral("toggle"),
-                                 QStringLiteral("Toggle a running instance, else show."));
+                                 QStringLiteral("Show or hide a running instance, else show."));
     parser.addOption(toggleOpt);
+    QCommandLineOption presentIfRunningOpt(QStringLiteral("present-if-running"),
+        QStringLiteral("Bring an existing Cindro window forward. Exit with 1 if Cindro is closed."));
+    parser.addOption(presentIfRunningOpt);
     // Design preview: seeds a sample transcript in QML (read via Qt.application.arguments).
     QCommandLineOption demoOpt(QStringLiteral("demo"),
                                QStringLiteral("Seed sample transcript content (design preview)."));
@@ -103,18 +124,41 @@ int main(int argc, char **argv)
     parser.addOption(peekOpt);
     parser.process(app);
 
-    if (parser.isSet(toggleOpt)) {
-        // If another instance is up, toggle it and quit. Otherwise fall through and show.
-        if (sendToggleToRunningInstance())
-            return 0;
+    const bool diagnostics = parser.isSet(selftestOpt) || parser.isSet(shotOpt);
+    const QString endpoint = instanceName();
+    const QString mutexName = QStringLiteral("Local\\") + endpoint;
+    using MutexHandle = std::unique_ptr<void, decltype(&::CloseHandle)>;
+    MutexHandle instance(nullptr, &::CloseHandle);
+    QLocalServer server;
+    if (parser.isSet(presentIfRunningOpt)) {
+        instance.reset(::OpenMutexW(SYNCHRONIZE, FALSE, reinterpret_cast<LPCWSTR>(mutexName.utf16())));
+        if (!instance)
+            return ::GetLastError() == ERROR_FILE_NOT_FOUND ? 1 : 2;
+        return forwardLaunch(endpoint, "present") ? 0 : 2;
     }
-
-    // Become the singleton instance owner. Remove any stale socket first.
-    auto *server = new QLocalServer(&app);
-    if (!parser.isSet(selftestOpt) && !parser.isSet(shotOpt)) {
-        // UI diagnostics must not hijack a running instance's singleton socket.
-        QLocalServer::removeServer(QString::fromLatin1(kIpcName));
-        server->listen(QString::fromLatin1(kIpcName));
+    if (!diagnostics) {
+        HANDLE mutex = ::CreateMutexW(nullptr, FALSE, reinterpret_cast<LPCWSTR>(mutexName.utf16()));
+        const DWORD mutexStatus = ::GetLastError();
+        instance.reset(mutex);
+        if (!instance) {
+            qWarning("Cindro could not open the desktop instance lock (%lu)", mutexStatus);
+            return 2;
+        }
+        if (mutexStatus == ERROR_ALREADY_EXISTS) {
+            QByteArray command = "present";
+            if (parser.isSet(voiceOpt))
+                command = "voice";
+            else if (parser.isSet(toggleOpt))
+                command = "toggle";
+            else if (parser.isSet(hotkeyOpt))
+                command = "hotkey " + parser.value(hotkeyOpt).toUtf8();
+            return forwardLaunch(endpoint, command) ? 0 : 2;
+        }
+        server.setSocketOptions(QLocalServer::UserAccessOption);
+        if (!server.listen(endpoint)) {
+            qWarning("Cindro could not listen for desktop launches: %s", qPrintable(server.errorString()));
+            return 2;
+        }
     }
 
     QQmlApplicationEngine engine;
@@ -152,18 +196,19 @@ int main(int argc, char **argv)
         appFont.setFamilies({QStringLiteral("Geist"), appFont.family()});
         QGuiApplication::setFont(appFont);
     }
-    engine.rootContext()->setContextProperty(
-        QStringLiteral("reducedMotionDefault"),
-        qEnvironmentVariableIntValue("CINDRO_REDUCED_MOTION") == 1);
+    BOOL animationsEnabled = TRUE;
+    ::SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animationsEnabled, 0);
+    engine.rootContext()->setContextProperty(QStringLiteral("reducedMotionDefault"),
+        !animationsEnabled || qEnvironmentVariableIntValue("CINDRO_REDUCED_MOTION") == 1);
 
     // WindowController is QML_SINGLETON; register the concrete instance so C++
     // and QML share one object that survives engine teardown order.
-    if (parser.isSet(hotkeyOpt)) {
+    if (!diagnostics && parser.isSet(hotkeyOpt)) {
         unsigned mods = 0, vk = 0;
         if (WindowController::parseHotkey(parser.value(hotkeyOpt), &mods, &vk))
             QSettings().setValue(QStringLiteral("hotkey"), parser.value(hotkeyOpt));
     }
-    auto *windowController = new WindowController(&app);
+    auto *windowController = new WindowController(&app, !diagnostics);
     qmlRegisterSingletonInstance("CindroSidebar", 1, 0, "WindowController", windowController);
 
     engine.loadFromModule(QStringLiteral("CindroSidebar"), QStringLiteral("Main"));
@@ -207,8 +252,6 @@ int main(int argc, char **argv)
                 }
             }
             if (win) {
-                // Render at a desktop width so screenshots represent the docked/wide
-                // app (the float window is a narrow sidebar).
                 win->resize(1180, 760);
                 win->setVisible(true);
             }
@@ -230,20 +273,13 @@ int main(int argc, char **argv)
         return app.exec();
     }
 
-    // IPC toggle: hide the active surface if it's visible; otherwise re-show the
-    // current mode via the controller (which knows float vs dock).
-    QObject::connect(server, &QLocalServer::newConnection, &app,
-                     [server, windowController, bridge]() {
-        QLocalSocket *conn = server->nextPendingConnection();
+    QObject::connect(&server, &QLocalServer::newConnection, &app,
+                     [&server, windowController]() {
+        QLocalSocket *conn = server.nextPendingConnection();
         if (!conn)
             return;
-        // Idle/read timeout. A peer that connects but never writes would otherwise
-        // linger forever parented to &app — nothing frees it, since cleanup only
-        // fires on `disconnected`. Arm a one-shot timer (parented to conn, so it
-        // dies with the socket) that closes + deletes any connection which hasn't
-        // sent anything in time; the readyRead handler below stops it once a
-        // message arrives. abort() emits disconnected -> deleteLater, and calling
-        // deleteLater() more than once is safe.
+        constexpr int kMaxCommandBytes = 128;
+        conn->setReadBufferSize(kMaxCommandBytes + 1);
         auto *idle = new QTimer(conn);
         idle->setSingleShot(true);
         QObject::connect(idle, &QTimer::timeout, conn, [conn]() {
@@ -251,23 +287,37 @@ int main(int argc, char **argv)
             conn->deleteLater();
         });
         idle->start(3000);
-        QObject::connect(conn, &QLocalSocket::readyRead, conn, [conn, idle, windowController, bridge]() {
-            idle->stop();
-            const QByteArray cmd = conn->readAll().trimmed();
-            if (cmd == "toggle") {
-                if (windowController->mode() == QStringLiteral("hidden")) {
-                    windowController->dock();
-                    bridge->requestNewChat();   // opening Cindro -> fresh chat
-                } else if (windowController->docked()) {
-                    windowController->hideDock();
-                } else {
-                    windowController->undock(); // re-show floating
-                    bridge->requestNewChat();   // opening Cindro -> fresh chat
-                }
-            }
-            conn->disconnectFromServer();
-        });
         QObject::connect(conn, &QLocalSocket::disconnected, conn, &QLocalSocket::deleteLater);
+        const auto processCommand = [conn, idle, windowController]() {
+            if (conn->bytesAvailable() > kMaxCommandBytes) {
+                conn->abort();
+                return;
+            }
+            if (!conn->canReadLine() || conn->property("launchAcknowledged").toBool())
+                return;
+
+            conn->setProperty("launchAcknowledged", true);
+            const QByteArray command = conn->readLine().trimmed();
+            bool ok = true;
+            if (command == "present")
+                windowController->present();
+            else if (command == "voice") {
+                windowController->present();
+                windowController->openVoice();
+            } else if (command == "toggle")
+                windowController->toggleVisibility();
+            else if (command.startsWith("hotkey "))
+                ok = windowController->setHotkey(QString::fromUtf8(command.mid(7)));
+            else
+                ok = false;
+
+            conn->write(ok ? "ok\n" : "invalid\n");
+            // Let the client close after it reads the acknowledgement: disconnecting
+            // a Windows named pipe here can discard a response it has yet to read.
+            idle->start();
+        };
+        QObject::connect(conn, &QLocalSocket::readyRead, conn, processCommand);
+        processCommand();
     });
 
     // Kick off the control connection once the event loop is running.
@@ -278,12 +328,6 @@ int main(int argc, char **argv)
     // after the QML tree is up so Main.qml's onDrivingChanged maps the overlay.
     if (parser.isSet(drivingDemoOpt))
         QTimer::singleShot(0, bridge, &Bridge::startDrivingDemo);
-
-    // Windows: force-show the window on first launch (belt-and-suspenders in case
-    // the QML onCompleted show path hiccuped) so the GUI always appears.
-    QTimer::singleShot(0, windowController, [windowController]() {
-        windowController->present();
-    });
 
     return app.exec();
 }

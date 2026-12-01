@@ -19,25 +19,26 @@ import com.cindro.app.R
  * id. Tapping the widget opens the app.
  */
 open class JarvisWidgetProvider : AppWidgetProvider() {
+    protected open val previewTile = false
 
     override fun onUpdate(context: Context, mgr: AppWidgetManager, appWidgetIds: IntArray) {
         for (id in appWidgetIds) {
             // A freshly-placed instance (e.g. from the 1-click pin) adopts the
             // stashed pending bind so it shows the right widget immediately.
-            if (WidgetBindings.widgetIdFor(context, id) == null)
+            if (!previewTile && WidgetBindings.widgetIdFor(context, id) == null)
                 WidgetBindings.consumePending(context, id)
-            renderInto(context, mgr, id)
+            renderInto(context, mgr, id, previewTile)
         }
     }
 
     override fun onAppWidgetOptionsChanged(
         context: Context, mgr: AppWidgetManager, appWidgetId: Int, newOptions: android.os.Bundle,
     ) {
-        renderInto(context, mgr, appWidgetId) // re-render at the new size
+        renderInto(context, mgr, appWidgetId, previewTile) // re-render at the new size
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == ACTION_PINNED) {
+        if (!previewTile && intent.action == ACTION_PINNED) {
             val appWidgetId = intent.getIntExtra(
                 AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
             if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
@@ -94,10 +95,11 @@ open class JarvisWidgetProvider : AppWidgetProvider() {
             }
         }
 
-        fun renderInto(context: Context, mgr: AppWidgetManager, appWidgetId: Int) {
+        fun renderInto(context: Context, mgr: AppWidgetManager, appWidgetId: Int, previewTile: Boolean = false) {
             val views = RemoteViews(context.packageName, R.layout.widget_jarvis)
-            val specJson = WidgetBindings.specFor(context, appWidgetId)
-            val title = WidgetBindings.titleFor(context, appWidgetId)
+            val preview = if (previewTile) WidgetPreviewStore.placed(context, appWidgetId) else null
+            val specJson = if (previewTile) preview?.spec else WidgetBindings.specFor(context, appWidgetId)
+            val title = if (previewTile) preview?.title ?: "Cindro preview" else WidgetBindings.titleFor(context, appWidgetId)
             val density = context.resources.displayMetrics.density
 
             val opts = mgr.getAppWidgetOptions(appWidgetId)
@@ -110,7 +112,7 @@ open class JarvisWidgetProvider : AppWidgetProvider() {
             val heightDp = (if (portrait) opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
                             else opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0))
                 .takeIf { it > 0 } ?: 120
-            val wpx = (minWidthDp * density).toInt().coerceAtLeast(120)
+            val wpx = (minWidthDp * density).toInt().coerceIn(120, 1400)
             val hpx = (heightDp * density).toInt().coerceIn(90, 1400)
 
             val specObj = specJson?.let {
@@ -122,7 +124,7 @@ open class JarvisWidgetProvider : AppWidgetProvider() {
             // widget gets a tall tile (instead of squishing every widget into the
             // same 3×2 default). Best-effort — launchers that honor the size hints
             // re-lay-out; others keep the user's drag size, which still works.
-            if (specObj != null) {
+            if (specObj != null && !previewTile) {
                 val naturalDp = (WidgetBitmapRenderer.naturalHeightPx(specObj, wpx, density)
                                  / density).toInt().coerceIn(110, 600)
                 // Only nudge when our target meaningfully differs from what's shown,
@@ -145,19 +147,29 @@ open class JarvisWidgetProvider : AppWidgetProvider() {
             }
             if (bitmap != null) {
                 views.setImageViewBitmap(R.id.widget_image, bitmap)
+                if (preview != null) {
+                    val summary = WidgetLauncherSnapshot.spokenSummary(specObj)
+                    views.setContentDescription(R.id.widget_root, "$summary. Open conversation in Cindro.")
+                }
                 views.setViewVisibility(R.id.widget_image, View.VISIBLE)
                 views.setViewVisibility(R.id.widget_placeholder, View.GONE)
             } else {
                 views.setViewVisibility(R.id.widget_image, View.GONE)
                 views.setViewVisibility(R.id.widget_placeholder, View.VISIBLE)
-                views.setTextViewText(R.id.widget_placeholder, "$title\nopen Cindro")
+                val hint = if (previewTile) "Open Cindro to save a preview" else "open Cindro"
+                views.setTextViewText(R.id.widget_placeholder, "$title\n$hint")
             }
 
+            val open = Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (preview != null) {
+                open.action = WidgetPreviewProvider.ACTION_OPEN_PREVIEW
+                open.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                open.data = android.net.Uri.Builder().scheme("cindro-widget").authority("open")
+                    .appendPath(preview.id).build()
+            }
             val tap = PendingIntent.getActivity(
-                context, appWidgetId,
-                Intent(context, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                context, appWidgetId, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             views.setOnClickPendingIntent(R.id.widget_root, tap)
             mgr.updateAppWidget(appWidgetId, views)

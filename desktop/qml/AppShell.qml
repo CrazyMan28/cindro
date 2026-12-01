@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
-import QtQuick.Effects
 import CindroSidebar
 
 // AppShell — the full multi-page application body. A slim left NavRail routes
@@ -86,13 +85,14 @@ Item {
     // Hold a live-widget viewer lease for the visible page so the engine only runs
     // a live widget while someone is watching it (battery). Chat -> the current
     // session's scope; Canvas/Widgets -> "all" (and replay so the tab isn't empty);
-    // any other page -> no lease (its live widgets idle until you come back).
-    //   0 Chat · 3 Canvas · 14 Widgets  (keep in sync with the page switch above)
+    // Voice -> the executive conversation; other pages release their viewer lease.
     function updateWidgetViewing() {
         if (!bridge)
             return
         if (currentIndex === 1) {                                    // Chat
             bridge.setPageViewing(bridge.sessionId, "chat")
+        } else if (currentIndex === voiceIndex) {
+            bridge.setPageViewing(bridge.voiceSessionId, "chat")
         } else if (currentIndex === 3) {                             // Computer (Full)
             // Watching the agent desktop = a viewer of this session, so the daemon's
             // idle-teardown keeps the nested desktop alive while it's on screen.
@@ -132,6 +132,10 @@ Item {
             if (shell.currentIndex === 3 || shell.currentIndex === 4)
                 shell.updateWidgetViewing()
         }
+        function onVoiceSessionIdChanged() {
+            if (shell.currentIndex === shell.voiceIndex)
+                shell.updateWidgetViewing()
+        }
     }
 
     // Set by the Chat loader so other pages (e.g. Skills /invoke) can inject into
@@ -144,6 +148,28 @@ Item {
 
     // Singleton-style access to shared inline widgets (Widgets.PillButton, etc.).
     // QML resolves `Widgets` inside pages because it's in the same module.
+
+    Rectangle {
+        anchors.fill: parent
+        color: Tokens.bg
+    }
+
+    function routeMotion(index) {
+        switch (index) {
+        case 1: return [12, 0, 1, 180]       // conversation enters along the rail
+        case 2: return [0, 0, 0.97, 210]     // voice stage opens around its center
+        case 3:
+        case 4: return [0, 0, 0.985, 185]    // desktop surface settles in place
+        case 5:
+        case 6: return [0, 8, 0.985, 190]    // cards rise into the canvas
+        case 9:
+        case 14: return [-8, 0, 1, 170]      // keep search and explorer aligned
+        case 13:
+        case 23: return [0, -9, 1, 155]      // recent activity arrives from above
+        case 22: return [10, 0, 1, 165]      // settings open beside their navigation
+        default: return [0, 6, 1, 165]
+        }
+    }
 
     RowLayout {
         anchors.fill: parent
@@ -208,18 +234,25 @@ Item {
                     property bool loadedOnce: index === 0 || index === 1
                     onActiveChanged: if (active) loadedOnce = true
 
-                    // M4: the prototype's pgIn — from opacity 0, translateY(10px),
-                    // scale .995, blur 6px — .42s cubic-bezier(.2,.8,.2,1). Leaving
-                    // pages fade out fast underneath.
+                    readonly property var motion: shell.routeMotion(index)
                     property real enterT: active ? 1 : 0
-                    Behavior on enterT { NumberAnimation { duration: Theme.reducedMotion ? 0 : (pageWrap.active ? 420 : 160); easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0.8, 0.2, 1, 1, 1] } }
+                    Behavior on enterT {
+                        NumberAnimation {
+                            duration: Theme.animatedDuration(pageWrap.active ? pageWrap.motion[3] : 95)
+                            easing.type: Easing.OutCubic
+                        }
+                    }
                     transform: [
-                        Translate { y: (1 - pageWrap.enterT) * 10 },
-                        Scale { origin.x: pageWrap.width / 2; origin.y: pageWrap.height / 2
-                                xScale: 0.995 + 0.005 * pageWrap.enterT; yScale: xScale }
+                        Translate {
+                            x: (1 - pageWrap.enterT) * pageWrap.motion[0]
+                            y: (1 - pageWrap.enterT) * pageWrap.motion[1]
+                        },
+                        Scale {
+                            origin.x: pageWrap.width / 2; origin.y: pageWrap.height / 2
+                            xScale: pageWrap.motion[2] + (1 - pageWrap.motion[2]) * pageWrap.enterT
+                            yScale: xScale
+                        }
                     ]
-                    layer.enabled: !Theme.reducedMotion && pageWrap.enterT > 0.01 && pageWrap.enterT < 0.99
-                    layer.effect: MultiEffect { blurEnabled: true; blurMax: 12; blur: (1 - pageWrap.enterT) * 0.5 }
 
                     Loader {
                         anchors.fill: parent
@@ -263,6 +296,17 @@ Item {
             }
         }
         }
+    }
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: 2
+        color: Tokens.accent
+        visible: opacity > 0
+        opacity: Theme.ambient ? 0.45 : 0
+        Behavior on opacity { NumberAnimation { duration: Theme.animatedDuration(180) } }
     }
 
     // ---- ⌘K command palette (quick-switcher) ------------------------------
@@ -331,7 +375,7 @@ Item {
             Connections { target: shell; function onBotRequested(id, message) { botsPage.pick(id, message) } }
         }
     }
-    Component { id: voiceComp;    VoiceMode {} }
+    Component { id: voiceComp;    VoiceMode { activePage: shell.currentIndex === shell.voiceIndex } }
     Component { id: computerComp; ComputerPage { pageVisible: shell.currentIndex === 3 } }
     Component { id: browserComp;  BrowserPage {} }
     Component {

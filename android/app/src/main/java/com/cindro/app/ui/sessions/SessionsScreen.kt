@@ -194,6 +194,7 @@ fun SessionsScreen(
 
 }
 
+@Composable
 private fun brainColor(brain: String?): Color = when (brain?.lowercase()) {
     "codex" -> JarvisPalette.Accent
     "claude" -> Color(0xFFFF9D5C)   // warm amber
@@ -201,6 +202,7 @@ private fun brainColor(brain: String?): Color = when (brain?.lowercase()) {
     else -> JarvisPalette.TextSecondary
 }
 
+@Composable
 private fun stateColor(state: String?): Color = when (state?.lowercase()) {
     "working", "running", "busy" -> JarvisPalette.Success
     "paused" -> JarvisPalette.Warning

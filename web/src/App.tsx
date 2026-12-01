@@ -77,7 +77,7 @@ export function App() {
           />
         }
       >
-        <div class="app-shell">
+        <div class="app-shell" data-active-page={page()}>
           <NavRail current={page} onNavigate={navigate} />
           <div class="app-main">
             <HudStatusStrip onOpenPalette={() => setPaletteOpen(true)} />

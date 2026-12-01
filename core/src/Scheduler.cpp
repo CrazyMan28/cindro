@@ -411,7 +411,7 @@ QString Scheduler::create(const QString &name, const QString &cronExpr, const QS
                           const QString &brain, const QString &model,
                           const QString &profile, bool enabled,
                           const QString &targetRef, const QString &reportThread,
-                          const QString &webhookToken)
+                          const QString &webhookToken, const QString &tz)
 {
     const CronSpec spec = CronSpec::parse(cronExpr);
     if (!spec.valid()) {
@@ -420,6 +420,11 @@ QString Scheduler::create(const QString &name, const QString &cronExpr, const QS
     }
     if (prompt.trimmed().isEmpty()) {
         m_lastError = QStringLiteral("prompt is required");
+        return QString();
+    }
+
+    if (!validTz(tz)) {
+        m_lastError = QStringLiteral("Choose a valid time zone.");
         return QString();
     }
 
@@ -434,7 +439,7 @@ QString Scheduler::create(const QString &name, const QString &cronExpr, const QS
     r.enabled = enabled;
     r.created = QDateTime::currentMSecsSinceEpoch();
     r.lastRun = 0;
-    const QDateTime next = spec.nextAfter(QDateTime::currentDateTime());
+    const QDateTime next = spec.nextAfter(QDateTime::currentDateTime(), tz);
     r.nextRun = (enabled && next.isValid()) ? next.toMSecsSinceEpoch() : 0;
     r.targetRef = targetRef;
     r.reportThread = reportThread;
@@ -444,8 +449,8 @@ QString Scheduler::create(const QString &name, const QString &cronExpr, const QS
     q.prepare(QStringLiteral(
         "INSERT INTO schedules"
         " (id,name,cron,prompt,brain,model,profile,enabled,next_run,last_run,created,"
-        "  target_ref,report_thread,webhook_token)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
+        "  target_ref,report_thread,webhook_token,tz)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
     q.addBindValue(r.id);
     q.addBindValue(r.name);
     q.addBindValue(r.cron);
@@ -460,6 +465,7 @@ QString Scheduler::create(const QString &name, const QString &cronExpr, const QS
     q.addBindValue(r.targetRef);
     q.addBindValue(r.reportThread);
     q.addBindValue(r.webhookToken);
+    q.addBindValue(tz);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return QString();

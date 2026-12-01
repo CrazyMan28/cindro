@@ -15,8 +15,25 @@ Item {
     ListModel { id: memModel }
     property bool searching: false   // true while showing search results (scored)
     property string query: ""
+    property bool loading: false
+    property bool showBackup: false
+    property var memories: []
+    property var companions: []
+
+    function ownerName(id) {
+        return (companions.find(bot => bot.id === id || bot.name === id) || {}).name ||
+            (id === "user" ? qsTr("My memories") : qsTr("Companion"))
+    }
+
+    function applyFilters() {
+        memModel.clear()
+        for (const memory of memories)
+            if (visibleRow(memory.kind, memory.owner)) memModel.append(memory)
+    }
 
     function refresh() {
+        if (!bridge.connected) return
+        loading = true
         if (page.query.trim().length > 0)
             bridge.memorySearch(page.query.trim())
         else
@@ -30,14 +47,22 @@ Item {
 
     Connections {
         target: bridge
-        function onConnectedChanged() { if (bridge.connected) { page.refresh(); page.reloadV2() } }
+        function onConnectedChanged() {
+            if (bridge.connected) { page.refresh(); page.reloadV2() }
+            else page.loading = false
+        }
+        function onTeamResult(method, result, error) {
+            if (method === "bots.list" && !error) page.companions = result.bots || []
+        }
         function onMemoriesListed(memories, isSearch) {
+            if (isSearch !== (page.query.trim().length > 0)) return
             page.searching = isSearch
-            memModel.clear()
+            page.loading = false
+            const rows = []
             for (var i = 0; i < memories.length; i++) {
                 var m = memories[i]
                 var tags = m.tags !== undefined ? m.tags : []
-                memModel.append({
+                rows.push({
                     "mid": m.id !== undefined ? ("" + m.id) : "",
                     "text": m.text !== undefined ? m.text : "",
                     "tagsCsv": Array.isArray(tags) ? tags.join(", ") : ("" + tags),
@@ -51,6 +76,8 @@ Item {
                     "verified": !!m.verified
                 })
             }
+            page.memories = rows
+            page.applyFilters()
         }
         // After add/remove the bridge re-queries memory.list; if a search is live,
         // re-run it so the view reflects the mutation in context.
@@ -64,6 +91,8 @@ Item {
     property string tab: "memories"     // memories | timeline | settings
     property string kindFilter: ""
     property string ownerFilter: ""
+    onKindFilterChanged: applyFilters()
+    onOwnerFilterChanged: applyFilters()
     property string openId: ""          // row whose history is expanded
     property var revisions: []
     property var episodes: []
@@ -73,6 +102,7 @@ Item {
     function reloadV2() {
         if (!bridge.connected) return
         bridge.intelCall("memory.bots", {})
+        bridge.teamCall("bots.list", {})
         if (tab === "timeline") bridge.intelCall("memory.timeline", { "limit": 80 })
         if (tab === "settings") bridge.intelCall("memory.settings.get", {})
     }
@@ -127,31 +157,35 @@ Item {
             subtitle: "What each bot remembers, where it came from, and when it was used. Correct, pin or forget anything."
         }
 
-        // E16.10 / E16.23: tabs + filters (default view stays clean)
-        RowLayout {
+        Seg {
+            options: [["memories", qsTr("Memories")], ["timeline", qsTr("Timeline")], ["settings", qsTr("Settings")]]
+            value: page.tab
+            onPicked: value => page.tab = value
+        }
+        GridLayout {
             Layout.fillWidth: true
-            spacing: 8
-            Repeater {
-                model: [["memories", "Memories"], ["timeline", "Timeline"], ["settings", "Settings"]]
-                delegate: Widgets.PillButton {
-                    required property var modelData
-                    label: modelData[1]
-                    primary: page.tab === modelData[0]
-                    onClicked: page.tab = modelData[0]
-                }
+            visible: page.tab === "memories"
+            columns: width >= 450 ? 2 : 1
+            columnSpacing: 10
+            ModelChoice {
+                label: qsTr("Category")
+                key: page.kindFilter
+                options: [
+                    {key: "", label: qsTr("All categories")}, {key: "fact", label: qsTr("Facts")},
+                    {key: "preference", label: qsTr("Preferences")}, {key: "person", label: qsTr("People")},
+                    {key: "project", label: qsTr("Projects")}, {key: "responsibility", label: qsTr("Responsibilities")},
+                    {key: "deadline", label: qsTr("Deadlines")}, {key: "goal", label: qsTr("Goals")},
+                    {key: "procedure", label: qsTr("Procedures")}, {key: "engineering", label: qsTr("Engineering")},
+                    {key: "instruction", label: qsTr("Instructions")}
+                ]
+                onPicked: value => page.kindFilter = value
             }
-            Item { Layout.fillWidth: true }
-            ComboBox {
-                visible: page.tab === "memories"
-                model: ["all kinds", "fact", "preference", "person", "project", "responsibility", "deadline", "goal",
-                        "procedure", "engineering", "instruction"]
-                onActivated: page.kindFilter = currentIndex === 0 ? "" : currentText
-            }
-            ComboBox {
-                id: ownerBox
-                visible: page.tab === "memories"
-                model: ["everyone"].concat(Object.keys(page.owners))
-                onActivated: page.ownerFilter = currentIndex === 0 ? "" : currentText
+            ModelChoice {
+                label: qsTr("Remembered by")
+                key: page.ownerFilter
+                options: [{key: "", label: qsTr("Everyone")}].concat(
+                    Object.keys(page.owners).map(id => ({key: id, label: page.ownerName(id)})))
+                onPicked: value => page.ownerFilter = value
             }
         }
         Text {
@@ -210,14 +244,14 @@ Item {
             Layout.fillWidth: true
             visible: page.tab === "settings"
             spacing: 10
-            CheckBox {
-                text: "Local embeddings (typo-tolerant recall, runs on the server, no download)"
+            CindroSwitch {
+                text: qsTr("Find related memories even if the words differ")
                 checked: !!page.memSettings.embeddings
                 onToggled: bridge.intelCall("memory.settings.set", { "embeddings": checked })
             }
             RowLayout {
                 Text { text: "Forget machine-captured memories after"; color: Theme.text; font.pixelSize: 13 }
-                SpinBox {
+                CindroSpinBox {
                     from: 0; to: 3650
                     value: page.memSettings.retention_days || 0
                     onValueModified: bridge.intelCall("memory.settings.set", { "retention_days": value })
@@ -232,8 +266,15 @@ Item {
                 onAccepted: bridge.intelCall("memory.settings.set", {
                     "never_store": text.split(",").map(function (x) { return x.trim() }).filter(function (x) { return x.length > 0 }) })
             }
-            Widgets.PillButton {
-                label: "Export all memory (JSON)"
+            Btn {
+                text: page.showBackup ? qsTr("Hide backup options") : qsTr("Backup options")
+                variant: "ghost"
+                onClicked: page.showBackup = !page.showBackup
+            }
+            Btn {
+                visible: page.showBackup
+                text: qsTr("Copy memory backup")
+                enabledBtn: bridge.connected
                 onClicked: bridge.intelCall("memory.export", {})
             }
             Item { Layout.fillHeight: true }
@@ -286,7 +327,7 @@ Item {
                 Widgets.StyledField {
                     id: addField
                     Layout.fillWidth: true
-                    placeholder: "Remember this…  (tag with #work #project)"
+                    placeholder: qsTr("What should Cindro remember?")
                     onAccepted: page.commitAdd()
                 }
                 Widgets.PillButton {
@@ -298,44 +339,33 @@ Item {
             }
         }
 
-        // ---- empty state ---------------------------------------------------
         Item {
+            id: memorySkeleton
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: memModel.count === 0 && page.tab === "memories"
-
-            ColumnLayout {
-                anchors.centerIn: parent
-                spacing: 12
-                width: parent.width - 60
-
-                BotFace {
-                    Layout.alignment: Qt.AlignHCenter
-                    size: 84
-                    state: "idle"
-                }
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: page.searching ? "NO MATCHES" : "MEMORY EMPTY"
-                    color: Theme.accentBright
-                    font.family: Theme.fontDisplay
-                    font.pixelSize: 15
-                    font.weight: Font.DemiBold
-                    font.letterSpacing: Theme.trackMid
-                }
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    text: page.searching
-                          ? "No stored memory matches that query."
-                          : "Anything you ask Cindro to remember — or that it self-curates — shows up here and is recalled across sessions."
-                    color: Theme.textFaint
-                    font.family: Theme.fontSans
-                    font.pixelSize: 13
-                    lineHeight: 1.3
+            visible: page.loading && memModel.count === 0 && page.tab === "memories"
+            Accessible.name: qsTr("Searching memory")
+            Column {
+                width: parent.width
+                spacing: 8
+                Repeater {
+                    model: [0.68, 0.82, 0.47]
+                    delegate: Rectangle {
+                        required property real modelData
+                        width: memorySkeleton.width * modelData
+                        height: 46
+                        radius: 10
+                        color: Tokens.s2
+                    }
                 }
             }
+        }
+        EmptyState {
+            visible: !page.loading && memModel.count === 0 && page.tab === "memories"
+            icon: page.query.trim() ? "search" : "book"
+            title: page.query.trim() || page.kindFilter || page.ownerFilter ? qsTr("No matches") : qsTr("Nothing remembered yet")
+            message: page.query.trim() || page.kindFilter || page.ownerFilter ? qsTr("Try another search or category.")
+                : qsTr("Save a fact or preference and Cindro can use it in future conversations.")
         }
 
         // ---- memory list ---------------------------------------------------
@@ -348,8 +378,11 @@ Item {
             spacing: 9
             model: memModel
             boundsBehavior: Flickable.StopAtBounds
+            displaced: Transition {
+                NumberAnimation { properties: "y"; duration: Theme.animatedDuration(170); easing.type: Easing.OutCubic }
+            }
 
-            ScrollBar.vertical: ScrollBar {
+            ScrollBar.vertical: CindroScrollBar {
                 policy: ScrollBar.AsNeeded
                 width: 5
                 background: Item {}
@@ -403,14 +436,18 @@ Item {
                     spacing: 8
 
                     Text {
-                        // kind · source · whose (E16.23)
-                        text: (row.pinned ? "PINNED · " : "") + row.kind.toUpperCase()
-                              + (row.kind === "engineering" ? (row.verified ? " · verified" : " · hypothesis") : "")
-                              + " · from " + row.provenance
-                              + " · " + (row.owner === "" ? "you" : row.owner + (row.shared ? " (shared)" : " (private)"))
+                        Layout.fillWidth: true
+                        text: [
+                            row.pinned ? qsTr("Pinned") : "",
+                            row.kind.replace(/_/g, " ").replace(/^./, letter => letter.toUpperCase()),
+                            row.owner ? page.ownerName(row.owner) : qsTr("You"),
+                            row.owner ? (row.shared ? qsTr("Shared") : qsTr("Private")) : "",
+                            Theme.detailedChat ? row.provenance : ""
+                        ].filter(Boolean).join(" · ")
                         color: row.pinned ? Theme.accent : Theme.textFaint
-                        font.family: Theme.fontMono
-                        font.pixelSize: 10
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
                     }
                     Text {
                         Layout.fillWidth: true
@@ -491,14 +528,14 @@ Item {
 
                         // score (search) or relative time
                         Text {
-                            visible: page.searching && row.score >= 0
+                            visible: Theme.detailedChat && page.searching && row.score >= 0
                             text: "score " + row.score.toFixed(2)
                             color: Theme.accent
                             font.family: Theme.fontMono
                             font.pixelSize: 10
                         }
                         Text {
-                            visible: !(page.searching && row.score >= 0)
+                            visible: !(Theme.detailedChat && page.searching && row.score >= 0)
                             text: page.relTime(row.created)
                             color: Theme.textFaint
                             font.family: Theme.fontMono

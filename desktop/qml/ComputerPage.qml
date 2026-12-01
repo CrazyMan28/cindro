@@ -27,10 +27,11 @@ Item {
     ListModel { id: txModel }
     property bool thinking: false
 
-    property var brainOptions: ["codex", "claude", "api"]
-    property string selectedBrain: "codex"
-    property var modelOptions: ["gpt-5.5", "gpt-5-codex", "o4-mini"]
-    property string selectedModel: modelOptions.length > 0 ? modelOptions[0] : ""
+    property var brainOptions: [{key: "", label: qsTr("Default provider")}]
+    property string selectedBrain: ""
+    property var modelOptions: []
+    property string selectedModel: ""
+    property bool modelSettings: false
 
     readonly property bool hasCoworker: bridge.coworkerSessionId.length > 0
     // ANY session with a nested agent desktop is watchable here (auto computer-use
@@ -45,7 +46,7 @@ Item {
     onWantMirrorChanged: wantMirror ? bridge.mirrorStart() : bridge.mirrorStop()
 
     Component.onCompleted: {
-        if (bridge.connected) bridge.listModels(page.selectedBrain)
+        if (bridge.connected) bridge.loadSettings()
         if (wantMirror) bridge.mirrorStart()
     }
 
@@ -102,12 +103,15 @@ Item {
 
     Connections {
         target: bridge
-        function onConnectedChanged() { if (bridge.connected) bridge.listModels(page.selectedBrain) }
+        function onConnectedChanged() { if (bridge.connected) bridge.loadSettings() }
+        function onSettingsLoaded(settings) {
+            const available = settings.available_brains || {}
+            page.brainOptions = [{key: "", label: qsTr("Default provider")}].concat(
+                [{key: "codex", label: "Codex"}, {key: "claude", label: "Claude"}, {key: "api", label: qsTr("Direct API")}]
+                    .filter(option => available[option.key] === true))
+        }
         function onModelsListed(brain, models) {
-            if (brain === page.selectedBrain && models && models.length > 0) {
-                page.modelOptions = models
-                page.selectedModel = models[0]
-            }
+            if (brain === page.selectedBrain) page.modelOptions = models || []
         }
         function onCoworkerStarted(sessionId) {
             txModel.clear()
@@ -188,38 +192,15 @@ Item {
             Layout.fillWidth: true
             title: ""
 
-            RowLayout {
+            Flow {
                 Layout.fillWidth: true
                 spacing: 10
 
-                // brain picker
-                ColumnLayout {
-                    spacing: 4
-                    Text { text: "BRAIN"; color: Theme.textFaint; font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: Theme.trackWide }
-                    Widgets.StyledCombo {
-                        Layout.preferredWidth: 110
-                        model: page.brainOptions
-                        currentIndex: Math.max(0, page.brainOptions.indexOf(page.selectedBrain))
-                        onActivated: {
-                            page.selectedBrain = currentText
-                            bridge.listModels(page.selectedBrain)
-                        }
-                    }
+                Btn {
+                    text: page.modelSettings ? qsTr("Hide model options") : qsTr("Model options")
+                    variant: "ghost"
+                    onClicked: page.modelSettings = !page.modelSettings
                 }
-
-                // model picker
-                ColumnLayout {
-                    spacing: 4
-                    Text { text: "MODEL"; color: Theme.textFaint; font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: Theme.trackWide }
-                    Widgets.StyledCombo {
-                        Layout.preferredWidth: 170
-                        model: page.modelOptions
-                        currentIndex: Math.max(0, page.modelOptions.indexOf(page.selectedModel))
-                        onActivated: page.selectedModel = currentText
-                    }
-                }
-
-                Item { Layout.fillWidth: true }
 
                 // Start / Stop co-worker
                 Widgets.PillButton {
@@ -249,20 +230,46 @@ Item {
                     }
                 }
             }
+            RowLayout {
+                visible: page.modelSettings
+                Layout.fillWidth: true
+                ModelChoice {
+                    label: qsTr("Provider")
+                    key: page.selectedBrain
+                    options: page.brainOptions
+                    onPicked: value => {
+                        page.selectedBrain = value
+                        page.selectedModel = ""
+                        page.modelOptions = []
+                        if (value) bridge.listModels(value)
+                    }
+                }
+                ModelChoice {
+                    label: qsTr("Model")
+                    key: page.selectedModel
+                    options: [{key: "", label: qsTr("Default model")}].concat(page.modelOptions.map(value => ({key: value, label: value})))
+                    onPicked: value => page.selectedModel = value
+                }
+            }
         }
 
-        // ---- preview + transcript ------------------------------------------
-        RowLayout {
+        // Keep the live desktop above its activity on narrow windows.
+        GridLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 14
+            columns: page.width < 700 ? 1 : 2
+            columnSpacing: 14
+            rowSpacing: 10
 
             // ===== LIVE PREVIEW of the nested agent desktop ==================
             Rectangle {
                 // plain black-first panel (was HudFrame)
                 Layout.fillHeight: true
-                Layout.preferredWidth: parent.width * 0.62
-                Layout.minimumWidth: 260
+                Layout.fillWidth: true
+                Layout.preferredWidth: page.width * 0.58
+                Layout.minimumWidth: 0
+                Layout.preferredHeight: page.width < 700 ? 225 : 0
+                Layout.minimumHeight: 158
                 color: Tokens.s2
                 radius: Tokens.radiusR2
                 border.width: 1
@@ -278,7 +285,7 @@ Item {
                         Layout.fillWidth: true
                         spacing: 8
                         Text {
-                            text: "NESTED AGENT DESKTOP"
+                            text: qsTr("Companion desktop")
                             color: Theme.accent
                             opacity: 0.85
                             font.family: Theme.fontDisplay
@@ -328,7 +335,9 @@ Item {
                             cache: false
                             asynchronous: false
                             smooth: true
-                            visible: page.hasLiveDesktop && bridge.frameSeq > 0
+                            opacity: page.hasLiveDesktop && bridge.frameSeq > 0 && status === Image.Ready ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: Theme.animatedDuration(170) } }
                             // bumping the query on frameReady defeats the QML cache
                             source: ""
                         }
@@ -338,16 +347,17 @@ Item {
                             anchors.centerIn: parent
                             width: parent.width - 40
                             spacing: 16
-                            visible: !liveFrame.visible
+                            visible: opacity > 0
+                            opacity: 1 - liveFrame.opacity
                             BotFace {
                                 Layout.alignment: Qt.AlignHCenter
                                 size: 96
-                                state: "idle"
+                                state: !bridge.connected ? "offline" : page.hasLiveDesktop ? "thinking" : "sleeping"
                             }
                             Text {
                                 Layout.fillWidth: true
                                 horizontalAlignment: Text.AlignHCenter
-                                text: page.hasLiveDesktop ? "CONNECTING TO AGENT DESKTOP…" : "NO ACTIVE SESSION"
+                                text: !bridge.connected ? qsTr("Cindro is offline") : page.hasLiveDesktop ? qsTr("Connecting to the desktop…") : qsTr("No desktop open")
                                 color: Theme.accentBright
                                 font.family: Theme.fontDisplay
                                 font.pixelSize: 13
@@ -359,8 +369,8 @@ Item {
                                 horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.WordWrap
                                 text: page.hasLiveDesktop
-                                      ? "Streaming the nested desktop. Cindro is driving a distinct cursor here, not your screen."
-                                      : "Open a chat and have Cindro use its computer, or start a co-worker session, to watch it work here."
+                                      ? qsTr("Waiting for the first frame from Cindro’s desktop.")
+                                      : qsTr("When a companion uses its computer, you can follow along here.")
                                 color: Theme.textFaint
                                 font.family: Theme.fontSans
                                 font.pixelSize: 12
@@ -446,7 +456,9 @@ Item {
                 // plain black-first panel (was HudFrame)
                 Layout.fillHeight: true
                 Layout.fillWidth: true
-                Layout.minimumWidth: 200
+                Layout.preferredWidth: page.width * 0.42
+                Layout.preferredHeight: page.width < 700 ? 148 : 0
+                Layout.minimumWidth: 0
                 color: Tokens.s2
                 radius: Tokens.radiusR2
                 border.width: 1
@@ -478,7 +490,7 @@ Item {
                         reuseItems: true
                         boundsBehavior: Flickable.StopAtBounds
 
-                        ScrollBar.vertical: ScrollBar {
+                        ScrollBar.vertical: CindroScrollBar {
                             policy: ScrollBar.AsNeeded
                             width: 5
                             background: Item {}
@@ -544,7 +556,7 @@ Item {
     }
 
     // ===== TAKE OVER confirm dialog (approval-aware) ========================
-    Popup {
+    CindroPopup {
         id: takeOverConfirm
         anchors.centerIn: Overlay.overlay
         width: Math.min(page.width - 60, 440)

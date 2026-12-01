@@ -7,6 +7,9 @@
 #include <QCommandLineParser>
 #include <QFont>
 #include <QObject>
+#include <QProcess>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 #include <QtQml>
@@ -32,6 +35,31 @@ bool sendToggleToRunningInstance()
     socket.waitForBytesWritten(300);
     socket.disconnectFromServer();
     return true;
+}
+
+bool systemRequestsReducedMotion()
+{
+    const QString desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP").toLower();
+    if (desktop.contains(QStringLiteral("kde"))) {
+        const QString path = QStandardPaths::locate(QStandardPaths::GenericConfigLocation, QStringLiteral("kdeglobals"));
+        if (!path.isEmpty()) {
+            const QSettings settings(path, QSettings::IniFormat);
+            return settings.value(QStringLiteral("KDE/AnimationDurationFactor"), 1.0).toDouble() <= 0;
+        }
+    }
+    if (desktop.contains(QStringLiteral("gnome")) || desktop.contains(QStringLiteral("cinnamon"))) {
+        const QString program = QStandardPaths::findExecutable(QStringLiteral("gsettings"));
+        if (!program.isEmpty()) {
+            QProcess process;
+            process.start(program, {QStringLiteral("get"), QStringLiteral("org.gnome.desktop.interface"),
+                                    QStringLiteral("enable-animations")});
+            if (process.waitForFinished(150))
+                return process.readAllStandardOutput().trimmed() == "false";
+            process.kill();
+            process.waitForFinished(50);
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -211,7 +239,8 @@ int main(int argc, char **argv)
     // Reduced-motion default for Theme.reducedMotion (bot faces).
     engine.rootContext()->setContextProperty(
         QStringLiteral("reducedMotionDefault"),
-        parser.isSet(reducedMotionOpt) || qEnvironmentVariableIntValue("CINDRO_REDUCED_MOTION") == 1);
+        parser.isSet(reducedMotionOpt) || qEnvironmentVariableIntValue("CINDRO_REDUCED_MOTION") == 1 ||
+        systemRequestsReducedMotion());
     engine.rootContext()->setContextProperty(QStringLiteral("startPeek"),
                                               parser.isSet(peekOpt));
 

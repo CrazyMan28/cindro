@@ -58,11 +58,13 @@ std::vector<RuleCase> ruleCases()
     return {
         {State::Offline, [](Signals &s) { s.available = false; }},
         {State::Alert, [](Signals &s) { s.urgentIncident = true; }},
-        {State::Blocked, [](Signals &s) { s.decisionPending = true; }},
+        {State::Approval, [](Signals &s) { s.decisionPending = true; }},
+        {State::Blocked, [](Signals &s) { s.inputPending = true; }},
         {State::Sleeping, [](Signals &s) { s.paused = true; }},
         {State::Listening, [](Signals &s) { s.voiceListening = true; }},
         {State::Talking, [](Signals &s) { s.streamingReply = true; }},
-        {State::Working, [](Signals &s) { s.toolRunning = true; }},
+        {State::UsingTool, [](Signals &s) { s.toolRunning = true; }},
+        {State::Working, [](Signals &s) { s.workerRunning = true; }},
         {State::Thinking, [](Signals &s) { s.turnInProgress = true; }},
         {State::Happy, [](Signals &s) { s.verifiedAtMs = s.nowMs - 5'000; }},
         {State::Surprised, [](Signals &s) { s.lastEventAtMs = s.nowMs - 200; }},
@@ -98,7 +100,9 @@ int main(int argc, char **argv)
     }
     {
         Signals s = base(); s.decisionPending = true;
-        expect(s, State::Blocked, "rule 3: approval waiting -> blocked");
+        expect(s, State::Approval, "approval waiting -> approval");
+        s = base(); s.inputPending = true;
+        expect(s, State::Blocked, "question waiting -> blocked");
     }
     {
         Signals s = base(); s.paused = true;
@@ -120,7 +124,7 @@ int main(int argc, char **argv)
     }
     {
         Signals s = base(); s.toolRunning = true;
-        expect(s, State::Working, "rule 7a: tool call running -> working");
+        expect(s, State::UsingTool, "tool call in flight -> using_tool");
         s = base(); s.workerRunning = true;
         expect(s, State::Working, "rule 7b: worker running -> working");
     }
@@ -207,9 +211,9 @@ int main(int argc, char **argv)
     {
         Signals s = base();
         s.turnInProgress = true; s.toolRunning = true; s.lastEventAtMs = kNow;
-        expect(s, State::Working, "busy turn running a tool -> working, not thinking/surprised");
+        expect(s, State::UsingTool, "busy turn running a tool -> using_tool");
         s.decisionPending = true;
-        expect(s, State::Blocked, "approval mid-turn -> blocked");
+        expect(s, State::Approval, "approval mid-turn -> approval");
         s.available = false;
         expect(s, State::Offline, "unreachable bot with stale busy flags -> offline");
     }

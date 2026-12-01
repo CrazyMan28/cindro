@@ -246,7 +246,7 @@ Item {
                         spacing: 5
                         model: snapModel
                         boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar {
+                        ScrollBar.vertical: CindroScrollBar {
                             policy: ScrollBar.AsNeeded; width: 4
                             background: Item {}
                             contentItem: Rectangle { implicitWidth: 3; radius: 2; color: Theme.hairline; opacity: 0.5 }

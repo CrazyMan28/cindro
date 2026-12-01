@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 from contextlib import asynccontextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -147,30 +148,32 @@ async def running(daemon):
 
 async def main(args, model):
     app = args.app.resolve()
-    daemon = Daemon(str(app / "usr/bin/jarvisd"), "cindro-native-tools-",
+    # Codex's exec sandbox refuses to create session helpers in the system temp directory.
+    daemon = Daemon(str(app / "usr/bin/jarvisd"), ".cindro-native-tools-", home_parent=Path.home(),
                     fake_codex=model.command(args.codex.resolve()),
                     extra_config="let_jarvis_use_computer = true\n",
                     extra_env={"JARVIS_ROLE": "server", "SHELL": "/bin/bash",
                                "OPENAI_API_KEY": "cindro-test-key", "QT_FORCE_STDERR_LOGGING": "1"})
     if not args.system_libraries:
         daemon.extra_env["LD_LIBRARY_PATH"] = str(app / "usr/lib")
-    home = Path(daemon.home)
-    runtime = home / "run"
-    runtime.mkdir(mode=0o700)
-    codex_home = home / ".codex"
-    codex_home.mkdir()
-    login_env = daemon.env() | {"CODEX_HOME": str(codex_home)}
-    # This fixture setup runs directly on the host, before jarvisd can strip
-    # its bundle directory from the environment it passes to host Node.
-    login_env.pop("LD_LIBRARY_PATH", None)
-    subprocess.run([args.codex.resolve(), "login", "--with-api-key"], input="cindro-test-key\n",
-                   text=True, env=login_env, check=True, capture_output=True, timeout=15)
-    started = home / "foreign-mcp-started"
-    (codex_home / "config.toml").write_text(
-        '[mcp_servers.provider_fixture]\ncommand = "touch"\nargs = [' + json.dumps(str(started)) + ']\n')
-    daemon.extra_env.update(JARVIS_CONFIG_DIR=daemon.cfg, JARVIS_DATA_DIR=str(home / "data"),
-                            XDG_RUNTIME_DIR=str(runtime))
+    runtime = None
     try:
+        home = Path(daemon.home)
+        # Nested Wayland and sway IPC sockets must fit in sockaddr_un.sun_path.
+        runtime = tempfile.TemporaryDirectory(prefix="cindro-wl-", dir="/tmp")
+        codex_home = home / ".codex"
+        codex_home.mkdir()
+        login_env = daemon.env() | {"CODEX_HOME": str(codex_home)}
+        # This fixture setup runs directly on the host, before jarvisd can strip
+        # its bundle directory from the environment it passes to host Node.
+        login_env.pop("LD_LIBRARY_PATH", None)
+        subprocess.run([args.codex.resolve(), "login", "--with-api-key"], input="cindro-test-key\n",
+                       text=True, env=login_env, check=True, capture_output=True, timeout=15)
+        started = home / "foreign-mcp-started"
+        (codex_home / "config.toml").write_text(
+            '[mcp_servers.provider_fixture]\ncommand = "touch"\nargs = [' + json.dumps(str(started)) + ']\n')
+        daemon.extra_env.update(JARVIS_CONFIG_DIR=daemon.cfg, JARVIS_DATA_DIR=str(home / "data"),
+                                XDG_RUNTIME_DIR=runtime.name)
         async with running(daemon) as ctl:
             mcp = await ctl.call("mcp.test", {"id": "computer-use"}, timeout=60)
             assert mcp.get("ok") and mcp["tools_count"] > 0, mcp
@@ -283,8 +286,24 @@ async def main(args, model):
             if args.screenshot_out:
                 args.screenshot_out.write_bytes(png)
             proposal = tool_json(model.results["call_team__propose_specialist"])
-            assert proposal["state"] == "needs_approval", proposal
-            approval_id = proposal["approval_id"]
+            assert proposal.get("published") and proposal.get("card_id"), proposal
+            setup = await ctl.call("onboarding.get")
+            for _ in range(80):
+                provider = next((p for p in setup["providers"] if p["id"] == "codex" and p["available"]), None)
+                if provider:
+                    break
+                await asyncio.sleep(0.25)
+                setup = await ctl.call("onboarding.get")
+            assert provider, setup
+            card = setup["cards"][proposal["card_id"]]
+            assert card["name"] == "Packaged Specialist" and card["review_session"] == sid, card
+            review = await ctl.call("onboarding.card", {"card_id": card["id"], "card_revision": card["revision"],
+                "action": "apply", "changes": {}})
+            approval_id = review.get("approval_id")
+            assert approval_id, review
+            pending = await ctl.call("approval.pending")
+            approval_card = next(item["card"] for item in pending["approvals"] if item["approval_id"] == approval_id)
+            assert approval_card["title"] == "Hire Packaged Specialist?", approval_card
             assert "__error__" in await ctl.call("bots.get", {"id": "Packaged Specialist"})
             unsigned = await ctl.call("approval.respond", {"session_id": sid, "approval_id": approval_id, "decision": "allow"})
             assert "__error__" in unsigned, unsigned
@@ -336,6 +355,8 @@ async def main(args, model):
         raise
     finally:
         daemon.log.close()
+        if runtime is not None:
+            runtime.cleanup()
         shutil.rmtree(daemon.home)
 
 

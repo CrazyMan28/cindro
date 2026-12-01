@@ -107,6 +107,8 @@ QString NormalizedBrainEvent::kindToString(Kind k)
     case Kind::ToolResult:    return QStringLiteral("tool_result");
     case Kind::Approval:      return QStringLiteral("approval");
     case Kind::ChatCard:      return QStringLiteral("chat_card");
+    case Kind::WidgetState:   return QStringLiteral("widget_state");
+    case Kind::Attachment:    return QStringLiteral("attachment");
     case Kind::Diff:          return QStringLiteral("diff");
     case Kind::Usage:         return QStringLiteral("usage");
     case Kind::Final:         return QStringLiteral("final");
@@ -128,6 +130,8 @@ NormalizedBrainEvent::Kind NormalizedBrainEvent::kindFromString(const QString &s
     if (s == QStringLiteral("tool_result"))     return Kind::ToolResult;
     if (s == QStringLiteral("approval"))        return Kind::Approval;
     if (s == QStringLiteral("chat_card"))       return Kind::ChatCard;
+    if (s == QStringLiteral("widget_state"))    return Kind::WidgetState;
+    if (s == QStringLiteral("attachment"))      return Kind::Attachment;
     if (s == QStringLiteral("diff"))            return Kind::Diff;
     if (s == QStringLiteral("usage"))           return Kind::Usage;
     if (s == QStringLiteral("final"))           return Kind::Final;

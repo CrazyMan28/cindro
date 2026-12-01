@@ -81,6 +81,8 @@ jobs:
         run: |
           python3 scripts/onboarding_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/onboarding_pair_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/native_capabilities_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/chat_widgets_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/phone_setup_smoke.py --jarvisd build/daemon/jarvisd
 
       # E07: cindro-watchdog / cindro-backup / unit files, against the jarvisd just built

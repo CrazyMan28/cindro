@@ -123,12 +123,15 @@ test("subscribe sends the FULL sorted session set; unsubscribe re-sends it", asy
   expect(subs[subs.length - 1]).toEqual({ session_ids: ["sess_a"] })
 })
 
-test("reconnect re-sends the subscription set and fails in-flight calls", async () => {
+test("reconnect restores subscriptions and widget leases, and fails in-flight calls", async () => {
   daemon = new MockDaemon()
   const port = daemon.port
   client = new ControlClient(() => `ws://127.0.0.1:${port}/control/ws`, 1000)
 
   await client.subscribe("sess_x")
+  const releaseWidgets = client.watchChatWidgets("sess_x")
+  await client.call("ping")
+  expect(daemon.callsFor("widget.viewing")).toEqual([{ scope: "sess_x", kind: "chat", active: true }])
   daemon.handlers["slow.verb"] = () => undefined
   const inflight = client.call("slow.verb", {}, 10000)
 
@@ -144,6 +147,10 @@ test("reconnect re-sends the subscription set and fails in-flight calls", async 
   expect(subs.length).toBeGreaterThanOrEqual(1)
   expect(subs[0]).toEqual({ session_ids: ["sess_x"] })
   expect(client.connected).toBe(true)
+  expect(daemon.callsFor("widget.viewing")).toEqual([{ scope: "sess_x", kind: "chat", active: true }])
+  releaseWidgets()
+  await client.call("ping")
+  expect(daemon.callsFor("widget.viewing").at(-1)).toEqual({ scope: "sess_x", kind: "chat", active: false })
 }, 10000)
 
 test("AsyncQueue shift timeout returns undefined without losing later items", async () => {

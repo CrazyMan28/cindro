@@ -78,7 +78,7 @@ Item {
     Flickable {
         anchors.fill: parent
         contentWidth: width; contentHeight: _col.implicitHeight + 24; clip: true
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
 
         ColumnLayout {
             id: _col

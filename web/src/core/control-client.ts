@@ -82,6 +82,7 @@ export class ControlClient {
   private pending = new Map<number, Pending>()
   private queues = new Map<string, AsyncQueue<Record<string, unknown>>>()
   private subscribed = new Set<string>()
+  private replayCursors = new Map<string, number>()
   private handlers: Array<{ match: string; fn: BroadcastHandler }> = []
 
   private connectedFlag = false
@@ -217,7 +218,7 @@ export class ControlClient {
         this.ws = ws
         this.setConnected(true)
         if (this.subscribed.size) {
-          this.sendSubscribe().catch(() => {
+          this.sendSubscribe(true).catch(() => {
             // re-subscribe after reconnect failed — next reconnect retries
           })
         }
@@ -258,7 +259,15 @@ export class ControlClient {
       const sid = (data.session_id as string) ?? ""
       const q = this.queues.get(sid)
       // Session-scoping defense: only tracked sessions get events.
-      if (q) q.push((data.ev ?? {}) as Record<string, unknown>)
+      if (q) {
+        const ev = (data.ev ?? {}) as Record<string, unknown>
+        if (typeof data.seq === "number" && Number.isSafeInteger(data.seq) && data.seq >= 0) {
+          if (this.replayCursors.has(sid)) this.setReplayCursor(sid, data.seq)
+          q.push({ ...ev, seq: data.seq })
+        } else {
+          q.push(ev)
+        }
+      }
       return
     }
     if (event) {
@@ -356,10 +365,23 @@ export class ControlClient {
     return q
   }
 
-  private sendSubscribe(): Promise<Record<string, unknown>> {
+  /** Use a durable history snapshot as the starting point for reconnect replay. */
+  setReplayCursor(sessionId: string, seq: number): void {
+    if (this.subscribed.has(sessionId) && Number.isSafeInteger(seq) && seq >= -1)
+      this.replayCursors.set(sessionId, Math.max(seq, this.replayCursors.get(sessionId) ?? -1))
+  }
+
+  clearReplayCursor(sessionId: string): void {
+    this.replayCursors.delete(sessionId)
+  }
+
+  private sendSubscribe(reconnecting = false): Promise<Record<string, unknown>> {
+    const params: Record<string, unknown> = { session_ids: [...this.subscribed].sort() }
+    if (reconnecting && this.replayCursors.size)
+      params.since_seq = Object.fromEntries(this.replayCursors)
     return this.call(
       "session.subscribe",
-      { session_ids: [...this.subscribed].sort() },
+      params,
       20000,
     )
   }
@@ -371,6 +393,7 @@ export class ControlClient {
   async unsubscribe(sessionId: string): Promise<void> {
     this.queues.delete(sessionId)
     this.subscribed.delete(sessionId)
+    this.replayCursors.delete(sessionId)
     try {
       await this.sendSubscribe()
     } catch {

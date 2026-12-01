@@ -94,6 +94,7 @@ private:
         QByteArray pubkey;       // raw ed25519 (during handshake)
         QString name;
         QByteArray challenge;    // nonce we asked the device to sign
+        QByteArray previewNonce; // client nonce for an optional launcher grant
         QSet<QString> subscribedSessions; // sessions this device created/opened
         QSet<QString> mirroring;          // sessions whose video this device gets
         QSet<QString> pinnedWidgets;      // live widget ids pinned to this phone's

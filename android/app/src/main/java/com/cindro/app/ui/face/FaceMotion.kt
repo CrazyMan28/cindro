@@ -109,7 +109,12 @@ class FaceMotion(val spec: FaceSpec, curves: Map<String, FloatArray>) {
         val lookY = base.y + if (trickOnLook) trickXf.ty else 0f
 
         val d = spec.decor
-        val orbitCycle = if (spec.decor.orbitTempoScaled) (spec.decor.orbitSpinMs * tempo).toLong() else spec.decor.orbitSpinMs
+        val orbit = d.orbits[state]
+        val orbitCycle = when {
+            orbit == null -> 1L
+            orbit.tempoScaled -> (orbit.spinMs * tempo).toLong()
+            else -> orbit.spinMs
+        }
 
         return FacePose(
             react = if (trickOnLook) Xf.IDENTITY else trickXf,
@@ -125,7 +130,7 @@ class FaceMotion(val spec: FaceSpec, curves: Map<String, FloatArray>) {
             mouthScaleY = decor.mouth(now, ex.mouthFlapMs),
             heartScale = decor.heart(now, ex.loveBeatMs),
             dizzyDeg = decor.spin(now, ex.dizzySpinMs),
-            orbitDeg = decor.spin(now, orbitCycle),
+            orbitDeg = if (orbit != null) decor.spin(now, orbitCycle) else 0f,
             thinkDotAlpha = FloatArray(d.thinkDots.size) { i ->
                 decor.thinkDot(decor.phase(now - i * d.thinkStaggerMs, d.thinkCycleMs))
             },

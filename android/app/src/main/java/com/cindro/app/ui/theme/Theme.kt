@@ -1,9 +1,11 @@
 package com.cindro.app.ui.theme
 
 import android.app.Activity
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
@@ -56,30 +58,57 @@ private val CindroColors = darkColorScheme(
     surfaceContainerHighest = DesignTokens.s4,
 )
 
-/**
- * Dark-only theme. The [darkTheme] flag is accepted for API symmetry but the app always
- * renders the black scheme.
- */
+private val LightCindroColors = with(DesignTokens.light) {
+    lightColorScheme(
+        primary = fg, onPrimary = s1,
+        primaryContainer = s3, onPrimaryContainer = fg,
+        secondary = mut, onSecondary = s1,
+        secondaryContainer = s3, onSecondaryContainer = fg,
+        tertiary = blue, onTertiary = s1,
+        tertiaryContainer = blueDim, onTertiaryContainer = blue,
+        background = bg, onBackground = fg,
+        surface = bg, onSurface = fg,
+        surfaceVariant = s3, onSurfaceVariant = mut,
+        surfaceTint = Color.Transparent, surfaceBright = s1, surfaceDim = s4,
+        surfaceContainerLowest = s1, surfaceContainerLow = s1,
+        surfaceContainer = s2, surfaceContainerHigh = s3, surfaceContainerHighest = s4,
+        outline = line2, outlineVariant = line,
+        error = red, errorContainer = redDim, onError = s1, onErrorContainer = red,
+    )
+}
+
+internal fun appearanceScheme(dark: Boolean, accent: String): androidx.compose.material3.ColorScheme {
+    val base = if (dark) CindroColors else LightCindroColors
+    if (accent.isBlank()) return base
+    val primary = contrastedAccent(accent, base.primary, base.surface)
+    return base.copy(primary = primary, onPrimary = if (primary.luminance() > 0.18f) Color.Black else Color.White)
+}
+
 @Composable
 fun JarvisTheme(
-    @Suppress("UNUSED_PARAMETER") darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit,
-) {
+) = JarvisTheme(InterfaceAppearance(theme = if (darkTheme) "dark" else "light"), content)
+
+@Composable
+internal fun JarvisTheme(appearance: InterfaceAppearance, content: @Composable () -> Unit) {
     val view = LocalView.current
+    val dark = appearance.isDark()
+    val colors = appearanceScheme(dark, appearance.accent)
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             @Suppress("DEPRECATION")
-            window.statusBarColor = DesignTokens.bg.toArgb()
+            window.statusBarColor = colors.background.toArgb()
             @Suppress("DEPRECATION")
-            window.navigationBarColor = DesignTokens.bg.toArgb()
-            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = false
+            window.navigationBarColor = colors.background.toArgb()
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
         }
     }
-
-    MaterialTheme(
-        colorScheme = CindroColors,
-        typography = CindroTypography,
-        content = content,
-    )
+    CompositionLocalProvider(LocalAppearance provides appearance) {
+        MaterialTheme(colorScheme = colors, typography = CindroTypography, content = content)
+    }
 }

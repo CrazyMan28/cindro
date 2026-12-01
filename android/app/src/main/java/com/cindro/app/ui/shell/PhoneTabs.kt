@@ -56,7 +56,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cindro.app.net.JarvisRepository
-import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.theme.JarvisPalette
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -80,8 +80,8 @@ enum class PhoneTab(val graph: String, val label: String, val icon: ImageVector)
 /** The prototype .ph-nav: 68dp, line on top, a pill behind the active icon that springs in. */
 @Composable
 fun PhoneTabBar(current: PhoneTab?, badge: Int, onPick: (PhoneTab) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(DesignTokens.bg)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(DesignTokens.line))
+    Column(Modifier.fillMaxWidth().background(JarvisPalette.Background)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(JarvisPalette.Outline))
         Row(
             Modifier.fillMaxWidth().navigationBarsPadding().height(64.dp).padding(bottom = 6.dp),
             horizontalArrangement = Arrangement.SpaceAround,
@@ -89,8 +89,8 @@ fun PhoneTabBar(current: PhoneTab?, badge: Int, onPick: (PhoneTab) -> Unit) {
         ) {
             PhoneTab.entries.forEach { t ->
                 val on = t == current
-                val pill by animateColorAsState(if (on) DesignTokens.s3 else Color.Transparent, label = "pill")
-                val ink by animateColorAsState(if (on) DesignTokens.fg else DesignTokens.faint, label = "ink")
+                val pill by animateColorAsState(if (on) JarvisPalette.SurfaceVariant else Color.Transparent, label = "pill")
+                val ink by animateColorAsState(if (on) JarvisPalette.TextPrimary else JarvisPalette.TextFaint, label = "ink")
                 val pop by animateFloatAsState(if (on) 1.08f else 1f,
                     spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow), label = "pop")
                 Column(
@@ -108,7 +108,7 @@ fun PhoneTabBar(current: PhoneTab?, badge: Int, onPick: (PhoneTab) -> Unit) {
                         if (t == PhoneTab.HOME && badge > 0) {
                             Box(
                                 Modifier.align(Alignment.TopEnd).offset(x = (-4).dp, y = (-2).dp)
-                                    .size(15.dp).background(DesignTokens.amber, CircleShape),
+                                    .size(15.dp).background(JarvisPalette.Warning, CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) { Text("$badge", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
                         }
@@ -124,25 +124,25 @@ fun PhoneTabBar(current: PhoneTab?, badge: Int, onPick: (PhoneTab) -> Unit) {
 @Composable
 fun PhoneHead(title: String) {
     Text(
-        title, color = DesignTokens.fg, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+        title, color = JarvisPalette.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.statusBarsPadding().padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 10.dp),
     )
 }
 
 @Composable
-private fun Label(text: String) = Text(text.uppercase(), color = DesignTokens.faint, fontSize = 11.sp,
+private fun Label(text: String) = Text(text.uppercase(), color = JarvisPalette.TextFaint, fontSize = 11.sp,
     fontWeight = FontWeight.Medium, letterSpacing = 0.8.sp, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
 
 @Composable
 private fun RowCard(title: String, sub: String = "", onClick: (() -> Unit)? = null) {
     Column(
-        Modifier.fillMaxWidth().background(DesignTokens.s1, RoundedCornerShape(16.dp))
-            .border(1.dp, DesignTokens.line, RoundedCornerShape(16.dp))
+        Modifier.fillMaxWidth().background(JarvisPalette.BackgroundElevated, RoundedCornerShape(16.dp))
+            .border(1.dp, JarvisPalette.Outline, RoundedCornerShape(16.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Text(title, color = DesignTokens.fg, fontSize = 14.sp)
-        if (sub.isNotBlank()) Text(sub, color = DesignTokens.faint, fontSize = 12.sp)
+        Text(title, color = JarvisPalette.TextPrimary, fontSize = 14.sp)
+        if (sub.isNotBlank()) Text(sub, color = JarvisPalette.TextFaint, fontSize = 12.sp)
     }
 }
 
@@ -171,10 +171,10 @@ fun InboxTab(repo: JarvisRepository, onOpenBot: (String) -> Unit) {
             delay(8000)
         }
     }
-    Column(Modifier.fillMaxSize().background(DesignTokens.bg)) {
+    Column(Modifier.fillMaxSize().background(JarvisPalette.Background)) {
         PhoneHead("Inbox")
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            error?.let { e -> item { Text(e, color = DesignTokens.faint, fontSize = 13.sp) } }
+            error?.let { e -> item { Text(e, color = JarvisPalette.TextFaint, fontSize = 13.sp) } }
             if (approvals.isNotEmpty()) {
                 item { Label("Needs you") }
                 items(approvals) { a ->
@@ -183,7 +183,7 @@ fun InboxTab(repo: JarvisRepository, onOpenBot: (String) -> Unit) {
                 }
             }
             item { Label("From your bots") }
-            if (messages.isEmpty() && error == null) item { Text("Nothing from your bots right now.", color = DesignTokens.faint, fontSize = 13.sp) }
+            if (messages.isEmpty() && error == null) item { Text("Nothing from your bots right now.", color = JarvisPalette.TextFaint, fontSize = 13.sp) }
             items(messages) { m ->
                 val from = m.get("sender_name")?.asString ?: m.get("from")?.asString.orEmpty()
                 val bot = m.get("conversation_bot_id")?.asString ?: m.get("from")?.asString ?: "exec"
@@ -240,18 +240,18 @@ fun SearchTab(
             searching = false
         }
     }
-    Column(Modifier.fillMaxSize().background(DesignTokens.bg)) {
+    Column(Modifier.fillMaxSize().background(JarvisPalette.Background)) {
         PhoneHead("Search")
         Box(
             Modifier.padding(horizontal = 16.dp).fillMaxWidth()
-                .background(DesignTokens.s1, RoundedCornerShape(18.dp)).border(1.dp, DesignTokens.line2, RoundedCornerShape(18.dp))
+                .background(JarvisPalette.BackgroundElevated, RoundedCornerShape(18.dp)).border(1.dp, JarvisPalette.Outline2, RoundedCornerShape(18.dp))
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
-            if (q.isEmpty()) Text("Search memories and chats, or ask", color = DesignTokens.faint, fontSize = 15.sp)
+            if (q.isEmpty()) Text("Search memories and chats, or ask", color = JarvisPalette.TextFaint, fontSize = 15.sp)
             BasicTextField(
                 q, { q = it }, singleLine = true,
-                textStyle = TextStyle(color = DesignTokens.fg, fontSize = 15.sp),
-                cursorBrush = SolidColor(DesignTokens.fg),
+                textStyle = TextStyle(color = JarvisPalette.TextPrimary, fontSize = 15.sp),
+                cursorBrush = SolidColor(JarvisPalette.TextPrimary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { if (q.isNotBlank()) onAsk(q.trim()) }),
                 modifier = Modifier.fillMaxWidth(),

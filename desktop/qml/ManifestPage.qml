@@ -109,7 +109,7 @@ Item {
                     delegate: RowLayout {
                         required property var modelData
                         Layout.fillWidth: true; spacing: 6
-                        TextField {
+                        CindroTextField {
                             id: inp
                             Layout.fillWidth: true
                             placeholderText: modelData.placeholder || ""
@@ -120,7 +120,7 @@ Item {
                         Btn { small: true; text: modelData.label || "Add"; onClicked: if (inp.text.trim().length) { mp.act(modelData, null, inp.text.trim()); inp.text = "" } }
                     }
                 }
-                TextField {
+                CindroTextField {
                     visible: !!mp.dsrc.search
                     Layout.fillWidth: true
                     placeholderText: "Search…"

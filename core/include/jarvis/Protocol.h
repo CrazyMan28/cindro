@@ -67,6 +67,8 @@ struct NormalizedBrainEvent {
         ToolResult,    // {call_id,ok,output}
         Approval,      // {approval_id,summary,risk}
         ChatCard,      // {card_id,card_type,card}
+        WidgetState,   // {card_id,values} — transient, viewer-gated data patch
+        Attachment,    // {file_id,name,mime,size,caption} — fetch with attachment.get
         Diff,          // {path,patch}
         Usage,         // {input_tokens,output_tokens,...}
         Final,         // {}

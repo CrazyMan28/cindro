@@ -5,14 +5,16 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.scaleIn
+import com.cindro.app.ui.theme.LocalAppearance
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -136,6 +138,7 @@ fun AppNav(
     app: JarvisApp,
     activity: FragmentActivity,
     deepLinkSessionId: String?,
+    deepLinkTranscript: Boolean = false,
     deepLinkWake: Boolean,
     deepLinkBotId: String? = null,
     deepLinkAuthChallenge: String? = null,
@@ -178,11 +181,11 @@ fun AppNav(
         }
     }
 
-    LaunchedEffect(deepLinkSessionId, deepLinkWake, deepLinkBotId) {
+    LaunchedEffect(deepLinkSessionId, deepLinkTranscript, deepLinkWake, deepLinkBotId) {
         if (!app.pairingStore.isPaired || !app.pairingStore.setupDone) return@LaunchedEffect
         val route = when {
             !deepLinkBotId.isNullOrBlank() -> Routes.botChat(deepLinkBotId)
-            !deepLinkSessionId.isNullOrBlank() -> Routes.chat(deepLinkSessionId)
+            !deepLinkSessionId.isNullOrBlank() -> Routes.chat(deepLinkSessionId, archive = deepLinkTranscript)
             deepLinkWake -> Routes.botChat("exec", wake = true)
             else -> return@LaunchedEffect
         }
@@ -242,6 +245,9 @@ fun AppNav(
             }
         }
 
+        val appearance = LocalAppearance.current
+        val pageIn = appearance.duration(210)
+        val pageOut = appearance.duration(140)
         NavHost(
             navController = nav,
             startDestination = start,
@@ -250,10 +256,24 @@ fun AppNav(
             // showing; back slides out. Every promoted former-tab/More-hub screen now
             // shares this one transition, instead of the old split between a tab
             // fade-through and a detail-screen slide.
-            enterTransition = { slideInHorizontally(tween(220)) { it / 3 } + fadeIn(tween(220)) },
-            exitTransition = { fadeOut(tween(140)) },
-            popEnterTransition = { fadeIn(tween(180)) },
-            popExitTransition = { slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(180)) },
+            enterTransition = {
+                val threadSwitch = initialState.destination.route == targetState.destination.route
+                when {
+                    pageIn == 0 -> EnterTransition.None
+                    threadSwitch -> scaleIn(tween(pageIn), initialScale = 0.985f) + fadeIn(tween(pageIn))
+                    else -> slideInHorizontally(tween(pageIn)) { it / 9 } + fadeIn(tween(pageIn))
+                }
+            },
+            exitTransition = {
+                if (pageOut == 0) ExitTransition.None else fadeOut(tween(pageOut))
+            },
+            popEnterTransition = {
+                if (pageIn == 0) EnterTransition.None else fadeIn(tween(pageIn))
+            },
+            popExitTransition = {
+                if (pageOut == 0) ExitTransition.None else
+                    slideOutHorizontally(tween(pageOut)) { it / 9 } + fadeOut(tween(pageOut))
+            },
         ) {
             composable(Routes.PAIR) {
                 val vm: PairingViewModel = viewModel(factory = PairingViewModel.factory(app))
@@ -410,7 +430,9 @@ fun AppNav(
 
             composable(Routes.PROACTIVE) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
-                    com.cindro.app.ui.proactive.ProactiveScreen(repo = app.repository, onBack = ::goBack)
+                    com.cindro.app.ui.proactive.ProactiveScreen(
+                        repo = app.repository, onBack = ::goBack, onConnectors = { nav.navigate(Routes.CONNECTORS) },
+                    )
                 }
             }
             composable(Routes.BRAINS) {
@@ -510,7 +532,7 @@ fun AppNav(
             composable(Routes.BOT_APP) { entry ->
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
                     val id = entry.arguments?.getString("botId").orEmpty()
-                    Column(Modifier.fillMaxSize().background(com.cindro.app.ui.design.DesignTokens.bg)) {
+                    Column(Modifier.fillMaxSize().background(JarvisPalette.Background)) {
                         TextButton(onClick = ::goBack) { Text("Back") }
                         Text("This bot’s application is unavailable.", modifier = Modifier.padding(16.dp))
                         TextButton(onClick = { openStanding(id) }) { Text("Open conversation") }
@@ -519,12 +541,7 @@ fun AppNav(
             }
             composable(Routes.CONNECTORS) {
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
-                    Column(Modifier.fillMaxSize().background(com.cindro.app.ui.design.DesignTokens.bg)
-                        .verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        TextButton(onClick = ::goBack) { Text("Back") }
-                        Text("Connect accounts")
-                        com.cindro.app.ui.setup.OnboardingConnections(app.repository, activity, enabled = true)
-                    }
+                    com.cindro.app.ui.setup.ConnectAccountsScreen(app.repository, activity, ::goBack)
                 }
             }
             composable(Routes.BOT_CHAT) { entry ->
@@ -627,7 +644,7 @@ private fun BotChatDestination(
     if (resolved != null) {
         content(resolved)
     } else {
-        Column(Modifier.fillMaxSize().background(com.cindro.app.ui.design.DesignTokens.bg)
+        Column(Modifier.fillMaxSize().background(JarvisPalette.Background)
             .padding(horizontal = 16.dp), verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally) {
             val message = error

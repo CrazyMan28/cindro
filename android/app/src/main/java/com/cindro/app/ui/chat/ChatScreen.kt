@@ -9,11 +9,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ModalBottomSheet
+import com.google.gson.JsonObject
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -88,9 +93,18 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.cindro.app.ui.theme.JarvisPalette
+import com.cindro.app.ui.theme.LocalAppearance
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.ui.graphics.lerp
+import com.cindro.app.net.DeviceClient
+import com.cindro.app.voice.VoiceController
+import kotlinx.coroutines.delay
 import com.cindro.app.ui.util.Biometric
 import com.cindro.app.ui.util.HapticButton
 import com.cindro.app.ui.util.HapticIconButton
@@ -124,6 +138,38 @@ fun ChatScreen(
     onOpenSetup: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val appearance = LocalAppearance.current
+    var specialistReview by remember(state.sessionId) { mutableStateOf<String?>(null) }
+    var scopedConnector by remember(state.sessionId) { mutableStateOf<ChatItem.ConnectorSettings?>(null) }
+    scopedConnector?.let { request ->
+        ModalBottomSheet(onDismissRequest = { scopedConnector = null }) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                com.cindro.app.ui.setup.OnboardingConnections(
+                    (activity.application as com.cindro.app.JarvisApp).repository,
+                    activity, enabled = !readOnly,
+                    card = JsonObject().apply {
+                        addProperty("service", request.service)
+                        addProperty("bot_id", request.botId)
+                        addProperty("purpose", request.purpose)
+                    },
+                )
+                if (onOpenConnectors != null) TextButton(onClick = { scopedConnector = null; onOpenConnectors() }) {
+                    Text("Manage all accounts")
+                }
+            }
+        }
+    }
+    specialistReview?.let { id ->
+        com.cindro.app.ui.setup.SpecialistReviewSheet(
+            (activity.application as com.cindro.app.JarvisApp).repository, activity, id, state.sessionId,
+            onDismiss = { specialistReview = null },
+        )
+    }
+    val connection by viewModel.connectionState.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewModel, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.watchLiveWidgets() }
+    }
     val voicePhase by viewModel.voicePhase.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     var showMemInfo by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
@@ -206,13 +252,47 @@ fun ChatScreen(
         if (micGranted) viewModel.startRecording() else requestMic.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    // Auto-scroll to the newest item; also follows streaming text growth while busy.
-    val lastText = (state.items.lastOrNull() as? ChatItem.Message)?.text
     val newestId = state.items.lastOrNull()?.id
-    LaunchedEffect(newestId, state.busy, lastText) {
-        if (state.items.isNotEmpty()) listState.animateScrollToItem(state.items.lastIndex + if (state.hasOlder) 1 else 0)
+    val dragged by listState.interactionSource.collectIsDraggedAsState()
+    var follow by remember(state.sessionId) { mutableStateOf(true) }
+    LaunchedEffect(dragged) {
+        if (dragged) follow = false
     }
-
+    LaunchedEffect(follow, dragged) {
+        if (!follow && !dragged && !listState.canScrollForward) follow = true
+    }
+    LaunchedEffect(newestId, state.busy, state.partial.length, state.historyLoading) {
+        if (!follow || dragged || state.historyLoading) return@LaunchedEffect
+        val last = state.items.lastIndex + (if (state.hasOlder) 1 else 0) + (if (state.busy || state.partial.isNotEmpty()) 1 else 0)
+        if (last >= 0) listState.scrollToItem(last)
+    }
+    val colors = MaterialTheme.colorScheme
+    val header = if (appearance.ambient) lerp(colors.background, colors.primary, 0.075f) else colors.background
+    var recentlyCompleted by remember(state.sessionId) { mutableStateOf(false) }
+    LaunchedEffect(state.completedAt) {
+        recentlyCompleted = state.completedAt?.let { System.currentTimeMillis() - it < 1800 } ?: false
+        if (recentlyCompleted) {
+            delay(1800)
+            recentlyCompleted = false
+        }
+    }
+    val latestTool = state.items.lastOrNull { it is ChatItem.ToolCall } as? ChatItem.ToolCall
+    val activeTool = state.busy && latestTool != null && latestTool.ok == null
+    val approval = state.items.any { it is ChatItem.Approval && it.resolved == null }
+    val serverFace = bot?.faceState
+    val faceState = FaceStates.from(FaceSignals(
+        available = connection == DeviceClient.State.CONNECTED && serverFace != FaceStates.OFFLINE,
+        urgent = serverFace == FaceStates.ALERT,
+        awaitingApproval = approval || serverFace == FaceStates.APPROVAL,
+        awaitingUser = serverFace == FaceStates.BLOCKED,
+        paused = serverFace == FaceStates.SLEEPING && !state.busy,
+        listening = voicePhase == VoiceController.Phase.RECORDING,
+        speaking = voicePhase == VoiceController.Phase.SPEAKING,
+        toolRunning = activeTool,
+        workerRunning = serverFace == FaceStates.WORKING,
+        modelTurn = state.busy,
+        verifiedRecently = recentlyCompleted,
+    ))
     Scaffold(
         containerColor = JarvisPalette.Background,
         topBar = {
@@ -234,7 +314,7 @@ fun ChatScreen(
                             if (bot != null) {
                                 com.cindro.app.ui.face.BotFace(
                                     body = bot.body, color = bot.colour, personality = bot.personality, size = 32.dp,
-                                    state = if (state.busy) "working" else bot.faceState,
+                                    state = faceState,
                                 )
                             }
                             Column {
@@ -268,7 +348,7 @@ fun ChatScreen(
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = JarvisPalette.Background,
+                        containerColor = header,
                         titleContentColor = JarvisPalette.TextPrimary,
                     ),
                 )
@@ -279,16 +359,17 @@ fun ChatScreen(
           botSwitcher()
           Box(Modifier.weight(1f).fillMaxWidth()) {
             // Animated empty state for a fresh chat — no more blank "bland" screen.
-            if (state.items.isEmpty()) ChatEmptyState(
+            if (state.historyLoading) ChatLoadingSkeleton(Modifier.fillMaxWidth().padding(16.dp))
+            else if (state.items.isEmpty()) ChatEmptyState(
                 Modifier.align(Alignment.Center),
-                faceState = FaceStates.from(FaceSignals(modelTurn = state.busy)),
+                faceState = faceState,
                 bot = bot,
             )
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(appearance.messageGap.dp),
             ) {
                 if (state.hasOlder) item(key = "older") {
                     TextButton(onClick = viewModel::loadOlder, enabled = !state.loadingOlder) {
@@ -305,7 +386,7 @@ fun ChatScreen(
                     // skipped until the bubble finishes (fade in/out still apply).
                     val streaming = item is ChatItem.Message && item.streaming
                     Box(
-                        Modifier.animateItem(
+                        if (appearance.reducedMotion) Modifier else Modifier.animateItem(
                             placementSpec = if (streaming) null else DefaultBubblePlacementSpec,
                         ),
                     ) {
@@ -313,7 +394,9 @@ fun ChatScreen(
                         ChatBubble(
                             item = item,
                             onOpenConnectors = onOpenConnectors?.takeUnless { readOnly },
+                            onOpenContextualConnector = if (readOnly) null else ({ scopedConnector = it }),
                             onOpenSetup = onOpenSetup?.takeUnless { readOnly },
+                            onReviewSpecialist = if (readOnly) null else ({ specialistReview = it }),
                             onApprove = { approval, decision ->
                                 // E10: Deny is immediate; any allow is signed with the
                                 // approval key behind the fingerprint (no fallbacks).
@@ -349,10 +432,25 @@ fun ChatScreen(
                         }
                     }
                 }
-                // Pulsing "typing" indicator while the brain works (no streamed text yet).
-                if (state.busy) {
-                    item(key = "typing") { TypingIndicator(Modifier.animateItem()) }
+                if (state.partial.isNotEmpty() || state.busy) {
+                    item(key = "typing") {
+                        if (state.partial.isNotEmpty()) ChatMarkdown(state.partial, Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
+                        else TypingIndicator(label = if (activeTool) latestTool?.label ?: "Using a tool…" else "Preparing a response…")
+                    }
                 }
+            }
+            if (!follow && listState.canScrollForward) {
+                val scrollScope = rememberCoroutineScope()
+                androidx.compose.material3.FilledTonalButton(
+                    onClick = {
+                        follow = true
+                        scrollScope.launch {
+                            val last = listState.layoutInfo.totalItemsCount - 1
+                            if (last >= 0) listState.scrollToItem(last)
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                ) { Text("Latest messages") }
             }
           }
 
@@ -417,6 +515,7 @@ fun ChatScreen(
                     busy = state.busy,
                     hasAttachment = state.pending.isNotEmpty(),
                     voicePhase = voicePhase,
+                    voiceLevel = viewModel.voiceLevel,
                     slashAgents = state.slashAgents,
                     slashSkills = state.slashSkills,
                     onSlashPick = { draft = it },
@@ -571,6 +670,19 @@ fun ChatModelChip(brain: String?, model: String?, onClick: () -> Unit) {
     }
 }
 
+@Composable
+private fun ChatLoadingSkeleton(modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        listOf(0.76f, 0.55f, 0.86f).forEachIndexed { index, width ->
+            Box(
+                Modifier.fillMaxWidth(width).height(if (index == 1) 42.dp else 62.dp)
+                    .align(if (index == 1) Alignment.End else Alignment.Start)
+                    .background(JarvisPalette.SurfaceVariant, RoundedCornerShape(14.dp)),
+            )
+        }
+    }
+}
+
 /** Concatenate the text of the currently-selected message bubbles, in order. */
 private fun selectedText(state: ChatUiState): String =
     state.items
@@ -586,6 +698,7 @@ private fun selectedText(state: ChatUiState): String =
                 is ChatItem.ConnectorSettings -> "Connector settings"
                 is ChatItem.SetupReview -> item.name ?: "Setup card"
                 is ChatItem.FileOffer -> item.name
+                is ChatItem.Attachment -> item.title
                 is ChatItem.Widget -> item.title
             }
         }
@@ -594,6 +707,27 @@ private fun copyToClipboard(context: Context, text: String) {
     if (text.isBlank()) return
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     cm.setPrimaryClip(ClipData.newPlainText("Cindro chat", text))
+}
+
+@Composable
+private fun RecordingMeter(source: kotlinx.coroutines.flow.StateFlow<Float>) {
+    val appearance = LocalAppearance.current
+    val signal by source.collectAsStateWithLifecycle()
+    val magnitude by animateFloatAsState(
+        signal.coerceIn(0f, 1f), tween(appearance.duration(110)), label = "microphone amplitude",
+    )
+    val accent = JarvisPalette.Accent
+    androidx.compose.foundation.Canvas(Modifier.size(width = 28.dp, height = 20.dp)) {
+        listOf(0.53f, 0.76f, 1f, 0.76f, 0.53f).forEachIndexed { index, weight ->
+            val height = size.height * (0.14f + magnitude * 0.82f) * weight
+            val x = size.width * (index + 1f) / 6f
+            drawLine(
+                accent, androidx.compose.ui.geometry.Offset(x, (size.height - height) / 2f),
+                androidx.compose.ui.geometry.Offset(x, (size.height + height) / 2f),
+                strokeWidth = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            )
+        }
+    }
 }
 
 @Composable
@@ -607,6 +741,7 @@ fun InputRow(
     // text) is valid and must still be sendable, not just gated on draft text.
     hasAttachment: Boolean = false,
     voicePhase: com.cindro.app.voice.VoiceController.Phase,
+    voiceLevel: kotlinx.coroutines.flow.StateFlow<Float>? = null,
     slashAgents: List<com.cindro.app.protocol.Agent>,
     slashSkills: List<com.cindro.app.protocol.Skill>,
     onSlashPick: (String) -> Unit,
@@ -622,19 +757,23 @@ fun InputRow(
     val recording = voicePhase == com.cindro.app.voice.VoiceController.Phase.RECORDING
     val transcribing = voicePhase == com.cindro.app.voice.VoiceController.Phase.TRANSCRIBING
     val speaking = voicePhase == com.cindro.app.voice.VoiceController.Phase.SPEAKING
+    val preparing = voicePhase == com.cindro.app.voice.VoiceController.Phase.PREPARING
 
     Column(Modifier.fillMaxWidth()) {
-        if (recording || transcribing || speaking) {
+        if (recording || transcribing || speaking || preparing) {
             val label = when {
                 recording -> "Listening… release to send"
-                transcribing -> "Transcribing via Voxtral…"
+                transcribing -> "Converting speech to text…"
+                preparing -> "Preparing audio…"
                 else -> "Speaking…"
             }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
+                if (recording && voiceLevel != null) {
+                    RecordingMeter(voiceLevel)
+                } else Icon(
                     Icons.Filled.GraphicEq,
                     contentDescription = null,
                     tint = JarvisPalette.Accent,
@@ -642,7 +781,7 @@ fun InputRow(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(label, color = JarvisPalette.Accent, style = MaterialTheme.typography.bodySmall)
-                if (speaking) {
+                if (speaking || preparing) {
                     Spacer(Modifier.width(8.dp))
                     HapticIconButton(onClick = onStopSpeaking, modifier = Modifier.size(22.dp)) {
                         Icon(Icons.Filled.VolumeOff, contentDescription = "Stop voice", tint = JarvisPalette.Error)

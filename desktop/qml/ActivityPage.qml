@@ -64,7 +64,7 @@ Item {
             PageHeader {
                 Layout.fillWidth: true
                 title: "Activity"
-                subtitle: "Audit trail of every tool + action, with the risk gate. High-risk actions need approval."
+                subtitle: qsTr("Follow recent actions and review what needed your approval.")
             }
             Widgets.PillButton {
                 label: "Refresh"
@@ -154,37 +154,14 @@ Item {
             }
         }
 
-        // ---- empty state ----------------------------------------------------
-        Item {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+        EmptyState {
             visible: auditModel.count === 0
-            ColumnLayout {
-                anchors.centerIn: parent
-                width: parent.width - 60
-                spacing: 12
-                BotFace { Layout.alignment: Qt.AlignHCenter; size: 84; state: "idle" }
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: "NO ACTIVITY"
-                    color: Theme.accentBright
-                    font.family: Theme.fontDisplay; font.pixelSize: 15
-                    font.weight: Font.DemiBold; font.letterSpacing: Theme.trackMid
-                }
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    text: page.riskFilter !== "all"
-                          ? "No logged actions at this risk level."
-                          : "As Cindro runs tools, each action is logged here with its risk."
-                    color: Theme.textFaint
-                    font.family: Theme.fontSans; font.pixelSize: 13; lineHeight: 1.3
-                }
-            }
+            icon: "clock"
+            title: qsTr("No recent activity")
+            message: page.riskFilter !== "all" ? qsTr("No actions match this risk level.")
+                : qsTr("Actions, approvals and errors appear here as companions work.")
         }
 
-        // ---- audit list -----------------------------------------------------
         ListView {
             id: list
             Layout.fillWidth: true
@@ -194,7 +171,7 @@ Item {
             spacing: 7
             model: auditModel
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {
+            ScrollBar.vertical: CindroScrollBar {
                 policy: ScrollBar.AsNeeded; width: 5
                 background: Item {}
                 contentItem: Rectangle { implicitWidth: 4; radius: 2; color: Theme.hairline; opacity: 0.5 }
