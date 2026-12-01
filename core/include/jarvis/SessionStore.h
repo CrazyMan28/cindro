@@ -208,6 +208,7 @@ public:
     //   * when maxFieldChars > 0, oversized text fields (message/thinking text,
     //     tool output, diff patch) are cut to that many chars and the event is
     //     tagged {"truncated":true,"full_chars":N}.
+    // If supplied, project runs on each returned event before text is capped.
     // beforeSeq < 0 => start from the newest event; otherwise only events with
     // seq < beforeSeq (the cursor from the previous page's `oldestSeq`).
     struct HistoryPage {
