@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QList>
 #include <QString>
 #include <QList>
 
@@ -35,9 +36,16 @@ public:
         bool truncated = false;
     };
 
+    struct Page {
+        Status status;
+        QList<Entry> entries;
+        QString next;
+    };
+
     explicit FileBroker(QString root, qint64 byteLimit);
     Listing list(const QString &path, const QString &query, qsizetype resultLimit) const;
     Result read(const QString &path) const;
+    Page listPage(const QString &directory, const QString &after, int pageSize) const;
     Result inspect(const QString &path, const QByteArray &knownVersion, const QString &knownHash) const;
     Result write(const QString &path, const QByteArray &contents,
                  const QString *baseSha = nullptr) const;

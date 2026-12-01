@@ -40,6 +40,7 @@ using namespace jarvis;
 
 namespace {
 constexpr qint64 kMaxFile = 16LL * 1024 * 1024;
+constexpr qint64 kMaxMobileUpload = 11LL * 1024 * 1024;
 constexpr int kMaxFiles = 5000;
 
 QString sha256File(const QString &path)
@@ -168,6 +169,19 @@ QString selectableRoot(const QString &path)
         if (overlapsProtectedPath(canonical, protectedDir))
             return {};
     return canonical;
+}
+
+bool accessibleWorkspaceRoot(const WorkspaceRoot &root)
+{
+    const QFileInfo path(root.serverPath);
+    if (!path.isDir() || path.canonicalFilePath() != root.serverPath ||
+        overlapsProtectedPath(root.serverPath, syncHome()))
+        return false;
+    const QString canonicalData = QFileInfo(dataDir()).canonicalFilePath();
+    const bool managed = !canonicalData.isEmpty() &&
+        (root.serverPath == canonicalData + QStringLiteral("/bots/") + root.owner + QStringLiteral("/workspace") ||
+         root.serverPath == canonicalData + QStringLiteral("/workspaces/") + root.id);
+    return managed || selectableRoot(root.serverPath) == root.serverPath;
 }
 
 bool safeRel(const QString &rel, QString *clean)
@@ -634,6 +648,110 @@ bool ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QStr
     return applied;
 }
 
+Response ControlServer::dispatchMobileWorkspace(const Request &req)
+{
+    const auto fail = [&](const QString &code, const QString &message) {
+        return Response::failure(req.id, code, message);
+    };
+    if (!currentActor().startsWith(QStringLiteral("device:")))
+        return fail(QStringLiteral("forbidden"), QStringLiteral("pair your phone to browse workspace files"));
+#ifdef Q_OS_UNIX
+    QString error;
+    if (!m_workspaces.open(&error))
+        return fail(QStringLiteral("unavailable"), error);
+    const auto isVisible = [&](const WorkspaceRoot &root) {
+        const auto owner = m_team.bot(root.owner);
+        return owner && !owner->archived && root.ownerAccess != WorkspaceAccess::None &&
+               accessibleWorkspaceRoot(root);
+    };
+    const QString method = req.method;
+    if (method == QStringLiteral("workspace.mobile.roots")) {
+        QJsonArray roots;
+        for (const auto &bot : m_team.bots(false, false))
+            primaryWorkspace(bot.id);
+        for (const auto &root : m_workspaces.rootsFor()) {
+            if (isVisible(root))
+                roots.append(QJsonObject{{QStringLiteral("id"), root.id}, {QStringLiteral("name"), root.name},
+                                         {QStringLiteral("owner"), root.owner},
+                                         {QStringLiteral("can_upload"), root.ownerAccess == WorkspaceAccess::Write}});
+        }
+        return Response::success(req.id, {{QStringLiteral("roots"), roots}});
+    }
+
+    const auto p = req.params;
+    const auto root = m_workspaces.root(p.value(QStringLiteral("root_id")).toString());
+    if (!root || !isVisible(*root))
+        return fail(QStringLiteral("no_workspace"), QStringLiteral("workspace unavailable"));
+    const QString relative = p.value(QStringLiteral("path")).toString();
+    const QString directory = p.value(QStringLiteral("directory")).toString();
+    const FileBroker broker(root->serverPath, kMaxFile);
+    using Status = FileBroker::Status;
+    const auto resultError = [&](Status status) {
+        switch (status) {
+        case Status::InvalidPath:
+            return fail(QStringLiteral("bad_path"), QStringLiteral("this file or folder is outside the workspace"));
+        case Status::Missing:
+            return fail(QStringLiteral("not_found"), QStringLiteral("this file or folder no longer exists"));
+        case Status::TooLarge:
+            return fail(QStringLiteral("too_large"), QStringLiteral("the file or folder exceeds the browse limit"));
+        case Status::Conflict:
+            return fail(QStringLiteral("conflict"), QStringLiteral("a file with this name already exists"));
+        default:
+            return fail(QStringLiteral("io_error"), QStringLiteral("could not access this workspace entry"));
+        }
+    };
+    if (method == QStringLiteral("workspace.mobile.entries")) {
+        const auto page = broker.listPage(directory, p.value(QStringLiteral("after")).toString(), 128);
+        if (page.status != Status::Ok)
+            return resultError(page.status);
+        QJsonArray entries;
+        for (const auto &entry : page.entries)
+            entries.append(QJsonObject{{QStringLiteral("name"), entry.name}, {QStringLiteral("directory"), entry.directory},
+                                        {QStringLiteral("size"), entry.size}});
+        return Response::success(req.id, {{QStringLiteral("entries"), entries}, {QStringLiteral("next"), page.next}});
+    }
+    if (method == QStringLiteral("workspace.mobile.read")) {
+        if (!FileBroker::validPath(relative) || workspaceSyncExcluded(relative))
+            return resultError(Status::InvalidPath);
+        const auto file = broker.read(relative);
+        if (file.status != Status::Ok)
+            return resultError(file.status);
+        return Response::success(req.id, {{QStringLiteral("data_b64"), QString::fromLatin1(file.contents.toBase64())},
+                                          {QStringLiteral("sha256"), file.sha256}});
+    }
+    if (method == QStringLiteral("workspace.mobile.upload")) {
+        if (!m_workspaces.canAccess(root->id, root->owner, WorkspaceAccess::Write) || m_emergency.isEngaged())
+            return fail(QStringLiteral("forbidden"), QStringLiteral("this workspace cannot accept uploads"));
+        const QString name = p.value(QStringLiteral("name")).toString();
+        const QString path = directory.isEmpty() ? name : directory + QLatin1Char('/') + name;
+        if (name.isEmpty() || name.contains(QLatin1Char('/')) || !FileBroker::validPath(path) ||
+            workspaceSyncExcluded(path))
+            return resultError(Status::InvalidPath);
+        const auto encoded = p.value(QStringLiteral("data_b64"));
+        if (!encoded.isString())
+            return fail(QStringLiteral("bad_request"), QStringLiteral("choose one file to upload"));
+        const QByteArray bytes = encoded.toString().toLatin1();
+        if (bytes.size() > (kMaxMobileUpload + 2) / 3 * 4)
+            return fail(QStringLiteral("too_large"), QStringLiteral("phone uploads are limited to 11 MiB"));
+        const auto decoded = QByteArray::fromBase64Encoding(bytes, QByteArray::AbortOnBase64DecodingErrors);
+        if (!decoded)
+            return fail(QStringLiteral("bad_request"), QStringLiteral("invalid file data"));
+        if (decoded.decoded.size() > kMaxMobileUpload)
+            return fail(QStringLiteral("too_large"), QStringLiteral("phone uploads are limited to 11 MiB"));
+        const QString absent;
+        const auto file = broker.write(path, decoded.decoded, &absent);
+        if (file.status != Status::Ok)
+            return resultError(file.status);
+        m_audit.record(method, true, QStringLiteral("medium"), root->id + QLatin1Char('/') + path);
+        broadcastAdminEvent(QStringLiteral("workspace.changed"), {{QStringLiteral("bot"), root->owner},
+                                                                     {QStringLiteral("root_id"), root->id},
+                                                                     {QStringLiteral("path"), path}});
+        return Response::success(req.id, {{QStringLiteral("sha256"), file.sha256}});
+    }
+#endif
+    return fail(QStringLiteral("unavailable"), QStringLiteral("mobile workspace browsing needs Cindro Core"));
+}
+
 Response ControlServer::dispatchWorkspace(const Request &req, const QString &nativeBot)
 {
     const QJsonObject p = req.params;
@@ -817,11 +935,7 @@ Response ControlServer::dispatchWorkspace(const Request &req, const QString &nat
     }
     if (QFileInfo(root).canonicalFilePath() != root)
         return fail(QStringLiteral("unavailable"), QStringLiteral("workspace directory changed or is offline"));
-    const QString canonicalData = QFileInfo(dataDir()).canonicalFilePath();
-    const bool managedWorkspace = !canonicalData.isEmpty() &&
-        (root == canonicalData + QStringLiteral("/bots/") + record->owner + QStringLiteral("/workspace") ||
-         root == canonicalData + QStringLiteral("/workspaces/") + record->id);
-    if ((!managedWorkspace && workspaceSyncRootExcluded(root)) || overlapsProtectedPath(root, syncHome()))
+    if (!accessibleWorkspaceRoot(*record))
         return fail(QStringLiteral("bad_path"), QStringLiteral("credential and browser locations cannot sync"));
     if (method == QStringLiteral("workspace.folder.set")) {
         const QString host = p.value(QStringLiteral("host")).toString().trimmed().left(80);

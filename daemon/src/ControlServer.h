@@ -1685,6 +1685,7 @@ public:
     // E21.09: a bot's server workspace, synced both ways with a laptop folder.
     static bool isWorkspaceMethod(const QString &m);
     Response dispatchWorkspace(const Request &req, const QString &nativeBot = {});
+    Response dispatchMobileWorkspace(const Request &req);
     QString botWorkspaceRoot(const QString &botId);
     std::optional<WorkspaceRoot> primaryWorkspace(const QString &botId, QString *error = nullptr);
     bool applyWorkspaceSyncPeer(const QJsonObject &action, QString *error);

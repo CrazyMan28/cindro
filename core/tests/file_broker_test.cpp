@@ -62,6 +62,20 @@ int main(int argc, char **argv)
     check(::mkfifo(QFile::encodeName(workspace + "/pipe").constData(), 0600) == 0, "seed a FIFO");
     check(broker.read("pipe").status == Status::InvalidPath, "don't block on a special file");
 
+    const auto firstPage = broker.listPage({}, {}, 1);
+    check(firstPage.status == Status::Ok && firstPage.entries.size() == 1 &&
+          firstPage.entries.first().name == "docs" && firstPage.entries.first().directory,
+          "listing omits special files and links");
+    const auto child = broker.listPage("docs", {}, 16);
+    check(child.status == Status::Ok && child.entries.size() == 1 &&
+          child.entries.first().name == "note.md" && !child.entries.first().directory,
+          "list the contents of an approved directory");
+    check(broker.listPage("dir-link", {}, 16).status == Status::InvalidPath,
+          "listing never follows a symlink");
+    check(broker.listPage("../outside", {}, 16).status == Status::InvalidPath,
+          "listing never traverses above the workspace");
+    check(broker.listPage({}, "docs", 1).entries.isEmpty(), "cursor skips prior entries");
+
     // Exercise real path swaps while the broker resolves and writes the same
     // relative path. At no point may operations follow the outside symlink.
     const QString chosen = workspace + "/switch";
