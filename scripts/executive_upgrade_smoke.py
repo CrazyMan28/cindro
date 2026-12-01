@@ -125,7 +125,7 @@ async def run_live_model(admin, sid, model):
     assert switched.get("ok"), switched
     before = (await history(admin, sid))["events"][-1]["seq"]
     sent = await admin.call("session.send", {"session_id": sid, "text":
-        "Call computer_use__desktop_screenshot now to take an actual screenshot of your own private desktop. "
+        "Use computer_use__inspect_desktop to look at your private desktop. "
         "Use max_width 240. /no_think"}, timeout=110)
     assert sent.get("accepted"), sent
     diagnostics = await admin.call("session.diagnostics", {"session_id": sid})
@@ -139,7 +139,7 @@ async def run_live_model(admin, sid, model):
             event = row["ev"]
             if event.get("kind") != "tool_result" or not event.get("ok"):
                 continue
-            if event.get("name") != "computer_use__desktop_screenshot":
+            if event.get("name") != "computer_use__inspect_desktop":
                 continue
             try:
                 size = json.loads(event["output"])["image_size"]

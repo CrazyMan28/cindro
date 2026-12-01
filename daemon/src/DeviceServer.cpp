@@ -118,17 +118,16 @@ bool DeviceServer::start()
         // denies its actions until the switch is turned back on).
         // E09.07: the Claude CLI judge runs on the user's laptop (a client device).
         connect(m_control, &ControlServer::judgeToLaptop, this,
-                [this](const QString &rid, const QString &system, const QString &payload) {
+                [this](const QString &deviceId, const QString &rid, const QString &model,
+                       const QString &system, const QString &payload) {
             QJsonObject frame{{QStringLiteral("v"), 1}, {QStringLiteral("event"), QStringLiteral("judge.request")},
                               {QStringLiteral("data"), QJsonObject{{QStringLiteral("request_id"), rid},
+                                                                   {QStringLiteral("model"), model},
                                                                    {QStringLiteral("system"), system},
                                                                    {QStringLiteral("payload"), payload}}}};
             const QString text = QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
             for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it) {
-                if (!it.value().authed)
-                    continue;
-                const auto row = m_control->devices().get(it.value().deviceId);
-                if (row && row->role == QStringLiteral("client") && row->kind == QStringLiteral("laptop")) {
+                if (it.value().authed && it.value().deviceId == deviceId) {
                     it.key()->sendTextMessage(text);
                     return; // one laptop answers
                 }
@@ -141,7 +140,8 @@ bool DeviceServer::start()
         // remote desktop CLIENTS — the local app gets them on the control channel.
         connect(m_control, &ControlServer::adminEvent, this,
                 [this](const QString &event, const QJsonObject &data) {
-            if (event == QStringLiteral("devices.changed") || event == QStringLiteral("approval.resolved"))
+            if (event == QStringLiteral("devices.changed") || event == QStringLiteral("approval.resolved") ||
+                event == QStringLiteral("notify.event"))
                 return; // already fanned out to every authed device
             QJsonObject frame;
             frame.insert(QStringLiteral("v"), 1);
@@ -192,6 +192,8 @@ bool DeviceServer::start()
                 msg.body = n.value(QStringLiteral("body")).toString().left(300);
                 msg.data.insert(QStringLiteral("kind"), QStringLiteral("notify"));
                 msg.data.insert(QStringLiteral("notification_id"), QString::number(n.value(QStringLiteral("id")).toInteger()));
+                if (n.value(QStringLiteral("kind")) == QStringLiteral("reminder"))
+                    msg.data.insert(QStringLiteral("notification_created"), QString::number(n.value(QStringLiteral("created")).toInteger()));
                 // E19.09: the phone picks the channel + face from these
                 msg.data.insert(QStringLiteral("urgency"), n.value(QStringLiteral("urgency")).toString());
                 msg.data.insert(QStringLiteral("agent"), n.value(QStringLiteral("agent")).toString());
@@ -1632,7 +1634,8 @@ Response DeviceServer::devSessionSend(Conn &c, const Request &req)
     // Subscribe before sending because canonical user messages are broadcast
     // synchronously. Do not use the connection reference after dispatch.
     c.subscribedSessions.insert(sessionId);
-    if (!m_control->sendToSession(sessionId, text, images, &err, QStringLiteral("user"), {}, false, messageId))
+    if (!m_control->sendToSession(sessionId, text, images, &err, QStringLiteral("user"), {}, false, messageId,
+                                  req.params.value(QStringLiteral("time_zone")).toString()))
         return Response::failure(req.id, QStringLiteral("no_session"), err);
 
     return Response::success(req.id, result);

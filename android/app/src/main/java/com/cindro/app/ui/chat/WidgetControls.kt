@@ -253,7 +253,7 @@ internal fun WidgetTable(node: JsonObject, modifier: Modifier) {
             val heading = !header.isEmpty && index == 0
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 row.forEach { cell ->
-                    Text(cell.widgetText(), modifier = Modifier.widthIn(min = 100.dp, max = 160.dp)
+                    Text(widgetDisplayText(cell), modifier = Modifier.widthIn(min = 100.dp, max = 160.dp)
                         .background(if (heading) colors.surfaceContainerHighest else colors.surfaceContainerLow,
                             RoundedCornerShape(4.dp)).padding(8.dp),
                         style = if (heading) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodySmall)

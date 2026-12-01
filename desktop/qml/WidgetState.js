@@ -20,6 +20,24 @@ function sample(value) {
     return scalar(value)
 }
 
+function templateText(value) {
+    return typeof value === "string" && /\$\{[^{}\n]+\}|\{\{[^{}\n]+\}\}|\{\s*["']?(?:get|op)["']?\s*:/.test(value)
+}
+
+function referencesBinding(value, bindings, depth = 0) {
+    if (!value || typeof value !== "object" || depth > 12) return false
+    if (typeof value.get === "string") return own(bindings, value.get)
+    if (!value.args || typeof value.args.length !== "number" || value.args.length > 16) return false
+    return Array.from(value.args).some(arg => referencesBinding(arg, bindings, depth + 1))
+}
+
+function display(value, state, bindings, fallback, pending, invalid) {
+    if (Object.keys(bindings).length && templateText(value)) return invalid
+    const result = scalar(evaluate(value, state, 0))
+    if (result !== null) return String(result)
+    return referencesBinding(value, bindings) ? pending : fallback
+}
+
 function keepUnchangedBindings(previous, next, live) {
     const oldBindings = previous && previous.bindings ? previous.bindings : ({})
     const newBindings = next && next.bindings ? next.bindings : ({})
@@ -39,15 +57,18 @@ function snapshot(spec, draft, live) {
     if (!Object.keys(bindings).length)
         return copy
 
-    function freeze(value) {
+    function freeze(value, displayed = false) {
         if (Array.isArray(value))
-            return value.map(freeze)
+            return value.map(element => freeze(element, displayed))
+        if (displayed && templateText(value)) return ""
         if (!value || typeof value !== "object")
             return value
         if (typeof value.get === "string" && own(bindings, value.get))
             return sample(own(live, value.get) ? live[value.get] : null)
-        for (const key of Object.keys(value))
-            value[key] = freeze(value[key])
+        for (const key of Object.keys(value)) {
+            if (key !== "state")
+                value[key] = freeze(value[key], displayed || ["text", "title", "label", "rows"].includes(key))
+        }
         return value
     }
     for (const key of Object.keys(bindings))
@@ -107,6 +128,13 @@ function evaluate(value, state, depth) {
     case "round": {
         const factor = Math.pow(10, Math.max(0, Math.min(6, b || 0)))
         return scalar(Math.round(a * factor) / factor)
+    }
+    case "format_duration": {
+        if (a < 0 || a > 1e9) return null
+        const minutes = Math.floor(a * 60 + 1e-7)
+        const days = Math.floor(minutes / (24 * 60))
+        const hours = Math.floor(minutes / 60) % 24
+        return (days ? `${days}d ` : "") + (days || hours ? `${hours}h ` : "") + `${minutes % 60}m`
     }
     default: return null
     }

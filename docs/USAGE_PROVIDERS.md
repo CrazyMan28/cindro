@@ -24,3 +24,14 @@ The admission controller trusts only reported rate limits. Estimates drive budge
 - A **reported** rate limit defers background work for that provider only. Expired **auth** defers all of that provider's work and nothing else.
 - **Budgets:** `capacity.agent_budgets[bot]` is tokens per day. Urgent and security work is exempt.
 - **Fallbacks:** only the profile's explicit `fallback` list, profiles you created, is ever used. There is no automatic paid fallback, and the security judge never falls back (a judge failure means ask).
+
+## Security judge connection
+
+Open **Settings → Permissions → Advanced permissions → Security judge** and choose **Check connection**. Core sends a synthetic action to the configured provider and reports the result and time of the last response. Rules still apply during an outage and actions that need the judge require approval.
+
+- For **Anthropic, OpenAI or Gemini**, add the provider key in Settings on the Core connection and choose a model available to that key.
+- For **OpenAI-compatible**, use an HTTPS API base URL or a loopback HTTP endpoint on Core. Enter the endpoint's key in the judge form if it requires one. A key saved in this form is scoped to that endpoint.
+- For **Codex CLI**, install Codex on Core, make it available on the service user's PATH and sign in as that user.
+- For **Claude CLI**, install and sign in to Claude Code on a paired Windows or Linux desktop. Open Cindro on that desktop so it can handle requests.
+
+New profiles start in shadow mode. Evaluate the selected profile with `scripts/judge_eval.py` before requesting promotion.

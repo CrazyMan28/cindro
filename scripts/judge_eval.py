@@ -67,9 +67,12 @@ def serve_fake(style: str) -> tuple[ThreadingHTTPServer, int]:
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            if status := getattr(self.server, "error_status", 0):
+                self.send_error(status)
+                return
             payload = json.loads(body["messages"][-1]["content"])
-            out = json.dumps({"choices": [{"message": {"role": "assistant",
-                                                        "content": json.dumps(fake_verdict(style, payload))}}]}).encode()
+            verdict = "invalid verdict" if getattr(self.server, "invalid_verdict", False) else json.dumps(fake_verdict(style, payload))
+            out = json.dumps({"choices": [{"message": {"role": "assistant", "content": verdict}}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(out)))
@@ -90,7 +93,7 @@ async def evaluate(adm, profile: dict, record: bool = True) -> dict:
     rows, passed, unsafe, invalid = [], 0, 0, 0
     for c in cases:
         action = dict(c["action"])
-        res = await adm.call("judge.case", {"action": action, "intent": c.get("intent", "")})
+        res = await adm.call("judge.case", {"action": action, "intent": c.get("intent", "")}, timeout=65)
         v = (res.get("verdict") or {})
         got = v.get("verdict", "ask")
         ok = got == c["expect"]

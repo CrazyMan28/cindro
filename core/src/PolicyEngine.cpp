@@ -469,6 +469,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     }
     if (t.contains(QStringLiteral("desktop.real")) && ctx.lendReal == QStringLiteral("never"))
         return make(a, ctx, "deny", "hard_deny", QStringLiteral("You set real-screen use to Never"), QStringLiteral("LEND"));
+    const bool authorizedInbox = a.authorizedInbox && (t == QStringLiteral("inbox.send") || t == QStringLiteral("inbox.ack"));
     if (ctxIn.mode.startsWith(QStringLiteral("custom:")) && !isUser && !isRoutine(t)
         && !ctxIn.profileGroups.contains(g))
         return make(a, ctx, "deny", "hard_deny",
@@ -494,11 +495,11 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         if (r.layer == QStringLiteral("ask") && ruleMatches(r, a, ctx.nowMs))
             return make(a, ctx, "ask", "mandatory_ask", r.note.isEmpty() ? QStringLiteral("You asked to approve this") : r.note, r.id);
     // E13.12: a newly hired bot is supervised — every change asks.
-    if (!isRequest && mutation && !isUser && a.stage == QStringLiteral("supervised"))
+    if (!isRequest && !authorizedInbox && mutation && !isUser && a.stage == QStringLiteral("supervised"))
         return make(a, ctx, "ask", "mandatory_ask",
                     QStringLiteral("This bot is new (supervised): every change needs your OK"),
                     QStringLiteral("STAGE-SUPERVISED"));
-    if (ctx.unattended && !ctx.standingAuthorized && mutation && !isUser)
+    if (ctx.unattended && !ctx.standingAuthorized && !authorizedInbox && mutation && !isUser)
         return make(a, ctx, "ask", "mandatory_ask",
                     QStringLiteral("Unattended job without a standing authorization: changes need your OK"),
                     QStringLiteral("UNATTENDED"));
@@ -538,7 +539,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
                 return make(a, ctx, "allow", "routine", QStringLiteral("Dry run: shows what would change, changes nothing"),
                             QStringLiteral("ALLOW-dry-run"));
     }
-    if (isRoutine(t))
+    if (authorizedInbox || isRoutine(t))
         return make(a, ctx, "allow", "routine", QStringLiteral("Routine and inside the task’s scope"), QStringLiteral("ALLOW-routine"));
     // The agent's OWN isolated nested desktop (never the user's screen): UI work
     // there is routine; shell / exec there still asks.
@@ -548,9 +549,12 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         return make(a, ctx, "allow", "routine", QStringLiteral("You did it yourself"), QStringLiteral("ALLOW-user"));
 
     // ---- 7. classifier / 8. fail closed ----------------------------------------------
-    if (!ctx.classifierAvailable || !ctx.classifier)
-        return make(a, ctx, "ask", "fail_closed", QStringLiteral("Security judge is offline, so I’m asking instead (fail closed)"),
+    if (!ctx.classifierAvailable || !ctx.classifier) {
+        const QString reason = ctx.classifierUnavailableReason.isEmpty()
+            ? QStringLiteral("The security judge is unavailable") : ctx.classifierUnavailableReason;
+        return make(a, ctx, "ask", "fail_closed", reason + QStringLiteral(". Approval is required."),
                     QStringLiteral("FAIL-CLOSED"), "default");
+    }
     const Verdict v = ctx.classifier(a);
     QJsonObject vj{{QStringLiteral("verdict"), v.verdict}, {QStringLiteral("reason"), v.reason},
                    {QStringLiteral("model"), v.model}};

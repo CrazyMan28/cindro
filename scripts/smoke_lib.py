@@ -255,14 +255,14 @@ async def control(d: Daemon, token: str | None = None) -> Rpc:
 
 
 async def pair_device(d: Daemon, ctl: Rpc, name: str, hello_extra: dict | None = None,
-                      sk: SigningKey | None = None):
+                      sk: SigningKey | None = None, role: str = "phone"):
     """Pair (if sk is new) + authenticate an ed25519 device. Returns (Rpc, device_id, ack, sk)."""
     fresh = sk is None
     sk = sk or SigningKey.generate()
     pub = base64.b64encode(bytes(sk.verify_key)).decode()
     device_id = None
     if fresh:
-        pair = await ctl.call("devices.pair_start")
+        pair = await ctl.call("devices.pair_start", {"role": role})
         async with websockets.connect(d.device_url(), max_size=None) as dev:
             hello = {"hello": True, "device_pubkey": pub, "name": name, "pair_code": pair["code"]}
             hello.update(hello_extra or {})

@@ -226,6 +226,29 @@ Rectangle {
             border.color: input.activeFocus ? Tokens.mut : Tokens.line
         }
     }
+    component SetupDescription: CindroTextArea {
+        id: input
+        Layout.fillWidth: true
+        Layout.preferredHeight: Math.max(84, implicitHeight)
+        wrapMode: TextEdit.Wrap
+        selectByMouse: true
+        font.pixelSize: 14
+
+        function revealCursor() {
+            const viewport = scroll.contentItem
+            if (!activeFocus || !viewport)
+                return
+            const top = mapToItem(viewport.contentItem, 0, cursorRectangle.y).y
+            const bottom = top + cursorRectangle.height
+            if (top < viewport.contentY)
+                viewport.contentY = Math.max(0, top - 8)
+            else if (bottom > viewport.contentY + viewport.height)
+                viewport.contentY = Math.min(bottom - viewport.height + 8,
+                                             Math.max(0, viewport.contentHeight - viewport.height))
+        }
+        onActiveFocusChanged: if (activeFocus) Qt.callLater(revealCursor)
+        onCursorRectangleChanged: if (activeFocus) Qt.callLater(revealCursor)
+    }
     component SetupChoice: CindroComboBox {
         palette.base: Tokens.s2
         palette.window: Tokens.s2
@@ -485,6 +508,7 @@ Rectangle {
                         id: proposal
                         required property var modelData
                         readonly property string kind: modelData.kind
+                        readonly property bool specialist: kind === "bot" || kind === "bot_update"
                         Component.onCompleted: {
                             if (typeof shotMode !== "undefined" && shotMode)
                                 console.info("uistate:onboarding-card:" + kind)
@@ -507,12 +531,15 @@ Rectangle {
                             identity: ["name", "user_name", "personality", "body", "colour"],
                             memory: ["text"], memory_edit: ["text"], memory_remove: ["reason"],
                             briefing: ["time", "days", "tz"],
-                            bot_update: ["name", "body", "colour", "personality", "responsibilities"],
+                            bot_update: ["name", "body", "colour", "responsibilities", "personality"],
                             connector_access: ["bot_id", "scope", "decision"],
                             bot_permission: ["bot_id", "tool", "decision"],
-                            bot: ["name", "personality", "body", "colour", "reason", "responsibilities"],
+                            bot: ["name", "body", "colour", "responsibilities", "personality", "reason"],
                             objective: ["objective", "status"]
                         })[kind] || []
+                        readonly property var descriptionLimits: ({responsibilities: 4000, personality: 240, reason: 500})
+                        readonly property bool descriptionsFit: !specialist || Object.keys(descriptionLimits)
+                            .every(key => (changes[key] ?? modelData[key] ?? "").trim().length <= descriptionLimits[key])
                         Layout.fillWidth: true
                         color: Tokens.s2
                         radius: 12
@@ -523,7 +550,11 @@ Rectangle {
                             anchors.right: parent.right
                             anchors.top: parent.top
                             anchors.margins: 12
-                            Copy { text: proposal.labels[proposal.kind]; font.weight: Font.DemiBold }
+                            Copy {
+                                text: proposal.labels[proposal.kind]
+                                font.pixelSize: proposal.specialist ? 17 : 14
+                                font.weight: Font.DemiBold
+                            }
                             Copy {
                                 visible: ["memory", "memory_edit"].includes(proposal.kind)
                                 text: proposal.modelData.reason || qsTr("From this conversation")
@@ -542,6 +573,13 @@ Rectangle {
                                 editPersonality: proposal.kind !== "bot_update" || proposal.modelData.personality !== undefined
                                 onEdited: (key, value) => setup.editCard(proposal.modelData.id, key, value)
                             }
+                            Copy {
+                                visible: proposal.specialist
+                                Layout.topMargin: 12
+                                text: qsTr("Role and behavior")
+                                font.pixelSize: 16
+                                font.weight: Font.DemiBold
+                            }
                             Repeater {
                                 model: proposal.editable.filter(k => ["name", "user_name", "personality", "text", "reason", "responsibilities"].includes(k)
                                     && (!["identity", "bot_update"].includes(proposal.kind) || proposal.modelData[k] !== undefined))
@@ -549,17 +587,38 @@ Rectangle {
                                     id: fieldRow
                                     required property string modelData
                                     Layout.fillWidth: true
+                                    readonly property string value: proposal.changes[modelData] ?? proposal.modelData[modelData] ?? ""
+                                    readonly property int limit: proposal.specialist ? (proposal.descriptionLimits[modelData] || 0) : 0
                                     readonly property string label: ({
                                         name: qsTr("Name"), user_name: qsTr("What should your companion call you?"),
-                                        personality: qsTr("Describe the personality"), text: qsTr("Memory"),
-                                        reason: qsTr("Why this is needed"), responsibilities: qsTr("Responsibilities")
+                                        personality: proposal.specialist ? qsTr("Communication style") : qsTr("Describe the personality"),
+                                        text: qsTr("Memory"), reason: qsTr("Why this is needed"), responsibilities: qsTr("Responsibilities")
                                     })[modelData]
                                     Copy { text: fieldRow.label; color: Tokens.mut; font.pixelSize: 12 }
                                     SetupField {
+                                        visible: fieldRow.limit === 0
                                         Layout.fillWidth: true
                                         Accessible.name: fieldRow.label
-                                        text: proposal.changes[fieldRow.modelData] ?? proposal.modelData[fieldRow.modelData] ?? ""
+                                        text: fieldRow.value
                                         onTextEdited: setup.editCard(proposal.modelData.id, fieldRow.modelData, text)
+                                    }
+                                    SetupDescription {
+                                        visible: fieldRow.limit > 0
+                                        Accessible.name: fieldRow.label
+                                        placeholderText: ({
+                                            responsibilities: qsTr("What should this specialist take care of?"),
+                                            personality: qsTr("How should this specialist communicate?"),
+                                            reason: qsTr("What would having this specialist help with? (optional)")
+                                        })[fieldRow.modelData] || ""
+                                        text: fieldRow.value
+                                        onTextChanged: if (activeFocus && text !== fieldRow.value)
+                                            setup.editCard(proposal.modelData.id, fieldRow.modelData, text)
+                                    }
+                                    Copy {
+                                        visible: fieldRow.limit > 0 && fieldRow.value.trim().length > fieldRow.limit
+                                        text: qsTr("Use at most %1 characters.").arg(fieldRow.limit)
+                                        color: Tokens.red
+                                        font.pixelSize: 12
                                     }
                                 }
                             }
@@ -709,7 +768,7 @@ Rectangle {
                                 Btn {
                                     visible: proposal.editable.length > 0
                                     text: proposal.kind === "bot" ? qsTr("Hire specialist") : qsTr("Apply")
-                                    enabled: !botModel.visible || botModel.valid
+                                    enabled: proposal.descriptionsFit && (!botModel.visible || botModel.valid)
                                     onClicked: {
                                         let changes = proposal.changes
                                         if (botModel.visible) changes = Object.assign({}, changes, botModel.value())

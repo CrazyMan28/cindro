@@ -135,6 +135,8 @@ const QHash<QString, QString> &exact()
         {QStringLiteral("desktop_calibrate"), QStringLiteral("Calibrating the screen")},
         {QStringLiteral("desktop_reset"), QStringLiteral("Resetting the desktop")},
         {QStringLiteral("desktop_screenshot"), QStringLiteral("Looking at the screen")},
+        {QStringLiteral("inspect_desktop"), QStringLiteral("Looking at the screen")},
+        {QStringLiteral("share_desktop_screenshot"), QStringLiteral("Sharing a screenshot in chat")},
         {QStringLiteral("browser_screenshot"), QStringLiteral("Looking at the page")},
         {QStringLiteral("browser_snapshot"), QStringLiteral("Reading the page")},
         {QStringLiteral("browser_visual_inspect"), QStringLiteral("Looking at the page")},

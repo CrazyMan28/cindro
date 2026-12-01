@@ -18,7 +18,9 @@ Rectangle {
     property bool saved: false
     property bool saveError: false
     readonly property bool hasLiveData: Boolean(spec && spec.bindings && Object.keys(spec.bindings).length > 0)
+    readonly property bool showTitle: !published || title.trim().length > 0
     readonly property string stateIdentity: sessionId + "/" + widgetId
+    readonly property int inset: published ? 16 : 14
     signal actionRequested(var action)
     signal draftChangedByUser(var values)
 
@@ -33,7 +35,7 @@ Rectangle {
             rendererHost.active = true
         }
     }
-    implicitHeight: content.implicitHeight + 28
+    implicitHeight: content.implicitHeight + 2 * inset
     color: Theme.panel
     clip: true
     border.width: 1
@@ -69,22 +71,24 @@ Rectangle {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.margins: 14
+        anchors.margins: card.inset
         spacing: 12
         RowLayout {
             Layout.fillWidth: true
-            spacing: 7
-            Icon { name: "grid"; size: 15; color: Theme.textMuted }
+            spacing: 9
+            Icon { visible: card.showTitle; name: "grid"; size: 16; color: Theme.textMuted }
             Text {
+                visible: card.showTitle
                 Layout.fillWidth: true
                 text: card.title || qsTr("Canvas")
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 color: Theme.text
                 font.family: Theme.fontSans
-                font.pixelSize: Math.round(14 * Theme.chatScale)
+                font.pixelSize: Math.round((card.published ? 16 : 14) * Theme.chatScale)
                 font.weight: Font.DemiBold
             }
+            Item { visible: !card.showTitle; Layout.fillWidth: true }
             CardAction {
                 text: card.saved ? qsTr("Saved to Widgets")
                     : card.saveError ? qsTr("Couldn't save. Try again")
@@ -103,6 +107,12 @@ Rectangle {
                 onClicked: bridge.popOutWidget(card.widgetId, card.title, card.spec,
                                                card.published ? card.sessionId : "", card.liveValues, card.draft)
             }
+        }
+        Rectangle {
+            visible: card.published && card.showTitle
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: Theme.hairlineSoft
         }
         Loader {
             id: rendererHost

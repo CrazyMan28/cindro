@@ -12,13 +12,13 @@ import threading
 import urllib.error
 import urllib.request
 
-from onboarding_smoke import FIXTURE, start, turn, until
-from smoke_lib import Daemon, approval_phone, control, find_jarvisd, finish, ok
+from onboarding_smoke import FIXTURE, history, start, turn, until
+from smoke_lib import Daemon, approval_phone, control, find_jarvisd, finish, ok, pair_device
 
 
 CANVAS_TOKEN = "canvas-smoke-only-auth"
 FIXTURE_CALL = r'''
-        if "NATIVE_CONTEXT" in actual:
+        if any(marker in actual for marker in ("NATIVE_CONTEXT", "TEAM_SMOKE_START", "TEAM_SMOKE_REQUEST", "TEAM_SMOKE_REPLY")):
             import os
             import urllib.request
             option = next(arg for arg in sys.argv if arg.startswith("mcp_servers.cindro_gateway.url="))
@@ -35,14 +35,35 @@ FIXTURE_CALL = r'''
             try:
                 catalog = mcp("tools/list", {})
                 assert any(t["name"] == "native__context_budget" for t in catalog["tools"]), catalog
-                context = mcp("tools/call", {"name": "native__context_budget", "arguments": {}})
-                assert not context.get("isError", True), context
-                assert json.loads(context["content"][0]["text"])["window"] > 0, context
-                response = "Native context returned to the provider."
+                def native(name, args):
+                    result = mcp("tools/call", {"name": "native__" + name, "arguments": args})
+                    assert not result.get("isError", True), result
+                    payload = json.loads(result["content"][0]["text"])
+                    assert payload.get("state") != "needs_approval", payload
+                    return payload
+
+                if "NATIVE_CONTEXT" in actual:
+                    assert native("context_budget", {})["window"] > 0
+                    response = "Native context returned to the provider."
+                elif "TEAM_SMOKE_START" in actual:
+                    assert native("inbox_send", {"to": "exec", "body": "TEAM_SMOKE_REQUEST. Send me the chord plan."})["id"]
+                    response = "Team request sent."
+                else:
+                    import re
+                    message_id = int(re.search(r" · message (\d+)\]", actual)[1])
+                    assert native("inbox_ack", {"id": message_id})["ok"]
+                    if "TEAM_SMOKE_REQUEST" in actual:
+                        sender, thread = re.search(r"Reply with native__inbox_send to (\S+) in thread (\S+) only", actual).groups()
+                        assert native("inbox_send", {"to": sender, "thread": thread, "body": "TEAM_SMOKE_REPLY. Practise C and G chords."})["id"]
+                        assert native("inbox_send", {"to": sender, "thread": thread, "body": "Duplicate attempt."})["duplicate"]
+                    response = "Teammate turn finished."
             except Exception as error:
                 response = f"Native fixture failure: {type(error).__name__}: {error}"
 '''
-PROVIDER = FIXTURE.replace("        emit(id=rid, result=result)", FIXTURE_CALL + "        emit(id=rid, result=result)")
+PROVIDER = FIXTURE.replace(
+    "        emit(id=rid, result=result)", FIXTURE_CALL + "        emit(id=rid, result=result)",
+).replace('assert data.get("sandbox") == "read-only", data',
+          'assert data.get("sandbox") in ("read-only", "workspace-write"), data')
 
 
 class Canvas(BaseHTTPRequestHandler):
@@ -119,13 +140,19 @@ async def run(daemon, server):
 
     auth = await adm.call("mcp.gateway.token", {"session_id": sid})
 
+    async def complete_approval(result):
+        aid = result["approval_id"]
+        approved = await phone.approve(aid, session_id=sid)
+        if "__error__" in approved:
+            raise AssertionError(approved)
+        status = await until(lambda: adm.call("approval.status", {"approval_id": aid}),
+                             lambda row: row.get("action_state") in {"completed", "failed"})
+        return status.get("action_result", {}) if status["action_state"] == "completed" else "Approval execution failed"
+
     async def consent(name, args):
         result = await call(auth, name, args)
         if isinstance(result, dict) and result.get("state") == "needs_approval":
-            approved = await phone.approve(result["approval_id"], session_id=sid)
-            if "__error__" in approved:
-                raise AssertionError(approved)
-            return await call(auth, name, args)
+            return await complete_approval(result)
         return result
 
     tools = await catalog(auth)
@@ -145,13 +172,12 @@ async def run(daemon, server):
     ok(isinstance(await call(auth, "memory_list", {"session_id": other["session_id"]}), str),
        "tool schema rejects a caller-supplied session identity")
 
-    history = await call(auth, "conversation_search", {"q": "smoke-history"})
-    ok(isinstance(history, dict) and any("smoke-history" in hit["text"] for hit in history["matches"]),
+    found_history = await call(auth, "conversation_search", {"q": "smoke-history"})
+    ok(isinstance(found_history, dict) and any("smoke-history" in hit["text"] for hit in found_history["matches"]),
        "search is scoped to the current conversation")
     saved = await call(auth, "memory_add", {"text": "I practise gently on a birch recorder.", "kind": "fact"})
     if isinstance(saved, dict) and saved.get("approval_id"):
-        await phone.approve(saved["approval_id"], session_id=sid)
-        saved = await call(auth, "memory_add", {"text": "I practise gently on a birch recorder.", "kind": "fact"})
+        saved = await complete_approval(saved)
     ok(isinstance(saved, dict) and "id" in saved, "memory stores a typed, private fact", saved)
     if isinstance(saved, dict) and saved.get("id"):
         memory_id = saved["id"]
@@ -162,8 +188,7 @@ async def run(daemon, server):
         correction = {"id": memory_id, "text": "I practise on a maple recorder.", "reason": "The user corrected the wood."}
         corrected = await call(auth, "memory_correct", correction)
         if isinstance(corrected, dict) and corrected.get("approval_id"):
-            await phone.approve(corrected["approval_id"], session_id=sid)
-            corrected = await call(auth, "memory_correct", correction)
+            corrected = await complete_approval(corrected)
         ok(isinstance(corrected, dict) and corrected.get("ok"), "a correction persists through the policy lane", corrected)
     ok(isinstance(await call(auth, "memory_add", {"text": "ghp_" + "x" * 36}), str),
        "credential-shaped fact is rejected")
@@ -196,8 +221,7 @@ async def run(daemon, server):
     write_args = {"root_id": root, "path": "lesson.txt", "text": "Practice on Tuesday."}
     write = await call(auth, "workspace_write", write_args)
     if isinstance(write, dict) and write.get("approval_id"):
-        await phone.approve(write["approval_id"], session_id=sid)
-        write = await call(auth, "workspace_write", write_args)
+        write = await complete_approval(write)
     ok(isinstance(write, dict) and len(write.get("revision", "")) == 67
        and (path / "lesson.txt").read_text() == write_args["text"], "broker writes the approved text exactly", write)
     if isinstance(write, dict) and write.get("revision"):
@@ -206,14 +230,13 @@ async def run(daemon, server):
         update_args = {**write_args, "text": "Practice on Thursday.", "revision": revision["revision"]}
         update = await call(auth, "workspace_write", update_args)
         if isinstance(update, dict) and update.get("approval_id"):
-            await phone.approve(update["approval_id"], session_id=sid)
-            update = await call(auth, "workspace_write", update_args)
+            update = await complete_approval(update)
         ok(isinstance(update, dict) and update.get("revision") != revision["revision"]
            and (path / "lesson.txt").read_text() == update_args["text"], "matching revision updates the file", update)
+        await turn(adm, sid, "Try the previous revision again.")
         stale = await call(auth, "workspace_write", update_args)
         if isinstance(stale, dict) and stale.get("approval_id"):
-            await phone.approve(stale["approval_id"], session_id=sid)
-            stale = await call(auth, "workspace_write", update_args)
+            stale = await complete_approval(stale)
         ok(isinstance(stale, str), "a stale revision cannot overwrite the newer file", stale)
         write_args["text"] = update_args["text"]
     proposal = await call(auth, "workspace_request", {"name": "Music plans"})
@@ -226,21 +249,29 @@ async def run(daemon, server):
     schedule_args = {"name": "Music reminder", "when": f"daily {evening}",
                      "tz": "UTC", "prompt": "Remind me to practise."}
     pending = await call(auth, "schedule_create", schedule_args)
-    ok(pending.get("state") == "needs_approval" and "identical arguments" in pending.get("next_step", "")
+    ok(pending.get("state") == "needs_approval" and "automatically" in pending.get("next_step", "")
        and not (await call(auth, "schedule_list"))["schedules"],
        "scheduling requires a bound approval and cannot run before it")
     if pending.get("approval_id"):
         ok("__error__" in await eng.call("approval.respond", {"approval_id": pending["approval_id"], "decision": "allow"}),
            "engine cannot forge a schedule approval")
-        response = await phone.approve(pending["approval_id"], session_id=sid)
-        ok("__error__" not in response, "the user approves the exact schedule", response)
+        same = await call(auth, "schedule_create", schedule_args)
+        ok(same.get("approval_id") == pending["approval_id"], "an identical pending request shares one approval")
+        scheduled = await complete_approval(pending)
+        persisted = await call(auth, "schedule_list")
+        ok([row["id"] for row in persisted["schedules"]] == [scheduled["id"]],
+           "signed approval creates the exact schedule without a tool retry", persisted)
+        repeated = await call(auth, "schedule_create", schedule_args)
+        ok(repeated.get("id") == scheduled["id"] and len((await call(auth, "schedule_list"))["schedules"]) == 1,
+           "repeating a completed call returns the prior result without another schedule")
         changed = await call(auth, "schedule_create", {**schedule_args, "prompt": "Different purpose."})
         ok(isinstance(changed, dict) and changed.get("state") == "needs_approval"
-           and not (await call(auth, "schedule_list"))["schedules"],
+           and len((await call(auth, "schedule_list"))["schedules"]) == 1,
            "an approval for one schedule cannot be spent on changed text")
         if isinstance(changed, dict) and changed.get("approval_id"):
             await phone.approve(changed["approval_id"], session_id=sid, decision="deny")
-        scheduled = await call(auth, "schedule_create", schedule_args)
+        denied_again = await call(auth, "schedule_create", {**schedule_args, "prompt": "Different purpose."})
+        ok(isinstance(denied_again, str) and "deny" in denied_again, "a denied call does not open another approval")
         ok(isinstance(scheduled, dict) and scheduled.get("bot_id") == "exec",
            "the approved schedule is persisted and bound to the executive", scheduled)
         if isinstance(scheduled, dict) and scheduled.get("id"):
@@ -291,6 +322,29 @@ async def run(daemon, server):
         ok(any(item["id"] == sent["id"] for item in thread.get("messages", [])),
            "the inbox thread is visible to its recipient")
 
+    # The provider sends from the supervised bot. Both recipients wake and use
+    # their scoped gateway automatically, with no tool calls from the test.
+    await adm.call("onboarding.suspend")
+    auth = await adm.call("mcp.gateway.token", {"session_id": sid})
+    before_approvals = await adm.call("approval.list")
+    day_sid = associated["session_id"]
+    await turn(adm, day_sid, "TEAM_SMOKE_START")
+    async def received_reply():
+        events = [row["ev"] for row in await history(adm, day_sid)]
+        return {"messages": [e for e in events if e.get("role") == "teammate"
+                             and e.get("text", "").startswith("TEAM_SMOKE_REPLY")]}
+    reply = (await until(received_reply, lambda r: bool(r["messages"])))["messages"][0]
+    ok(reply.get("sender_id") == "exec" and reply.get("sender_name") and "[INBOX" not in reply["text"],
+       "the specialist conversation persists a visible teammate reply", reply)
+    async def exchange():
+        return await call(specialist, "inbox_thread", {"thread": reply["thread"]})
+    mutual = await until(exchange, lambda r: len(r["messages"]) == 2 and all(m["state"] == "acked" for m in r["messages"]))
+    ok({m["from"] for m in mutual["messages"]} == {bot["id"], "exec"}
+       and (await adm.call("approval.list")) == before_approvals,
+       "both bots wake, reply, and acknowledge the same thread without duplicate sends or approvals", mutual)
+    ok(isinstance(await call(specialist, "inbox_ack", {"id": mutual["messages"][0]["id"]}), str),
+       "a bot cannot acknowledge an inbox receipt owned by another bot")
+
     skill = await consent("skill_create", {"name": "Chords for practice", "description": "Organize a short chord rehearsal.",
                                            "body": "## Rehearsal\n\nPlay each chord slowly."})
     ok(isinstance(skill, dict) and skill.get("ok"), "the executive can create a reviewed Markdown skill", skill)
@@ -339,9 +393,33 @@ async def run(daemon, server):
     await adm.call("onboarding.suspend")
     suspended = await adm.call("mcp.gateway.token", {"session_id": sid})
     ok("native__context_budget" in await catalog(suspended), "native Core tools remain present when onboarding is suspended")
+    restart_args = {**schedule_args, "name": "Restart-safe reminder"}
+    restart_pending = await call(suspended, "schedule_create", restart_args)
+    approval_id = restart_pending["approval_id"]
     await phone.rpc.ws.close()
     await eng.ws.close()
     await adm.ws.close()
+    daemon.stop()
+    daemon.start()
+    await daemon.wait_ready()
+    adm = await control(daemon)
+    phone.rpc, restored_device, _, _ = await pair_device(daemon, adm, "native-capabilities-phone",
+                                                        {"kind": "phone", "platform": "android"}, sk=phone.sk)
+    ok(restored_device == phone.device_id and await phone.challenge(approval_id),
+       "the same phone can review the saved signed action after Core restarts")
+    completed = await complete_approval(restart_pending)
+    await phone.rpc.close()
+    await adm.close()
+    daemon.stop()
+    daemon.start()
+    await daemon.wait_ready()
+    adm = await control(daemon)
+    auth = await adm.call("mcp.gateway.token", {"session_id": sid})
+    schedules = (await call(auth, "schedule_list"))["schedules"]
+    retry = await call(auth, "schedule_create", restart_args)
+    ok([row["id"] for row in schedules] == [completed["id"]] and retry.get("id") == completed["id"],
+       "completion and duplicate suppression survive another Core restart")
+    await adm.close()
 
 
 async def main():

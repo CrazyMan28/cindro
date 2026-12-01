@@ -13,6 +13,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from chat_widgets_smoke import mcp
+from native_capabilities_smoke import call as native_tool
 from onboarding_smoke import NATIVE_CARD_FIXTURE, history, start, until
 from smoke_lib import Daemon, approval_phone, control
 
@@ -21,6 +22,16 @@ PROMPT = "Please create a calendar specialist"
 NORMAL_MESSAGE = "Check that this message appears once"
 CONNECTORS = "Show the connector settings"
 NAME = "Calendar Pilot"
+ORIGINAL_DUTIES = (
+    "Organize meetings and check for scheduling conflicts, preserve focus blocks, "
+    "and warn me when travel time makes consecutive meetings impractical."
+)
+ORIGINAL_PERSONALITY = (
+    "Thorough and attentive. Explains changes in clear language, gives context when "
+    "priorities conflict, and keeps a calm, approachable tone."
+)
+EDITED_DUTIES = "Protect focus time and preserve existing meetings.\nWarn me when travel time creates a conflict."
+EDITED_PERSONALITY = "Write clearly and stay calm.\nExplain why a calendar conflict matters."
 PREVIEW_TITLE = "Calendar at a glance"
 PREVIEW_VALUE = "Two calendar events this week"
 
@@ -94,6 +105,17 @@ class Device:
         if previous:
             await self.run("shell", "input", "keyevent", "123", *["67"] * len(previous))
         await self.run("shell", "input", "text", text.replace(" ", "%s"))
+        await self.run("shell", "input", "keyevent", "4")
+
+    async def replace_description(self, field, original, updated):
+        node = await self.wait(field, resource=True, scroll=True)
+        assert self.label(node) == original, self.label(node)
+        await self.tap_node(node)
+        await self.run("shell", "input", "keycombination", "113", "29")  # Ctrl+A
+        first, second = updated.split("\n")
+        await self.run("shell", "input", "text", first.replace(" ", "%s"))
+        await self.run("shell", "input", "keyevent", "66")
+        await self.run("shell", "input", "text", second.replace(" ", "%s"))
         await self.run("shell", "input", "keyevent", "4")
 
     async def assert_one_message(self, text):
@@ -253,6 +275,9 @@ async def test(d, device, apk):
     await device.capture("03-specialist-proposal")
     await device.wait("proposal-bot-name", resource=True, scroll=True)
     await device.type("proposal-bot-name", NAME, previous="Calendar Helper")
+    await device.replace_description("proposal-bot-responsibilities", ORIGINAL_DUTIES, EDITED_DUTIES)
+    await device.replace_description("proposal-bot-personality", ORIGINAL_PERSONALITY, EDITED_PERSONALITY)
+    await device.capture("03a-specialist-multiline-edits")
     await device.tap("Request hire approval", scroll=True)
 
     pending = await until(lambda: signer.rpc.call("approval.pending"),
@@ -265,6 +290,13 @@ async def test(d, device, apk):
     # enrollment or authenticator state of the Android client is emulated.
     accepted = await signer.approve(proposal["approval_id"], session_id=sid)
     assert "__error__" not in accepted, accepted
+    reviewed = await until(lambda: admin.call("onboarding.get"),
+                           lambda state: any(card.get("kind") == "bot" and card.get("status") == "applied"
+                                             for card in state.get("cards", {}).values()))
+    bot_card = next(card for card in reviewed["cards"].values()
+                    if card.get("kind") == "bot" and card.get("status") == "applied")
+    assert bot_card["responsibilities"] == EDITED_DUTIES, bot_card["responsibilities"]
+    assert bot_card["personality"] == EDITED_PERSONALITY, bot_card["personality"]
     await device.run("shell", "input", "keyevent", "4")
     await device.tap("Finish setup")
 
@@ -328,6 +360,34 @@ async def test(d, device, apk):
           "opened its permanent chat, and rendered one executive user bubble.")
     await verify_launcher_preview(admin, device, standing)
 
+    # The installed APK must post the scheduled alert into Android's own
+    # notification shade, even when its conversation is off-screen.
+    await device.run("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
+    async def background_service():
+        dump = await device.run("shell", "dumpsys", "activity", "services", APP)
+        return {"running": b"ServiceRecord{" in dump and b"JarvisConnectionService" in dump}
+
+    await until(background_service, lambda state: state["running"], timeout=10)
+    await device.run("shell", "input", "keyevent", "KEYCODE_HOME")
+    title = "Tea reminder"
+    body = "Time to check the kettle."
+    gateway = await admin.call("mcp.gateway.token", {"session_id": sid})
+    pending = await native_tool(gateway, "schedule_reminder", {
+        "name": title, "when": "in 12 seconds", "prompt": body, "tz": "America/Chicago",
+    })
+    assert pending.get("state") == "needs_approval", pending
+    accepted = await signer.approve(pending["approval_id"], session_id=sid)
+    assert "__error__" not in accepted, accepted
+
+    await until(lambda: admin.call("notify.list"), lambda result: any(
+        n.get("kind") == "reminder" and n.get("title") == title and n.get("body") == body
+        for n in result.get("notifications", [])), timeout=45)
+    await device.run("shell", "cmd", "statusbar", "expand-notifications")
+    await device.wait(title, timeout=30)
+    await device.wait(body, timeout=10)
+    await device.capture("12-scheduled-reminder-notification")
+    print("Android's notification shade displayed the reminder after signed approval and its scheduled deadline.")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -338,7 +398,10 @@ def main():
     args = parser.parse_args()
 
     async def run():
-        daemon = Daemon(args.jarvisd, "android-onboarding-", fake_codex=NATIVE_CARD_FIXTURE)
+        fixture = NATIVE_CARD_FIXTURE.replace(
+            "Organize meetings and check for scheduling conflicts", ORIGINAL_DUTIES,
+        ).replace("Thorough and attentive", ORIGINAL_PERSONALITY)
+        daemon = Daemon(args.jarvisd, "android-onboarding-", fake_codex=fixture)
         device = Device(args.adb, args.captures)
         daemon.start()
         try:

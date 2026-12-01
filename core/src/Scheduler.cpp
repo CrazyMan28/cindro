@@ -3,15 +3,17 @@
 #include "jarvis/DataPaths.h"
 
 #include <QDir>
-#include <QTimeZone>
 #include <QFileInfo>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStringList>
+#include <QTimeZone>
 #include <QTimer>
 #include <QVariant>
+
+#include <limits>
 
 namespace jarvis {
 
@@ -63,7 +65,7 @@ bool parseCronField(const QString &field, int lo, int hi, QVector<int> *out)
         }
         if (a < lo || b > hi || a > b)
             return false;
-        for (int v = a; v <= b; v += step)
+        for (int v = a; v <= b; v += qMin(step, b - a + 1))
             if (!out->contains(v))
                 out->push_back(v);
     }
@@ -87,7 +89,18 @@ CronSpec CronSpec::parse(const QString &expr)
         return s;
     }
 
-    // E15.03 one-off: "once 2026-12-01 09:00" / "once 2026-12-01T09:00" / "at 2026-12-01 09:00"
+    // One-off: explicit offset (absolute), or a wall time in the schedule's zone.
+    static const QRegularExpression absoluteRe(QStringLiteral(
+        R"(^(?:once|at)\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto match = absoluteRe.match(e); match.hasMatch()) {
+        s.onceAt = QDateTime::fromString(match.captured(1).toUpper(), Qt::ISODateWithMs);
+        if (s.onceAt.isValid()) {
+            s.kind = Kind::Once;
+            s.onceAbsolute = true;
+        }
+        return s;
+    }
     static const QRegularExpression onceRe(
         QStringLiteral(R"(^(?:once|at)\s+(\d{4}-\d{2}-\d{2})[ t](\d{1,2}):(\d{2})$)"));
     if (const auto om = onceRe.match(lower); om.hasMatch()) {
@@ -96,7 +109,7 @@ CronSpec CronSpec::parse(const QString &expr)
         if (!d.isValid() || !t.isValid())
             return s;
         s.kind = Kind::Once;
-        s.onceAt = QDateTime(d, t);
+        s.onceAt = QDateTime(d, t, QTimeZone::utc());
         return s;
     }
 
@@ -114,7 +127,7 @@ CronSpec CronSpec::parse(const QString &expr)
             mult = 3600;
         else
             mult = 60;
-        if (n <= 0)
+        if (n <= 0 || n > std::numeric_limits<qint64>::max() / mult)
             return s;
         s.kind = Kind::Interval;
         s.intervalSecs = n * mult;
@@ -156,6 +169,30 @@ CronSpec CronSpec::parse(const QString &expr)
     return s; // Invalid
 }
 
+QString CronSpec::resolveWhen(const QString &expr, const QDateTime &from, const QString &tz)
+{
+    static const QRegularExpression relativeRe(QStringLiteral(
+        R"(^in\s+(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto relative = relativeRe.match(expr.trimmed());
+    QDateTime at;
+    if (relative.hasMatch()) {
+        const qint64 value = relative.captured(1).toLongLong();
+        const QChar unit = relative.captured(2).front().toLower();
+        const qint64 multiplier = unit == QLatin1Char('s') ? 1 : unit == QLatin1Char('m') ? 60
+                                  : unit == QLatin1Char('h') ? 3600 : 86400;
+        if (value <= 0 || value > 365 * 86400 / multiplier)
+            return {};
+        at = from.addSecs(value * multiplier);
+    } else {
+        const CronSpec spec = parse(expr);
+        if (spec.kind != Kind::Once || spec.onceAbsolute)
+            return expr;
+        at = spec.nextAfter(from, tz);
+    }
+    return at.isValid() ? QStringLiteral("once ") + at.toUTC().toString(Qt::ISODateWithMs) : QString();
+}
+
 QDateTime CronSpec::nextAfter(const QDateTime &from, const QString &tz) const
 {
     if (tz.isEmpty())
@@ -163,12 +200,6 @@ QDateTime CronSpec::nextAfter(const QDateTime &from, const QString &tz) const
     const QTimeZone zone(tz.toUtf8());
     if (!zone.isValid())
         return nextAfter(from);
-    // Evaluate the wall-clock rules in the user's zone (DST-correct), return
-    // an absolute instant.
-    if (kind == Kind::Once) {
-        const QDateTime at(onceAt.date(), onceAt.time(), zone);
-        return at > from ? at : QDateTime();
-    }
     const QDateTime next = nextAfter(from.toTimeZone(zone));
     return next.isValid() ? next.toTimeZone(from.timeZone()) : next;
 }
@@ -177,17 +208,28 @@ QDateTime CronSpec::nextAfter(const QDateTime &from) const
 {
     switch (kind) {
     case Kind::Once: {
+        if (onceAbsolute)
+            return onceAt > from ? onceAt : QDateTime();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+        const QDateTime at(onceAt.date(), onceAt.time(), from.timeZone(), QDateTime::TransitionResolution::Reject);
+#else
         const QDateTime at(onceAt.date(), onceAt.time(), from.timeZone());
-        return at > from ? at : QDateTime();
+#endif
+        return at.isValid() && at.date() == onceAt.date() && at.time() == onceAt.time() && at > from ? at : QDateTime();
     }
     case Kind::Interval:
         return from.addSecs(intervalSecs);
 
     case Kind::DailyAt: {
-        QDateTime cand(from.date(), QTime(atHour, atMinute), from.timeZone());
-        if (cand <= from)
-            cand = cand.addDays(1);
-        return cand;
+        const QTime wallTime(atHour, atMinute);
+        for (int days = 0; days < 3; ++days) {
+            const QDate date = from.date().addDays(days);
+            const QDateTime cand(date, wallTime, from.timeZone());
+            // A spring-forward gap may normalize the wall time to an hour later.
+            if (cand.isValid() && cand.date() == date && cand.time() == wallTime && cand > from)
+                return cand;
+        }
+        return {};
     }
 
     case Kind::Cron: {
@@ -196,9 +238,7 @@ QDateTime CronSpec::nextAfter(const QDateTime &from) const
         auto matches = [](const QVector<int> &set, int v) {
             return set.isEmpty() || set.contains(v);
         };
-        QDateTime cand = from.addSecs(60 - from.time().second());
-        cand = QDateTime(cand.date(), QTime(cand.time().hour(), cand.time().minute()),
-                         from.timeZone());
+        QDateTime cand = from.addMSecs(60000 - 1000 * from.time().second() - from.time().msec());
         const qint64 limit = 366LL * 24 * 60;
         for (qint64 i = 0; i < limit; ++i, cand = cand.addSecs(60)) {
             const QDate d = cand.date();
@@ -243,6 +283,12 @@ QJsonObject ScheduleRow::toJson() const
     o.insert(QStringLiteral("next_run"), nextRun);
     o.insert(QStringLiteral("last_run"), lastRun);
     o.insert(QStringLiteral("created"), created);
+    if (nextRun > 0) {
+        const QTimeZone zone = tz.isEmpty() ? QTimeZone::systemTimeZone() : QTimeZone(tz.toUtf8());
+        const QDateTime local = QDateTime::fromMSecsSinceEpoch(nextRun, zone);
+        o.insert(QStringLiteral("next_run_local"), local.toString(Qt::ISODateWithMs));
+        o.insert(QStringLiteral("next_run_display"), local.toString(QStringLiteral("ddd, MMM d 'at' h:mm AP t")));
+    }
     if (!targetRef.isEmpty())
         o.insert(QStringLiteral("target"), targetRef);
     if (!reportThread.isEmpty())
@@ -251,6 +297,8 @@ QJsonObject ScheduleRow::toJson() const
     o.insert(QStringLiteral("catchup"), catchup);
     o.insert(QStringLiteral("bot_id"), botId);
     o.insert(QStringLiteral("kind"), kind);
+    if (kind == QStringLiteral("reminder"))
+        o.insert(QStringLiteral("one_off"), CronSpec::parse(cron).kind == CronSpec::Kind::Once);
     return o;
 }
 
@@ -411,13 +459,9 @@ QString Scheduler::create(const QString &name, const QString &cronExpr, const QS
                           const QString &brain, const QString &model,
                           const QString &profile, bool enabled,
                           const QString &targetRef, const QString &reportThread,
-                          const QString &webhookToken, const QString &tz)
+                          const QString &webhookToken, const QString &tz, const QString &catchup,
+                          const QString &botId, const QString &kind)
 {
-    const CronSpec spec = CronSpec::parse(cronExpr);
-    if (!spec.valid()) {
-        m_lastError = QStringLiteral("unrecognized schedule expression: ") + cronExpr;
-        return QString();
-    }
     if (prompt.trimmed().isEmpty()) {
         m_lastError = QStringLiteral("prompt is required");
         return QString();
@@ -425,6 +469,21 @@ QString Scheduler::create(const QString &name, const QString &cronExpr, const QS
 
     if (!validTz(tz)) {
         m_lastError = QStringLiteral("Choose a valid time zone.");
+        return QString();
+    }
+    if (!validCatchup(catchup)) {
+        m_lastError = QStringLiteral("Choose a valid catch-up policy.");
+        return QString();
+    }
+    const QDateTime now = QDateTime::currentDateTime();
+    const CronSpec spec = CronSpec::parse(CronSpec::resolveWhen(cronExpr, now, tz));
+    if (!spec.valid()) {
+        m_lastError = QStringLiteral("Choose a valid future time or recurrence. Use an explicit UTC offset for an ambiguous local time.");
+        return QString();
+    }
+    const QDateTime next = spec.nextAfter(now, tz);
+    if (spec.kind == CronSpec::Kind::Once && !next.isValid()) {
+        m_lastError = QStringLiteral("Choose a future time. This one-off time has passed.");
         return QString();
     }
 
@@ -437,9 +496,8 @@ QString Scheduler::create(const QString &name, const QString &cronExpr, const QS
     r.model = model;
     r.profile = profile;
     r.enabled = enabled;
-    r.created = QDateTime::currentMSecsSinceEpoch();
+    r.created = now.toMSecsSinceEpoch();
     r.lastRun = 0;
-    const QDateTime next = spec.nextAfter(QDateTime::currentDateTime(), tz);
     r.nextRun = (enabled && next.isValid()) ? next.toMSecsSinceEpoch() : 0;
     r.targetRef = targetRef;
     r.reportThread = reportThread;
@@ -449,8 +507,8 @@ QString Scheduler::create(const QString &name, const QString &cronExpr, const QS
     q.prepare(QStringLiteral(
         "INSERT INTO schedules"
         " (id,name,cron,prompt,brain,model,profile,enabled,next_run,last_run,created,"
-        "  target_ref,report_thread,webhook_token,tz)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
+        "  target_ref,report_thread,webhook_token,tz,catchup,bot_id,kind)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
     q.addBindValue(r.id);
     q.addBindValue(r.name);
     q.addBindValue(r.cron);
@@ -466,6 +524,9 @@ QString Scheduler::create(const QString &name, const QString &cronExpr, const QS
     q.addBindValue(r.reportThread);
     q.addBindValue(r.webhookToken);
     q.addBindValue(tz);
+    q.addBindValue(catchup);
+    q.addBindValue(botId);
+    q.addBindValue(kind);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return QString();
@@ -541,6 +602,10 @@ bool Scheduler::setEnabled(const QString &id, bool enabled)
         // Re-enabling: (re)compute next_run from now.
         const CronSpec spec = CronSpec::parse(row->cron);
         const QDateTime next = spec.nextAfter(QDateTime::currentDateTime(), row->tz);
+        if (spec.kind == CronSpec::Kind::Once && !next.isValid()) {
+            m_lastError = QStringLiteral("Choose a new time before enabling this past one-off schedule.");
+            return false;
+        }
         nextRun = next.isValid() ? next.toMSecsSinceEpoch() : 0;
     } else {
         nextRun = 0; // disabled jobs are not scheduled
@@ -581,7 +646,8 @@ bool Scheduler::update(const QString &id, const std::optional<QString> &name,
     // leaves next_run untouched entirely. Processed BEFORE `name` below so a
     // fallback name reflects the row's FINAL cron, not a stale one.
     if (cronExpr) {
-        const CronSpec spec = CronSpec::parse(*cronExpr);
+        const QDateTime now = QDateTime::currentDateTime();
+        const CronSpec spec = CronSpec::parse(CronSpec::resolveWhen(*cronExpr, now, r.tz));
         if (!spec.valid()) {
             m_lastError = QStringLiteral("unrecognized schedule expression: ") + *cronExpr;
             return false;
@@ -618,7 +684,11 @@ bool Scheduler::update(const QString &id, const std::optional<QString> &name,
         if (currentSpec.kind == CronSpec::Kind::Webhook && spec.kind != CronSpec::Kind::Webhook)
             r.webhookToken.clear();
         r.cron = spec.raw;
-        const QDateTime next = spec.nextAfter(QDateTime::currentDateTime(), r.tz);
+        const QDateTime next = spec.nextAfter(now, r.tz);
+        if (spec.kind == CronSpec::Kind::Once && !next.isValid()) {
+            m_lastError = QStringLiteral("Choose a future time. This one-off time has passed.");
+            return false;
+        }
         r.nextRun = (r.enabled && next.isValid()) ? next.toMSecsSinceEpoch() : 0;
     }
 
@@ -810,8 +880,12 @@ std::optional<QString> Scheduler::runNow(const QString &id, const QDateTime &now
 
     // Explicit user action: fire regardless of enabled/next_run state.
     QString sessionId;
-    if (m_fire)
-        sessionId = m_fire(*row);
+    if (m_fire) {
+        ScheduleRow occurrence = *row;
+        if (occurrence.kind == QStringLiteral("reminder"))
+            occurrence.nextRun = now.toMSecsSinceEpoch();
+        sessionId = m_fire(occurrence);
+    }
 
     // Stamp last_run but leave next_run exactly as stored — tick() owns
     // next_run advancement, and a manual run must not shift the cadence.

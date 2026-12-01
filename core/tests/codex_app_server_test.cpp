@@ -31,6 +31,14 @@ int main(int argc, char **argv)
     check(e.size() == 1 && e[0].kind == K::ToolResult && !e[0].fields.value("ok").toBool(), "failed command -> ok=false");
     e = p(R"({"method":"item/started","params":{"threadId":"t","turnId":"u","startedAtMs":1,"item":{"type":"mcpToolCall","id":"x","server":"computer-use","tool":"mouse_click","arguments":{"x":1},"status":"inProgress"}}})");
     check(e.size() == 1 && e[0].fields.value("name").toString() == "computer-use__mouse_click", "mcp tool name");
+    e = p(R"({"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"x","server":"cindro_gateway","tool":"computer_use__share_desktop_screenshot","status":"completed","error":null,"result":{"isError":true,"content":[{"type":"text","text":"Screenshot unavailable"}]}}}})");
+    check(e.size() == 1 && e[0].kind == K::ToolResult && !e[0].fields.value("ok").toBool() &&
+          e[0].fields.value("output").toString().contains("Screenshot unavailable"),
+          "a provider-completed MCP call preserves the tool's failure and feedback");
+    e = p(R"({"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"x","server":"cindro_gateway","tool":"computer_use__share_desktop_screenshot","status":"failed","error":{"message":"Screenshot unavailable"},"result":null}}})");
+    check(e.size() == 1 && e[0].kind == K::ToolResult && !e[0].fields.value("ok").toBool() &&
+          e[0].fields.value("output").toString() == "Screenshot unavailable",
+          "an app-server MCP error without a result retains its operator-readable message");
     e = p(R"({"method":"thread/tokenUsage/updated","params":{"threadId":"t","turnId":"u","tokenUsage":{"last":{"inputTokens":10,"outputTokens":3,"cachedInputTokens":0,"reasoningOutputTokens":0,"totalTokens":13},"total":{"inputTokens":10,"outputTokens":3,"cachedInputTokens":0,"reasoningOutputTokens":0,"totalTokens":13}}}})");
     check(e.size() == 1 && e[0].kind == K::Usage && e[0].fields.value("input_tokens").toInt() == 10, "token usage");
     e = p(R"({"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":100,"resetsAt":1796000000}}}})");

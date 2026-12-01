@@ -192,7 +192,8 @@ async def main(args, model):
                 "effort": "low", "body": "flower", "colour": "#a185ff"}, timeout=60)
             sid = state["session_id"]
             await completed_turn(ctl, sid, model)
-            assert {"team__setup_card", "team__propose_specialist", "computer_use__desktop_screenshot"} <= model.catalog, (
+            assert {"team__setup_card", "team__propose_specialist", "computer_use__inspect_desktop",
+                    "computer_use__share_desktop_screenshot"} <= model.catalog, (
                 model.catalog, await ctl.call("session.diagnostics", {"session_id": sid}))
             initial_thread = (await ctl.call("session.history", {"session_id": sid}))["session"]["thread_id"]
             assert initial_thread
@@ -200,7 +201,7 @@ async def main(args, model):
                 ("team__propose_specialist", {"name": "Calendar Coordinator",
                     "responsibilities": "Review the calendar and spot potential conflicts."}),
                 ("team__configure_connectors", {}),
-                ("computer_use__desktop_screenshot", {"max_width": 320}),
+                ("computer_use__inspect_desktop", {"max_width": 320}),
             ]
             request_count = len(model.requests)
             sent = await ctl.call("session.send", {"session_id": sid, "text": "Set up my calendar specialist."}, timeout=60)
@@ -232,7 +233,7 @@ async def main(args, model):
                 transition = await ctl.call("onboarding." + action)
                 assert transition["phase"] == phase and transition["session_id"] == sid, transition
                 assert (await ctl.call("bots.standing", {"id": "exec"}))["session_id"] == sid
-                model.expected = [("computer_use__desktop_screenshot", {"max_width": 320})]
+                model.expected = [("computer_use__inspect_desktop", {"max_width": 320})]
                 request_count = len(model.requests)
                 await ctl.call("session.send", {"session_id": sid, "text": "Inspect your own desktop."}, timeout=90)
                 await completed_turn(ctl, sid, model, request_count)
@@ -259,7 +260,8 @@ async def main(args, model):
             model.expected = [
                 ("team__list_bots", {}),
                 ("computer_use__session_info", {}),
-                ("computer_use__desktop_screenshot", {"max_width": 320}),
+                ("computer_use__inspect_desktop", {"max_width": 320}),
+                ("computer_use__share_desktop_screenshot", {"caption": "Packaged private desktop"}),
                 ("team__configure_connectors", {}),
                 ("team__propose_specialist", {"name": "Packaged Specialist",
                     "personality": "Methodical", "responsibilities": "Maintain the project release schedule."}),
@@ -273,11 +275,11 @@ async def main(args, model):
             assert "executive" in model.requests[-1]["instructions"].lower()
             assert not model.expected and set(model.results) == {
                 "call_team__list_bots", "call_computer_use__session_info",
-                "call_computer_use__desktop_screenshot", "call_team__propose_specialist",
-                "call_team__configure_connectors"}, model.results.keys()
+                "call_computer_use__inspect_desktop", "call_team__propose_specialist",
+                "call_computer_use__share_desktop_screenshot", "call_team__configure_connectors"}, model.results.keys()
             geometry = str(model.results["call_computer_use__session_info"])
             assert "HEADLESS-1" in geometry, geometry[:1000]
-            pixels = model.results["call_computer_use__desktop_screenshot"]
+            pixels = model.results["call_computer_use__inspect_desktop"]
             assert isinstance(pixels, list), str(pixels)[:400]
             urls = [item["image_url"] for item in pixels if item.get("type") == "input_image"]
             assert urls and urls[0].startswith("data:image/png;base64,")
@@ -285,6 +287,13 @@ async def main(args, model):
             assert png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) > 100
             if args.screenshot_out:
                 args.screenshot_out.write_bytes(png)
+            shared = tool_json(model.results["call_computer_use__share_desktop_screenshot"])
+            assert shared.get("published") and shared.get("file_id"), shared
+            transcript = (await ctl.call("session.history", {"session_id": sid, "compact": True}))["events"]
+            attachments = [row["ev"] for row in transcript if row["ev"].get("kind") == "attachment"]
+            assert len(attachments) == 1 and attachments[0]["file_id"] == shared["file_id"], attachments
+            attachment = await ctl.call("attachment.get", {"session_id": sid, "file_id": shared["file_id"]})
+            assert base64.b64decode(attachment["b64"], validate=True).startswith(b"\x89PNG\r\n\x1a\n")
             proposal = tool_json(model.results["call_team__propose_specialist"])
             assert proposal.get("published") and proposal.get("card_id"), proposal
             setup = await ctl.call("onboarding.get")

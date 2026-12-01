@@ -185,13 +185,13 @@ async def smoke(d):
     hits = 0
     for _ in range(60):
         h = await adm.call("session.history", {"session_id": s_sch, "since_seq": -1})
-        hits = sum(1 for e in h.get("events", []) if "after-restart note" in (e["ev"].get("text") or "") and e["ev"].get("role") == "user")
+        hits = sum(1 for e in h.get("events", []) if e["ev"].get("text") == "after-restart note" and e["ev"].get("role") == "teammate")
         if hits:
             break
         await asyncio.sleep(0.25)
     await asyncio.sleep(3)
     h = await adm.call("session.history", {"session_id": s_sch, "since_seq": -1})
-    hits = sum(1 for e in h.get("events", []) if "after-restart note" in (e["ev"].get("text") or "") and e["ev"].get("role") == "user")
+    hits = sum(1 for e in h.get("events", []) if e["ev"].get("text") == "after-restart note" and e["ev"].get("role") == "teammate")
     ok(hits == 1, "after a restart the queued message is delivered exactly once", hits)
 
 

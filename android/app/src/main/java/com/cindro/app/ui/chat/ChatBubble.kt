@@ -37,6 +37,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -195,13 +196,14 @@ internal fun WidgetBubble(item: ChatItem.Widget, onWidgetAction: (com.google.gso
             },
         )
     }
+    val cardWidth = if (item.serverOwned) Modifier.widthIn(max = 560.dp) else Modifier
     Column(
-        Modifier
+        cardWidth
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(JarvisPalette.Surface)
             .border(1.dp, JarvisPalette.Outline2, RoundedCornerShape(12.dp))
-            .padding(12.dp),
+            .padding(if (item.serverOwned) 16.dp else 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (item.title.isNotBlank()) {
@@ -232,7 +234,8 @@ internal fun WidgetBubble(item: ChatItem.Widget, onWidgetAction: (com.google.gso
                 }) { Text("Pin preview") }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        if (item.serverOwned) HorizontalDivider(color = JarvisPalette.Outline)
+        Spacer(Modifier.height(if (item.serverOwned) 12.dp else 8.dp))
         WidgetRenderer(item.specJson, item.liveValues, item.serverOwned, onWidgetAction)
     }
 }
@@ -400,6 +403,10 @@ private fun MessageBubble(
                     lineHeight = it.lineHeight * (appearance.chatScale / 100f))
             }
             Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (item.role == "teammate") {
+                    Text(item.senderName.orEmpty().ifBlank { "Teammate" }, color = JarvisPalette.TextSecondary,
+                        style = MaterialTheme.typography.labelMedium)
+                }
                 if (isUser) Text(display, color = JarvisPalette.TextPrimary, style = style, fontWeight = FontWeight.Medium)
                 else ChatMarkdown(display, style = style, color = JarvisPalette.TextPrimary)
                 if (truncation != null) Text(truncation, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -725,7 +732,19 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                 Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
             }
             Spacer(Modifier.height(12.dp))
-            if (item.resolved == null && card != null) {
+            if (item.actionState != null) {
+                val status = when (item.actionState) {
+                    "approved" -> "Approved"
+                    "executing" -> "Running the approved action…"
+                    "completed" -> "Completed"
+                    "denied" -> "Denied"
+                    "expired" -> "Expired"
+                    "cancelled" -> "Cancelled"
+                    "failed" -> item.actionError?.takeIf { it.isNotBlank() }?.let { "Failed — $it" } ?: "Failed"
+                    else -> "No longer pending"
+                }
+                Text(status, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelLarge)
+            } else if (item.resolved == null && card != null) {
                 androidx.compose.foundation.layout.FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {

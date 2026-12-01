@@ -31,8 +31,10 @@ Item {
     property string sessionId: ""
     property var widgetDraft: ({})
     property var widgetState: ({})
+    property bool connectorOpen: false
     property bool presentationActive: visible
     signal widgetDraftEdited(var values)
+    signal connectorToggled(bool open)
 
     signal allow(string approvalId)
     signal deny(string approvalId)
@@ -77,7 +79,7 @@ Item {
 
     Loader {
         id: loader
-        width: parent.width
+        width: del.kind === "generated_widget" ? Math.min(parent.width, 560) : parent.width
         sourceComponent: {
             switch (del.kind) {
             case "message":      return messageComp
@@ -604,6 +606,7 @@ Item {
                 anchors.right: parent.right
                 spacing: 12
                 BotFace {
+                    visible: del.role !== "teammate"
                     Layout.alignment: Qt.AlignTop
                     size: 30
                     bodyName: del.botBody
@@ -616,7 +619,9 @@ Item {
                     Layout.maximumWidth: msgRow.width * 0.86
                     spacing: 3
                     Text {
-                        text: del.isAssistant ? del.botName : (del.role.length ? del.role : "note")
+                        text: del.isAssistant ? del.botName : del.role === "teammate"
+                            ? (del.toolName.length ? qsTr("%1 · Teammate").arg(del.toolName) : qsTr("Teammate"))
+                            : (del.role.length ? del.role : "note")
                         color: Tokens.mut
                         font.family: Theme.fontSans
                         font.pixelSize: 12
@@ -795,19 +800,21 @@ Item {
         ColumnLayout {
             id: transcriptCard
             width: parent ? parent.width : 0
-            readonly property var event: JSON.parse(del.text)
-            property bool connectionsOpen: false
-            onEventChanged: connectionsOpen = false
+            readonly property var event: {
+                try { return JSON.parse(del.text) || ({}) } catch (error) { return ({}) }
+            }
             ApprovalCard {
                 Layout.fillWidth: true
                 visible: transcriptCard.event.card_type === "approval"
                 readonly property var pending: (bridge.pendingApprovals || [])
                     .find(a => a.id === transcriptCard.event.card_id)
-                actionable: !!pending
+                actionable: !!pending && !transcriptCard.event.action_state
                 compact: false
                 ask: ({ id: transcriptCard.event.card_id, card: transcriptCard.event.card || {},
                         at: transcriptCard.event.ts || (pending && pending.at) || 0,
-                        waiting: !!pending && pending.waiting })
+                        waiting: !!pending && pending.waiting,
+                        actionState: transcriptCard.event.action_state || "",
+                        actionError: transcriptCard.event.action_error || "" })
                 bot: ({ name: del.botName, body: del.botBody, colour: del.botColour })
             }
             Btn {
@@ -825,12 +832,14 @@ Item {
             }
             Btn {
                 visible: transcriptCard.event.card_type === "connectors"
-                text: transcriptCard.connectionsOpen ? qsTr("Close connector settings") : qsTr("Open connector settings")
-                onClicked: transcriptCard.connectionsOpen = !transcriptCard.connectionsOpen
+                text: del.connectorOpen ? qsTr("Close connector settings") : qsTr("Open connector settings")
+                onClicked: del.connectorToggled(!del.connectorOpen)
             }
             Loader {
                 Layout.fillWidth: true
-                active: transcriptCard.connectionsOpen
+                Layout.preferredHeight: item ? item.implicitHeight : 0
+                visible: active
+                active: transcriptCard.event.card_type === "connectors" && del.connectorOpen
                 sourceComponent: ConnectionsCard { requestContext: transcriptCard.event.card || {} }
             }
         }

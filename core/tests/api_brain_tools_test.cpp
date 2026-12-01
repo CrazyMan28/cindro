@@ -573,8 +573,10 @@ int main(int argc, char **argv)
                   parts[0].toObject().value(QStringLiteral("text")).toString()
                       .startsWith(ApiBrain::kToolImageMarker) &&
                   parts[0].toObject().value(QStringLiteral("text")).toString()
-                      .contains(QStringLiteral("browser_visual_inspect")),
-              "marker text names the tool");
+                      .contains(QStringLiteral("browser_visual_inspect")) &&
+                  parts[0].toObject().value(QStringLiteral("text")).toString()
+                      .contains(QStringLiteral("does not attach them")),
+              "marker names the tool and distinguishes model images from chat attachments");
         check(parts[1].toObject().value(QStringLiteral("image_url")).toObject()
                       .value(QStringLiteral("url")).toString() ==
                   QStringLiteral("data:image/png;base64,QUJD"),

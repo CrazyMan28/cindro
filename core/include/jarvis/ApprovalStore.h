@@ -45,6 +45,8 @@ struct ApprovalRow {
     qint64 expiresAt = 0;
     qint64 resolvedAt = 0;
     bool consumed = false;
+    QString execution;   // empty for caller-executed approvals
+    QJsonObject executionResult;
 
     bool isPending() const { return state == QStringLiteral("pending"); }
     QJsonObject toJson() const;
@@ -76,6 +78,12 @@ public:
     bool setNote(const QString &id, const QString &note);
     // Single-use consumption of an allowed install approval.
     bool consume(const QString &id);
+
+    // Core-owned continuations use a durable single-winner execution claim.
+    bool claimExecution(const QString &id);
+    bool finishExecution(const QString &id, bool succeeded, const QJsonObject &result);
+    QVector<ApprovalRow> executions(const QString &state);
+    QVector<ApprovalRow> recentExecutions(const QString &sessionId, qint64 nowMs, qint64 windowMs);
 
     // Pending rows (not yet expired at nowMs), oldest first.
     QVector<ApprovalRow> pending(qint64 nowMs = 0);

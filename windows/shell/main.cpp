@@ -209,6 +209,9 @@ int main(int argc, char **argv)
             QSettings().setValue(QStringLiteral("hotkey"), parser.value(hotkeyOpt));
     }
     auto *windowController = new WindowController(&app, !diagnostics);
+    bridge->setReminderPresenter([windowController](const QString &title, const QString &body) {
+        return windowController->showNotification(title, body);
+    });
     qmlRegisterSingletonInstance("CindroSidebar", 1, 0, "WindowController", windowController);
 
     engine.loadFromModule(QStringLiteral("CindroSidebar"), QStringLiteral("Main"));

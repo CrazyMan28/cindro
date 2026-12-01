@@ -153,9 +153,11 @@ object JarvisNotifier {
     fun notifyRouted(
         context: Context, id: Long, urgency: String, title: String, body: String,
         sessionId: String?, faceBody: String?, faceColour: String?, botId: String? = null,
+        created: Long = 0,
     ): Boolean {
         if (id <= 0 || title.isBlank()) return false
-        if (!markSeen(context, id)) return false
+        val nm = NotificationManagerCompat.from(context)
+        if (!nm.areNotificationsEnabled() || !markSeen(context, id, created)) return false
         ensureChannels(context)
         val channel = when (urgency) {
             "critical", "high", "urgent" -> CHANNEL_URGENT
@@ -192,8 +194,6 @@ object JarvisNotifier {
                 else -> NotificationCompat.PRIORITY_DEFAULT
             })
         if (channel == CHANNEL_DIGEST) b.setGroup(DIGEST_GROUP)
-        val nm = NotificationManagerCompat.from(context)
-        if (!nm.areNotificationsEnabled()) return true
         try {
             nm.notify(("n" + id).hashCode(), b.build())
             if (channel == CHANNEL_DIGEST) {
@@ -213,10 +213,10 @@ object JarvisNotifier {
 
     /** Remember a shown notification id (bounded); false if already shown. */
     @Synchronized
-    internal fun markSeen(context: Context, id: Long): Boolean {
+    internal fun markSeen(context: Context, id: Long, created: Long = 0): Boolean {
         val prefs = context.getSharedPreferences("cindro_notify_seen", Context.MODE_PRIVATE)
         val seen = (prefs.getString("ids", "") ?: "").split(',').filter { it.isNotBlank() }.toMutableList()
-        val key = id.toString()
+        val key = if (created > 0) "$id:$created" else id.toString()
         if (key in seen) return false
         seen.add(key)
         while (seen.size > 300) seen.removeAt(0)

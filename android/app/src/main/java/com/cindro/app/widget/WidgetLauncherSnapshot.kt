@@ -1,5 +1,6 @@
 package com.cindro.app.widget
 
+import com.cindro.app.ui.chat.widgetDisplay
 import com.cindro.app.ui.chat.widgetNumber
 import com.cindro.app.ui.chat.widgetText
 import com.cindro.app.ui.chat.widgetTruthy
@@ -27,7 +28,7 @@ internal object WidgetLauncherSnapshot {
             (if (bindings.has(name)) live?.get(name) else state.get(name)) ?: JsonNull.INSTANCE
         }
         val summary = ArrayList<JsonObject>()
-        val preview = Preview(lookup, summary)
+        val preview = Preview(lookup, bindings, summary)
         if (!preview.collect(root) || summary.isEmpty()) return null
         return JsonObject().apply {
             addProperty("type", "column")
@@ -49,6 +50,7 @@ internal object WidgetLauncherSnapshot {
 
     private class Preview(
         private val lookup: (String) -> JsonElement,
+        private val bindings: JsonObject,
         private val output: MutableList<JsonObject>,
     ) {
         private var nodes = 0
@@ -99,7 +101,7 @@ internal object WidgetLauncherSnapshot {
         }
 
         private fun tableRow(cells: JsonArray, bold: Boolean = false) {
-            appendText(cells.map { widgetValue(it, lookup).widgetText() }
+            appendText(cells.map(::display)
                 .filter(String::isNotBlank).joinToString(" · "), bold)
         }
 
@@ -165,7 +167,11 @@ internal object WidgetLauncherSnapshot {
 
         private fun value(node: JsonObject, key: String) = widgetValue(node.get(key), lookup)
 
-        private fun text(node: JsonObject, key: String) = clean(value(node, key).widgetText())
+        private fun text(node: JsonObject, key: String) = display(node.get(key))
+
+        private fun display(value: JsonElement?) = clean(
+            widgetDisplay(value, lookup, bindings::has, bindings.size() > 0, "Unavailable").orEmpty(),
+        )
 
         private fun appendText(message: String, bold: Boolean = false) {
             if (message.isNotBlank()) append(line(message, bold))

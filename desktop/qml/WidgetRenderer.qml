@@ -46,6 +46,13 @@ Item {
         const value = node && node[key] !== undefined ? evaluate(node[key]) : null
         return value === null || value === undefined ? fallback : value
     }
+    function display(value, fallback) {
+        return WidgetState.display(value, stateContext.effectiveValues, stateContext.bindings, fallback,
+                                   qsTr("Waiting for data"), qsTr("Invalid live binding"))
+    }
+    function displayProp(key, fallback) {
+        return node ? display(node[key], fallback) : fallback
+    }
     function canEdit(key) {
         return typeof key === "string" && WidgetState.own(stateContext.effectiveValues, key)
                && !WidgetState.own(stateContext.bindings, key)
@@ -414,7 +421,7 @@ Item {
                 visible: text.length > 0
                 x: cont.pad; y: cont.pad
                 width: Math.max(0, cont.width - cont.pad * 2)
-                text: String(root.prop("title", ""))
+                text: root.displayProp("title", "")
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 color: Theme.text
@@ -460,7 +467,7 @@ Item {
     Component {
         id: markdownComp
         ChatMarkdown {
-            markdown: String(root.prop("text", ""))
+            markdown: root.displayProp("text", "")
             textSize: Math.round(root.numOr(root.node.size, 14) * Theme.chatScale)
         }
     }
@@ -478,6 +485,7 @@ Item {
             presentationActive: root.presentationActive
             node: {
                 const chart = Object.assign({}, root.node)
+                chart.title = root.displayProp("title", "")
                 chart.snapshot = !!root.stateContext.node.snapshot
                 chart.series = root.asArray(chart.series).map(series => {
                     const source = series.values && series.values.get ? root.evaluate(series.values) : series.values
@@ -495,7 +503,7 @@ Item {
     Component {
         id: fieldComp
         WidgetControls {
-            node: root.node
+            node: Object.assign({}, root.node, {label: root.displayProp("label", "")})
             value: root.canEdit(node.bind) || WidgetState.own(root.stateContext.effectiveValues, node.bind)
                 ? root.stateContext.effectiveValues[node.bind] : root.prop("value", null)
             editable: root.canEdit(node.bind)
@@ -524,7 +532,7 @@ Item {
                         id: disclosureButton
                         Layout.fillWidth: true
                         text: String((root.node.labels || [])[disclosure.index]
-                                || disclosure.modelData.title || qsTr("Section %1").arg(disclosure.index + 1))
+                                || root.display(disclosure.modelData.title, qsTr("Section %1").arg(disclosure.index + 1)))
                         Accessible.description: disclosure.expanded ? qsTr("Expanded") : qsTr("Collapsed")
                         leftPadding: 10
                         rightPadding: 10
@@ -618,7 +626,7 @@ Item {
                                 required property int index
                                 Layout.fillWidth: true
                                 Layout.preferredWidth: 1
-                                text: String(root.evaluate(tableRow.cells[index]) ?? "")
+                                text: root.display(tableRow.cells[index], "")
                                 textFormat: Text.PlainText
                                 wrapMode: Text.Wrap
                                 font.family: Theme.fontSans
@@ -640,14 +648,14 @@ Item {
     Component {
         id: textComp
         Text {
-            text: String(root.prop("text", ""))
+            text: root.displayProp("text", "")
             textFormat: Text.PlainText
             color: root.colorOr(root.node ? root.node.color : "", Theme.text)
             font.family: (root.node && root.node.mono === true) ? Theme.fontMono
                          : (root.node && root.node.display === true) ? Theme.fontDisplay
                          : Theme.fontSans
             font.pixelSize: root.numOr(root.node ? root.node.size : undefined, root.nodeType === "heading"
-                ? Math.max(14, 24 - 2 * root.numOr(root.node.level, 2)) : 14)
+                ? Math.max(14, 24 - 2 * root.numOr(root.node.level, 2)) : 14) * (root.localActionsOnly ? Theme.chatScale : 1)
             font.italic: root.node ? root.node.italic === true : false
             // strike: a line THROUGH the text (used for done plan/TODO items).
             font.strikeout: root.node ? root.node.strike === true : false
@@ -693,7 +701,7 @@ Item {
             Text {
                 id: badgeText
                 anchors.centerIn: parent
-                text: String(root.prop("text", ""))
+                text: root.displayProp("text", "")
                 textFormat: Text.PlainText
                 color: Theme.text
                 font.family: Theme.fontDisplay
@@ -840,7 +848,7 @@ Item {
             id: button
             property string feedback: ""
             readonly property color fillColor: root.colorOr(root.node ? root.node.color : "", Theme.accent)
-            text: String(root.prop("text", qsTr("Continue")))
+            text: root.displayProp("text", qsTr("Continue"))
             Accessible.name: text
             Accessible.description: feedback
             font.family: Theme.fontSans
@@ -909,7 +917,7 @@ Item {
             implicitWidth: root.numOr(root.node ? root.node.w : undefined, 180)
             implicitHeight: 8
             Accessible.role: Accessible.ProgressBar
-            Accessible.name: String(root.prop("label", qsTr("Progress")))
+            Accessible.name: root.displayProp("label", qsTr("Progress"))
             Accessible.description: measured === null ? root.stateContext.node.snapshot
                 ? qsTr("No captured value") : qsTr("Waiting for data") : String(measured)
             Rectangle {
@@ -924,10 +932,14 @@ Item {
                 height: parent.height
                 radius: height / 2
                 color: root.colorOr(root.node ? root.node.color : "", Theme.accent)
-                // Normalize value: accept 0..1 OR 0..100, clamp to [0,1].
+                // Legacy progress accepts fractions or percentages. Use an
+                // explicit range for a measured series, even below 1 percent.
                 width: parent.width * Math.max(0, Math.min(1, (function() {
-                    var v = root.numOr(progress.measured, 0)
-                    return v > 1 ? v / 100 : v
+                    if (progress.measured === null) return 0
+                    const v = root.numOr(progress.measured, 0)
+                    const min = root.numOr(root.node.min, 0)
+                    const max = root.numOr(root.node.max, v > 1 ? 100 : 1)
+                    return (v - min) / Math.max(0.0001, max - min)
                 })()))
                 Behavior on width {
                     NumberAnimation { duration: root.presentationActive ? Theme.animatedDuration(210) : 0; easing.type: Easing.OutCubic }
@@ -940,7 +952,10 @@ Item {
         id: gaugeComp
         ColumnLayout {
             id: gauge
-            readonly property var measured: root.prop("value", null)
+            readonly property var measured: {
+                const value = root.prop("value", null)
+                return typeof value === "number" && isFinite(value) ? value : null
+            }
             readonly property real minimum: root.numOr(root.node.min, 0)
             readonly property real maximum: Math.max(minimum + 0.0001, root.numOr(root.node.max, 100))
             readonly property real ratio: measured === null ? 0 : Math.min(1, Math.max(0, (measured - minimum) / (maximum - minimum)))
@@ -949,7 +964,7 @@ Item {
                 Layout.fillWidth: true
                 Text {
                     Layout.fillWidth: true
-                    text: String(root.prop("label", ""))
+                    text: root.displayProp("label", "")
                     textFormat: Text.PlainText
                     color: Theme.textMuted
                     font.family: Theme.fontSans
@@ -959,11 +974,11 @@ Item {
                 Text {
                     text: gauge.measured === null ? root.stateContext.node.snapshot
                           ? qsTr("No captured value") : qsTr("Waiting for data") : String(gauge.measured)
-                          + (root.node.unit ? " " + root.node.unit : "")
+                          + (root.node.unit === "%" ? "%" : root.node.unit ? " " + root.node.unit : "")
                     textFormat: Text.PlainText
                     color: Theme.text
-                    font.family: Theme.fontSans
-                    font.pixelSize: gauge.measured === null ? 12 : 16
+                    font.family: gauge.measured === null ? Theme.fontSans : Theme.fontMono
+                    font.pixelSize: (gauge.measured === null ? 12 : 16) * (root.localActionsOnly ? Theme.chatScale : 1)
                     font.weight: Font.DemiBold
                 }
             }
@@ -971,7 +986,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 7
                 Accessible.role: Accessible.ProgressBar
-                Accessible.name: String(root.prop("label", qsTr("Value")))
+                Accessible.name: root.displayProp("label", qsTr("Value"))
                 Accessible.description: gauge.measured === null ? root.stateContext.node.snapshot
                     ? qsTr("No captured value") : qsTr("Waiting for data") : String(gauge.measured)
                 radius: 4
@@ -1034,8 +1049,7 @@ Item {
                         spacing: 1
                         Layout.fillWidth: true
                         Text {
-                            text: (rowItem.modelData && rowItem.modelData.text !== undefined)
-                                  ? ("" + rowItem.modelData.text) : ""
+                            text: root.display(rowItem.modelData && rowItem.modelData.text, "")
                             color: Theme.text
                             textFormat: Text.PlainText
                             font.family: Theme.fontSans
@@ -1044,10 +1058,8 @@ Item {
                             Layout.fillWidth: true
                         }
                         Text {
-                            visible: rowItem.modelData && rowItem.modelData.sub !== undefined
-                                     && ("" + rowItem.modelData.sub).length > 0
-                            text: (rowItem.modelData && rowItem.modelData.sub !== undefined)
-                                  ? ("" + rowItem.modelData.sub) : ""
+                            visible: text.length > 0
+                            text: root.display(rowItem.modelData && rowItem.modelData.sub, "")
                             color: Theme.textMuted
                             textFormat: Text.PlainText
                             font.family: Theme.fontSans
@@ -1057,8 +1069,7 @@ Item {
                         }
                     }
                     Rectangle {
-                        visible: rowItem.modelData && rowItem.modelData.badge !== undefined
-                                 && ("" + rowItem.modelData.badge).length > 0
+                        visible: badgeLbl.text.length > 0
                         implicitWidth: badgeLbl.implicitWidth + 14
                         implicitHeight: badgeLbl.implicitHeight + 6
                         radius: height / 2
@@ -1069,8 +1080,7 @@ Item {
                         Text {
                             id: badgeLbl
                             anchors.centerIn: parent
-                            text: (rowItem.modelData && rowItem.modelData.badge !== undefined)
-                                  ? ("" + rowItem.modelData.badge) : ""
+                            text: root.display(rowItem.modelData && rowItem.modelData.badge, "")
                             color: Theme.text
                             textFormat: Text.PlainText
                             font.family: Theme.fontDisplay
@@ -1106,7 +1116,7 @@ Item {
                 x: gcont.pad; y: gcont.pad
                 width: Math.max(0, gcont.width - gcont.pad * 2)
                 columns: root.localActionsOnly ? Math.max(1, Math.min(
-                    root.numOr(root.node.cols, 2), Math.floor(width / 185)))
+                    root.numOr(root.node.cols, 2), Math.floor((width + columnSpacing) / (156 + columnSpacing))))
                     : Math.max(1, root.numOr(root.node.cols, 2))
                 uniformCellWidths: root.localActionsOnly
                 rowSpacing: root.numOr(root.node ? root.node.gap : undefined, 8)
@@ -1165,8 +1175,7 @@ Item {
             readonly property string url: (root.node && typeof root.node.url === "string")
                                           ? root.node.url : ""
             readonly property bool safe: /^https:\/\//.test(url) || (!root.localActionsOnly && /^http:\/\//.test(url))
-            text: (root.node && root.node.text !== undefined && ("" + root.node.text).length > 0)
-                  ? ("" + root.node.text) : url
+            text: root.displayProp("text", url) || url
             textFormat: Text.PlainText
             color: root.colorOr(root.node ? root.node.color : "", Theme.accentBright)
             font.family: Theme.fontSans

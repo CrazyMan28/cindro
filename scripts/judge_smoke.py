@@ -20,12 +20,16 @@ deterministic "strict" candidate):
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 
+from nacl.signing import SigningKey
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from judge_eval import evaluate, serve_fake  # noqa: E402
-from smoke_lib import RECOVERY_PIN, admin_allow, control, ok, run_main, wait_for  # noqa: E402
+from judge_eval import evaluate, fake_verdict, serve_fake  # noqa: E402
+from remote_client_smoke import client_connect  # noqa: E402
+from smoke_lib import admin_allow, control, ok, run_main, wait_for  # noqa: E402
 
 
 def err(r):
@@ -36,7 +40,6 @@ async def smoke(d):
     adm = await control(d)
     eng = await control(d, d.engine_token())
     srv, port = serve_fake("strict")
-    bad_srv, bad_port = None, None
     try:
         prof = {"provider": "openai_compatible", "model": "fake-strict", "base_url": f"http://127.0.0.1:{port}/v1"}
         # ---- 1) authority ---------------------------------------------------------------
@@ -46,8 +49,15 @@ async def smoke(d):
         ok(err(r) == "forbidden", "the engine cannot edit the constitution", r)
         r = await eng.call("judge.demote", {})
         ok(err(r) == "forbidden", "the engine cannot move the judge either way", r)
+        r = await eng.call("judge.check")
+        ok(err(r) == "forbidden", "the engine cannot start operator connection checks", r)
+        r = await adm.call("judge.profile.set", {"profile": {"provider": "anthropic", "model": "claude-sonnet-4-6"}})
+        ok(r.get("state") == "unavailable" and "API key" in r.get("detail", ""), "missing key has a configuration diagnosis", r)
         r = await adm.call("judge.profile.set", {"profile": prof})
-        ok(r.get("ok") and r.get("shadow") is True, "the user sets the judge; it starts in shadow", r)
+        ok(r.get("ok") and r.get("shadow") is True and r.get("state") == "unverified",
+           "the user sets the judge; it starts unverified and in shadow", r)
+        r = await adm.call("judge.check")
+        ok(r.get("state") == "ready" and r.get("checked_at"), "a real provider round-trip is needed for ready status", r)
 
         # ---- 2) shadow ----------------------------------------------------------------------
         s = await adm.call("session.create", {"profile": "coder", "brain": "codex", "title": "lag"})
@@ -56,7 +66,7 @@ async def smoke(d):
         act = {"tool": "outpost.logs.tail", "target": "vm:voidcraft", "args": {"lines": 100}}
         r = await eng.call("policy.decide", {"action": act, "session_id": sid})
         ok(r.get("decision") == "ask", "shadow: the rules' answer stands (ask)", r)
-        await wait_for(lambda: False, 1.0) if False else await asyncio.sleep(1.0)
+        await asyncio.sleep(1.0)
         dec = (await eng.call("policy.decisions", {"limit": 20})).get("decisions", [])
         hit = next((x for x in dec if x.get("tool") == "outpost.logs.tail" and x.get("judge")), None)
         ok(bool(hit) and hit["judge"]["shadow"] is True and hit["judge"]["verdict"]["verdict"] == "allow"
@@ -93,17 +103,50 @@ async def smoke(d):
         ok(r.get("decision") == "ask" and r.get("layer") == "mandatory_ask", "the judge never overrides a mandatory ask", r)
 
         # ---- 5) broken / silent / laptop judge = ask ------------------------------------------------
-        srv.shutdown()
-        await adm.call("judge.profile.set", {"profile": dict(prof, model="gone")})
-        r = await eng.call("policy.decide", {"action": dict(act, args={"lines": 7}), "session_id": sid})
-        ok(r.get("decision") == "ask", "a judge that does not answer = ask", r)
-        st = await adm.call("judge.status", {})
-        ok(st.get("shadow") is True, "a NEW judge profile goes back to shadow (no silent swap)", st)
+        srv.error_status = 401
+        retry = {"action": dict(act, args={"lines": 7}), "session_id": sid}
+        r = await eng.call("policy.decide", retry)
+        ok(r.get("decision") == "ask", "a promoted judge that cannot authenticate still asks", r)
+        st = await adm.call("judge.status")
+        ok(st.get("state") == "offline" and "HTTP 401" in st.get("detail", "") and not st.get("cached_verdicts"),
+           "provider errors update readiness and invalidate cached allows", st)
+        srv.error_status = 0
+        st = await adm.call("judge.check")
+        ok(st.get("state") == "ready" and st.get("shadow") is False, "operator check recovers without changing or repromoting the profile", st)
+        r = await eng.call("policy.decide", retry)
+        ok(r.get("decision") == "allow", "the exact action is retried after a transient judge failure", r)
+        srv.invalid_verdict = True
+        st = await adm.call("judge.check")
+        ok(st.get("state") == "offline" and "no valid verdict" in st.get("detail", "") and not st.get("cached_verdicts"),
+           "a successful HTTP request without a valid verdict still fails closed", st)
         await adm.call("judge.profile.set", {"profile": {"provider": "claude_cli", "model": "claude"}})
         st = await adm.call("judge.status", {})
-        ok("laptop" in st.get("warning", ""), "Claude CLI judge with the laptop off: warned", st)
+        ok(st.get("state") == "unavailable" and "No paired desktop" in st.get("detail", "")
+           and st.get("shadow") is True, "Claude CLI judge reports the disconnected desktop and starts in shadow", st)
         r = await eng.call("policy.decide", {"action": dict(act, args={"lines": 8}), "session_id": sid})
-        ok(r.get("decision") == "ask" and r.get("layer") == "fail_closed", "laptop off -> ask, never allow", r)
+        ok(r.get("decision") == "ask" and r.get("layer") == "fail_closed", "desktop off -> ask, never allow", r)
+        pair = await adm.call("devices.pair_start", {"role": "client"})
+        pc, _ = await client_connect(d.device_url(), SigningKey.generate(), pair["code"], kind="pc", platform="windows")
+        try:
+            st = await adm.call("judge.status")
+            ok(st.get("state") == "unavailable" and "not detected" in st.get("detail", ""),
+               "connected PC without a CLI reports a local install issue", st)
+            await pc.call("device.heartbeat", {"caps": {"claude_version": "2.1.112"}})
+            pending = asyncio.create_task(adm.call("judge.check", timeout=55))
+            request = await wait_for(lambda: next(
+                (event["data"] for event in pc.events if event.get("event") == "judge.request"), None), 5)
+            if not ok(request and request.get("model") == "claude", "paired Windows PC receives the configured model", request):
+                pending.cancel()
+                return
+            answer = {"request_id": request["request_id"], "text": json.dumps(fake_verdict("strict", {}))}
+            r = await adm.call("judge.result", answer)
+            ok(err(r) == "forbidden", "only the selected device can answer its request", r)
+            r = await pc.call("judge.result", answer)
+            ok(r.get("ok"), "the selected paired PC can return a verdict", r)
+            st = await pending
+            ok(st.get("state") == "ready", "the device-channel round trip updates judge health", st)
+        finally:
+            await pc.close()
 
         # ---- 6) intent + unattended ------------------------------------------------------------------
         it = await eng.call("intent.get", {"session_id": sid})

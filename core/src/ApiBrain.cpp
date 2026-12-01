@@ -474,8 +474,8 @@ QJsonObject ApiBrain::toolImagesMessage(const QStringList &toolNames, const QJso
     QJsonObject t;
     t.insert(QStringLiteral("type"), QStringLiteral("text"));
     t.insert(QStringLiteral("text"),
-             kToolImageMarker + QStringLiteral(" from %1 — the screenshot(s) that tool "
-                                               "returned; measure coordinates on it]")
+             kToolImageMarker + QStringLiteral(" from %1 — images for your own inspection and coordinate measurements. "
+                                               "Receiving these images does not attach them in the user's chat.]")
                                     .arg(toolNames.join(QStringLiteral(", "))));
     content.append(t);
     for (const QJsonValue &iv : images) {
@@ -1305,7 +1305,7 @@ void ApiBrain::runGatedToolCall(const QJsonObject &tc, int gateDecision)
             m_roundImages.append(iv);
         m_roundImageTools << name;
         if (output.isEmpty())
-            output = QStringLiteral("[image returned — attached below]");
+            output = QStringLiteral("[image returned for model inspection only]");
     }
     emitEvent(NormalizedBrainEvent::toolResult(id, ok, output, name, args,
                                                QStringLiteral("computer-use")));

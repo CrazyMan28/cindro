@@ -101,7 +101,7 @@ Rectangle {
                 }
             }
         }
-        Text { text: "CHECK-INS"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 8; font.letterSpacing: Theme.trackMid }
+        Text { text: qsTr("CHECK-INS AND REMINDERS"); color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 8; font.letterSpacing: Theme.trackMid }
         Repeater {
             model: pc.checkins
             delegate: RowLayout {
@@ -113,11 +113,12 @@ Rectangle {
                 }
                 Text { text: modelData.name + (pc.advanced ? " · " + modelData.cron : ""); color: Theme.text; font.pixelSize: 12; Layout.fillWidth: true }
                 Text {
-                    text: modelData.next_run ? "next " + new Date(modelData.next_run).toLocaleString(Qt.locale(), "ddd HH:mm") : "paused"
+                    text: modelData.next_run ? (modelData.next_run_display || new Date(modelData.next_run).toLocaleString(Qt.locale(), "ddd HH:mm"))
+                        : modelData.one_off && modelData.last_run ? qsTr("Ran") : qsTr("Paused")
                     color: Theme.textFaint; font.pixelSize: 10
                 }
                 CindroButton {
-                    visible: modelData.kind === "checkin"
+                    visible: modelData.kind === "checkin" || modelData.kind === "reminder"
                     text: "REMOVE"
                     onClicked: bridge.intelCall("checkin.remove", { "id": modelData.id })
                 }
