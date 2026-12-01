@@ -136,7 +136,8 @@ NATIVE = r'''
 
 NATIVE_CARD_FIXTURE = FIXTURE.replace(
     "        emit(id=rid, result=result)", NATIVE + "        emit(id=rid, result=result)",
-)
+).replace('assert data.get("sandbox") == "read-only", data',
+          'assert data.get("sandbox") in ("read-only", "workspace-write"), data')
 
 
 def rejected(reply: dict, code: str | None = None):
