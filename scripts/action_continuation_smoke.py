@@ -86,6 +86,11 @@ async def verify_standing_permissions(admin, phone, auth):
        "a proposed standing authorization has no effect before approval")
     approved = await phone.approve(requested["approval_id"])
     assert "__error__" not in approved, approved
+    listed = await call(auth, "permissions_list")
+    ok(any(item["id"] == grant["id"] and item["actor"] == "exec" and "arguments" not in item
+           for item in listed["standing"]), "the bot can inspect its own signed grant without provider binding details")
+    ok(isinstance(await call(auth, "permissions_list", {"actor": "someone-else"}), str),
+       "the native permission list rejects caller-selected owners")
     when = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime("daily %H:%M")
     plan = {"name": "Recurring work check-in", "kind": "task", "prompt": "Review upcoming work.",
             "when": when, "tz": "UTC", "continuation": "silent"}
@@ -120,6 +125,16 @@ async def run(daemon):
     })
     ok(impersonation.get("__error__", {}).get("code") == "forbidden",
        "the engine cannot forge a user's standing conversation turn")
+    for method, params in (
+        ("session.wake", {"message": "Wake with the last user's permissions."}),
+        ("session.set_goals", {"goals": "Use another bot's authorizations."}),
+        ("session.cancel", {}),
+    ):
+        reply = await engine.call(method, {"session_id": sid, **params})
+        ok(reply.get("__error__", {}).get("code") == "forbidden",
+           f"the shared engine token cannot call {method} on a standing conversation")
+    ok("__error__" in await engine.call("intent.active") and "__error__" in await engine.call("grants.list"),
+       "the shared engine cannot inspect task scopes or standing grants across bots")
     clock = await call(auth, "current_time")
     local = datetime.fromisoformat(clock["local"])
     utc = datetime.fromisoformat(clock["utc"])
@@ -297,6 +312,10 @@ async def run(daemon):
     succeeded = await action_outcome(admin, routine["action_id"])
     ok(not routine["approval_required"] and succeeded["status"] == "completed",
        "Auto allows an explicit one-time reminder in the authenticated user's intent")
+    scopes = await phone.rpc.call("intent.active")
+    ok(any(item.get("bot_id") == "exec" and item.get("routine_operations", {}).get("checkin.create") == ["schedule:exec"]
+           and "signature" not in item for item in scopes.get("intents", [])),
+       "the paired phone receives the active task scope without its signing metadata", scopes)
     campus_schedule = succeeded["result"]["id"]
     delivered = await wait_for(lambda: any(e["event"] == "notify.event"
         and e["data"].get("payload", {}).get("schedule_id") == campus_schedule for e in phone.rpc.events), 15)

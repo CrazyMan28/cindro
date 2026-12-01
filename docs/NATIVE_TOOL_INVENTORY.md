@@ -29,6 +29,7 @@ request, and a cached tool name gives no rights after revocation.
 | Tasks | List and inspect work and summaries | Existing tasks owned by the calling bot. |
 | Schedule | Current time, list, create, edit and cancel reminders and check-ins | Core resolves relative delays and time zones. Signed actions run in Core. Simple reminders need no model turn to deliver. |
 | Actions | List action history and suspended dependencies, inspect an outcome, cancel a pending action | Restricted to the originating standing conversation. |
+| Permissions | Inspect standing authorizations assigned to the calling bot | Current bot identity and policy. Provider binding details are kept in Core. |
 | Briefings | Generate, list and read scoped briefings | Executive only. Generated briefings use the executive's own tasks and approvals. |
 | Skills | Discover, read and create Markdown procedures | Cindro library only. New skills require executive role and bound approval. |
 | Workspaces | List roots, list and filter files, read, write, request root, inspect sync status | Current registry share, trust domain, excluded paths and descriptor-based broker. Existing-file writes use revision checks. New managed roots use signed approval. |

@@ -26,6 +26,7 @@ Item {
     property var judge: ({})        // E09 judge.status
     property var constitution: []   // E09 constitution.list rules
     property var decisions: []      // E09 policy.decisions
+    property var activeScopes: []
     property var incidents: []
     property var modeInfo: ({})     // policy.mode.get result
     property var explainResult: null
@@ -58,6 +59,20 @@ Item {
         })[state] || qsTr("Status unavailable")
     }
 
+    function scopeDetails(scope) {
+        const labels = scope.target_labels || {}
+        const operations = scope.routine_operations || {}
+        const lines = Object.keys(operations).map(operation => {
+            const targets = (operations[operation] || []).map(t => labels[t] || t)
+            return operation.replace(/[._]/g, " ") + (targets.length ? " · " + targets.join(", ") : "")
+        })
+        if ((scope.connector_scopes || []).length)
+            lines.push(qsTr("Connections · %1").arg(scope.connector_scopes.map(s => labels[s] || s).join(", ")))
+        if ((scope.workspaces || []).length)
+            lines.push(qsTr("Workspaces · %1").arg(scope.workspaces.map(s => labels["workspace:" + s] || labels[s] || s).join(", ")))
+        return lines.join("\n")
+    }
+
     function agentLabel(id) {
         const bot = bots.find(row => row.id === id || row.agent === id)
         return bot ? bot.name : id === "cindro" ? qsTr("Cindro") : id
@@ -82,6 +97,7 @@ Item {
         bridge.loadSecurity()
         bridge.teamCall("bots.list", {})
         bridge.policyCall("judge.status", {})
+        bridge.policyCall("intent.active", {})
         bridge.policyCall("constitution.list", {})
         bridge.policyCall("policy.decisions", { "limit": 40 })
     }
@@ -135,6 +151,10 @@ Item {
             if (method === "bots.list" && !error) page.bots = result.bots || []
         }
         function onPolicyResult(method, result, error) {
+            if (method === "intent.active") {
+                page.activeScopes = error ? [] : result.intents || []
+                return
+            }
             if (method === "judge.profile.test") {
                 page.judgeTesting = false
                 page.judgeTestError = error
@@ -251,6 +271,41 @@ Item {
                         text: [recentDecision.modelData.tool, recentDecision.modelData.reason].filter(Boolean).join(" · ")
                         textFormat: Text.PlainText
                         color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: page.activeScopes.length > 0
+                text: qsTr("Active task scopes")
+                color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15; font.weight: Font.DemiBold
+            }
+            Repeater {
+                model: page.activeScopes
+                delegate: ColumnLayout {
+                    id: taskScope
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text {
+                        Layout.fillWidth: true
+                        text: [taskScope.modelData.bot_name || qsTr("Companion"), taskScope.modelData.objective]
+                              .filter(Boolean).join(" · ")
+                        textFormat: Text.PlainText
+                        color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !!text
+                        text: page.scopeDetails(taskScope.modelData)
+                        textFormat: Text.PlainText
+                        color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: taskScope.modelData.expires_at > 0
+                        text: qsTr("Expires %1").arg(new Date(taskScope.modelData.expires_at).toLocaleString())
+                        color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
                     }
                 }
             }

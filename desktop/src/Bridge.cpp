@@ -2450,6 +2450,7 @@ void Bridge::policyCall(const QString &method, const QVariantMap &params)
         // E09
         QStringLiteral("policy.decisions"), QStringLiteral("judge.status"), QStringLiteral("judge.profile.set"),
         QStringLiteral("judge.profile.test"),
+        QStringLiteral("intent.active"),
         QStringLiteral("judge.promote"), QStringLiteral("judge.demote"), QStringLiteral("constitution.list"),
         QStringLiteral("constitution.set"), QStringLiteral("constitution.remove"), QStringLiteral("constitution.rollback"),
         // E24.07 MCP Studio
@@ -5721,6 +5722,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         // E08.10: Policy Studio errors show on the page, never as a chat toast.
         if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
             || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
+            || method == QStringLiteral("intent.active")
             || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))) {
             emit policyResult(method, {}, code == QStringLiteral("unknown_method")
                                               ? QStringLiteral("This server has no policy engine yet.")
@@ -6531,6 +6533,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit intelResult(method, result, QString());
     } else if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
                || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
+               || method == QStringLiteral("intent.active")
                || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))) {
         emit policyResult(method, result, QString());
     } else if (method == QStringLiteral("devices.overview")) {

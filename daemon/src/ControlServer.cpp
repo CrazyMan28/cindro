@@ -1130,13 +1130,13 @@ bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, Q
         // it never writes rules, grants or the mode.
         QStringLiteral("policy.decide"), QStringLiteral("policy.explain"),
         QStringLiteral("policy.rev"), QStringLiteral("policy.rules.list"),
-        QStringLiteral("grants.list"), QStringLiteral("policy.mode.get"), QStringLiteral("policy.consume"),
+        QStringLiteral("policy.mode.get"), QStringLiteral("policy.consume"),
         // E11: read-only security views + taking a pre-change snapshot.
         QStringLiteral("domains.list"), QStringLiteral("killswitch.list"), QStringLiteral("snapshot.take"),
         QStringLiteral("snapshot.list"),
         // E09: read the judge / constitution / intent; PROPOSE a constitution rule.
         QStringLiteral("judge.profile.get"), QStringLiteral("judge.status"), QStringLiteral("constitution.list"),
-        QStringLiteral("constitution.propose"), QStringLiteral("intent.get"), QStringLiteral("policy.decisions"),
+        QStringLiteral("constitution.propose"), QStringLiteral("intent.get"),
         // E12: the agent may ASK to be logged in (it never sees a password) and
         // take / release a browser profile it is allowed to use.
         QStringLiteral("vault.list"), QStringLiteral("vault.login"), QStringLiteral("browser.profile.acquire"),
@@ -3435,6 +3435,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         } else if (toolsAllowed && useGateway) {
             opts.mcpEndpoint = mcpUrl;
             opts.mcpBearer = mcpToken;
+            opts.coreNativeGateway = true;
         }
         auto *brain = new ApiBrain(opts, this);
         brain->setSessionId(row.id);
@@ -6058,6 +6059,8 @@ Response ControlServer::handleSessionSend(const Request &req)
 Response ControlServer::handleSessionSetGoals(const Request &req)
 {
     const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
+    if (currentActor() == QStringLiteral("engine") && !m_store.standingBot(sessionId).isEmpty())
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Set a goal in the app for the standing conversation."));
     const QString goals = req.params.value(QStringLiteral("goals")).toString();
     if (sessionId.isEmpty())
         return Response::failure(req.id, QStringLiteral("bad_request"),
@@ -6080,6 +6083,8 @@ Response ControlServer::handleSessionSetGoals(const Request &req)
 Response ControlServer::handleSessionWake(const Request &req)
 {
     const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
+    if (currentActor() == QStringLiteral("engine") && !m_store.standingBot(sessionId).isEmpty())
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Send teammate work through the scoped inbox."));
     const QString message = req.params.value(QStringLiteral("message")).toString();
     if (sessionId.isEmpty() || message.isEmpty())
         return Response::failure(req.id, QStringLiteral("bad_request"),
@@ -6103,6 +6108,8 @@ Response ControlServer::handleSessionWake(const Request &req)
 Response ControlServer::handleSessionCancel(const Request &req)
 {
     const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
+    if (currentActor() == QStringLiteral("engine") && !m_store.standingBot(sessionId).isEmpty())
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Use the standing conversation or cancel your own action."));
     QString err;
     if (!cancelSession(sessionId, &err))
         return Response::failure(req.id, QStringLiteral("no_session"), err);
@@ -15964,7 +15971,11 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
         return Response::success(req.id, r);
     }
     if (m == QStringLiteral("policy.rules.list") || m == QStringLiteral("grants.list")) {
+        if (!human && m == QStringLiteral("grants.list"))
+            return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Use your scoped native permissions tool."));
         QJsonObject r = m_policy.toJson();
+        if (!human)
+            r.remove(QStringLiteral("standing"));
         QJsonArray v1;
         for (const QJsonValue &v : m_trustPolicies.rules())
             v1.append(v);
@@ -16808,7 +16819,8 @@ Response ControlServer::dispatchSecurity(const Request &req)
 bool ControlServer::isJudgeMethod(const QString &m)
 {
     return m.startsWith(QStringLiteral("judge.")) || m.startsWith(QStringLiteral("constitution."))
-           || m == QStringLiteral("intent.get") || m == QStringLiteral("policy.decisions");
+           || m == QStringLiteral("intent.get") || m == QStringLiteral("intent.active") ||
+           m == QStringLiteral("policy.decisions");
 }
 
 QString ControlServer::judgeKey(const QString &actionHash, int rev, const QString &sessionId)
@@ -17508,8 +17520,59 @@ Response ControlServer::dispatchJudge(const Request &req)
     } else if (m == QStringLiteral("constitution.rollback")) {
         if (!m_constitution.rollback(p.value(QStringLiteral("version")).toInt(), &err))
             return Response::failure(req.id, QStringLiteral("bad_request"), err);
+    } else if (m == QStringLiteral("intent.active")) {
+        QJsonArray scopes;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const bool canReadWorkspaces = m_workspaces.open();
+        for (const BotRow &bot : m_team.bots(false, false)) {
+            const QString sid = m_store.standingSession(bot.id);
+            if (sid.isEmpty())
+                continue;
+            const auto e = m_actionIntent.value(sid, m_intents.value(sid));
+            if (e.actor != bot.id || e.unattended() || e.signature.isEmpty() || e.expiresAt <= now ||
+                e.routineOperations.isEmpty())
+                continue;
+            QJsonObject operations;
+            QJsonObject labels;
+            QJsonArray workspaces;
+            for (const QString &id : e.bounds.workspaces) {
+                if (!canReadWorkspaces || !m_workspaces.canAccess(id, bot.id, WorkspaceAccess::Read))
+                    continue;
+                workspaces.append(id);
+                if (const auto root = m_workspaces.root(id))
+                    labels.insert(QStringLiteral("workspace:") + id, Redactor::redact(root->name));
+            }
+            for (auto it = e.routineOperations.constBegin(); it != e.routineOperations.constEnd(); ++it) {
+                QJsonArray targets;
+                for (const auto &target : it.value().toArray()) {
+                    const QString exact = target.toString();
+                    if (exact.isEmpty() || (exact.startsWith(QStringLiteral("workspace:")) &&
+                        (!canReadWorkspaces || !m_workspaces.canAccess(exact.mid(10), bot.id, WorkspaceAccess::Write))))
+                        continue;
+                    if (exact == QStringLiteral("bot:") + bot.id || exact == QStringLiteral("schedule:") + bot.id)
+                        labels.insert(exact, Redactor::redact(bot.name));
+                    targets.append(exact);
+                }
+                if (!targets.isEmpty())
+                    operations.insert(it.key(), targets);
+            }
+            if (operations.isEmpty())
+                continue;
+            QJsonArray connectors;
+            for (const QString &scope : e.bounds.connectorScopes)
+                if (m_broker.refusal(bot.id, scope).isEmpty())
+                    connectors.append(scope);
+            scopes.append(QJsonObject{{QStringLiteral("bot_id"), bot.id}, {QStringLiteral("bot_name"), Redactor::redact(bot.name)},
+                 {QStringLiteral("objective"), Redactor::redact(e.objective)}, {QStringLiteral("expires_at"), e.expiresAt},
+                 {QStringLiteral("routine_operations"), operations}, {QStringLiteral("workspaces"), workspaces},
+                 {QStringLiteral("connector_scopes"), connectors}, {QStringLiteral("target_labels"), labels}});
+        }
+        return Response::success(req.id, {{QStringLiteral("intents"), scopes}});
     } else if (m == QStringLiteral("intent.get")) {
-        const auto it = m_intents.constFind(p.value(QStringLiteral("session_id")).toString());
+        const QString sid = p.value(QStringLiteral("session_id")).toString();
+        if (!human && m_config.isServer() && !m_store.standingBot(sid).isEmpty())
+            return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Standing conversations have private task scopes."));
+        const auto it = m_intents.constFind(sid);
         if (it == m_intents.constEnd())
             return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no intent for that session"));
         QJsonObject r = it->toJson();

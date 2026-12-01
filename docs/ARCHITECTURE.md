@@ -142,7 +142,9 @@ continuation and execution status. Approval still uses the enrolled signing key
 and the original approval contract. Native `action_list`, `action_get` and
 `action_cancel` are restricted to the calling conversation. Legacy approval
 records that contain only a canonical hash have no executable action attached,
-so upgrading Core cannot replay their effects.
+so upgrading Core cannot replay their effects. The scoped `permissions_list`
+tool reports the calling bot's active standing grants. Paired apps can inspect
+active task scopes using `intent.active`.
 
 ### Auto mode
 

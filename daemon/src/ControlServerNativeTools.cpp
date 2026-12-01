@@ -21,7 +21,7 @@
 namespace jarvis {
 namespace {
 
-enum class Family { Memory, History, Team, Schedule, Briefing, Skill, Workspace, Connector, Desktop, Tasks, Actions, Clock };
+enum class Family { Memory, History, Team, Schedule, Briefing, Skill, Workspace, Connector, Desktop, Tasks, Actions, Clock, Permissions };
 enum class Kind { String, Integer, Boolean };
 
 struct NativeField {
@@ -103,6 +103,9 @@ const QList<NativeTool> &registry()
          {word("action_id", "Action ID returned by a tool or your action list.", 80, true)}},
         {"action_cancel", "Cancel your pending action", "Cancel a pending action belonging to this conversation.", "action.cancel", Family::Actions,
          {word("action_id", "Action ID returned by a tool or your action list.", 80, true)}},
+        {"permissions_list", "Inspect your standing permissions",
+         "List the standing authorizations assigned to this bot. Core checks the resource and current policy again when an action runs.",
+         "permissions.list", Family::Permissions, {limit}},
         {"task_list", "Find assigned work", "List recent tasks assigned to this bot, including status and completed summaries.", "task.list", Family::Tasks, {limit}},
         {"task_get", "Read an assigned task", "Look up a task assigned to this bot.", "task.get", Family::Tasks,
          {word("id", "Task ID from your task list.", 80, true)}},
@@ -186,6 +189,7 @@ QString category(Family family)
     case Family::Tasks: return QStringLiteral("Tasks");
     case Family::Actions: return QStringLiteral("Actions");
     case Family::Clock: return QStringLiteral("Time");
+    case Family::Permissions: return QStringLiteral("Permissions");
     }
     return {};
 }
@@ -215,14 +219,15 @@ QJsonObject schemaFor(const NativeTool &tool)
         if (field.required)
             required.append(QString::fromLatin1(field.key));
     }
-    if (tool.family != Family::Actions && tool.family != Family::Clock)
+    if (tool.family != Family::Actions && tool.family != Family::Clock && tool.family != Family::Permissions)
         properties.insert(QStringLiteral("continuation"), QJsonObject{
             {QStringLiteral("type"), QStringLiteral("string")},
             {QStringLiteral("enum"), QJsonArray{QStringLiteral("wait"), QStringLiteral("notify"), QStringLiteral("silent")}},
             {QStringLiteral("description"), QStringLiteral(
                 "For pending work: wait suspends dependent work and resumes with the actual outcome, "
                 "notify continues now and delivers the outcome later, silent executes without another model turn. "
-                "Core still applies policy. Read operations default to wait and routine schedule changes to silent.")}
+                "Core still applies policy. Reads and workspace requests default to wait. "
+                "Reminders, inbox updates and calendar creation default to silent. Merges default to notify.")}
         });
     return {{QStringLiteral("type"), QStringLiteral("object")}, {QStringLiteral("additionalProperties"), false},
             {QStringLiteral("properties"), properties}, {QStringLiteral("required"), required}};
@@ -414,7 +419,7 @@ QJsonArray ControlServer::nativeToolsForSession(const SessionRow &row)
         if (decision.decision == QStringLiteral("deny"))
             continue;
         QString instructions = QString::fromUtf8(tool.description);
-        if (tool.family != Family::Actions)
+        if (tool.family != Family::Actions && tool.family != Family::Permissions)
             instructions += QStringLiteral(" Core executes pending actions automatically after authorization. "
                 "Keep the action ID to inspect the result. End the turn if you chose wait and cannot make independent progress.");
         tools.append(QJsonObject{{QStringLiteral("name"), nameOf(tool)},
@@ -481,7 +486,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     if (const QString why = nativeToolPrerequisite(row, family, tool.executive, scope); !why.isEmpty())
         return fail("unavailable", why);
     const QJsonObject originalArgs = args;
-    const bool controlTool = tool.family == Family::Actions || tool.family == Family::Clock;
+    const bool controlTool = tool.family == Family::Actions || tool.family == Family::Clock || tool.family == Family::Permissions;
     const auto mode = controlTool ? QJsonValue(QJsonValue::Undefined) : args.take(QStringLiteral("continuation"));
     if (!mode.isUndefined() && (!mode.isString() ||
         !QStringList{QStringLiteral("wait"), QStringLiteral("notify"), QStringLiteral("silent")}.contains(mode.toString())))
@@ -531,11 +536,35 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     const QLatin1String toolName(tool.name);
     if (tool.family == Family::Actions)
         return dispatchActions({0, method, args}, row.id);
+    if (tool.family == Family::Permissions) {
+        auto action = nativeToolAction(row, method, args);
+        action.target = QStringLiteral("bot:") + botId;
+        const auto decision = decideAction(action, row.id, true);
+        if (decision.decision != QStringLiteral("allow"))
+            return fail("policy_denied", decision.reason);
+        QJsonArray grants;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const int limit = args.value(QStringLiteral("limit")).toInt(20);
+        for (const auto &grant : m_policy.standing()) {
+            if (grant.actor != botId || (grant.until > 0 && grant.until <= now))
+                continue;
+            auto visible = grant.toJson();
+            visible.remove(QStringLiteral("arguments"));
+            grants.append(visible);
+            if (grants.size() == limit)
+                break;
+        }
+        return ok({{QStringLiteral("standing"), grants}});
+    }
     const bool workspaceRequest = toolName == QLatin1String("workspace_request");
     const bool externalMutation = toolName == QLatin1String("calendar_create") || toolName == QLatin1String("github_merge");
     const bool scheduleMutation = tool.family == Family::Schedule && toolName != QLatin1String("schedule_list");
-    const auto continuation = mode.toString(scheduleMutation || toolName == QLatin1String("inbox_ack")
-        ? QStringLiteral("silent") : QStringLiteral("wait"));
+    const bool routineCompletion = scheduleMutation || toolName == QLatin1String("inbox_ack") ||
+        toolName == QLatin1String("inbox_send") || toolName == QLatin1String("calendar_create") ||
+        toolName == QLatin1String("memory_add") || toolName == QLatin1String("memory_correct");
+    const QString defaultContinuation = routineCompletion ? QStringLiteral("silent")
+        : toolName == QLatin1String("github_merge") ? QStringLiteral("notify") : QStringLiteral("wait");
+    const QString continuation = mode.toString(defaultContinuation);
     const QString id = args.value(QStringLiteral("id")).toString();
     const int limit = args.value(QStringLiteral("limit")).toInt(20);
     QJsonObject params = args;
@@ -759,7 +788,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         return result;
     }
     switch (tool.family) {
-    case Family::Actions: break;
+    case Family::Actions: case Family::Permissions: break;
     case Family::Memory: {
         params.insert(QStringLiteral("limit"), limit);
         params.insert(QStringLiteral("session"), row.id);

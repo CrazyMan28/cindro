@@ -846,6 +846,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("team.links.list") ||
         method == QStringLiteral("policy.mode.get") || method == QStringLiteral("judge.status") ||
         method == QStringLiteral("policy.decisions") || method == QStringLiteral("grants.list") ||
+        method == QStringLiteral("intent.active") ||
         // E14 / E15 / E17 / E45 reads.
         method == QStringLiteral("notify.list") || method == QStringLiteral("notify.ack") ||
         method == QStringLiteral("briefing.list") || method == QStringLiteral("briefing.get") ||
@@ -1119,6 +1120,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("inbox.threads"), QStringLiteral("inbox.thread"),
         QStringLiteral("policy.mode.get"), QStringLiteral("judge.status"), QStringLiteral("judge.profile.test"),
         QStringLiteral("policy.decisions"), QStringLiteral("grants.list"), QStringLiteral("grants.revoke"),
+        QStringLiteral("intent.active"),
         QStringLiteral("team.links.set"), QStringLiteral("team.links.list"),
         QStringLiteral("ledger.hold"), QStringLiteral("ledger.list"), QStringLiteral("ledger.release"),
         // E14 brains: usage, capacity, sign-in health, model profiles (the judge's
@@ -1372,7 +1374,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devApprovalRespond(req);
     } else if (m == QStringLiteral("policy.mode.get") || m == QStringLiteral("judge.status") ||
                m == QStringLiteral("judge.profile.test") || m == QStringLiteral("policy.decisions") ||
-               m == QStringLiteral("grants.list") || m == QStringLiteral("grants.revoke")) {
+               m == QStringLiteral("grants.list") || m == QStringLiteral("grants.revoke") ||
+               m == QStringLiteral("intent.active")) {
         if (selfRow && selfRow->role == QStringLiteral("phone")) {
             m_control->setReplyCtx(client, req, actor);
             resp = m_control->dispatchRequest(client, req);

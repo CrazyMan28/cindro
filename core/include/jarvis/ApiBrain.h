@@ -79,6 +79,7 @@ public:
         // MCP endpoint + bearer. An empty endpoint leaves the brain in chat mode.
         QString mcpEndpoint; // e.g. http://127.0.0.1:8794/mcp (or a nested engine)
         QString mcpBearer;   // Bearer for the MCP endpoint (may be empty)
+        bool coreNativeGateway = false;  // trust native suspension responses only from Core
         // Optional per-tool permission gate (daemon-owned). Consulted
         // SYNCHRONOUSLY before each tool is executed: return 0 to allow,
         // non-zero to deny. A deny short-circuits the call — the model gets a

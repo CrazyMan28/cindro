@@ -1308,7 +1308,7 @@ void ApiBrain::runGatedToolCall(const QJsonObject &tc, int gateDecision)
         if (output.isEmpty())
             output = QStringLiteral("[image returned — attached below]");
     }
-    if (ok && name.startsWith(QStringLiteral("native__"))) {
+    if (ok && m_opts.coreNativeGateway && name.startsWith(QStringLiteral("native__"))) {
         const auto action = QJsonDocument::fromJson(output.toUtf8()).object();
         const auto status = action.value(QStringLiteral("status")).toString();
         if (action.value(QStringLiteral("action_id")).toString().startsWith(QStringLiteral("act_")) &&

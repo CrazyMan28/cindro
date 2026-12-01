@@ -253,7 +253,7 @@ Response ControlServer::executeNativeConnector(const ActionRow &a, const QString
                     }, stillAuthorized);
                 return;
             }
-            if (status == 0 || status >= 500)
+            if ((calendar && status == 409) || status == 0 || status >= 500)
                 return uncertain();
             complete(Response::failure(0, QStringLiteral("connector_failed"),
                 status == 409 && !calendar ? QStringLiteral("The pull request head no longer matches the approved commit.")

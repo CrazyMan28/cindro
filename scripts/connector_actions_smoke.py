@@ -157,7 +157,8 @@ async def run(daemon, fixture):
 
     await connect_google(admin, "initial")
     assert "__error__" not in await admin.call("connector.grant", {"bot": "exec", "scope": "calendar.write"})
-    assert isinstance(await call(auth, "calendar_create", {**event, "summary": "No offset", "start": "2027-01-12T13:30:00"}), str)
+    missing_offset = await call(auth, "calendar_create", {**event, "summary": "No offset", "start": "2027-01-12T13:30:00"})
+    assert isinstance(missing_offset, str) and json.loads(missing_offset).get("code") == "bad_time", missing_offset
     created = await request("calendar_create", {**event, "summary": "Music appointment"})
     outcome = await approve(created)
     path, bearer, payload = fixture.requests()[-1]
@@ -191,7 +192,8 @@ async def run(daemon, fixture):
     pull = {"repo": "example/music", "number": 17}
     review = await call(auth, "github_pull", pull)
     assert isinstance(review, dict) and review.get("head_sha") == HEAD, review
-    assert isinstance(await call(auth, "github_merge", {**pull, "head_sha": "1234"}), str)
+    short_commit = await call(auth, "github_merge", {**pull, "head_sha": "1234"})
+    assert isinstance(short_commit, str) and json.loads(short_commit).get("code") == "bad_revision", short_commit
     changed = await request("github_merge", {**pull, "head_sha": MOVED_HEAD})
     changed_result = await approve(changed)
     ok(changed_result["status"] == "failed" and "head" in changed_result["error"] and not fixture.merges and
@@ -289,6 +291,7 @@ async def main():
         finally:
             fixture.release_refresh.set()
             daemon.stop()
+            daemon.log.close()
             fixture.shutdown()
             worker.join()
     return finish(daemon, args.keep)

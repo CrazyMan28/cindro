@@ -49,11 +49,17 @@ private fun JsonObject.rows(key: String): List<JsonObject> =
         it.takeIf { row -> row.isJsonObject }?.asJsonObject
     }.orEmpty()
 
+private fun JsonObject.strings(key: String): List<String> =
+    get(key)?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull {
+        it.takeIf { item -> item.isJsonPrimitive && item.asJsonPrimitive.isString }?.asString
+    }.orEmpty()
+
 private data class AutoModeState(
     val mode: JsonObject?,
     val judge: JsonObject?,
     val grants: List<JsonObject>?,
     val decisions: List<JsonObject>?,
+    val activeScopes: List<JsonObject>,
     val botNames: Map<String, String>,
 ) {
     companion object {
@@ -70,6 +76,7 @@ private data class AutoModeState(
             val judge = async { get("judge.status") }
             val grants = async { get("grants.list") }
             val decisions = async { get("policy.decisions", Params.of("limit" to 25)) }
+            val intents = async { get("intent.active") }
             val bots = async {
                 try {
                     repo.listBots(false).associate { it.id to it.name }
@@ -80,7 +87,7 @@ private data class AutoModeState(
                 }
             }
             AutoModeState(mode.await(), judge.await(), grants.await()?.rows("standing"),
-                decisions.await()?.rows("decisions"), bots.await())
+                decisions.await()?.rows("decisions"), intents.await()?.rows("intents").orEmpty(), bots.await())
         }
     }
 }
@@ -96,6 +103,11 @@ fun AutoModeScreen(repo: JarvisRepository, onBack: () -> Unit) {
     var judgeTesting by remember { mutableStateOf(false) }
     var toRevoke by remember { mutableStateOf<JsonObject?>(null) }
     var showActivity by remember { mutableStateOf(false) }
+
+    fun expiryLabel(ms: Long): String {
+        val date = Date(ms)
+        return "Expires ${DateFormat.getMediumDateFormat(context).format(date)} ${DateFormat.getTimeFormat(context).format(date)}"
+    }
 
     suspend fun refresh() {
         try {
@@ -167,16 +179,48 @@ fun AutoModeScreen(repo: JarvisRepository, onBack: () -> Unit) {
                     }
                 }
 
+                if (current.activeScopes.isNotEmpty()) {
+                    Text("Active task scopes", style = MaterialTheme.typography.titleMedium)
+                    current.activeScopes.forEach { intent ->
+                        val labels = intent.section("target_labels")
+                        fun target(id: String): String = labels?.value(id).orEmpty().ifBlank { id }
+                        val operationMap = intent.section("routine_operations") ?: JsonObject()
+                        GlowCard(Modifier.fillMaxWidth()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val actor = intent.value("bot_name").ifBlank { "Companion" }
+                                Text(listOf(actor, intent.value("objective")).filter(String::isNotBlank).joinToString(" · "),
+                                    fontWeight = FontWeight.SemiBold)
+                                operationMap.keySet().forEach { operation ->
+                                    val resources = operationMap.strings(operation).map { target(it) }
+                                    Text(listOf(operation.replace('.', ' ').replace('_', ' '), resources.joinToString(", "))
+                                        .filter(String::isNotBlank).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                                }
+                                val workspaces = intent.strings("workspaces").map { target("workspace:$it") }
+                                if (workspaces.isNotEmpty()) {
+                                    Text("Workspaces · ${workspaces.joinToString(", ")}",
+                                        style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                                }
+                                val connectors = intent.strings("connector_scopes").map { target(it) }
+                                if (connectors.isNotEmpty()) {
+                                    Text("Connections · ${connectors.joinToString(", ")}",
+                                        style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                                }
+                                intent.value("expires_at").toLongOrNull()?.takeIf { it > 0 }?.let {
+                                    Text(expiryLabel(it), style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextFaint)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Text("Standing permissions", style = MaterialTheme.typography.titleMedium)
                 if (current.grants == null) Text("Standing permissions could not load.", color = JarvisPalette.Warning)
                 else if (current.grants.isEmpty()) Text("No standing permissions.", color = JarvisPalette.TextSecondary)
                 current.grants.orEmpty().forEach { grant ->
                     val actor = grant.value("actor")
                     val task = grant.value("task")
-                    val expiry = grant.value("until").toLongOrNull()?.takeIf { it > 0 }?.let { ms ->
-                        val date = Date(ms)
-                        "Expires ${DateFormat.getMediumDateFormat(context).format(date)} ${DateFormat.getTimeFormat(context).format(date)}"
-                    }
+                    val expiry = grant.value("until").toLongOrNull()?.takeIf { it > 0 }?.let(::expiryLabel)
                     GlowCard(Modifier.fillMaxWidth()) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(grant.value("tool"), fontWeight = FontWeight.SemiBold)
