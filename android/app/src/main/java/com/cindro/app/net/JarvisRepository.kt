@@ -1,5 +1,12 @@
 package com.cindro.app.net
 
+import com.cindro.app.files.MobileWorkspace
+import com.cindro.app.files.WorkspaceEntry
+import com.cindro.app.files.WorkspacePage
+import com.cindro.app.files.WORKSPACE_FILE_LIMIT
+import com.cindro.app.files.WORKSPACE_UPLOAD_LIMIT
+import java.security.MessageDigest
+
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.cindro.app.crypto.DeviceIdentity
@@ -480,6 +487,38 @@ class JarvisRepository(
         val b64 = r.get("audio_b64")?.takeIf { !it.isJsonNull }?.asString ?: return null
         val mime = r.get("mime")?.takeIf { !it.isJsonNull }?.asString ?: "audio/mpeg"
         return b64 to mime
+    }
+
+    suspend fun workspaceRoots(): List<MobileWorkspace> =
+        client.request("workspace.mobile.roots").orThrow().getAsJsonArray("roots").map {
+            MobileWorkspace.from(it.asJsonObject)
+        }
+
+    suspend fun workspaceEntries(rootId: String, directory: String, after: String = ""): WorkspacePage {
+        val response = client.request("workspace.mobile.entries", Params.of(
+            "root_id" to rootId, "directory" to directory, "after" to after,
+        )).orThrow()
+        val entries = response.getAsJsonArray("entries").map { WorkspaceEntry.from(it.asJsonObject) }
+        return WorkspacePage(entries, response.get("next").asString)
+    }
+
+    suspend fun workspaceBytes(rootId: String, path: String): ByteArray {
+        val response = client.request("workspace.mobile.read", Params.of("root_id" to rootId, "path" to path),
+            timeoutMs = 45_000).orThrow()
+        val encoded = response.get("data_b64").asString
+        require(encoded.length <= ((WORKSPACE_FILE_LIMIT + 2) / 3) * 4) { "File exceeds the download limit." }
+        val bytes = android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP)
+        val sha = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        require(sha == response.get("sha256").asString) { "Downloaded file could not be verified." }
+        return bytes
+    }
+
+    suspend fun uploadWorkspaceFile(rootId: String, directory: String, name: String, bytes: ByteArray) {
+        require(bytes.size <= WORKSPACE_UPLOAD_LIMIT) { "Files can be uploaded up to 11 MiB." }
+        val encoded = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        client.request("workspace.mobile.upload", Params.of(
+            "root_id" to rootId, "directory" to directory, "name" to name, "data_b64" to encoded,
+        ), timeoutMs = 45_000).orThrow()
     }
 
     // --- settings / models (parity with desktop) ---------------------------

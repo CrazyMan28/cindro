@@ -797,6 +797,12 @@ void DeviceServer::closeDeviceSockets(const QString &deviceId, const QString &wh
 
 QString DeviceServer::tierFor(const QString &method)
 {
+    if (method == QStringLiteral("workspace.mobile.roots") || method == QStringLiteral("workspace.mobile.entries") ||
+        method == QStringLiteral("workspace.mobile.read"))
+        return QStringLiteral("read");
+    if (method == QStringLiteral("workspace.mobile.upload"))
+        return QStringLiteral("action");
+
     if (method == QStringLiteral("session.list") ||
         method == QStringLiteral("session.history") || method == QStringLiteral("session.diagnostics") ||
         method == QStringLiteral("session.subscribe") ||
@@ -1063,6 +1069,8 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("device.approval_key.challenge"), QStringLiteral("device.approval_key.register"),
         QStringLiteral("mirror.start"),    QStringLiteral("mirror.stop"),
         // Contract A v3 mirrored to the phone: memory + self-authored skills.
+        QStringLiteral("workspace.mobile.roots"), QStringLiteral("workspace.mobile.entries"),
+        QStringLiteral("workspace.mobile.read"), QStringLiteral("workspace.mobile.upload"),
         QStringLiteral("memory.list"),     QStringLiteral("memory.search"),
         QStringLiteral("ui.prefs.get"),    QStringLiteral("ui.prefs.set"),
         QStringLiteral("home.summary"),    QStringLiteral("devices.status"),
@@ -1222,7 +1230,10 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
     ControlServer::ActorScope actorScope(m_control, actor);
 
     // E05.02: a retried request (same request_id) returns the first answer.
-    if (auto replay = m_control->idempotentReplay(actor, req)) {
+    const bool mobileWorkspace = m.startsWith(QStringLiteral("workspace.mobile."));
+    // File reads and listings must check the current root scope every time.
+    // Uploads are create-only and compare against the actual file on retries.
+    if (auto replay = mobileWorkspace ? std::optional<Response>{} : m_control->idempotentReplay(actor, req)) {
         sendResponse(clientGuard, *replay);
         return;
     }
@@ -1233,6 +1244,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
     // methods. Device-native verbs (subscribe/resume, heartbeat, mirror, auth,
     // approvals) keep their device-channel handling below.
     static const QSet<QString> deviceNative = {
+        QStringLiteral("workspace.mobile.roots"), QStringLiteral("workspace.mobile.entries"),
+        QStringLiteral("workspace.mobile.read"), QStringLiteral("workspace.mobile.upload"),
         QStringLiteral("ping"), QStringLiteral("session.subscribe"),
         QStringLiteral("events.since"), QStringLiteral("phone.event.subscribe"),
         QStringLiteral("device.heartbeat"),
@@ -1378,6 +1391,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devWidgetPin(c, req);
     } else if (m == QStringLiteral("widget.unpin")) {
         resp = devWidgetUnpin(c, req);
+    } else if (mobileWorkspace) {
+        resp = m_control->dispatchMobileWorkspace(req);
     } else if (ControlServer::isUiMethod(m)) {
         resp = m_control->dispatchUi(req);
     } else if (ControlServer::isOnboardingMethod(m)) {
@@ -1507,7 +1522,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
     // E44.02: audit every authority/config mutation from the phone, with actor.
     if (ControlServer::isAuthorityMutation(m))
         m_control->auditRpc(req, resp, actor);
-    m_control->idempotentStore(actor, req, resp);
+    if (!mobileWorkspace)
+        m_control->idempotentStore(actor, req, resp);
     // clientGuard is nullptr if a nested-event-loop handler above let this
     // socket's disconnect free it; sendResponse() no-ops on nullptr.
     sendResponse(clientGuard, resp);

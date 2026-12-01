@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +27,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -40,23 +44,7 @@ import com.cindro.app.ui.theme.JarvisPalette
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FilesScreen(app: JarvisApp, onBack: () -> Unit) {
-    val files by app.fileReceiver.files.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-
-    fun openOrShare(file: ReceivedFile, share: Boolean) {
-        val uri = app.fileReceiver.shareUri(file)
-        val action = if (share) Intent.ACTION_SEND else Intent.ACTION_VIEW
-        val intent = Intent(action).apply {
-            if (share) {
-                type = file.mime ?: "*/*"
-                putExtra(Intent.EXTRA_STREAM, uri)
-            } else {
-                setDataAndType(uri, file.mime ?: "*/*")
-            }
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(Intent.createChooser(intent, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-    }
+    var tab by rememberSaveable { mutableStateOf("Workspaces") }
 
     Scaffold(
         containerColor = JarvisPalette.Background,
@@ -75,21 +63,51 @@ fun FilesScreen(app: JarvisApp, onBack: () -> Unit) {
             )
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            if (files.isEmpty()) {
-                Text(
-                    "No files yet. Cindro can push files here from the laptop.",
-                    color = JarvisPalette.TextSecondary,
-                    modifier = Modifier.align(Alignment.Center).padding(32.dp),
-                )
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (name in listOf("Workspaces", "Received")) {
+                    FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) })
+                }
+            }
+            if (tab == "Workspaces") WorkspaceBrowser(app.repository) else ReceivedFiles(app)
+        }
+    }
+}
+
+@Composable
+private fun ReceivedFiles(app: JarvisApp) {
+    val files by app.fileReceiver.files.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    fun openOrShare(file: ReceivedFile, share: Boolean) {
+        val uri = app.fileReceiver.shareUri(file)
+        val action = if (share) Intent.ACTION_SEND else Intent.ACTION_VIEW
+        val intent = Intent(action).apply {
+            if (share) {
+                type = file.mime ?: "*/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
             } else {
-                LazyColumn(
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(files, key = { it.localPath }) { file ->
-                        FileRow(file, onOpen = { openOrShare(file, share = false) }, onShare = { openOrShare(file, share = true) })
-                    }
+                setDataAndType(uri, file.mime ?: "*/*")
+            }
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(Intent.createChooser(intent, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        if (files.isEmpty()) {
+            Text(
+                "No files yet. Cindro can push files here from the laptop.",
+                color = JarvisPalette.TextSecondary,
+                modifier = Modifier.align(Alignment.Center).padding(32.dp),
+            )
+        } else {
+            LazyColumn(
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(files, key = { it.localPath }) { file ->
+                    FileRow(file, onOpen = { openOrShare(file, share = false) }, onShare = { openOrShare(file, share = true) })
                 }
             }
         }

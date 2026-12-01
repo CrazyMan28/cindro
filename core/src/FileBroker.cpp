@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMap>
 #include <QScopeGuard>
 #include <QUuid>
 
@@ -229,6 +230,59 @@ FileBroker::Listing FileBroker::list(const QString &path, const QString &query, 
     }
     result.truncated = true;
     return result;
+}
+
+FileBroker::Page FileBroker::listPage(const QString &directory, const QString &after, int pageSize) const
+{
+    if ((!directory.isEmpty() && (!validPath(directory) || workspaceSyncExcluded(directory))) ||
+        (!after.isEmpty() && (!validPath(after) || after.contains(QLatin1Char('/')))) ||
+        pageSize < 1 || pageSize > 128)
+        return {Status::InvalidPath};
+
+    Descriptor parent(openDirectory(m_root));
+    if (parent.get() < 0)
+        return {openFailure()};
+    for (const QString &part : directory.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        const auto status = descend(parent, QFile::encodeName(part), false);
+        if (status != Status::Ok)
+            return {status};
+    }
+    DIR *entries = ::fdopendir(parent.get());
+    if (!entries)
+        return {Status::IoError};
+    const int descriptor = parent.take();
+    const auto close = qScopeGuard([entries] { ::closedir(entries); });
+
+    QMap<QString, Entry> page;
+    const QString prefix = directory.isEmpty() ? QString() : directory + QLatin1Char('/');
+    bool more = false;
+    int scanned = 0;
+    for (;;) {
+        errno = 0;
+        const dirent *entry = ::readdir(entries);
+        if (!entry) {
+            if (errno != 0)
+                return {Status::IoError};
+            break;
+        }
+        if (++scanned > 100000)
+            return {Status::TooLarge};
+        const QByteArray raw(entry->d_name);
+        const QString name = QFile::decodeName(raw);
+        if (name <= after || QFile::encodeName(name) != raw || !validPath(name) ||
+            workspaceSyncExcluded(prefix + name))
+            continue;
+        struct stat item {};
+        if (::fstatat(descriptor, raw.constData(), &item, AT_SYMLINK_NOFOLLOW) != 0 ||
+            (!S_ISDIR(item.st_mode) && (!S_ISREG(item.st_mode) || item.st_nlink != 1)))
+            continue;
+        page.insert(name, Entry{name, S_ISDIR(item.st_mode), S_ISDIR(item.st_mode) ? 0 : qint64(item.st_size)});
+        if (page.size() > pageSize) {
+            more = true;
+            page.erase(std::prev(page.end()));
+        }
+    }
+    return {Status::Ok, page.values(), more ? page.lastKey() : QString()};
 }
 
 FileBroker::Result FileBroker::read(const QString &path) const
