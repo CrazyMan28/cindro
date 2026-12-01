@@ -18,6 +18,7 @@ Rectangle {
     property bool saved: false
     property bool saveError: false
     readonly property bool hasLiveData: Boolean(spec && spec.bindings && Object.keys(spec.bindings).length > 0)
+    readonly property bool showTitle: !published || title.trim().length > 0
     readonly property string stateIdentity: sessionId + "/" + widgetId
     readonly property int inset: published ? 16 : 14
     signal actionRequested(var action)
@@ -75,8 +76,9 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             spacing: 9
-            Icon { name: "grid"; size: 16; color: Theme.textMuted }
+            Icon { visible: card.showTitle; name: "grid"; size: 16; color: Theme.textMuted }
             Text {
+                visible: card.showTitle
                 Layout.fillWidth: true
                 text: card.title || qsTr("Canvas")
                 textFormat: Text.PlainText
@@ -86,6 +88,7 @@ Rectangle {
                 font.pixelSize: Math.round((card.published ? 16 : 14) * Theme.chatScale)
                 font.weight: Font.DemiBold
             }
+            Item { visible: !card.showTitle; Layout.fillWidth: true }
             CardAction {
                 text: card.saved ? qsTr("Saved to Widgets")
                     : card.saveError ? qsTr("Couldn't save. Try again")
@@ -106,7 +109,7 @@ Rectangle {
             }
         }
         Rectangle {
-            visible: card.published
+            visible: card.published && card.showTitle
             Layout.fillWidth: true
             Layout.preferredHeight: 1
             color: Theme.hairlineSoft

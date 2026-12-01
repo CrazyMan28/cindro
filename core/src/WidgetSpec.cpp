@@ -203,6 +203,7 @@ public:
     QJsonObject bindings;
     int nodes = 0;
     int expressions = 0;
+    bool readsLiveSource = false;
     QString error;
 
     bool reject(const QString &reason)
@@ -234,6 +235,7 @@ public:
             if (numeric && (bindings.value(key) == u"bot.status"_s ||
                 (!state.value(key).isNull() && !number(state.value(key)))))
                 return reject(path + u" needs a numeric state key or a numeric live source."_s);
+            readsLiveSource = readsLiveSource || bindings.contains(key);
             return true;
         }
         static const QHash<QString, QPair<int, int>> arity{
@@ -339,6 +341,7 @@ public:
                 const auto ref = values.toObject();
                 if (ref.size() != 1 || !bindings.value(ref.value(u"get"_s).toString()).toString().endsWith(u"_samples"_s))
                     return false;
+                readsLiveSource = true;
                 continue;
             }
             const QJsonArray points = values.toArray();
@@ -604,7 +607,12 @@ QString validate(const QJsonObject &spec)
                 return u"Each spec.bindings key needs a supported source and the same key in spec.state set to null."_s;
         }
     }
-    return validator.node(spec, u"spec"_s, 0) ? QString() : validator.error;
+    if (!validator.node(spec, u"spec"_s, 0))
+        return validator.error;
+    if (!validator.bindings.isEmpty() && !validator.readsLiveSource)
+        return u"spec.bindings needs a live reading in the widget. Put {\"get\":\"%1\"} in a value, text, or chart series.values."_s
+            .arg(validator.bindings.keys().first());
+    return {};
 }
 
 QJsonObject renderTool()
@@ -668,6 +676,7 @@ Use the tool's title for the overall title and responsive grid with cols:2. Avoi
 Group related readings with consistent labels, spacing and a restrained color palette.
 For live metrics declare state keys initially null and map them in spec.bindings to core.cpu_percent,
 core.memory_percent, core.storage_percent, core.uptime_hours or bot.status. The server fills these read-only keys.
+Use {"get":"key"} in the widget node that shows each reading.
 Use gauge min:0, max:100 and unit:"%" for percentages. For uptime use format_duration with one numeric hours argument.
 Example uptime spec: {"type":"column","state":{"uptime":null},"bindings":{"uptime":"core.uptime_hours"},"children":[{"type":"text","text":"Uptime"},{"type":"text","text":{"op":"format_duration","args":[{"get":"uptime"}]},"size":20,"bold":true}]}.
 Bound text shows a waiting state until its reading arrives. Never invent live data.

@@ -64,6 +64,10 @@ int main(int argc, char **argv)
           "text live sources cannot be used as numeric gauges");
     check(!WidgetSpec::validate(json(R"({"type":"text","state":{"trend":null},"bindings":{"trend":"core.cpu_samples"},"text":{"get":"trend"}})")).isEmpty(),
           "sample history cannot be rendered as scalar text");
+    const auto unusedBindingError = WidgetSpec::validate(json(R"({"type":"column","state":{"memory_percent":null},"bindings":{"memory_percent":"core.memory_percent"},"children":[{"type":"text","text":"Memory Usage","size":20,"bold":true}]})"));
+    check(unusedBindingError.contains(u"spec.bindings needs a live reading"_s) &&
+          unusedBindingError.contains(uR"({"get":"memory_percent"})"_s),
+          "live bind declaration without a reading explains how to add one");
     check(!WidgetSpec::validate(json(R"({"type":"gauge","state":{"cpu":0},"bindings":{"cpu":"core.cpu_percent"}})")).isEmpty(),
           "model cannot fake initial live data");
     check(!WidgetSpec::validate(json(R"({"type":"gauge","state":{"cpu":null},"bindings":{"cpu":"command"}})")).isEmpty(),
