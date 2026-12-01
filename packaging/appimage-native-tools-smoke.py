@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 from contextlib import asynccontextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -155,10 +156,11 @@ async def main(args, model):
                                "OPENAI_API_KEY": "cindro-test-key", "QT_FORCE_STDERR_LOGGING": "1"})
     if not args.system_libraries:
         daemon.extra_env["LD_LIBRARY_PATH"] = str(app / "usr/lib")
+    runtime = None
     try:
         home = Path(daemon.home)
-        runtime = home / "run"
-        runtime.mkdir(mode=0o700)
+        # Nested Wayland and sway IPC sockets must fit in sockaddr_un.sun_path.
+        runtime = tempfile.TemporaryDirectory(prefix="cindro-wl-", dir="/tmp")
         codex_home = home / ".codex"
         codex_home.mkdir()
         login_env = daemon.env() | {"CODEX_HOME": str(codex_home)}
@@ -171,7 +173,7 @@ async def main(args, model):
         (codex_home / "config.toml").write_text(
             '[mcp_servers.provider_fixture]\ncommand = "touch"\nargs = [' + json.dumps(str(started)) + ']\n')
         daemon.extra_env.update(JARVIS_CONFIG_DIR=daemon.cfg, JARVIS_DATA_DIR=str(home / "data"),
-                                XDG_RUNTIME_DIR=str(runtime))
+                                XDG_RUNTIME_DIR=runtime.name)
         async with running(daemon) as ctl:
             mcp = await ctl.call("mcp.test", {"id": "computer-use"}, timeout=60)
             assert mcp.get("ok") and mcp["tools_count"] > 0, mcp
@@ -353,6 +355,8 @@ async def main(args, model):
         raise
     finally:
         daemon.log.close()
+        if runtime is not None:
+            runtime.cleanup()
         shutil.rmtree(daemon.home)
 
 
