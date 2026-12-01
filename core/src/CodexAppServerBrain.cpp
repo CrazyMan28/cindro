@@ -3,6 +3,7 @@
 #include "jarvis/CliResolve.h"
 #include "jarvis/CodexBrain.h"
 #include "jarvis/ControlTokens.h"
+#include "jarvis/Redactor.h"
 
 #include <QJsonArray>
 #include <QDir>
@@ -57,9 +58,12 @@ QList<NormalizedBrainEvent> parseAppServerMessage(const QJsonObject &msg)
                 out << NormalizedBrainEvent::toolCall(id, name, it.value(QStringLiteral("arguments")).toObject());
             } else {
                 const QJsonValue res = it.value(QStringLiteral("result"));
-                const QString txt = res.isString() ? res.toString()
-                                                   : QString::fromUtf8(QJsonDocument(res.toObject()).toJson(QJsonDocument::Compact));
                 const QJsonValue error = it.value(QStringLiteral("error"));
+                QString txt = Redactor::redact(error.toObject().value(QStringLiteral("message")).toString());
+                if (res.isString())
+                    txt = res.toString();
+                else if (res.isObject())
+                    txt = QString::fromUtf8(QJsonDocument(res.toObject()).toJson(QJsonDocument::Compact));
                 const bool ok = (error.isNull() || error.isUndefined()) &&
                     !res.toObject().value(QStringLiteral("isError")).toBool();
                 out << NormalizedBrainEvent::toolResult(id, ok && s(it, "status") != QStringLiteral("failed"), txt);

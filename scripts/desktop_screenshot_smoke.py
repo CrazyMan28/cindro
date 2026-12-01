@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise real private desktop screenshots, chat attachments, and restart replay.
 
-Requires Sway, grim, pgrep, and a packaged engine or a provisioned computer-use checkout.
+Requires Sway, grim, pgrep, ss, and a packaged engine or a provisioned computer-use checkout.
 Pass --model to ask a running local Ollama model to choose the sharing tool.
 
 env -u PYTHONPATH uv run --with 'websockets,pynacl,pillow' python scripts/desktop_screenshot_smoke.py
@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 
 from PIL import Image
 
@@ -134,6 +135,9 @@ if __name__ == "__main__":
     binary = find_jarvisd(args.jarvisd)
     if not binary:
         parser.error("pass the executable jarvisd path")
+    missing = [name for name in ("sway", "swaymsg", "grim", "pgrep", "ss") if not shutil.which(name)]
+    if missing:
+        parser.error("the private desktop requires these programs: " + ", ".join(missing))
     binary = str(Path(binary).resolve())
     pass_through = ("LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "JARVIS_ENGINE_DIR", "UV_PROJECT_ENVIRONMENT", "UV_NO_SYNC")
     environment = {key: os.environ[key] for key in pass_through if key in os.environ}

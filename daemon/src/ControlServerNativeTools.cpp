@@ -444,8 +444,10 @@ QJsonArray ControlServer::nativeToolsForSession(const SessionRow &row)
         QString instructions = QString::fromUtf8(tool.description);
         if (QLatin1String(tool.name) == QLatin1String("workspace_request"))
             instructions += QStringLiteral(" The workspace is created by the approval. Do not call the tool again for the same request.");
-        else if (PolicyEngine::isMutation(QLatin1String(tool.method)) || decision.decision == QStringLiteral("ask"))
+        else if (PolicyEngine::isMutation(QLatin1String(tool.method)))
             instructions += QStringLiteral(" If a request needs approval, Cindro will continue it automatically. Report it as pending and do not repeat the call.");
+        else if (decision.decision == QStringLiteral("ask"))
+            instructions += QStringLiteral(" If review is required, Cindro runs the read after approval and saves the result for this turn.");
         tools.append(QJsonObject{{QStringLiteral("name"), nameOf(tool)},
                                  {QStringLiteral("description"), instructions},
                                  {QStringLiteral("inputSchema"), schemaFor(tool)}});
