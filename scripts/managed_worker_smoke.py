@@ -40,7 +40,7 @@ def worker_turn(prompt):
         roots = native("workspace_list")["roots"]
         assert len(roots) == 1, roots
         worker_tools = {tool["name"] for tool in mcp("tools/list", {})["tools"]}
-        assert worker_tools <= {"native__current_time", "native__action_get", "native__action_list",
+        assert worker_tools <= {"native__current_time", "native__time_now", "native__action_get", "native__action_list",
                                 "native__action_cancel", "native__workspace_list", "native__workspace_files",
                                 "native__workspace_read", "native__workspace_write"}, worker_tools
         assert "native__workspace_write" in worker_tools, worker_tools

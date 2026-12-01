@@ -151,7 +151,7 @@ async def run(daemon, server):
 
     async def complete_approval(result):
         aid = result["approval_id"]
-        approved = await phone.approve(aid, session_id=sid)
+        approved = await phone.approve(aid, session_id=result.get("session_id", sid))
         if "__error__" in approved:
             raise AssertionError(approved)
         if result.get("action_id"):
@@ -426,8 +426,17 @@ async def run(daemon, server):
     await adm.call("onboarding.suspend")
     suspended = await adm.call("mcp.gateway.token", {"session_id": sid})
     ok("native__context_budget" in await catalog(suspended), "native Core tools remain present when onboarding is suspended")
+
+    # Keep one logical task across both restarts. Other scenarios deliver
+    # structured events that can legitimately start new tasks in the executive chat.
+    restart_bot = (await adm.call("bots.hire", {"bot": {
+        "name": "Restart Fixture", "identity": {"name": "Restart Fixture"},
+    }}))["bot"]
+    restart_sid = (await adm.call("bots.standing", {"id": restart_bot["id"]}))["session_id"]
+    await turn(adm, restart_sid, "Prepare the restart-safe recurring check-in.")
+    restart_auth = await adm.call("mcp.gateway.token", {"session_id": restart_sid})
     restart_args = {**schedule_args, "name": "Restart-safe reminder"}
-    restart_pending = await call(suspended, "schedule_create", restart_args)
+    restart_pending = await call(restart_auth, "schedule_create", restart_args)
     approval_id = restart_pending["approval_id"]
     await phone.rpc.ws.close()
     await eng.ws.close()
@@ -447,9 +456,9 @@ async def run(daemon, server):
     daemon.start()
     await daemon.wait_ready()
     adm = await control(daemon)
-    auth = await adm.call("mcp.gateway.token", {"session_id": sid})
-    schedules = (await call(auth, "schedule_list"))["schedules"]
-    retry = await call(auth, "schedule_create", restart_args)
+    restart_auth = await adm.call("mcp.gateway.token", {"session_id": restart_sid})
+    schedules = (await call(restart_auth, "schedule_list"))["schedules"]
+    retry = await call(restart_auth, "schedule_create", restart_args)
     ok([row["id"] for row in schedules] == [completed["id"]] and retry.get("status") == "completed"
        and retry.get("action_id") == restart_pending["action_id"]
        and retry.get("result", {}).get("id") == completed["id"],
