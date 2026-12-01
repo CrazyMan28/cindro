@@ -208,3 +208,28 @@ tailnet join and ACL, the Codex and Claude logins, the pairings, and the migrati
      `JARVIS_ACCEPT_CINDRO_CORE=1 JARVIS_CONTROL_TOKEN_FILE=… python3 scripts/acceptance/run.py -s install` on the VM.
 5. Migration: on the laptop `python3 packaging/cindro-core/migrate-laptop-state.py push --host cindro-admin@cindro-core`;
    keep the printed diff.
+
+### Workspace sync service
+
+The installer provides a dedicated Syncthing service. Enable it on Cindro Core
+when you are ready to sync approved workspaces.
+
+```sh
+sudo systemctl enable --now cindro-syncthing.service
+sudo systemctl status cindro-syncthing.service
+```
+
+The service listens on Core's Tailscale IPv4 address on TCP 22000. It uses
+authenticated management on `127.0.0.1:8384` and stores its identity under
+`/srv/cindro/state/data/syncthing`. Allow TCP 22000 in the tailnet policy only
+between the chosen peers. Keep that directory private and use a dedicated
+Syncthing identity on each peer. Global and local discovery, public relays,
+and NAT traversal are disabled.
+
+Pair the Cindro device first and approve its folder mapping. Request
+`workspace.sync_peer` from a trusted app with the root ID, paired device ID,
+Syncthing device fingerprint, and peer tailnet address and port. Confirm the
+fingerprint from the peer before approving. Configure the peer to accept the
+same folder ID at the approved local path. Use `workspace.sync_status` to check
+the local identity and per-folder status. If the share is paused after a
+mapping change or revocation, review the mapping before authorizing sync again.

@@ -832,7 +832,8 @@ Response ControlServer::dispatchTeam(const Request &req)
         const bool arch = m == QStringLiteral("bots.archive");
         if (arch && b->kind != QStringLiteral("executive")) {
             QString error;
-            if (!m_workspaces.open(&error) || !m_workspaces.revokeShares(b->id, &error))
+            if (!revokeWorkspaceSync(b->id, {}, &error) ||
+                !m_workspaces.open(&error) || !m_workspaces.revokeShares(b->id, &error))
                 return fail(QStringLiteral("workspace_unavailable"), error);
         }
         if (!m_team.setArchived(b->id, arch))

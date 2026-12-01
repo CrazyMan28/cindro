@@ -20,6 +20,7 @@
 #include "jarvis/ActionCanon.h"
 #include "jarvis/PolicyEngine.h"
 #include "jarvis/WorkspaceExcludes.h"
+#include "jarvis/SyncManager.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -31,6 +32,8 @@
 #include <QProcess>
 #include <QStandardPaths>
 #include <QSaveFile>
+#include <QScopedValueRollback>
+#include <QXmlStreamReader>
 #include <QUuid>
 
 using namespace jarvis;
@@ -50,6 +53,103 @@ QString sha256File(const QString &path)
 }
 
 // "a/b.txt" stays; "/etc/passwd", "../x", "a/../../x", "" and ".cindro-*" are refused.
+QString syncStatePath()
+{
+    return dataDir() + QStringLiteral("/workspace_sync.json");
+}
+
+std::optional<QJsonObject> syncState(QString *error = nullptr)
+{
+    const QString path = syncStatePath();
+    const QFileInfo info(path);
+    QFile file(path);
+    if (!info.exists() && !info.isSymLink())
+        return QJsonObject{};
+    constexpr qint64 maxRegistry = 4 * 1024 * 1024;
+    if (!info.isSymLink() && info.isFile() && info.size() <= maxRegistry && file.open(QIODevice::ReadOnly)) {
+        const auto state = QJsonDocument::fromJson(file.read(maxRegistry + 1));
+        if (state.isObject())
+            return state.object();
+    }
+    if (error)
+        *error = QStringLiteral("the workspace sync registry is unavailable");
+    return std::nullopt;
+}
+
+bool saveSyncState(const QJsonObject &state)
+{
+    QSaveFile file(syncStatePath());
+    const QByteArray data = QJsonDocument(state).toJson(QJsonDocument::Compact);
+    return file.open(QIODevice::WriteOnly) &&
+           file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) &&
+           file.write(data) == data.size() && file.commit();
+}
+
+QString syncHome()
+{
+    return qEnvironmentVariable("CINDRO_SYNCTHING_HOME", dataDir() + QStringLiteral("/syncthing"));
+}
+
+bool overlapsProtectedPath(const QString &path, const QString &protectedDir)
+{
+    if (protectedDir.isEmpty())
+        return false;
+    const QString canonical = QFileInfo(protectedDir).canonicalFilePath();
+    const QString checked = canonical.isEmpty() ? QDir::cleanPath(protectedDir) : canonical;
+    return path == checked || path.startsWith(checked + QLatin1Char('/')) ||
+           checked.startsWith(path + QLatin1Char('/'));
+}
+
+std::optional<SyncManager> serverSyncManager(QString *error)
+{
+    const QString path = QDir(syncHome()).filePath(QStringLiteral("config.xml"));
+    const QFileInfo config(path);
+    QFile file(path);
+    if (!config.isFile() || config.isSymLink() ||
+        (config.permissions() & (QFileDevice::ReadGroup | QFileDevice::ReadOther)) ||
+        !file.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = QStringLiteral("the private Cindro Syncthing configuration is unavailable");
+        return std::nullopt;
+    }
+    QXmlStreamReader xml(&file);
+    while (!xml.atEnd()) {
+        if (xml.readNext() != QXmlStreamReader::StartElement || xml.name() != u"gui")
+            continue;
+        QString key, address;
+        while (xml.readNextStartElement()) {
+            if (xml.name() == u"apikey")
+                key = xml.readElementText();
+            else if (xml.name() == u"address")
+                address = xml.readElementText();
+            else
+                xml.skipCurrentElement();
+        }
+        bool validPort = false;
+        const quint16 port = address.section(QLatin1Char(':'), 1).toUShort(&validPort);
+        if (!xml.hasError() && address.startsWith(QStringLiteral("127.0.0.1:")) &&
+            validPort && port > 0 && !key.isEmpty())
+            return SyncManager(key, port);
+        break;
+    }
+    if (error)
+        *error = QStringLiteral("Syncthing has no authenticated loopback endpoint");
+    return std::nullopt;
+}
+
+bool syncSafePath(const WorkspaceRoot &root)
+{
+    const QString path = root.serverPath;
+    if (path.isEmpty() || QDir(path).isRoot() || QFileInfo(path).canonicalFilePath() != path ||
+        overlapsProtectedPath(path, syncHome()) || overlapsProtectedPath(path, Config::configDir()))
+        return false;
+    const QString canonicalData = QFileInfo(dataDir()).canonicalFilePath();
+    const bool managed = !canonicalData.isEmpty() &&
+        (path == canonicalData + QStringLiteral("/bots/") + root.owner + QStringLiteral("/workspace") ||
+         path == canonicalData + QStringLiteral("/workspaces/") + root.id);
+    return managed || !workspaceSyncRootExcluded(path);
+}
+
 WorkspaceAccess rootAccess(const WorkspaceRoot &root, const QString &bot)
 {
     return root.owner == bot ? root.ownerAccess : root.shares.value(bot, WorkspaceAccess::None);
@@ -64,13 +164,9 @@ QString selectableRoot(const QString &path)
         return {};
     // Daemon and engine state must never become a workspace. Block either
     // containment direction, including a home directory that contains config.
-    for (const QString &protectedDir : {dataDir(), Config::configDir()}) {
-        const QString checked = QFileInfo(protectedDir).canonicalFilePath();
-        const QString protectedPath = checked.isEmpty() ? QDir::cleanPath(protectedDir) : checked;
-        if (canonical == protectedPath || canonical.startsWith(protectedPath + QLatin1Char('/')) ||
-            protectedPath.startsWith(canonical + QLatin1Char('/')))
+    for (const QString &protectedDir : {dataDir(), Config::configDir(), syncHome()})
+        if (overlapsProtectedPath(canonical, protectedDir))
             return {};
-    }
     return canonical;
 }
 
@@ -273,18 +369,197 @@ QString ControlServer::botWorkspaceRoot(const QString &botId)
     return root ? root->serverPath : QString();
 }
 
+bool ControlServer::pauseWorkspaceSync(QJsonObject &registry, const QString &id,
+                                       const QString &device, QString *error)
+{
+    QJsonObject record = registry.value(id).toObject();
+    if (record.isEmpty())
+        return true;
+    auto peers = record.value(QStringLiteral("peers")).toObject();
+    if (!device.isEmpty() && !peers.contains(device))
+        return true;
+    if (!device.isEmpty())
+        peers.remove(device);
+    else
+        peers = QJsonObject{};
+    record.insert(QStringLiteral("peers"), peers);
+    record.insert(QStringLiteral("state"), QStringLiteral("pause_pending"));
+    registry.insert(id, record);
+    const bool recorded = saveSyncState(registry);
+    const auto manager = serverSyncManager(error);
+    if (!manager || !manager->pause(id, true, error))
+        return false;
+    record.insert(QStringLiteral("state"), QStringLiteral("paused"));
+    registry.insert(id, record);
+    if (saveSyncState(registry) || recorded)
+        return true;
+    if (error)
+        *error = QStringLiteral("cannot persist the paused Syncthing configuration");
+    return false;
+}
+
+void ControlServer::retryWorkspaceSyncPauses()
+{
+    if (m_workspaceSyncTransition)
+        return;
+    QScopedValueRollback<bool> transition(m_workspaceSyncTransition, true);
+    auto registry = syncState();
+    if (!registry)
+        return;
+    const auto roots = registry->keys();
+    for (const auto &id : roots) {
+        QJsonObject record = registry->value(id).toObject();
+        const auto peers = record.value(QStringLiteral("peers")).toObject();
+        for (const auto &device : peers.keys()) {
+            if (!m_deviceReg.get(device))
+                pauseWorkspaceSync(*registry, id, device, nullptr);
+        }
+        record = registry->value(id).toObject();
+        const QString state = record.value(QStringLiteral("state")).toString();
+        if (state == QStringLiteral("pause_pending") || state == QStringLiteral("configuring")) {
+            const auto manager = serverSyncManager(nullptr);
+            if (!manager || !manager->pause(id, true))
+                return;
+            record.remove(QStringLiteral("pending_device"));
+            record.insert(QStringLiteral("state"), QStringLiteral("paused"));
+            registry->insert(id, record);
+            if (!saveSyncState(*registry))
+                return;
+        }
+    }
+}
+
+bool ControlServer::revokeWorkspaceSync(const QString &owner, const QString &device, QString *error)
+{
+    if (m_workspaceSyncTransition) {
+        if (error)
+            *error = QStringLiteral("a workspace is already changing sync configuration");
+        return false;
+    }
+    QScopedValueRollback<bool> transition(m_workspaceSyncTransition, true);
+    auto registry = syncState(error);
+    if (!registry)
+        return false;
+    if (registry->isEmpty())
+        return true;
+    if (!m_workspaces.open(error))
+        return false;
+    bool paused = true;
+    const auto roots = registry->keys();
+    for (const QString &id : roots) {
+        const auto root = m_workspaces.root(id);
+        if (owner.isEmpty() || (root && root->owner == owner)) {
+            QString failure;
+            if (!pauseWorkspaceSync(*registry, id, device, &failure)) {
+                paused = false;
+                if (error)
+                    *error = failure;
+            }
+        }
+    }
+    return paused;
+}
+
+bool ControlServer::applyWorkspaceSyncPeer(const QJsonObject &action, QString *error)
+{
+    const QString rootId = action.value(QStringLiteral("root_id")).toString();
+    const auto root = m_workspaces.root(rootId);
+    const QString device = action.value(QStringLiteral("device_id")).toString();
+    const QString fingerprint = action.value(QStringLiteral("fingerprint")).toString();
+    const QString address = action.value(QStringLiteral("address")).toString();
+    const int port = action.value(QStringLiteral("port")).toInt();
+    if (!root || root->serverPath != action.value(QStringLiteral("server_path")).toString() ||
+        root->owner != action.value(QStringLiteral("owner")).toString() ||
+        root->ownerAccess != WorkspaceAccess::Write || root->devicePaths.value(device).isEmpty() ||
+        workspaceSyncRootExcluded(root->devicePaths.value(device)) ||
+        root->devicePaths.value(device) != action.value(QStringLiteral("device_path")).toString() ||
+        !m_deviceReg.get(device) || !syncSafePath(*root) || !SyncManager::validDeviceId(fingerprint) ||
+        port < 1 || port > 65535 || SyncManager::tailnetEndpoint(address, quint16(port)).isEmpty()) {
+        if (error)
+            *error = QStringLiteral("the approved root, peer or mapping changed before sync");
+        return false;
+    }
+    auto registry = syncState(error);
+    const auto manager = serverSyncManager(error);
+    if (!registry || !manager)
+        return false;
+    QJsonObject record = registry->value(rootId).toObject();
+    if (!record.isEmpty() && !manager->pause(rootId, true, error))
+        return false;
+    QJsonObject approved = record.value(QStringLiteral("peers")).toObject();
+    approved.insert(device, QJsonObject{{QStringLiteral("fingerprint"), fingerprint},
+                                       {QStringLiteral("address"), address}, {QStringLiteral("port"), port},
+                                       {QStringLiteral("device_path"), root->devicePaths.value(device)}});
+    SyncFolder folder{rootId, root->name, root->serverPath, {}, {}};
+    const auto devices = approved.keys();
+    for (const auto &deviceId : devices) {
+        const auto peer = approved.value(deviceId).toObject();
+        const QString mapped = root->devicePaths.value(deviceId);
+        if (!m_deviceReg.get(deviceId) || mapped.isEmpty() || workspaceSyncRootExcluded(mapped) ||
+            peer.value(QStringLiteral("device_path")).toString() != mapped) {
+            approved.remove(deviceId);
+            continue;
+        }
+        folder.peers.append({peer.value(QStringLiteral("fingerprint")).toString(), deviceId,
+                             peer.value(QStringLiteral("address")).toString(),
+                             quint16(peer.value(QStringLiteral("port")).toInt())});
+    }
+    QJsonObject pending = record;
+    pending.insert(QStringLiteral("path"), root->serverPath);
+    pending.insert(QStringLiteral("pending_device"), device);
+    pending.insert(QStringLiteral("state"), QStringLiteral("configuring"));
+    registry->insert(rootId, pending);
+    if (!saveSyncState(*registry)) {
+        if (error)
+            *error = QStringLiteral("cannot save the approved sync configuration");
+        return false;
+    }
+    bool ok = manager->configureFolder(folder, error);
+    for (const auto &id : approved.keys()) {
+        if (!m_deviceReg.get(id)) {
+            ok = false;
+            if (error)
+                *error = QStringLiteral("a Syncthing peer was revoked during setup");
+        }
+    }
+    pending.remove(QStringLiteral("pending_device"));
+    if (ok) {
+        pending.insert(QStringLiteral("peers"), approved);
+        pending.insert(QStringLiteral("state"), QStringLiteral("enabled"));
+    } else {
+        // An interrupted final REST response can leave a newly configured
+        // share live. Pause again while retaining the earlier approved peers.
+        pending.insert(QStringLiteral("state"), manager->pause(rootId, true)
+            ? QStringLiteral("error") : QStringLiteral("pause_pending"));
+    }
+    registry->insert(rootId, pending);
+    if (!saveSyncState(*registry)) {
+        manager->pause(rootId, true);
+        if (error)
+            *error = QStringLiteral("cannot persist the Syncthing configuration state");
+        return false;
+    }
+    return ok;
+}
+
 bool ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QString &approvalId, QString *failure)
 {
     const QString owner = action.value(QStringLiteral("owner")).toString();
     const QString rootId = action.value(QStringLiteral("root_id")).toString();
     QString error;
     bool applied = false;
+    const bool transitionInProgress = m_workspaceSyncTransition;
+    QScopedValueRollback<bool> transition(m_workspaceSyncTransition, true);
     const auto bot = m_team.bot(owner);
-    if (!bot || bot->archived || bot->kind == QStringLiteral("worker")) {
+    if (transitionInProgress) {
+        error = QStringLiteral("a workspace is already changing sync configuration");
+    } else if (!bot || bot->archived || bot->kind == QStringLiteral("worker")) {
         error = QStringLiteral("workspace bot is no longer active");
     } else if (m_workspaces.open(&error)) {
         const QString op = action.value(QStringLiteral("op")).toString();
-        if (op == QStringLiteral("create") || op == QStringLiteral("register")) {
+        if (op == QStringLiteral("sync_peer")) {
+            applied = applyWorkspaceSyncPeer(action, &error);
+        } else if (op == QStringLiteral("create") || op == QStringLiteral("register")) {
             const QString path = action.value(QStringLiteral("server_path")).toString();
             const QString managedDir = dataDir() + QStringLiteral("/workspaces");
             const bool create = op == QStringLiteral("create");
@@ -309,9 +584,15 @@ bool ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QStr
             const auto access = WorkspaceRegistry::parseAccess(action.value(QStringLiteral("access")).toString());
             const auto expected = WorkspaceRegistry::parseAccess(action.value(QStringLiteral("prior_access")).toString());
             if (root && root->owner == owner && recipient && !recipient->archived && access && expected &&
-                rootAccess(*root, target) == *expected)
-                applied = m_workspaces.setAccess(rootId, target, *access, &error);
-            else
+                rootAccess(*root, target) == *expected) {
+                if (target != owner || *access == WorkspaceAccess::Write) {
+                    applied = m_workspaces.setAccess(rootId, target, *access, &error);
+                } else {
+                    auto registry = syncState(&error);
+                    applied = registry && pauseWorkspaceSync(*registry, rootId, {}, &error) &&
+                              m_workspaces.setAccess(rootId, target, *access, &error);
+                }
+            } else
                 error = QStringLiteral("workspace or recipient changed before approval");
         } else if (op == QStringLiteral("map")) {
             const auto root = m_workspaces.root(rootId);
@@ -319,9 +600,11 @@ bool ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QStr
             const QString path = action.value(QStringLiteral("path")).toString();
             if (root && root->owner == owner && m_deviceReg.get(device) &&
                 root->devicePaths.value(device) == action.value(QStringLiteral("prior_path")).toString() &&
-                (path.isEmpty() || !workspaceSyncRootExcluded(path)))
-                applied = m_workspaces.setDevicePath(rootId, device, path, &error);
-            else
+                (path.isEmpty() || !workspaceSyncRootExcluded(path))) {
+                auto registry = syncState(&error);
+                applied = registry && pauseWorkspaceSync(*registry, rootId, device, &error) &&
+                          m_workspaces.setDevicePath(rootId, device, path, &error);
+            } else
                 error = QStringLiteral("the workspace or device mapping changed before approval");
         }
     }
@@ -375,7 +658,7 @@ Response ControlServer::dispatchWorkspace(const Request &req)
     }
 
     if (method == QStringLiteral("workspace.request_root") || method == QStringLiteral("workspace.grant.request") ||
-        method == QStringLiteral("workspace.map_device")) {
+        method == QStringLiteral("workspace.map_device") || method == QStringLiteral("workspace.sync_peer")) {
         if (m_emergency.isEngaged())
             return fail(QStringLiteral("emergency_stopped"), QStringLiteral("resume Cindro before requesting a workspace grant"));
         const auto owner = m_team.bot(bot);
@@ -405,6 +688,28 @@ Response ControlServer::dispatchWorkspace(const Request &req)
             question = existing ? QStringLiteral("Give %1 %2 access to %3?").arg(owner->name, WorkspaceRegistry::accessName(*access), path)
                                 : QStringLiteral("Create folder “%1” for %2 with %3 access?")
                                       .arg(name, owner->name, WorkspaceRegistry::accessName(*access));
+        } else if (method == QStringLiteral("workspace.sync_peer")) {
+            const auto root = m_workspaces.root(rootId);
+            const QString device = p.value(QStringLiteral("device_id")).toString();
+            const QString fingerprint = p.value(QStringLiteral("fingerprint")).toString();
+            const QString address = p.value(QStringLiteral("tailnet_address")).toString();
+            const int port = p.value(QStringLiteral("port")).toInt(22000);
+            if (!root || root->owner != owner->id || root->ownerAccess != WorkspaceAccess::Write ||
+                root->devicePaths.value(device).isEmpty() || !m_deviceReg.get(device) ||
+                !syncSafePath(*root) || !SyncManager::validDeviceId(fingerprint) ||
+                port < 1 || port > 65535 || SyncManager::tailnetEndpoint(address, quint16(port)).isEmpty())
+                return fail(QStringLiteral("bad_mapping"),
+                            QStringLiteral("choose an approved writable root, mapped device and tailnet peer"));
+            action.insert(QStringLiteral("op"), QStringLiteral("sync_peer"));
+            action.insert(QStringLiteral("root_id"), rootId);
+            action.insert(QStringLiteral("server_path"), root->serverPath);
+            action.insert(QStringLiteral("device_id"), device);
+            action.insert(QStringLiteral("device_path"), root->devicePaths.value(device));
+            action.insert(QStringLiteral("fingerprint"), fingerprint);
+            action.insert(QStringLiteral("address"), address);
+            action.insert(QStringLiteral("port"), port);
+            question = QStringLiteral("Sync “%1” with device %2 at %3? Confirm fingerprint %4.")
+                           .arg(root->name, device, SyncManager::tailnetEndpoint(address, quint16(port)), fingerprint);
         } else if (method == QStringLiteral("workspace.map_device")) {
             const auto root = m_workspaces.root(rootId);
             const QString deviceId = p.value(QStringLiteral("device_id")).toString();
@@ -472,7 +777,7 @@ Response ControlServer::dispatchWorkspace(const Request &req)
     const bool managedWorkspace = !canonicalData.isEmpty() &&
         (root == canonicalData + QStringLiteral("/bots/") + record->owner + QStringLiteral("/workspace") ||
          root == canonicalData + QStringLiteral("/workspaces/") + record->id);
-    if (!managedWorkspace && workspaceSyncRootExcluded(root))
+    if ((!managedWorkspace && workspaceSyncRootExcluded(root)) || overlapsProtectedPath(root, syncHome()))
         return fail(QStringLiteral("bad_path"), QStringLiteral("credential and browser locations cannot sync"));
     if (method == QStringLiteral("workspace.folder.set")) {
         const QString host = p.value(QStringLiteral("host")).toString().trimmed().left(80);
@@ -482,7 +787,13 @@ Response ControlServer::dispatchWorkspace(const Request &req)
             return fail(QStringLiteral("bad_request"), QStringLiteral("use the bot’s primary folder, with host and OS"));
         if (!path.isEmpty() && workspaceSyncRootExcluded(path))
             return fail(QStringLiteral("bad_mapping"), QStringLiteral("credential and browser locations cannot sync"));
-        if (!m_workspaces.setDevicePath(record->id, host + QLatin1Char(':') + os, path, &error))
+        if (m_workspaceSyncTransition)
+            return fail(QStringLiteral("sync_busy"), QStringLiteral("a workspace is changing sync configuration"));
+        QScopedValueRollback<bool> transition(m_workspaceSyncTransition, true);
+        const QString mapping = host + QLatin1Char(':') + os;
+        auto registry = syncState(&error);
+        if (!registry || !pauseWorkspaceSync(*registry, record->id, mapping, &error) ||
+            !m_workspaces.setDevicePath(record->id, mapping, path, &error))
             return fail(QStringLiteral("bad_mapping"), error);
         broadcastAdminEvent(QStringLiteral("workspace.folders.changed"), {{QStringLiteral("bot"), bot}});
         return Response::success(req.id, {{QStringLiteral("folders"), m_workspaces.root(record->id)->toJson()
@@ -493,7 +804,35 @@ Response ControlServer::dispatchWorkspace(const Request &req)
 #ifdef Q_OS_UNIX
     const FileBroker broker(root, kMaxFile);
 #endif
+    if (method == QStringLiteral("workspace.sync_status")) {
+        const auto registry = syncState(&error);
+        const auto state = registry ? registry->value(record->id).toObject() : QJsonObject{};
+        QJsonObject result{{QStringLiteral("transport"), registry && state.isEmpty() ? QStringLiteral("native")
+                                                                                    : QStringLiteral("syncthing")}};
+        if (!state.isEmpty()) {
+            result.insert(QStringLiteral("configuration"), state.value(QStringLiteral("state")));
+            const auto manager = serverSyncManager(&error);
+            const auto status = manager ? manager->folderStatus(record->id, &error) : QJsonObject{};
+            result.insert(QStringLiteral("status"), status);
+        }
+        if (!error.isEmpty())
+            result.insert(QStringLiteral("error"), error);
+        return Response::success(req.id, result);
+    }
+
     if (req.method == QStringLiteral("workspace.manifest")) {
+        const auto registry = syncState();
+        const QJsonObject state = registry ? registry->value(record->id).toObject() : QJsonObject{};
+        const QString device = actor.startsWith(QStringLiteral("device:")) ? actor.mid(7) : QString();
+        const auto peers = state.value(QStringLiteral("peers")).toObject();
+        const QJsonObject peer = peers.value(device).toObject();
+        const QString mappedPath = QDir::fromNativeSeparators(p.value(QStringLiteral("mapping_path")).toString());
+        const bool matched = !peer.isEmpty() && (mappedPath.isEmpty() ||
+            mappedPath == QDir::fromNativeSeparators(peer.value(QStringLiteral("device_path")).toString()));
+        if (!registry || matched || (!device.isEmpty() && state.value(QStringLiteral("pending_device")) == device))
+            return Response::success(req.id, {{QStringLiteral("root"), root},
+                                              {QStringLiteral("transport"), QStringLiteral("syncthing")},
+                                              {QStringLiteral("truncated"), true}});
         QJsonArray files, skipped;
         WorkspaceSyncEntries entries(root);
         const bool knowsExclusions = p.value(QStringLiteral("exclusion_policy")).toInt() == 1;

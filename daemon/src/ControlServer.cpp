@@ -256,6 +256,12 @@ bool ControlServer::start()
             it = it.key().endsWith(cur) ? std::next(it) : m_policyCumulative.erase(it);
     });
     grantTimer->start();
+    if (m_config.isServer()) {
+        auto *syncRetry = new QTimer(this);
+        syncRetry->setInterval(15000);
+        connect(syncRetry, &QTimer::timeout, this, &ControlServer::retryWorkspaceSyncPauses);
+        syncRetry->start();
+    }
     auto *pruneTimer = new QTimer(this);
     pruneTimer->setInterval(3600 * 1000);
     connect(pruneTimer, &QTimer::timeout, this, pruneLog);
@@ -1130,6 +1136,7 @@ bool ControlServer::isAuthorityMutation(const QString &m)
         QStringLiteral("proxmoxop.policy_set"),
         QStringLiteral("workspace.request_root"), QStringLiteral("workspace.grant.request"),
         QStringLiteral("workspace.map_device"),
+        QStringLiteral("workspace.sync_peer"),
         QStringLiteral("workspace.folder.set"),
     };
     return set.contains(m);
@@ -7868,9 +7875,15 @@ Response ControlServer::handleDevicesList(const Request &req)
 Response ControlServer::handleDevicesRevoke(const Request &req)
 {
     const QString id = req.params.value(QStringLiteral("id")).toString();
-    if (!m_deviceReg.revoke(id))
+    if (!m_deviceReg.get(id))
         return Response::failure(req.id, QStringLiteral("no_device"),
                                  QStringLiteral("unknown device: ") + id);
+    QString error;
+    if (!revokeWorkspaceSync({}, id, &error))
+        m_audit.record(QStringLiteral("workspace.revoke_pending"), false, QStringLiteral("high"), error);
+    if (!m_deviceReg.revoke(id))
+        return Response::failure(req.id, QStringLiteral("revoke_failed"),
+                                 QStringLiteral("could not revoke device: ") + id);
     // Drop any push token + pending tasks for the revoked device.
     m_store.removePushToken(id);
     // E04.03: live sockets close at once (DeviceServer), the device is offline,
@@ -7897,6 +7910,8 @@ Response ControlServer::handleDevicesRevoke(const Request &req)
                    QStringLiteral("revoked device ") + id + QStringLiteral(" (sockets closed)"));
     QJsonObject ok;
     ok.insert(QStringLiteral("ok"), true);
+    if (!error.isEmpty())
+        ok.insert(QStringLiteral("workspace_sync_warning"), error);
     return Response::success(req.id, ok);
 }
 

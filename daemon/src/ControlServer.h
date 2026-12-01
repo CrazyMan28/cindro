@@ -1655,6 +1655,11 @@ public:
     Response dispatchWorkspace(const Request &req);
     QString botWorkspaceRoot(const QString &botId);
     std::optional<WorkspaceRoot> primaryWorkspace(const QString &botId, QString *error = nullptr);
+    bool applyWorkspaceSyncPeer(const QJsonObject &action, QString *error);
+    bool pauseWorkspaceSync(QJsonObject &registry, const QString &id, const QString &device, QString *error);
+    bool revokeWorkspaceSync(const QString &owner, const QString &device, QString *error);
+    void retryWorkspaceSyncPauses();
+    bool m_workspaceSyncTransition = false;
     bool applyWorkspaceApproval(const QJsonObject &action, const QString &approvalId, QString *error);
     WorkspaceRegistry m_workspaces;
     bool serverWorkerNeedsWorkspace(const SessionRow &row) const;

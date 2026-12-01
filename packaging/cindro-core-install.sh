@@ -518,7 +518,7 @@ apply_vm-preflight() { return 1; }
 PKGS=(
   # runtime for jarvisd / cindro (Qt from the AppImage; these are host-provided libs)
   qt6-qtbase qt6-qtwebsockets libsodium qrencode qrencode-libs libsecret sqlite openssl
-  python3 python3-pip nodejs npm git curl jq tar xz bubblewrap socat qemu-guest-agent
+  python3 python3-pip nodejs npm git curl jq tar xz bubblewrap socat qemu-guest-agent syncthing
   dbus-daemon   # dbus-run-session: KDE apps in a bot desktop get their own session bus
   # bubblewrap (above) also sandboxes hooks (E44.05); age encrypts backups (E07.04);
   # polkit lets the cindro watchdog restart exactly cindro-jarvisd.service
@@ -634,6 +634,7 @@ mktemp_auth_header() { local f; f="$(mktemp)"; chmod 600 "$f"; printf 'Authoriza
 SUPPORT=(
   "packaging/cindro-core/claude-guard.sh $OPT/bin/claude-guard 0755"
   "packaging/cindro-core/headless-desktop.sh $OPT/bin/cindro-headless-desktop 0755"
+  "packaging/cindro-core/syncthing-init.py $OPT/bin/cindro-syncthing-init 0755"
   "packaging/cindro-core/sway-headless.conf $OPT/share/sway-headless.conf 0644"
   "packaging/cindro-core/cindro-pair.py $OPT/bin/cindro-pair 0755"
   "packaging/cindro-core/migrate-laptop-state.py $OPT/bin/cindro-migrate 0755"
@@ -688,6 +689,7 @@ apply_config() {
 # (scope-free); their services are cindro-core's system variants (User=cindro, system scope).
 UNIT_FILES=(
   "packaging/cindro-core/units/cindro-jarvisd.service $UNIT_DIR/cindro-jarvisd.service"
+  "packaging/cindro-core/units/cindro-syncthing.service $UNIT_DIR/cindro-syncthing.service"
   "packaging/cindro-core/units/cindro-outpost.service $UNIT_DIR/cindro-outpost.service"
   "packaging/cindro-core/units/cindro-desktop@.service $UNIT_DIR/cindro-desktop@.service"
   "packaging/cindro-core/units/cindro-watchdog.service $UNIT_DIR/cindro-watchdog.service"
