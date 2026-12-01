@@ -65,6 +65,7 @@ struct CanonicalAction {
     QStringList intentTargets; // targets the user's request covers (empty = not checked)
     QString intentText;
     bool authValid = true;
+    bool authorizedInbox = false; // Set only by Core after validating the mailbox and recipient.
     QString batchKey;        // E08.06: actions of one batch share it
     // Set by the native gateway after it binds an inbox operation to the
     // caller's own inbox or an authorized teammate. RPC callers cannot set it.

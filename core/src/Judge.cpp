@@ -8,8 +8,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
-#include <QUrl>
 #include <QRegularExpression>
+#include <QUrl>
 
 namespace jarvis {
 
@@ -230,8 +230,8 @@ std::optional<JudgeProfile> JudgeProfile::fromJson(const QJsonObject &o, QString
                                           QStringLiteral("codex_cli"), QStringLiteral("claude_cli")};
     JudgeProfile p;
     p.provider = o.value(QStringLiteral("provider")).toString();
-    p.model = o.value(QStringLiteral("model")).toString();
-    p.baseUrl = o.value(QStringLiteral("base_url")).toString();
+    p.model = o.value(QStringLiteral("model")).toString().trimmed();
+    p.baseUrl = o.value(QStringLiteral("base_url")).toString().trimmed();
     p.effort = o.value(QStringLiteral("effort")).toString(QStringLiteral("low"));
     p.fallback = o.value(QStringLiteral("fallback")).toString();
     if (p.model.isEmpty() && p.provider == QStringLiteral("codex_cli"))
@@ -243,22 +243,36 @@ std::optional<JudgeProfile> JudgeProfile::fromJson(const QJsonObject &o, QString
             *err = QStringLiteral("provider must be one of ") + providers.join(QLatin1Char('|'));
         return std::nullopt;
     }
-    const QUrl endpoint(p.baseUrl, QUrl::StrictMode);
-    const bool local = endpoint.host() == QStringLiteral("127.0.0.1") ||
-        endpoint.host() == QStringLiteral("localhost") || endpoint.host() == QStringLiteral("::1");
-    if (p.provider == QStringLiteral("openai_compatible") &&
-        (!endpoint.isValid() || endpoint.host().isEmpty() || !endpoint.userInfo().isEmpty() ||
-         endpoint.hasQuery() || endpoint.hasFragment() ||
-         (endpoint.scheme() != QStringLiteral("https") && !(local && endpoint.scheme() == QStringLiteral("http"))))) {
+    if (p.provider == QStringLiteral("codex_cli") || p.runsOnLaptop()) {
+        static const QRegularExpression modelName(QRegularExpression::anchoredPattern(QStringLiteral("[a-zA-Z0-9_.:/-]{1,128}")));
+        if (!modelName.match(p.model).hasMatch()) {
+            if (err)
+                *err = QStringLiteral("the CLI judge needs a valid model name");
+            return std::nullopt;
+        }
+    } else if (p.model.isEmpty() || p.model.size() > 160 ||
+               p.model.contains(QLatin1Char('\n')) || p.model.contains(QLatin1Char('\r'))) {
         if (err)
-            *err = QStringLiteral("an OpenAI-compatible judge needs an https:// (or local) base_url");
+            *err = QStringLiteral("the judge model name is required and must be a single identifier");
         return std::nullopt;
     }
-    if (p.model.trimmed().isEmpty() || p.model.size() > 160 || p.model.contains(QLatin1Char('\n')) ||
-        !QStringList{QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high")}.contains(p.effort)) {
+    if (!QStringList{QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high")}.contains(p.effort)) {
         if (err)
-            *err = QStringLiteral("choose a model and a reasoning effort of low, medium or high");
+            *err = QStringLiteral("choose a reasoning effort of low, medium or high");
         return std::nullopt;
+    }
+    if (p.provider == QStringLiteral("openai_compatible")) {
+        const QUrl url(p.baseUrl, QUrl::StrictMode);
+        const bool loopback = url.host() == QStringLiteral("localhost") || url.host() == QStringLiteral("127.0.0.1")
+            || url.host() == QStringLiteral("::1");
+        if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty() || url.hasQuery() || url.hasFragment()
+            || (url.scheme() != QStringLiteral("https") && !(url.scheme() == QStringLiteral("http") && loopback))) {
+            if (err)
+                *err = QStringLiteral("an OpenAI-compatible judge needs an HTTPS or loopback HTTP base URL without credentials");
+            return std::nullopt;
+        }
+    } else {
+        p.baseUrl.clear();
     }
     return p;
 }
@@ -370,7 +384,7 @@ JudgeVerdict SecurityJudge::parse(const QString &modelText, const QString &model
     JudgeVerdict v;
     v.model = model;
     v.failure = QStringLiteral("invalid_response");
-    v.reason = QStringLiteral("The security judge returned an invalid verdict.");
+    v.reason = QStringLiteral("The judge returned no valid verdict. Check the response format and model settings.");
     QString t = modelText.trimmed();
     if (t.startsWith(QStringLiteral("```"))) {
         if (!t.endsWith(QStringLiteral("```")))
@@ -427,20 +441,21 @@ QString SecurityJudge::endpointFor(const JudgeProfile &p)
 
 QJsonObject SecurityJudge::openAiRequest(const JudgeProfile &p, const QString &system, const QJsonObject &payload)
 {
-    QJsonObject r{{QStringLiteral("model"), p.model},
-                       {QStringLiteral("messages"),
-                        QJsonArray{QJsonObject{{QStringLiteral("role"), QStringLiteral("system")}, {QStringLiteral("content"), system}},
-                                   QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
-                                               {QStringLiteral("content"), QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact))}}}}};
-    static const QRegularExpression reasoning(QStringLiteral("^(gpt-5|o[134])(?:-|$)"));
-    if (p.provider == QStringLiteral("openai") && reasoning.match(p.model).hasMatch()) {
-        r.insert(QStringLiteral("max_completion_tokens"), 1600);
-        r.insert(QStringLiteral("reasoning_effort"), p.effort);
+    static const QRegularExpression reasoning(QStringLiteral("^(gpt-5|o[1-9])(?:[-.]|$)"));
+    const bool usesCompletionTokens = p.provider == QStringLiteral("openai") && reasoning.match(p.model).hasMatch();
+    QJsonObject request{{QStringLiteral("model"), p.model},
+                        {QStringLiteral("messages"),
+                         QJsonArray{QJsonObject{{QStringLiteral("role"), QStringLiteral("system")}, {QStringLiteral("content"), system}},
+                                    QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                                {QStringLiteral("content"), QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact))}}}}};
+    if (usesCompletionTokens) {
+        request.insert(QStringLiteral("max_completion_tokens"), 2048);
+        request.insert(QStringLiteral("reasoning_effort"), p.effort);
     } else {
-        r.insert(QStringLiteral("temperature"), 0);
-        r.insert(QStringLiteral("max_tokens"), 400);
+        request.insert(QStringLiteral("temperature"), 0);
+        request.insert(QStringLiteral("max_tokens"), 300);
     }
-    return r;
+    return request;
 }
 
 QJsonObject SecurityJudge::anthropicRequest(const JudgeProfile &p, const QString &system, const QJsonObject &payload)

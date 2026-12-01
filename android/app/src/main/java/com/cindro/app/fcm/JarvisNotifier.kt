@@ -154,12 +154,10 @@ object JarvisNotifier {
     fun notifyRouted(
         context: Context, id: Long, urgency: String, title: String, body: String,
         sessionId: String?, faceBody: String?, faceColour: String?, botId: String? = null,
+        created: Long = 0,
     ): Boolean {
         if (id <= 0 || title.isBlank()) return false
-        val prefs = context.getSharedPreferences("cindro_notify_seen", Context.MODE_PRIVATE)
-        val seen = prefs.getString("ids", "").orEmpty().split(',').filter(String::isNotBlank).toMutableList()
-        val key = id.toString()
-        if (key in seen) return true
+        if (routedKey(id, created) in seenNotifications(context)) return true
         val nm = NotificationManagerCompat.from(context)
         if (!nm.areNotificationsEnabled()) return false
         ensureChannels(context)
@@ -217,10 +215,25 @@ object JarvisNotifier {
         } catch (_: SecurityException) {
             return false
         }
-        seen.add(key)
-        while (seen.size > 300) seen.removeAt(0)
-        prefs.edit().putString("ids", seen.joinToString(",")).apply()
+        markSeen(context, id, created)
         return true
+    }
+
+    private fun routedKey(id: Long, created: Long) =
+        if (created > 0) "$id:$created" else id.toString()
+
+    private fun seenNotifications(context: Context): List<String> =
+        context.getSharedPreferences("cindro_notify_seen", Context.MODE_PRIVATE)
+            .getString("ids", "").orEmpty().split(',').filter(String::isNotBlank)
+
+    /** Remember a posted or deliberately dismissed notification occurrence. */
+    @Synchronized
+    internal fun markSeen(context: Context, id: Long, created: Long = 0) {
+        val prefs = context.getSharedPreferences("cindro_notify_seen", Context.MODE_PRIVATE)
+        val seen = seenNotifications(context)
+        val key = routedKey(id, created)
+        if (key in seen) return
+        prefs.edit().putString("ids", (seen + key).takeLast(300).joinToString(",")).apply()
     }
 
     /**

@@ -66,6 +66,8 @@ sealed interface ChatItem {
         /** E08.09: the structured policy card (registry asks); null = legacy card. */
         val card: com.cindro.app.protocol.ApprovalCardEvent? = null,
         val action: com.cindro.app.protocol.ActionRecord? = null,
+        val actionState: String? = null,
+        val actionError: String? = null,
     ) : ChatItem
 
     @Immutable

@@ -11,6 +11,7 @@
 #include "jarvis/Redactor.h"
 #include "jarvis/ToolLabeler.h"
 
+#include <algorithm>
 #include <QDateTime>
 #include <QCryptographicHash>
 #include <QDir>
@@ -96,6 +97,7 @@ void ControlServer::initTeam()
     connect(t, &QTimer::timeout, this, [this] {
         syncHeldQueues();
         deliverInbox();
+        reapResolvedApprovals();
     });
     t->start();
 }
@@ -181,20 +183,25 @@ QString ControlServer::inboxRefusal(const QString &from, const QString &to)
         return QStringLiteral("choose a different active teammate");
     if (to == QStringLiteral("user"))
         return QString();
-    const auto domain = [&](const BotRow &bot) {
-        const QString sid = m_store.standingSession(bot.id);
-        if (!sid.isEmpty())
-            return agentDesktopDomain(sid);
-        const QString tag = m_domains.domainOf(QStringLiteral("agent"), bot.id);
-        return tag.isEmpty() ? bot.trustDomain : tag;
-    };
-    const QString fromDomain = domain(*f);
-    if (fromDomain != QStringLiteral("executive") && fromDomain != domain(*t))
+    const QString fromDomain = inboxDomain(f->id);
+    if (fromDomain != QStringLiteral("executive") && fromDomain != inboxDomain(t->id))
         return QStringLiteral("this teammate belongs to another trust domain");
     if (to == QStringLiteral("exec") || from == QStringLiteral("exec") ||
         f->parentId == t->id || t->parentId == f->id || m_team.linked(f->id, t->id))
         return QString();
     return QStringLiteral("%1 and %2 aren't linked — ask the user to link them").arg(f->name, t->name);
+}
+
+QString ControlServer::inboxDomain(const QString &id)
+{
+    const QString standing = m_store.standingSession(id);
+    if (!standing.isEmpty())
+        return agentDesktopDomain(standing);
+    const QString domain = m_domains.domainOf(QStringLiteral("agent"), id);
+    if (!domain.isEmpty())
+        return domain;
+    const auto bot = m_team.bot(id);
+    return bot && !bot->trustDomain.isEmpty() ? bot->trustDomain : QStringLiteral("personal");
 }
 
 void ControlServer::deliverInbox()
@@ -205,7 +212,20 @@ void ControlServer::deliverInbox()
     QHash<QString, QVector<InboxMessage>> batches;
     QStringList targets;
     const bool quietHours = ProactiveStore::quietUntil(deliveryPolicy(), QDateTime::currentMSecsSinceEpoch()) > 0;
-    for (const InboxMessage &m : m_team.queued(100)) {
+    constexpr int pageSize = 100;
+    auto messages = m_team.queued(pageSize, m_inboxCursor);
+    m_inboxCursor = messages.size() == pageSize ? messages.back().id : 0;
+    const auto urgent = [](const InboxMessage &message) {
+        return message.from == QStringLiteral("user") && message.wake == QStringLiteral("urgent");
+    };
+    std::stable_sort(messages.begin(), messages.end(), [&](const InboxMessage &left, const InboxMessage &right) {
+        return urgent(left) && !urgent(right);
+    });
+    for (const InboxMessage &m : messages) {
+        if (!inboxRefusal(m.from, m.toAgent).isEmpty()) {
+            m_team.holdDelivery(m.id);
+            continue;
+        }
         if (m.toAgent == QStringLiteral("user")) {
             // Escalations / messages for the user: the surfaces show them.
             if (!m_team.markDelivered(m.id))
@@ -213,10 +233,6 @@ void ControlServer::deliverInbox()
             broadcastAdminEvent(QStringLiteral("inbox.message"), m.toJson());
             m_notify.notify(QStringLiteral("Message from %1").arg(m_team.bot(m.from) ? m_team.bot(m.from)->name : m.from),
                             m.body.left(200));
-            continue;
-        }
-        if (!inboxRefusal(m.from, m.toAgent).isEmpty()) {
-            m_team.holdDelivery(m.id);
             continue;
         }
         if (m.wake == QStringLiteral("quiet")) {
@@ -227,7 +243,7 @@ void ControlServer::deliverInbox()
             }
             continue;
         }
-        if (quietHours && (m.wake != QStringLiteral("urgent") || m.from != QStringLiteral("user")))
+        if (quietHours && !urgent(m))
             continue;
         QString target = m.toSession;
         if (target.isEmpty()) {
@@ -253,8 +269,7 @@ void ControlServer::deliverInbox()
             break;
         const auto &batch = batches[target];
         const QString bot = batch.first().toAgent;
-        const bool urgent = batch.first().wake == QStringLiteral("urgent") && batch.first().from == QStringLiteral("user");
-        if (!admitWork(urgent ? QStringLiteral("urgent") : QStringLiteral("background"), bot,
+        if (!admitWork(urgent(batch.first()) ? QStringLiteral("urgent") : QStringLiteral("background"), bot,
                        QStringLiteral("Teammate inbox"), nullptr).admit)
             continue;
         QJsonArray events;
@@ -269,12 +284,16 @@ void ControlServer::deliverInbox()
             event.insert(QStringLiteral("source"), m.from == QStringLiteral("user") ? QStringLiteral("human_inbox")
                                                 : m.from == QStringLiteral("system") ? QStringLiteral("core")
                                                 : QStringLiteral("teammate"));
-            event.insert(QStringLiteral("sender_name"), sender ? sender->name : m.from);
+            event.insert(QStringLiteral("sender_name"), Redactor::redact(sender ? sender->name : m.from));
             event.insert(QStringLiteral("state"), QStringLiteral("dispatching"));
-            if (!m_store.hasTeammateMessage(target, m.id)) {
-                auto transcript = NormalizedBrainEvent::message(QStringLiteral("teammate"), m.body);
+            const bool workspaceConflict = m.from == QStringLiteral("system") &&
+                m.thread.startsWith(QStringLiteral("workspace-conflicts:"));
+            if (!workspaceConflict && !m_store.hasTeammateMessage(target, m.id) &&
+                !m_store.hasUserMessage(target, QStringLiteral("inbox-%1").arg(m.id))) {
+                auto transcript = NormalizedBrainEvent::message(QStringLiteral("teammate"), Redactor::redact(m.body));
                 for (const char *key : {"sender_name", "from", "to_agent", "thread", "task_id", "source"})
                     transcript.fields.insert(QLatin1String(key), event.value(QLatin1String(key)));
+                transcript.fields.insert(QStringLiteral("sender_id"), m.from);
                 transcript.fields.insert(QStringLiteral("inbox_message_id"), m.id);
                 transcript.fields.insert(QStringLiteral("inbox_kind"), m.kind);
                 if (publishLifecycleEvent(target, transcript) < 0) {
@@ -332,7 +351,8 @@ void ControlServer::syncHeldQueues()
                                {QStringLiteral("images"), QJsonArray::fromStringList(it->images)},
                                {QStringLiteral("source"), it->source},
                                {QStringLiteral("schedule_id"), it->scheduleId},
-                               {QStringLiteral("message_id"), it->messageId}};
+                               {QStringLiteral("message_id"), it->messageId},
+                               {QStringLiteral("time_zone"), it->clientTimeZone}};
         if (m_heldTurnData.value(it.key()) != data) {
             m_team.putHeld(QStringLiteral("pending_turn"), it.key(), data);
             m_heldTurnData.insert(it.key(), data);
@@ -374,7 +394,8 @@ void ControlServer::restoreHeldQueues()
             for (const QJsonValue &x : v.value(QStringLiteral("images")).toArray())
                 images << x.toString();
             QString err;
-            sendToSession(sid, str(v, "text"), images, &err, str(v, "source"), str(v, "schedule_id"), false, str(v, "message_id"));
+            sendToSession(sid, str(v, "text"), images, &err, str(v, "source"), str(v, "schedule_id"),
+                          false, str(v, "message_id"), str(v, "time_zone"));
         }
     });
 }
@@ -1016,7 +1037,34 @@ Response ControlServer::dispatchTeam(const Request &req, bool fromNativeGateway)
             to = QStringLiteral("exec"); // escalations always go to the executive (and the user sees them)
         if (const QString why = inboxRefusal(from, to); !why.isEmpty())
             return fail(QStringLiteral("forbidden"), why);
-        const QString previousThread = str(p, "thread");
+        QString previousThread = str(p, "thread");
+        qint64 replyId = !human && fromNativeGateway ? p.value(QStringLiteral("reply_id")).toInteger() : 0;
+        if (!human) {
+            bool receiving = false;
+            qint64 matching = 0;
+            for (const auto &entry : m_structuredTurnEvents.value(str(p, "session_id"))) {
+                const auto event = entry.toObject();
+                if (str(event, "type") != QStringLiteral("teammate.message.received"))
+                    continue;
+                receiving = true;
+                if (str(event, "from") == to && str(event, "to_agent") == from &&
+                    (previousThread.isEmpty() || str(event, "thread") == previousThread))
+                    matching = event.value(QStringLiteral("message_id")).toInteger();
+                if (matching > 0)
+                    break;
+            }
+            if (receiving && (kind == QStringLiteral("escalation") || (replyId == 0 && matching == 0)))
+                return fail(QStringLiteral("forbidden"), QStringLiteral("A teammate turn can reply to its sender. Other messages need their own task."));
+            if (replyId == 0)
+                replyId = matching;
+            if (replyId > 0) {
+                const auto original = m_team.message(replyId);
+                if (!original || original->from != to || original->toAgent != from ||
+                    (!previousThread.isEmpty() && original->thread != previousThread))
+                    return fail(QStringLiteral("forbidden"), QStringLiteral("That receipt does not match this reply."));
+                previousThread = original->thread;
+            }
+        }
         if (!previousThread.isEmpty() && !m_team.threadBetween(previousThread, from, to))
             return fail(QStringLiteral("not_found"), QStringLiteral("That reply thread does not exist for this pair."));
         const QString taskId = str(p, "task_id");
@@ -1048,7 +1096,7 @@ Response ControlServer::dispatchTeam(const Request &req, bool fromNativeGateway)
         if (msg.wake != QStringLiteral("normal") && msg.wake != QStringLiteral("quiet") && msg.wake != QStringLiteral("urgent"))
             return fail(QStringLiteral("bad_request"), QStringLiteral("Wake preference must be quiet, normal or urgent."));
         if (!human && threadCount >= kInboxThreadLimit)
-            msg.wake = QStringLiteral("quiet");
+            return fail(QStringLiteral("thread_limit"), QStringLiteral("This exchange reached its reply limit. Wait for the user to start a new request."));
         if (const auto worker = m_team.bot(to); worker && worker->kind == QStringLiteral("worker")) {
             const auto sessions = m_team.sessionsForBot(worker->id);
             if (sessions.isEmpty())
@@ -1058,7 +1106,9 @@ Response ControlServer::dispatchTeam(const Request &req, bool fromNativeGateway)
         if (msg.body.trimmed().isEmpty())
             return fail(QStringLiteral("bad_request"), QStringLiteral("body is required"));
         const QString key = str(p, "dedupe_key").left(200);
-        if (!key.isEmpty() || !human) {
+        if (replyId > 0) {
+            msg.dedupeKey = QStringLiteral("inbox-reply:%1").arg(replyId);
+        } else if (!key.isEmpty() || !human) {
             const QJsonArray identity = key.isEmpty()
                 ? QJsonArray{from, to, previousThread, taskId, kind, msg.wake, msg.body, now / 300000}
                 : QJsonArray{from, to, key};
@@ -1089,6 +1139,9 @@ Response ControlServer::dispatchTeam(const Request &req, bool fromNativeGateway)
         QJsonArray arr;
         const int limit = qBound(1, p.value(QStringLiteral("limit")).toInt(100), 200);
         for (const InboxMessage &x : m_team.messages(who, str(p, "state"), limit)) {
+            if (!human && (x.state == QStringLiteral("queued") || x.state == QStringLiteral("held")) &&
+                !inboxRefusal(x.from, x.toAgent).isEmpty())
+                continue;
             QJsonObject message = x.toJson();
             if (human && who == QStringLiteral("user")) {
                 if (auto sender = m_team.bot(x.from)) {
@@ -1105,7 +1158,20 @@ Response ControlServer::dispatchTeam(const Request &req, bool fromNativeGateway)
     }
     if (m == QStringLiteral("inbox.ack")) {
         const QString who = human ? QString() : callerBot(p);
-        return ok(QJsonObject{{QStringLiteral("ok"), m_team.ack(p.value(QStringLiteral("id")).toInteger(), who)}});
+        const qint64 id = p.value(QStringLiteral("id")).toInteger();
+        const QString sid = str(p, "session_id");
+        const auto message = m_team.message(id);
+        if (!human && message && message->state == QStringLiteral("dispatching")) {
+            const auto events = m_structuredTurnEvents.value(sid);
+            const bool active = std::any_of(events.cbegin(), events.cend(), [&](const QJsonValue &entry) {
+                const auto event = entry.toObject();
+                return str(event, "type") == QStringLiteral("teammate.message.received") &&
+                    str(event, "to_agent") == who && event.value(QStringLiteral("message_id")).toInteger() == id;
+            });
+            if (!active || m_injectionHeld.contains(sid))
+                return ok(QJsonObject{{QStringLiteral("ok"), false}});
+        }
+        return ok(QJsonObject{{QStringLiteral("ok"), m_team.ack(id, who)}});
     }
     if (m == QStringLiteral("inbox.threads")) {
         const QString who = human ? (str(p, "agent").isEmpty() ? QStringLiteral("exec") : str(p, "agent")) : callerBot(p);
@@ -1115,7 +1181,9 @@ Response ControlServer::dispatchTeam(const Request &req, bool fromNativeGateway)
         const QString who = human ? QString() : callerBot(p);
         QJsonArray arr;
         for (const InboxMessage &x : m_team.thread(str(p, "thread")))
-            if (who.isEmpty() || x.toAgent == who || x.from == who)
+            if (who.isEmpty() || x.from == who || (x.toAgent == who &&
+                ((x.state != QStringLiteral("queued") && x.state != QStringLiteral("held")) ||
+                 inboxRefusal(x.from, x.toAgent).isEmpty())))
                 arr.append(x.toJson());
         return ok(QJsonObject{{QStringLiteral("messages"), arr}});
     }

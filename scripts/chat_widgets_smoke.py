@@ -53,6 +53,19 @@ def cards(history):
     return [entry for entry in history["events"] if entry["ev"].get("card_type") == "widget"]
 
 
+def nodes(spec):
+    yield spec
+    for field in ("children", "pages"):
+        for child in spec.get(field, []):
+            yield from nodes(child)
+
+
+def has_read(value, key):
+    if not isinstance(value, dict):
+        return False
+    return value.get("get") == key or any(has_read(arg, key) for arg in value.get("args", []))
+
+
 async def check_launcher_preview_authority(daemon, desktop):
     legacy, device_id, paired, signing_key = await pair_device(
         daemon, desktop, "Android launcher preview test", {"kind": "phone"},
@@ -127,6 +140,12 @@ async def run(daemon):
         denied = await publish(auth, {"type": "progress", "state": {"data": None},
                                       "bindings": {"data": "cloud.secrets"}, "value": {"get": "data"}})
         ok("error" in denied and not events(desktop, sid, "chat_card"), "unapproved live data does not get published")
+        template = await publish(auth, {"type": "column", "state": {"uptime": None},
+            "bindings": {"uptime": "core.uptime_hours"}, "children": [
+                {"type": "text", "text": "Uptime: {{round(uptime, 1)}} hours"}]})
+        ok("spec.children[0].text uses template text" in template.get("error", "")
+           and "Widget was not published" in template["error"] and not events(desktop, sid, "chat_card"),
+           "raw uptime template fails with a repair location and creates no card")
         ok("error" in await publish(other_auth, {"type": "text", "text": "Foreign"}), "ordinary conversation cannot create standing cards")
         screenshot_status, screenshot = await mcp(auth, "tools/call", {"name": "computer_use__share_desktop_screenshot"})
         ok(screenshot_status == 200 and screenshot["result"].get("isError") and not events(desktop, sid, "attachment"),
@@ -249,22 +268,41 @@ async def try_real_model(daemon, model):
         picked = await desktop.call("session.switch_brain", {"session_id": sid, "brain": "api", "model": model})
         assert picked.get("ok"), picked
         await desktop.call("session.subscribe", {"session_ids": [sid]})
-        for goal in [
-            "Show me the current Cindro Core memory usage in an updating gauge. Use the available tool to put the visualization in this conversation.",
-            "Help me study networking by giving me one interactive multiple-choice question with immediate feedback. Put the interactive quiz in this conversation.",
-            "Make an editable two-item packing checklist I can check off right here without sending you a message for each item.",
-        ]:
+        goals = {
+            "uptime": "Make a live widget showing how long Cindro Core has been running, in days, hours and minutes.",
+            "memory": "Show me the current Cindro Core memory usage in an updating gauge. Use the available tool to put the visualization in this conversation.",
+            "quiz": "Help me study networking by giving me one interactive multiple-choice question with immediate feedback. Put the interactive quiz in this conversation.",
+            "checklist": "Make an editable two-item packing checklist I can check off right here without sending you a message for each item.",
+        }
+        for expected, goal in goals.items():
             before = len(events(desktop, sid, "chat_card"))
             final_before = len(events(desktop, sid, "final"))
             sent = await desktop.call("session.send", {"session_id": sid, "text": goal})
             assert not sent.get("__error__"), sent
             completed = await wait_for(lambda: len(events(desktop, sid, "final")) > final_before, 240, .3)
-            added = events(desktop, sid, "chat_card")[before:]
-            ok(bool(added), f"real {model} generated a valid widget through MCP for: {goal}",
+            added = [item for item in events(desktop, sid, "chat_card")[before:]
+                     if item["ev"].get("card_type") == "widget"]
+            ok(bool(added) and completed, f"real {model} generated a valid widget through MCP for: {goal}",
                [item["ev"]["spec"].get("type") for item in added] if completed else "model turn timed out")
             if not completed:
                 await desktop.call("session.cancel", {"session_id": sid})
                 break
+            if expected == "uptime" and added:
+                card = added[-1]["ev"]
+                spec = card["spec"]
+                keys = [key for key, source in spec.get("bindings", {}).items() if source == "core.uptime_hours"]
+                formatted = any(isinstance(node.get("text"), dict) and node["text"].get("op") == "format_duration"
+                                and any(has_read(node["text"], key) for key in keys) for node in nodes(spec))
+                ok(formatted, "real uptime widget uses the live duration expression", spec)
+                await desktop.call("widget.viewing", {"scope": sid, "kind": "chat", "active": True})
+                patch = await wait_for(lambda: [item["ev"]["values"] for item in events(desktop, sid, "widget_state")
+                                                 if item["ev"]["card_id"] == card["card_id"]], 8, .2)
+                ok(bool(patch) and any(type(patch[-1].get(key)) in (int, float) for key in keys),
+                    "real model card receives the server's measured uptime", patch)
+                replay = cards(await desktop.call("session.history", {"session_id": sid, "compact": True}))
+                ok(any(item["ev"]["card_id"] == card["card_id"] and item["ev"]["spec"] == spec for item in replay),
+                   "real model uptime widget replays with the same binding")
+                await desktop.call("widget.viewing", {"scope": sid, "kind": "chat", "active": False})
     finally:
         await desktop.close()
 
@@ -311,12 +349,6 @@ async def try_real_tool_calls(daemon, model):
             ("gauge", "How much RAM is Cindro Core using? I'd like a live memory gauge I can glance at."),
             ("quiz", "Give me an interactive true or false quiz about the Moon's orbit. Write an original question and show feedback after the answer."),
         ]
-
-        def nodes(spec):
-            yield spec
-            for field in ("children", "pages"):
-                for child in spec.get(field, []):
-                    yield from nodes(child)
 
         for expected, prompt in prompts:
             messages = [{"role": "system", "content": "You are Cindro. Use the supplied tool for useful interactive replies. "

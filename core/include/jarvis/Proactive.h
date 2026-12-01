@@ -68,7 +68,7 @@ struct Proposal {
     QString by;       // bot id
     QString session;
     QJsonObject payload;
-    QString state = QStringLiteral("pending"); // pending | approved | rejected
+    QString state = QStringLiteral("pending"); // pending | approved | rejected | superseded
     qint64 created = 0;
     QJsonObject toJson() const;
 };
@@ -94,7 +94,7 @@ public:
     QVector<Notification> due(qint64 nowMs, int limit = 100); // queued, deliver_after <= now, not low
     // Reminders replay independently to each paired device, even if another
     // device already received and acknowledged the notification.
-    QVector<Notification> unacked(int limit = 200, const QString &deviceId = {});
+    QVector<Notification> unacked(int limit = 200, const QString &deviceId = {}, qint64 includeRemindersSince = 0);
     QVector<Notification> list(int limit = 100);
     bool markSent(qint64 id, qint64 nowMs);
     bool ackNotification(qint64 id, const QString &deviceId = {});
@@ -116,6 +116,7 @@ public:
     QVector<Proposal> proposals(const QString &state = QStringLiteral("pending"));
     std::optional<Proposal> proposal(qint64 id);
     bool resolveProposal(qint64 id, const QString &state);
+    bool retireSessionlessProposals(const QString &kind, const QJsonObject &payload);
 
 private:
     QSqlDatabase m_db;

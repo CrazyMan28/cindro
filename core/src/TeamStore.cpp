@@ -421,7 +421,9 @@ std::optional<InboxMessage> TeamStore::message(qint64 id)
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT %1 FROM agent_messages WHERE id=?").arg(QLatin1String(kMsgCols)));
     q.addBindValue(id);
-    return q.exec() && q.next() ? std::optional<InboxMessage>{msgFrom(q)} : std::nullopt;
+    if (!q.exec() || !q.next())
+        return std::nullopt;
+    return msgFrom(q);
 }
 
 std::optional<InboxMessage> TeamStore::messageWithKey(const QString &key)
@@ -464,15 +466,14 @@ QVector<InboxMessage> TeamStore::messagesForSession(const QString &sessionId, co
     return out;
 }
 
-QVector<InboxMessage> TeamStore::queued(int limit)
+QVector<InboxMessage> TeamStore::queued(int limit, qint64 afterId)
 {
     QVector<InboxMessage> out;
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT %1 FROM (SELECT %1, ROW_NUMBER() OVER (PARTITION BY to_agent "
-                             "ORDER BY CASE wake WHEN 'urgent' THEN 0 ELSE 1 END,id) AS inbox_rank "
-                             "FROM agent_messages WHERE state='queued' AND next_attempt<=?) "
-                             "ORDER BY inbox_rank,CASE wake WHEN 'urgent' THEN 0 ELSE 1 END,id LIMIT ?")
+    q.prepare(QStringLiteral("SELECT %1 FROM agent_messages WHERE state='queued' AND id>? AND next_attempt<=?"
+                             " ORDER BY id ASC LIMIT ?")
                   .arg(QLatin1String(kMsgCols)));
+    q.addBindValue(afterId);
     q.addBindValue(now());
     q.addBindValue(limit);
     if (q.exec())
@@ -551,11 +552,21 @@ bool TeamStore::markDelivered(qint64 id)
 
 bool TeamStore::ack(qint64 id, const QString &byAgent)
 {
+    const auto record = message(id);
+    if (!record || (!byAgent.isEmpty() && record->toAgent != byAgent))
+        return false;
+    if (record->state == QStringLiteral("acked") || record->ackedAt > 0)
+        return true;
+    if (!byAgent.isEmpty() && record->state != QStringLiteral("delivered") && record->state != QStringLiteral("dispatching"))
+        return false;
     QSqlQuery q(m_db);
+    const qint64 acknowledgedAt = now();
     q.prepare(QStringLiteral("UPDATE agent_messages SET state=CASE WHEN state='dispatching' THEN state ELSE 'acked' END,"
-                             " acked_at=? WHERE id=? AND acked_at=0 AND state<>'acked'%1")
+                             " acked_at=?, delivered_at=CASE WHEN delivered_at=0 THEN ? ELSE delivered_at END"
+                             " WHERE id=? AND acked_at=0 AND state<>'acked'%1")
                   .arg(byAgent.isEmpty() ? QString() : QStringLiteral(" AND to_agent=?")));
-    q.addBindValue(now());
+    q.addBindValue(acknowledgedAt);
+    q.addBindValue(acknowledgedAt);
     q.addBindValue(id);
     if (!byAgent.isEmpty())
         q.addBindValue(byAgent);

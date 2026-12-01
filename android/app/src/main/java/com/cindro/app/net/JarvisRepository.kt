@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
+import java.util.TimeZone
 
 /**
  * Single process-wide gateway to the daemon over the authed device WebSocket. Owns the
@@ -368,6 +369,7 @@ class JarvisRepository(
         val params = Params.of(
             "session_id" to sessionId, "text" to text,
             "request_id" to messageId, "client_message_id" to messageId,
+            "time_zone" to TimeZone.getDefault().id,
         )
         if (images.isNotEmpty()) {
             val arr = JsonArray()

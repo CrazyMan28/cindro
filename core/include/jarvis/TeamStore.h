@@ -114,7 +114,7 @@ public:
     std::optional<InboxMessage> messageWithKey(const QString &key);
     QVector<InboxMessage> messages(const QString &toAgent, const QString &state = QString(), int limit = 200);
     QVector<InboxMessage> messagesForSession(const QString &sessionId, const QString &state);
-    QVector<InboxMessage> queued(int limit = 500);
+    QVector<InboxMessage> queued(int limit = 500, qint64 afterId = 0);
     QVector<InboxMessage> thread(const QString &thread);
     bool threadBetween(const QString &thread, const QString &a, const QString &b);
     int messageCountSince(const QString &sender, qint64 since);

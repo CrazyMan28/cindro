@@ -9,6 +9,7 @@ import com.cindro.app.data.AppPrefs
 import com.cindro.app.data.PairingStore
 import com.cindro.app.data.VoiceSettings
 import com.cindro.app.net.DeviceClient
+import com.cindro.app.net.JarvisConnectionService
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.protocol.ModelInfo
 import com.cindro.app.protocol.TrustRule
@@ -424,6 +425,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             repo.disconnect()
             pairingStore.clearPairing()
+            JarvisConnectionService.stop(app)
             com.cindro.app.widget.WidgetPreviewStore.clear(app)
             _uiState.update { it.copy(paired = false) }
             onDone()

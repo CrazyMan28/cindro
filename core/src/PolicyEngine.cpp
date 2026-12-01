@@ -635,11 +635,15 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         return make(a, ctx, "allow", "routine", QStringLiteral("You did it yourself"), QStringLiteral("ALLOW-user"));
 
     // ---- 7. classifier / 8. fail closed ----------------------------------------------
-    if (!ctx.classifierAvailable || !ctx.classifier)
-        return make(a, ctx, "ask", "fail_closed", ctx.classifierUnavailableReason.isEmpty()
-                        ? QStringLiteral("Security judge unavailable. Your approval is required.")
-                        : ctx.classifierUnavailableReason + QStringLiteral(" Your approval is required."),
+    if (!ctx.classifierAvailable || !ctx.classifier) {
+        QString reason = ctx.classifierUnavailableReason.trimmed();
+        if (reason.isEmpty())
+            reason = QStringLiteral("The security judge is unavailable");
+        if (!reason.endsWith(QLatin1Char('.')))
+            reason += QLatin1Char('.');
+        return make(a, ctx, "ask", "fail_closed", reason + QStringLiteral(" Your approval is required."),
                     QStringLiteral("FAIL-CLOSED"), "default");
+    }
     const Verdict v = ctx.classifier(a);
     QJsonObject vj{{QStringLiteral("verdict"), v.verdict}, {QStringLiteral("reason"), v.reason},
                    {QStringLiteral("model"), v.model}};

@@ -26,12 +26,14 @@ Item {
     readonly property string reason: record.reason || c.why || ""
     readonly property string proposal: (record.changes || {}).text || (c.detail || {}).text || ""
     readonly property string outcome: (typeof record.error === "string" ? record.error
-        : (record.error || {}).message) || record.result_summary || ""
-    readonly property bool problem: ["failed", "uncertain", "uncertain_execution"].includes(record.status)
-    readonly property string approvalOutcome: ask.id ? bridge.approvalOutcomes[ask.id] || "" : ""
+        : (record.error || {}).message) || record.result_summary || (!managed ? ask.actionError || "" : "")
+    readonly property string approvalOutcome: ask.actionState
+        || (ask.id ? bridge.approvalOutcomes[ask.id] || "" : "")
+    readonly property bool problem: ["failed", "uncertain", "uncertain_execution"]
+        .includes(managed ? record.status : approvalOutcome)
     readonly property color statusColor: problem ? Tokens.red
-        : record.status === "completed" ? Tokens.green
-        : !managed || record.status === "awaiting_approval" ? Tokens.amber : Tokens.mut
+        : (managed ? record.status : approvalOutcome) === "completed" ? Tokens.green
+        : canRespond ? Tokens.amber : Tokens.mut
     property string responseMessage: ""
     property bool recoveryPin: false
     onOpenChanged: if (open && !managed && c.action_id) bridge.inspectAction(c.action_id)
@@ -71,7 +73,11 @@ Item {
     function approvalOutcomeLabel(outcome) {
         return ({
             allow: qsTr("Approved"),
+            approved: qsTr("Approved"),
+            executing: qsTr("Running the approved action…"),
+            completed: qsTr("Completed"),
             deny: qsTr("Denied"),
+            denied: qsTr("Denied"),
             expired: qsTr("Expired"),
             cancelled: qsTr("Canceled"),
             canceled: qsTr("Canceled"),

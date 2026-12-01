@@ -3,13 +3,13 @@
 #include "jarvis/DataPaths.h"
 
 #include <QDir>
-#include <QTimeZone>
 #include <QFileInfo>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStringList>
+#include <QTimeZone>
 #include <QTimer>
 #include <QVariant>
 
@@ -75,7 +75,8 @@ bool parseCronField(const QString &field, int lo, int hi, QVector<int> *out)
 // Round-trip each applicable offset to distinguish an ordinary wall time
 // from a gap (no match) or a fold (two matches). Qt's default constructor
 // picks a side of a transition implicitly and differs by platform/version.
-QDateTime localTime(const QDate &date, const QTime &time, const QTimeZone &zone, bool strict)
+QDateTime localTime(const QDate &date, const QTime &time, const QTimeZone &zone, bool strict,
+                    bool preferLater = false)
 {
     const QDateTime nominal(date, time, QTimeZone::UTC);
     if (!nominal.isValid() || !zone.isValid())
@@ -108,7 +109,7 @@ QDateTime localTime(const QDate &date, const QTime &time, const QTimeZone &zone,
         return b;
     if (!b.isValid())
         return a;
-    return strict ? QDateTime() : qMin(a, b);
+    return strict ? QDateTime() : preferLater ? qMax(a, b) : qMin(a, b);
 }
 
 } // namespace
@@ -209,18 +210,47 @@ CronSpec CronSpec::parse(const QString &expr)
     return s; // Invalid
 }
 
-QDateTime CronSpec::nextAfter(const QDateTime &from, const QString &tz) const
+QString CronSpec::resolveWhen(const QString &expr, const QDateTime &from, const QString &tz)
+{
+    static const QRegularExpression relativeRe(QStringLiteral(
+        R"(^in\s+(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto relative = relativeRe.match(expr.trimmed());
+    QDateTime at;
+    if (relative.hasMatch()) {
+        const qint64 value = relative.captured(1).toLongLong();
+        const QChar unit = relative.captured(2).front().toLower();
+        const qint64 multiplier = unit == QLatin1Char('s') ? 1 : unit == QLatin1Char('m') ? 60
+                                  : unit == QLatin1Char('h') ? 3600 : 86400;
+        if (value <= 0 || value > 365 * 86400 / multiplier)
+            return {};
+        at = from.addSecs(value * multiplier);
+    } else {
+        const CronSpec spec = parse(expr);
+        if (spec.kind != Kind::Once || spec.onceAt.isValid())
+            return expr;
+        at = spec.nextAfter(from, tz);
+    }
+    return at.isValid() ? QStringLiteral("once ") + at.toUTC().toString(Qt::ISODateWithMs) : QString();
+}
+
+QDateTime CronSpec::nextAfter(const QDateTime &from, const QString &tz, bool includeRepeatedClockTime) const
 {
     if (tz.isEmpty())
-        return nextAfter(from);
+        return nextAfterInZone(from, includeRepeatedClockTime);
     const QTimeZone zone(tz.toUtf8());
     if (!zone.isValid())
-        return nextAfter(from);
-    const QDateTime next = nextAfter(from.toTimeZone(zone));
+        return nextAfterInZone(from, includeRepeatedClockTime);
+    const QDateTime next = nextAfterInZone(from.toTimeZone(zone), includeRepeatedClockTime);
     return next.isValid() ? next.toTimeZone(from.timeZone()) : next;
 }
 
 QDateTime CronSpec::nextAfter(const QDateTime &from) const
+{
+    return nextAfterInZone(from, true);
+}
+
+QDateTime CronSpec::nextAfterInZone(const QDateTime &from, bool includeRepeatedClockTime) const
 {
     if (!from.isValid())
         return {};
@@ -263,14 +293,31 @@ QDateTime CronSpec::nextAfter(const QDateTime &from) const
                                (cronDow == 0 && dows.contains(7));
             if (!dowOk || !matches(doms, day.day()) || !matches(months, day.month()))
                 continue;
-            const int start = day == firstDay ? firstTime.hour() * 60 + firstTime.minute() : 0;
+            // On a fall-back date the later offset can produce an upcoming
+            // instant whose local clock time already passed. Find the minimum
+            // future instant on such a date. Scheduler can opt into one
+            // occurrence per wall time even though the parser returns both.
+            const QDateTime noon(day, QTime(12, 0), QTimeZone::UTC);
+            const bool fold = includeRepeatedClockTime &&
+                zone.offsetFromUtc(noon.addDays(-1)) > zone.offsetFromUtc(noon.addDays(1));
+            const int start = !fold && day == firstDay ? firstTime.hour() * 60 + firstTime.minute() : 0;
+            QDateTime earliest;
             for (int minute = start; minute < 24 * 60; ++minute) {
                 if (!matches(hours, minute / 60) || !matches(minutes, minute % 60))
                     continue;
-                const auto cand = localTime(day, QTime(minute / 60, minute % 60), zone, false);
-                if (cand.isValid() && cand > from)
+                const QTime time(minute / 60, minute % 60);
+                auto cand = localTime(day, time, zone, false);
+                if (fold && cand.isValid() && cand <= from)
+                    cand = localTime(day, time, zone, false, true);
+                if (!cand.isValid() || cand <= from)
+                    continue;
+                if (!fold)
                     return cand;
+                if (!earliest.isValid() || cand < earliest)
+                    earliest = cand;
             }
+            if (earliest.isValid())
+                return earliest;
         }
         return {};
     }
@@ -305,8 +352,11 @@ QJsonObject ScheduleRow::toJson() const
         const auto next = QDateTime::fromMSecsSinceEpoch(nextRun, QTimeZone::UTC);
         const QTimeZone zone = tz.isEmpty() ? QTimeZone::systemTimeZone() : QTimeZone(tz.toUtf8());
         o.insert(QStringLiteral("next_run_utc"), next.toString(Qt::ISODateWithMs));
-        if (zone.isValid())
-            o.insert(QStringLiteral("next_run_local"), next.toTimeZone(zone).toString(Qt::ISODateWithMs));
+        if (zone.isValid()) {
+            const QDateTime local = next.toTimeZone(zone);
+            o.insert(QStringLiteral("next_run_local"), local.toString(Qt::ISODateWithMs));
+            o.insert(QStringLiteral("next_run_display"), local.toString(QStringLiteral("ddd, MMM d 'at' h:mm AP t")));
+        }
     }
     o.insert(QStringLiteral("last_run"), lastRun);
     o.insert(QStringLiteral("created"), created);
@@ -318,6 +368,8 @@ QJsonObject ScheduleRow::toJson() const
     o.insert(QStringLiteral("catchup"), catchup);
     o.insert(QStringLiteral("bot_id"), botId);
     o.insert(QStringLiteral("kind"), kind);
+    if (Scheduler::isReminderKind(kind))
+        o.insert(QStringLiteral("one_off"), CronSpec::parse(cron).kind == CronSpec::Kind::Once);
     return o;
 }
 
@@ -373,7 +425,7 @@ bool Scheduler::open(const QString &dbPath, const QString &connectionName)
     for (const ScheduleRow &r : list()) {
         if (r.enabled && r.nextRun <= 0) {
             const CronSpec spec = CronSpec::parse(r.cron);
-            const QDateTime next = spec.nextAfter(now, r.tz);
+            const QDateTime next = spec.nextAfter(now, r.tz, false);
             if (next.isValid())
                 persistRunTimes(r.id, r.lastRun, next.toMSecsSinceEpoch());
         }
@@ -514,7 +566,8 @@ QString Scheduler::create(const QString &name, const QString &cronExpr, const QS
                           const QString &brain, const QString &model,
                           const QString &profile, bool enabled,
                           const QString &targetRef, const QString &reportThread,
-                          const QString &webhookToken, const QString &tz)
+                          const QString &webhookToken, const QString &tz, const QString &catchup,
+                          const QString &botId, const QString &kind)
 {
     ScheduleRow row;
     row.name = name;
@@ -528,16 +581,14 @@ QString Scheduler::create(const QString &name, const QString &cronExpr, const QS
     row.reportThread = reportThread;
     row.webhookToken = webhookToken;
     row.tz = tz;
+    row.catchup = catchup;
+    row.botId = botId;
+    row.kind = kind;
     return create(std::move(row));
 }
 
 QString Scheduler::create(ScheduleRow r)
 {
-    const CronSpec spec = CronSpec::parse(r.cron);
-    if (!spec.valid()) {
-        m_lastError = QStringLiteral("unrecognized schedule expression: ") + r.cron;
-        return QString();
-    }
     if (r.prompt.trimmed().isEmpty()) {
         m_lastError = QStringLiteral("prompt is required");
         return QString();
@@ -553,9 +604,14 @@ QString Scheduler::create(ScheduleRow r)
     }
 
     const QDateTime now = QDateTime::currentDateTime();
-    const QDateTime next = spec.nextAfter(now, r.tz);
-    if (isDurableKind(r.kind) && r.enabled && !next.isValid()) {
-        m_lastError = QStringLiteral("The schedule has no future occurrence.");
+    const CronSpec spec = CronSpec::parse(CronSpec::resolveWhen(r.cron, now, r.tz));
+    if (!spec.valid()) {
+        m_lastError = QStringLiteral("Choose a valid future time or recurrence. Use an explicit UTC offset for an ambiguous local time.");
+        return {};
+    }
+    const QDateTime next = spec.nextAfter(now, r.tz, false);
+    if (!next.isValid() && (spec.kind == CronSpec::Kind::Once || (isDurableKind(r.kind) && r.enabled))) {
+        m_lastError = QStringLiteral("The schedule has no future occurrence. Choose a new time.");
         return {};
     }
     if (r.id.isEmpty())
@@ -666,8 +722,8 @@ bool Scheduler::setEnabled(const QString &id, bool enabled)
     if (enabled) {
         // Re-enabling: (re)compute next_run from now.
         const CronSpec spec = CronSpec::parse(row->cron);
-        const QDateTime next = spec.nextAfter(QDateTime::currentDateTime(), row->tz);
-        if (isDurableKind(row->kind) && !next.isValid()) {
+        const QDateTime next = spec.nextAfter(QDateTime::currentDateTime(), row->tz, false);
+        if (!next.isValid() && (spec.kind == CronSpec::Kind::Once || isDurableKind(row->kind))) {
             m_lastError = QStringLiteral("The schedule has no future occurrence.");
             return false;
         }
@@ -712,9 +768,10 @@ bool Scheduler::update(const QString &id, const std::optional<QString> &name,
     // leaves next_run untouched entirely. Processed BEFORE `name` below so a
     // fallback name reflects the row's FINAL cron, not a stale one.
     if (cronExpr) {
-        const CronSpec spec = CronSpec::parse(*cronExpr);
+        const QDateTime now = QDateTime::currentDateTime();
+        const CronSpec spec = CronSpec::parse(CronSpec::resolveWhen(*cronExpr, now, r.tz));
         if (!spec.valid()) {
-            m_lastError = QStringLiteral("unrecognized schedule expression: ") + *cronExpr;
+            m_lastError = QStringLiteral("Choose a valid future time or recurrence. Use an explicit UTC offset for an ambiguous local time.");
             return false;
         }
         // webhook_token is only ever MINTED by create() (see the class comment
@@ -749,8 +806,8 @@ bool Scheduler::update(const QString &id, const std::optional<QString> &name,
         if (currentSpec.kind == CronSpec::Kind::Webhook && spec.kind != CronSpec::Kind::Webhook)
             r.webhookToken.clear();
         r.cron = spec.raw;
-        const QDateTime next = spec.nextAfter(QDateTime::currentDateTime(), r.tz);
-        if (isDurableKind(r.kind) && !next.isValid()) {
+        const QDateTime next = spec.nextAfter(now, r.tz, false);
+        if (!next.isValid() && (spec.kind == CronSpec::Kind::Once || isDurableKind(r.kind))) {
             m_lastError = QStringLiteral("The schedule has no future occurrence.");
             return false;
         }
@@ -857,7 +914,7 @@ QDateTime nextOccurrence(const CronSpec &spec, const ScheduleRow &row, const QDa
     }
     if (spec.kind == CronSpec::Kind::Once)
         return {};
-    return spec.nextAfter(now, row.tz);
+    return spec.nextAfter(now, row.tz, false);
 }
 } // namespace
 
@@ -975,7 +1032,12 @@ bool Scheduler::validCatchup(const QString &c)
 
 bool Scheduler::isDurableKind(const QString &kind)
 {
-    return kind == QStringLiteral("native_reminder") || kind == QStringLiteral("native_checkin");
+    return isReminderKind(kind) || kind == QStringLiteral("native_checkin");
+}
+
+bool Scheduler::isReminderKind(const QString &kind)
+{
+    return kind == QStringLiteral("native_reminder") || kind == QStringLiteral("reminder");
 }
 
 bool Scheduler::setOptions(const QString &id, const QString &tz, const QString &catchup, const QString &botId,
@@ -987,7 +1049,7 @@ bool Scheduler::setOptions(const QString &id, const QString &tz, const QString &
     if (!r)
         return false;
     const CronSpec spec = CronSpec::parse(r->cron);
-    const QDateTime next = spec.nextAfter(QDateTime::currentDateTime(), tz);
+    const QDateTime next = spec.nextAfter(QDateTime::currentDateTime(), tz, false);
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("UPDATE schedules SET tz=?, catchup=?, bot_id=?, kind=?, next_run=?,"
                              " retry_at=0, attempts=0 WHERE id=?"));

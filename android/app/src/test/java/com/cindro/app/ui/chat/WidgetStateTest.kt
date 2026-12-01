@@ -24,6 +24,18 @@ class WidgetStateTest {
     }
 
     @Test
+    fun durationAndLegacyTemplateFollowTheLiveDisplayContract() {
+        val duration = JsonParser.parseString("""{"op":"format_duration","args":[{"get":"uptime"}]}""")
+        val isBound: (String) -> Boolean = { it == "uptime" }
+        assertEquals("Waiting for data", widgetDisplay(duration, { JsonNull.INSTANCE }, isBound, true))
+        assertEquals("0m", widgetDisplay(duration, { JsonPrimitive(0) }, isBound, true))
+        assertEquals("1d 2h 30m", widgetDisplay(duration, { JsonPrimitive(26.5) }, isBound, true))
+        val raw = JsonPrimitive("Uptime: {{uptime}}")
+        assertEquals("Invalid live binding", widgetDisplay(raw, { JsonNull.INSTANCE }, isBound, true))
+        assertEquals(raw.asString, widgetDisplay(raw, { JsonNull.INSTANCE }, { false }, false))
+    }
+
+    @Test
     fun localEditsPreserveTypesAndNeverReplaceLiveValues() {
         val initial = JsonObject().apply {
             addProperty("tasks", 1)

@@ -233,6 +233,11 @@ if(QMLTESTRUNNER)
     set_tests_properties(session_reconcile PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 30)
+    add_test(NAME widget_state_qml
+             COMMAND ${QMLTESTRUNNER} -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_widget_state.qml)
+    set_tests_properties(widget_state_qml PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 30)
 endif()
 
 # E18.04: multi-slot FrameProvider (several bots' computers stream at once).

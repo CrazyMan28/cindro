@@ -41,10 +41,11 @@ import websockets
 from nacl.signing import SigningKey
 
 
-async def client_connect(url: str, sk: SigningKey, pair_code: str | None = None):
+async def client_connect(url: str, sk: SigningKey, pair_code: str | None = None, *,
+                         kind: str = "laptop", platform: str = "linux", machine_id: str = "victus"):
     pub = base64.b64encode(bytes(sk.verify_key)).decode()
-    hello = {"hello": True, "device_pubkey": pub, "name": "victus-desktop", "kind": "laptop",
-             "platform": "linux", "machine_id": "victus", "role": "client"}
+    hello = {"hello": True, "device_pubkey": pub, "name": "victus-desktop", "kind": kind,
+             "platform": platform, "machine_id": machine_id, "role": "client"}
     if pair_code:
         hello["pair_code"] = pair_code
         async with websockets.connect(url, max_size=None) as ws:

@@ -18,15 +18,15 @@ import com.cindro.app.protocol.SessionOpened
 import com.cindro.app.protocol.SessionOpenedEvent
 import com.cindro.app.protocol.WsResponse
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -146,21 +146,21 @@ class DeviceClient(
 
     // E19.09: routed notifications (briefings, check-ins, done…), live or replayed
     // on reconnect ("replay": true). The service posts them and acks.
-    // Core can replay up to 100 rows immediately on authentication, even while
-    // Android is bringing up the notification service. It is the sole consumer.
-    private val notificationFrames = Channel<JsonObject>(capacity = 128)
-    val notifyEvents = notificationFrames.receiveAsFlow()
+    // Core can replay up to 100 rows while Android is bringing up the service.
+    // Keep the batch available if the service restarts on the same connection.
+    private val notificationFrames = MutableSharedFlow<JsonObject>(
+        replay = 128, onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val notifyEvents = notificationFrames.asSharedFlow()
 
     @Synchronized
     private fun queueNotification(listener: Listener, frame: JsonObject) {
-        if (activeListener === listener && notificationFrames.trySend(frame).isFailure)
-            Log.w(TAG, "Notification queue full; Core can replay unacknowledged frames on reconnect")
+        if (activeListener === listener) notificationFrames.tryEmit(frame)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun clearNotificationFrames() {
-        while (notificationFrames.tryReceive().isSuccess) {
-            // Discard frames belonging to the old pairing.
-        }
+        notificationFrames.resetReplayCache()
     }
 
     private val _modelEvents = MutableSharedFlow<Pair<String, JsonObject>>(extraBufferCapacity = 24)

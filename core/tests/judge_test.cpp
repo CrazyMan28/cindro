@@ -129,15 +129,28 @@ int main(int argc, char **argv)
     // ---- E09.09 providers ------------------------------------------------------------------------
     QString err;
     check(!JudgeProfile::fromJson(QJsonObject{{"provider", "random"}}, &err), "unknown provider refused");
-    check(!JudgeProfile::fromJson(QJsonObject{{"provider", "openai_compatible"}, {"base_url", "http://evil.example"}}, &err),
+    check(!JudgeProfile::fromJson(QJsonObject{{"provider", "openai_compatible"}, {"model", "m"},
+                                              {"base_url", "http://evil.example"}}, &err),
           "a plain-http remote judge is refused");
+    check(!JudgeProfile::fromJson(QJsonObject{{"provider", "openai_compatible"}, {"model", "m"},
+                                              {"base_url", "http://localhost.example/v1"}}, &err),
+          "a loopback-like hostname is not an allowed plaintext endpoint");
+    check(!JudgeProfile::fromJson(QJsonObject{{"provider", "openai_compatible"}, {"model", "m"},
+                                              {"base_url", "https://user:password@x.example/v1"}}, &err),
+          "a judge endpoint cannot carry credentials in the URL");
     auto pr = JudgeProfile::fromJson(QJsonObject{{"provider", "openai_compatible"}, {"model", "m"}, {"base_url", "https://x.example/v1/"}});
     check(pr && SecurityJudge::endpointFor(*pr) == "https://x.example/v1/chat/completions", "OpenAI-compatible endpoint");
     auto cl = JudgeProfile::fromJson(QJsonObject{{"provider", "claude_cli"}, {"model", "claude"}});
     check(cl && cl->runsOnLaptop(), "a Claude CLI judge runs on the laptop");
+    check(!JudgeProfile::fromJson(QJsonObject{{"provider", "claude_cli"}, {"model", "sonnet&other"}}),
+          "a CLI judge model is a single model identifier");
     check(SecurityJudge::sameAsActing(*pr, "M"), "judge == acting model is detected");
     const QJsonObject req = SecurityJudge::openAiRequest(*pr, "sys", pl);
     check(!req.contains("tools") && req.value("temperature").toInt() == 0, "the judge call has no tools");
+    const auto reasoning = JudgeProfile::fromJson(QJsonObject{{"provider", "openai"}, {"model", "gpt-5.5"}});
+    const QJsonObject modernReq = SecurityJudge::openAiRequest(*reasoning, "sys", pl);
+    check(modernReq.contains("max_completion_tokens") && !modernReq.contains("max_tokens") && !modernReq.contains("temperature"),
+          "reasoning models receive supported completion parameters");
 
     // ---- E09.03 constitution ------------------------------------------------------------------------
     QTemporaryDir td;

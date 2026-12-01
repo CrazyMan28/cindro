@@ -1,5 +1,6 @@
 #include "ControlServer.h"
 
+#include "jarvis/ActionCanon.h"
 #include "jarvis/Redactor.h"
 #include "jarvis/ActionCanon.h"
 #include "jarvis/DataPaths.h"
@@ -63,7 +64,7 @@ const QList<NativeTool> &registry()
     static const auto limit = number("limit", "Maximum results. Defaults to 20.", 50);
     static const auto memoryId = word("id", "Memory ID from a search or list.", 100, true);
     static const auto name = word("name", "Short name that identifies this item.", 80, true);
-    static const auto when = word("when", "ISO 8601 with offset, local once YYYY-MM-DD HH:MM, or a recurring schedule such as daily 09:00.", 100);
+    static const auto when = word("when", "Relative wording such as 'in 5 minutes', an ISO 8601 time with offset, or a daily or cron schedule.", 100);
     static const auto scheduleId = word("id", "Schedule ID from your schedule list.", 80, true);
     static const auto prompt = word("prompt", "What your companion should do at that time.", 2000, true);
     static const auto root = word("root_id", "ID from List workspaces.", 96, true);
@@ -110,6 +111,7 @@ const QList<NativeTool> &registry()
         {"task_get", "Read an assigned task", "Look up a task assigned to this bot.", "task.get", Family::Tasks,
          {word("id", "Task ID from your task list.", 80, true)}},
         {"current_time", "Read the current time", "Read Core's current date and time in UTC and the user's configured time zone.", "core.time.read", Family::Clock, {}},
+        {"time_now", "Read the local time", "Read the current time, UTC offset and IANA time zone.", "core.time.read", Family::Clock, {}},
         {"schedule_list", "List schedules", "List your standing conversation's reminders, check-ins and recurring tasks.", "checkin.list", Family::Schedule, {limit}},
         {"schedule_create", "Schedule a reminder or task",
          "Use kind=reminder when the user only needs a notification. Use kind=task for later model reasoning. Use delay_seconds for a delay; Core calculates the time. Otherwise provide when. Remember that approval can arrive after a request-relative deadline.",
@@ -121,6 +123,8 @@ const QList<NativeTool> &registry()
           word("delay_from", "For a relative delay: request starts at Core receipt (default), approval starts at authorization.", 8,
                false, {QStringLiteral("request"), QStringLiteral("approval")}),
           word("tz", "Optional IANA time zone. Defaults to the user's configured zone.", 80)}},
+        {"schedule_reminder", "Schedule a reminder", "Notify the user without waking a model. Pass a time or a relative delay such as 'in 5 minutes'.", "checkin.create", Family::Schedule,
+         {name, when, prompt, word("tz", "Optional IANA time zone. Defaults to the user's configured zone.", 80)}},
         {"schedule_update", "Edit a schedule", "Update the time or prompt for one of this bot's schedules.", "checkin.update", Family::Schedule,
          {scheduleId, when, word("prompt", "Updated task or reminder text.", 2000), boolean("enabled", "Pause or resume this schedule.")}},
         {"schedule_cancel", "Cancel a schedule", "Cancel a check-in or recurring task owned by this bot.", "checkin.remove", Family::Schedule, {scheduleId}},
@@ -355,6 +359,107 @@ QJsonValue redactValue(const QJsonValue &value, int depth = 0)
 
 } // namespace
 
+QString ControlServer::approvalRequestHash(const QString &sessionId, const QString &tool, const QJsonObject &args) const
+{
+    const QString intent = m_actionTasks.value(sessionId, m_intents.value(sessionId).intentId);
+    return ActionCanon::hash(QJsonObject{{QStringLiteral("tool"), tool}, {QStringLiteral("args"), args},
+                                        {QStringLiteral("intent"), intent}});
+}
+
+std::optional<ApprovalRow> ControlServer::recentApprovalExecution(const QString &sessionId, const QString &requestHash,
+                                                                  const QString &actionHash)
+{
+    if (!m_approvalStore.isOpen())
+        return std::nullopt;
+    for (const auto &row : m_approvalStore.recentExecutions(sessionId, QDateTime::currentMSecsSinceEpoch(), 600000)) {
+        const auto data = row.payload.value(QStringLiteral("action_execution")).toObject();
+        if (!data.value(QStringLiteral("gateway")).toBool())
+            continue;
+        const auto binding = row.payload.value(QStringLiteral("binding")).toObject();
+        if (data.value(QStringLiteral("request_hash")).toString() == requestHash ||
+            ((row.isPending() || (row.state == QStringLiteral("allow") &&
+                (row.execution == QStringLiteral("ready") || row.execution == QStringLiteral("executing")))) &&
+             binding.value(QStringLiteral("action_hash")).toString() == actionHash))
+            return row;
+    }
+    return std::nullopt;
+}
+
+void ControlServer::publishApprovalExecution(const ApprovalRow &row, const QString &state)
+{
+    if (row.sessionId.isEmpty() || !m_store.get(row.sessionId))
+        return;
+    QJsonObject card;
+    const auto source = row.payload.value(QStringLiteral("card")).toObject();
+    for (const auto &key : {QStringLiteral("title"), QStringLiteral("why"), QStringLiteral("what"), QStringLiteral("risk")})
+        card.insert(key, source.value(key));
+    QJsonObject fields{{QStringLiteral("card_type"), QStringLiteral("approval")},
+                       {QStringLiteral("card_id"), row.id}, {QStringLiteral("card"), card},
+                       {QStringLiteral("action_state"), state}};
+    if (state == QStringLiteral("failed"))
+        fields.insert(QStringLiteral("action_error"), row.executionResult.value(QStringLiteral("error")));
+    publishLifecycleEvent(row.sessionId, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard, fields));
+}
+
+void ControlServer::finishApprovalExecution(const QString &id, const Response &result)
+{
+    const bool ok = result.ok && !result.deferred;
+    const auto approval = m_approvalStore.get(id);
+    if (!approval)
+        return;
+    QJsonObject details = ok ? redactNativeToolResult(result.result) : QJsonObject{
+        {QStringLiteral("error"), Redactor::redact(result.errorMessage).left(400)}};
+    if (QJsonDocument(details).toJson(QJsonDocument::Compact).size() > 256 * 1024)
+        details = {{QStringLiteral("state"), QStringLiteral("completed")}};
+    if (!m_approvalStore.finishExecution(id, ok, details))
+        return;
+    if (const auto row = m_approvalStore.get(id)) {
+        publishApprovalExecution(*row, row->execution);
+        m_audit.record(QStringLiteral("approval.execution"), ok, row->risk, id + QLatin1Char(' ') + row->execution,
+                       row->sessionId);
+    }
+}
+
+void ControlServer::runApprovalExecution(const QString &id)
+{
+    if (!m_approvalStore.claimExecution(id))
+        return;
+    const auto approval = m_approvalStore.get(id);
+    if (!approval)
+        return;
+    const auto complete = [this, id](const Response &response) { finishApprovalExecution(id, response); };
+    const auto row = m_store.get(approval->sessionId);
+    if (!row) {
+        complete(Response::failure(0, QStringLiteral("no_session"), QStringLiteral("This conversation is no longer available.")));
+        return;
+    }
+    publishApprovalExecution(*approval, QStringLiteral("executing"));
+    const auto execution = approval->payload.value(QStringLiteral("action_execution")).toObject();
+    ActorScope scope(this, QStringLiteral("engine"));
+    loadSessionProfile(*row);
+    if (execution.value(QStringLiteral("gateway")).toBool()) {
+        const QJsonObject call{{QStringLiteral("method"), QStringLiteral("tools/call")},
+            {QStringLiteral("params"), QJsonObject{{QStringLiteral("name"), execution.value(QStringLiteral("tool"))},
+                {QStringLiteral("arguments"), execution.value(QStringLiteral("args"))}}}};
+        const auto result = gatewayHandle(row->id, call, {}, &*approval).value(QStringLiteral("result")).toObject();
+        QStringList output;
+        for (const auto &item : result.value(QStringLiteral("content")).toArray()) {
+            const auto text = item.toObject().value(QStringLiteral("text")).toString();
+            if (!text.isEmpty())
+                output.append(text.left(8000));
+        }
+        const QString message = output.join(QLatin1Char('\n')).left(8000);
+        complete(result.isEmpty() || result.value(QStringLiteral("isError")).toBool()
+            ? Response::failure(0, QStringLiteral("gateway_failed"),
+                message.isEmpty() ? QStringLiteral("The approved tool could not complete.") : message)
+            : Response::success(0, {{QStringLiteral("state"), QStringLiteral("completed")},
+                                    {QStringLiteral("output"), message}}));
+        return;
+    }
+    complete(Response::failure(0, QStringLiteral("approval_changed"),
+        QStringLiteral("This request was saved by an older Core. Request fresh authorization to continue.")));
+}
+
 QJsonObject ControlServer::redactNativeToolResult(const QJsonObject &result)
 {
     return redactValue(result).toObject();
@@ -406,6 +511,7 @@ CanonicalAction ControlServer::nativeToolAction(const SessionRow &row, const QSt
     action.source = intent.intentId.isEmpty() || intent.expiresAt <= QDateTime::currentMSecsSinceEpoch()
         ? QStringLiteral("unknown") : m_actionOrigins.value(row.id, intent.trigger);
     action.channel = QStringLiteral("gateway");
+    // Discovery previews the scoped operation. Calls still validate the exact recipient or receipt.
     return action;
 }
 
@@ -481,11 +587,20 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     if (found == tools.cend())
         return fail("unknown_tool", QStringLiteral("Unknown native tool."));
     const auto &tool = *found;
+    if (QLatin1String(tool.name) == QLatin1String("schedule_reminder")) {
+        if (args.contains(QStringLiteral("kind")))
+            return fail("bad_arguments", QStringLiteral("This tool creates reminders. Omit the kind field."));
+        args.insert(QStringLiteral("kind"), QStringLiteral("reminder"));
+        return callNativeTool(row, QStringLiteral("native__schedule_create"), args, complete, execution,
+                              judgeRetried, receivedAtMs);
+    }
     const QString family = category(tool.family);
     const QString scope = QLatin1String(tool.scope);
     if (const QString why = nativeToolPrerequisite(row, family, tool.executive, scope); !why.isEmpty())
         return fail("unavailable", why);
     const QJsonObject originalArgs = args;
+    const auto recordedReply = execution && QLatin1String(tool.name) == QLatin1String("inbox_send")
+        ? args.take(QStringLiteral("reply_id")) : QJsonValue();
     const bool controlTool = tool.family == Family::Actions || tool.family == Family::Clock || tool.family == Family::Permissions;
     const auto mode = controlTool ? QJsonValue(QJsonValue::Undefined) : args.take(QStringLiteral("continuation"));
     if (!mode.isUndefined() && (!mode.isString() ||
@@ -493,9 +608,9 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         return fail("bad_arguments", QStringLiteral("Continuation must be wait, notify or silent."));
     if (!validArgs(tool, args))
         return fail("bad_arguments", QStringLiteral("Use only the arguments described in this tool's schema."));
-    const QString requestHash = execution ? execution->requestHash : ActionCanon::hash(QJsonArray{name, args});
+    QString requestHash = execution ? execution->requestHash : ActionCanon::hash(QJsonArray{name, args});
     if (!execution && QLatin1String(tool.name) == QLatin1String("schedule_create")) {
-        const QString timezone = args.value(QStringLiteral("tz")).toString(scheduleTimeZone());
+        const QString timezone = args.value(QStringLiteral("tz")).toString(preferredTimeZone(row.id));
         if (timezone.isEmpty() || !Scheduler::validTz(timezone))
             return fail("bad_schedule", QStringLiteral("Choose a valid IANA time zone."));
         args.insert(QStringLiteral("tz"), timezone);
@@ -514,7 +629,9 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             args.insert(QStringLiteral("when"), received.addSecs(seconds).toString(Qt::ISODateWithMs));
         }
         if (args.contains(QStringLiteral("when"))) {
-            const QString when = nativeScheduleWhen(args.value(QStringLiteral("when")).toString(), timezone, now);
+            const QString expression = CronSpec::resolveWhen(args.value(QStringLiteral("when")).toString(),
+                                                          QDateTime::fromMSecsSinceEpoch(receivedAtMs, QTimeZone::UTC), timezone);
+            const QString when = nativeScheduleWhen(expression, timezone, now);
             if (when.isEmpty())
                 return fail("bad_schedule", QStringLiteral("Choose a future, unambiguous time. Include the UTC offset for a repeated clock time. Recurring work must be at least 15 minutes apart."));
             args.insert(QStringLiteral("when"), when);
@@ -525,8 +642,9 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         const auto schedule = m_scheduler.get(args.value(QStringLiteral("id")).toString());
         if (!schedule || !Scheduler::isDurableKind(schedule->kind) || schedule->botId != row.standingBotId)
             return fail("not_found", QStringLiteral("This companion cannot manage that schedule."));
-        const QString when = nativeScheduleWhen(args.value(QStringLiteral("when")).toString(), schedule->tz,
-                                               QDateTime::currentDateTimeUtc());
+        const auto now = QDateTime::currentDateTimeUtc();
+        const QString expression = CronSpec::resolveWhen(args.value(QStringLiteral("when")).toString(), now, schedule->tz);
+        const QString when = nativeScheduleWhen(expression, schedule->tz, now);
         if (when.isEmpty())
             return fail("bad_schedule", QStringLiteral("Choose a future, unambiguous time. Recurring work must be at least 15 minutes apart."));
         args.insert(QStringLiteral("when"), when);
@@ -653,15 +771,45 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         const auto target = m_team.bot(args.value(QStringLiteral("to")).toString());
         if (!target || target->archived || target->id == botId || !inboxRefusal(botId, target->id).isEmpty())
             return fail("forbidden", QStringLiteral("Choose an active teammate you are allowed to message."));
+        if (args.value(QStringLiteral("body")).toString().trimmed().isEmpty())
+            return fail("bad_arguments", QStringLiteral("Write a message for the teammate."));
         params.insert(QStringLiteral("to"), target->id);
         action.scopedTeamOperation = true;
         action.args.insert(QStringLiteral("to"), target->id);
         action.target = QStringLiteral("bot:") + target->id;
-        const QString targetSid = m_store.standingSession(target->id);
-        action.dataDomain = targetSid.isEmpty() ? m_domains.domainOf(QStringLiteral("agent"), target->id)
-                                               : agentDesktopDomain(targetSid);
-        if (action.dataDomain.isEmpty())
-            action.dataDomain = target->trustDomain;
+        action.dataDomain = inboxDomain(target->id);
+        qint64 replyId = recordedReply.toInteger();
+        if (!execution) {
+            bool teammateTurn = false;
+            QList<qint64> matches;
+            const QString thread = args.value(QStringLiteral("thread")).toString();
+            for (const auto &entry : m_structuredTurnEvents.value(row.id)) {
+                const auto event = entry.toObject();
+                if (event.value(QStringLiteral("type")) != QStringLiteral("teammate.message.received"))
+                    continue;
+                teammateTurn = true;
+                const auto id = event.value(QStringLiteral("message_id")).toInteger();
+                const auto message = m_team.message(id);
+                if (message && message->from == target->id && message->toAgent == botId &&
+                    (thread.isEmpty() || thread == message->thread) && !matches.contains(id))
+                    matches.append(id);
+            }
+            if (teammateTurn && matches.size() != 1)
+                return fail("forbidden", QStringLiteral("Reply to the sender in the original thread."));
+            if (!matches.isEmpty())
+                replyId = matches.first();
+        }
+        if (replyId > 0) {
+            const auto message = m_team.message(replyId);
+            if (!message || message->from != target->id || message->toAgent != botId)
+                return fail("forbidden", QStringLiteral("This reply no longer matches the original message."));
+            for (QJsonObject *object : {&args, &params, &action.args}) {
+                object->insert(QStringLiteral("reply_id"), replyId);
+                object->insert(QStringLiteral("thread"), message->thread);
+            }
+            if (!execution)
+                requestHash = ActionCanon::hash(QJsonArray{name, args});
+        }
     }
     if (toolName == QLatin1String("inbox_ack")) {
         const auto message = m_team.message(args.value(QStringLiteral("id")).toInteger());
@@ -810,7 +958,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             if (hit.ev.kind != NormalizedBrainEvent::Kind::Message)
                 continue;
             const QString role = hit.ev.fields.value(QStringLiteral("role")).toString();
-            if (role != QStringLiteral("user") && role != QStringLiteral("assistant"))
+            if (role != QStringLiteral("user") && role != QStringLiteral("assistant") && role != QStringLiteral("teammate"))
                 continue;
             results.append(QJsonObject{{QStringLiteral("text"), redactedField(hit.ev.fields.value(QStringLiteral("text")).toString(), 1200)},
                                        {QStringLiteral("role"), role}, {QStringLiteral("sequence"), hit.seq},
@@ -868,7 +1016,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         return ok({{QStringLiteral("tasks"), tasks}});
     }
     case Family::Clock:
-        return ok(coreClock());
+        return ok(QLatin1String(tool.name) == QLatin1String("time_now") ? currentTimeContext(row.id) : coreClock(row.id));
     case Family::Schedule: {
         if (toolName == QLatin1String("schedule_list")) {
             QJsonArray schedules;
@@ -948,8 +1096,6 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
                 return fail("schedule_limit", QStringLiteral("This companion already has 20 active schedules."));
             if (!m_scheduler.setEnabled(id, enabled))
                 return fail("store_error", m_scheduler.lastError());
-        } else if (cron.isEmpty() && prompt.isEmpty()) {
-            return fail("bad_schedule", QStringLiteral("Choose what to change on this schedule."));
         } else if (!m_scheduler.update(id, std::nullopt, cron.isEmpty() ? std::nullopt : std::make_optional(cron),
                                        prompt.isEmpty() ? std::nullopt : std::make_optional(prompt))) {
             return fail("store_error", m_scheduler.lastError());

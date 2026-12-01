@@ -24,6 +24,30 @@ namespace jarvis {
 namespace {
 bool isHuman(const QString &a) { return a == QStringLiteral("admin") || a.startsWith(QStringLiteral("device:")); }
 QString str(const QJsonObject &o, const char *k) { return o.value(QString::fromLatin1(k)).toString(); }
+
+QString videoResource(const QString &name)
+{
+    QFile file(QStringLiteral(":/cindro/skills/video/") + name);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    // Git can check out the resource with CRLF on Windows. The former Python
+    // seed wrote LF, so normalize before comparing the persisted payload.
+    return QString::fromUtf8(file.readAll()).replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+}
+
+QJsonObject legacyVideoSeed()
+{
+    SkillFrontmatter fm;
+    QString body;
+    if (!SkillStore::parse(videoResource(QStringLiteral("SKILL.md")), &fm, &body)
+        || fm.name != QStringLiteral("video") || !body.startsWith(QStringLiteral("[video skill v1]")))
+        return {};
+    // Old engines sent the exact bundled v1 text, terminated by one newline.
+    return {{QStringLiteral("name"), fm.name}, {QStringLiteral("description"), fm.description},
+            {QStringLiteral("group"), fm.group}, {QStringLiteral("tags"), QJsonArray::fromStringList(fm.tags)},
+            {QStringLiteral("body"), body.trimmed() + QLatin1Char('\n')}};
+}
+
 int hhmmToMin(const QString &s)
 {
     const QStringList p = s.split(QLatin1Char(':'));
@@ -35,7 +59,7 @@ int hhmmToMin(const QString &s)
 }
 QJsonObject defaultProactive()
 {
-    return QJsonObject{{QStringLiteral("tz"), QString::fromUtf8(QTimeZone::systemTimeZoneId())},
+    return QJsonObject{{QStringLiteral("tz"), QString()},
                        {QStringLiteral("briefing_time"), QStringLiteral("07:00")},
                        {QStringLiteral("recap_time"), QStringLiteral("18:30")},
                        {QStringLiteral("prep_time"), QStringLiteral("21:30")},
@@ -62,12 +86,53 @@ bool ControlServer::isProactiveMethod(const QString &m)
            || m.startsWith(QStringLiteral("review.")) || m == QStringLiteral("command.center");
 }
 
+void ControlServer::seedVideoSkill()
+{
+    SkillFrontmatter fm;
+    QString body;
+    if (!SkillStore::parse(videoResource(QStringLiteral("SKILL.md")), &fm, &body)
+        || fm.name != QStringLiteral("video") || body.trimmed().isEmpty()
+        || (!m_skills.get(fm.name) && m_skills.create(fm.name, fm.description, body, fm.group, fm.tags).isEmpty())) {
+        qWarning("jarvisd: could not install the bundled video skill");
+        return;
+    }
+
+    const QPair<QString, QString> commands[] = {
+        {QStringLiteral("watch-video"),
+         QStringLiteral("Watch a video file or YouTube URL and answer a question about it (or give a structured summary).")},
+        {QStringLiteral("setup-video-vision"),
+         QStringLiteral("Interactive wizard to configure the video backend/model and verify ffmpeg/whisper are ready.")},
+    };
+    for (const auto &[name, description] : commands) {
+        if (m_commandStore.get(name))
+            continue; // keep an existing user customization
+        const QString prompt = videoResource(name + QStringLiteral(".md")).trimmed();
+        if (prompt.isEmpty() || !m_commandStore.create(name, description, QStringLiteral("prompt"), QString(), prompt, true))
+            qWarning("jarvisd: could not install bundled command %s", qPrintable(name));
+    }
+}
+
 void ControlServer::initProactive()
 {
     if (!m_proactive.open(dataDir() + QStringLiteral("/proactive.db")))
         qWarning("jarvisd: proactive store unavailable");
+    else if (auto legacy = legacyVideoSeed(); !legacy.isEmpty()) {
+        legacy.insert(QStringLiteral("_method"), QStringLiteral("skills.create"));
+        if (!m_proactive.retireSessionlessProposals(QStringLiteral("skill"), legacy))
+            qWarning("jarvisd: could not retire legacy video skill seed proposals");
+    }
     QFile f(Config::configDir() + QStringLiteral("/proactive.json"));
     m_proactiveCfg = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
+    // Older Core saved its ambient zone even when the user edited an unrelated
+    // option. Release that default so a paired device can supply its own zone.
+    if (!m_proactiveCfg.contains(QStringLiteral("tz_selected"))) {
+        const QString saved = str(m_proactiveCfg, "tz");
+        const QString system = QString::fromUtf8(QTimeZone::systemTimeZoneId());
+        const QStringList utcNames{QStringLiteral("UTC"), QStringLiteral("Etc/UTC"), QStringLiteral("Etc/UCT"),
+                                   QStringLiteral("GMT"), QStringLiteral("Etc/GMT")};
+        if (saved == system || (utcNames.contains(saved) && utcNames.contains(system)))
+            m_proactiveCfg.remove(QStringLiteral("tz"));
+    }
     const QJsonObject def = defaultProactive();
     for (auto it = def.begin(); it != def.end(); ++it)
         if (!m_proactiveCfg.contains(it.key()))
@@ -101,10 +166,44 @@ void ControlServer::saveProactiveCfg()
     }
 }
 
+QString ControlServer::preferredTimeZone(const QString &sessionId) const
+{
+    const QString configured = str(m_proactiveCfg, "tz");
+    if (!configured.isEmpty() && Scheduler::validTz(configured))
+        return configured;
+    const QString client = m_clientTimeZones.value(sessionId);
+    if (!client.isEmpty())
+        return client;
+    const QString system = QString::fromUtf8(QTimeZone::systemTimeZoneId());
+    return !system.isEmpty() && Scheduler::validTz(system) ? system : QStringLiteral("UTC");
+}
+
+QJsonObject ControlServer::currentTimeContext(const QString &sessionId) const
+{
+    const QDateTime utc = QDateTime::currentDateTimeUtc();
+    const QString zoneId = preferredTimeZone(sessionId);
+    const QDateTime local = utc.toTimeZone(QTimeZone(zoneId.toUtf8()));
+    return {{QStringLiteral("local_time"), local.toString(Qt::ISODateWithMs)},
+            {QStringLiteral("utc_time"), utc.toString(Qt::ISODateWithMs)},
+            {QStringLiteral("time_zone"), zoneId},
+            {QStringLiteral("abbreviation"), local.timeZoneAbbreviation()},
+            {QStringLiteral("unix_ms"), utc.toMSecsSinceEpoch()}};
+}
+
+QString ControlServer::withCurrentTime(const QString &sessionId, const QString &text) const
+{
+    const QJsonObject clock = currentTimeContext(sessionId);
+    return QStringLiteral("[Cindro Core clock for this turn] Local time is %1 (%2, %3). UTC is %4. "
+                          "Use the current local time for dates and times you present to the user. For a relative "
+                          "reminder, use native__schedule_reminder when available, with a relative `when` such as "
+                          "`in 5 minutes`. Core resolves the deadline. Use native__time_now to refresh the clock.\n---\n%5")
+        .arg(str(clock, "local_time"), str(clock, "time_zone"), str(clock, "abbreviation"), str(clock, "utc_time"), text);
+}
+
 DeliveryPolicy ControlServer::deliveryPolicy()
 {
     DeliveryPolicy p;
-    p.tz = str(m_proactiveCfg, "tz");
+    p.tz = preferredTimeZone();
     p.quietStartMin = hhmmToMin(str(m_proactiveCfg, "quiet_start"));
     p.quietEndMin = hhmmToMin(str(m_proactiveCfg, "quiet_end"));
     p.digestEveryMin = m_proactiveCfg.value(QStringLiteral("digest_every_min")).toInt(120);
@@ -120,7 +219,7 @@ void ControlServer::syncBriefingSchedules()
         return;
 
     const QJsonObject rules = m_proactiveCfg.value(QStringLiteral("rules")).toObject();
-    const QString tz = str(m_proactiveCfg, "tz");
+    const QString tz = preferredTimeZone();
     for (const char *k : {"briefing", "recap", "prep"}) {
         const QString kind = QString::fromLatin1(k);
         QString when = str(m_proactiveCfg, (kind + QStringLiteral("_time")).toLatin1().constData());
@@ -195,9 +294,11 @@ void ControlServer::deliverNotifications()
     if (!m_proactive.isOpen())
         return;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    for (const Notification &n : m_proactive.due(now, 50)) {
+    for (Notification n : m_proactive.due(now, 50)) {
         if (!m_proactive.markSent(n.id, now))
             continue;
+        n.state = QStringLiteral("sent");
+        n.sentAt = now;
         const QJsonObject j = notificationJson(n);
         emit notifyEvent(j); // DeviceServer: notify.event frame + FCM
         broadcastAdminEvent(QStringLiteral("notify.event"), j);
@@ -224,7 +325,8 @@ QJsonObject ControlServer::notificationJson(const Notification &n)
 QJsonArray ControlServer::notificationsForReplay(const QString &deviceId)
 {
     QJsonArray a;
-    for (const Notification &n : m_proactive.unacked(100, deviceId))
+    const qint64 yesterday = QDateTime::currentMSecsSinceEpoch() - 24LL * 3600000;
+    for (const Notification &n : m_proactive.unacked(100, deviceId, yesterday))
         a.append(notificationJson(n));
     return a;
 }
@@ -262,7 +364,7 @@ QJsonObject ControlServer::runBriefing(const QString &kind, const QString &nativ
     BriefingInputs in;
     in.kind = kind == QStringLiteral("briefing") ? QStringLiteral("morning") : kind;
     in.userName = m_settings.userName();
-    in.tz = str(m_proactiveCfg, "tz");
+    in.tz = preferredTimeZone(nativeSession);
     in.nowMs = QDateTime::currentMSecsSinceEpoch();
     const qint64 since = qMax(m_proactive.lastBriefingAt(in.kind), in.nowMs - 24LL * 3600 * 1000);
     // calendar (the broker's last poll; the server reads it — the laptop can be off)
@@ -520,25 +622,21 @@ Response ControlServer::dispatchProactive(const Request &req)
     if (m == QStringLiteral("checkin.create")) {
         const QString when = str(p, "when");
         const QString prompt = str(p, "prompt").isEmpty() ? QStringLiteral("Check in with me: how is it going?") : str(p, "prompt");
-        if (!CronSpec::parse(when).valid())
-            return fail(QStringLiteral("bad_request"), QStringLiteral("when: \"daily HH:MM\", a cron, or \"once YYYY-MM-DD HH:MM\""));
-        const QString tz = str(p, "tz").isEmpty() ? str(m_proactiveCfg, "tz") : str(p, "tz");
+        const QString tz = str(p, "tz").isEmpty() ? preferredTimeZone(str(p, "session_id")) : str(p, "tz");
         if (!Scheduler::validTz(tz))
             return fail(QStringLiteral("bad_request"), QStringLiteral("unknown time zone"));
-        const QString id = m_scheduler.create(str(p, "name").isEmpty() ? QStringLiteral("Check-in") : str(p, "name"), when, prompt);
-        if (id.isEmpty())
-            return fail(QStringLiteral("bad_request"), m_scheduler.lastError());
         // An agent's check-in runs as ITSELF — never as the executive or another bot.
         QString runAs = str(p, "bot").isEmpty() ? QStringLiteral("exec") : str(p, "bot");
         if (!isHuman(currentActor())) {
             runAs = botOf(str(p, "session_id"));
-            if (runAs.isEmpty()) {
-                m_scheduler.remove(id);
+            if (runAs.isEmpty())
                 return fail(QStringLiteral("forbidden"), QStringLiteral("this call needs the session it runs in (session_id)"));
-            }
         }
-        m_scheduler.setOptions(id, tz, str(p, "catchup").isEmpty() ? QStringLiteral("within:60") : str(p, "catchup"),
-                               runAs, QStringLiteral("checkin"));
+        const QString id = m_scheduler.create(str(p, "name").isEmpty() ? QStringLiteral("Check-in") : str(p, "name"), when,
+            prompt, {}, {}, {}, true, {}, {}, {}, tz,
+            str(p, "catchup").isEmpty() ? QStringLiteral("within:60") : str(p, "catchup"), runAs, QStringLiteral("checkin"));
+        if (id.isEmpty())
+            return fail(QStringLiteral("bad_request"), m_scheduler.lastError());
         return ok(m_scheduler.get(id)->toJson());
     }
     if (m == QStringLiteral("checkin.list")) {
@@ -553,12 +651,13 @@ Response ControlServer::dispatchProactive(const Request &req)
         const auto existing = m_scheduler.get(id);
         if (!existing || (!human && Scheduler::isDurableKind(existing->kind)))
             return fail(QStringLiteral("not_found"), QStringLiteral("no such check-in"));
-        if (p.contains(QStringLiteral("enabled")))
-            m_scheduler.setEnabled(id, p.value(QStringLiteral("enabled")).toBool());
-        if (p.contains(QStringLiteral("when")) || p.contains(QStringLiteral("prompt")))
-            m_scheduler.update(id, std::nullopt,
-                               p.contains(QStringLiteral("when")) ? std::optional<QString>(str(p, "when")) : std::nullopt,
-                               p.contains(QStringLiteral("prompt")) ? std::optional<QString>(str(p, "prompt")) : std::nullopt);
+        const bool failedUpdate = (p.contains(QStringLiteral("when")) || p.contains(QStringLiteral("prompt"))) &&
+            !m_scheduler.update(id, std::nullopt,
+                                p.contains(QStringLiteral("when")) ? std::optional<QString>(str(p, "when")) : std::nullopt,
+                                p.contains(QStringLiteral("prompt")) ? std::optional<QString>(str(p, "prompt")) : std::nullopt);
+        if (failedUpdate || (p.contains(QStringLiteral("enabled")) &&
+                             !m_scheduler.setEnabled(id, p.value(QStringLiteral("enabled")).toBool())))
+            return fail(QStringLiteral("bad_request"), m_scheduler.lastError());
         const auto r = m_scheduler.get(id);
         return ok(r->toJson());
     }
@@ -605,9 +704,10 @@ Response ControlServer::dispatchProactive(const Request &req)
             c.insert(QStringLiteral("briefing_days"), days);
         }
         if (p.contains(QStringLiteral("tz"))) {
-            if (!Scheduler::validTz(str(p, "tz")))
+            if (!p.value(QStringLiteral("tz")).isString() || !Scheduler::validTz(str(p, "tz")))
                 return fail(QStringLiteral("bad_request"), QStringLiteral("unknown time zone"));
             c.insert(QStringLiteral("tz"), str(p, "tz"));
+            c.insert(QStringLiteral("tz_selected"), !str(p, "tz").isEmpty());
         }
         for (const char *k : {"digest_every_min", "background_budget_tokens"})
             if (p.contains(QString::fromLatin1(k)))
@@ -722,6 +822,12 @@ std::optional<Response> ControlServer::maybeProposeWrite(const Request &req)
         QStringLiteral("skills.create"), QStringLiteral("skills.edit")};
     if (!writes.contains(m))
         return std::nullopt;
+    // An older engine can keep attempting its startup seed until it is upgraded.
+    // Recognize only its exact bundled request; Core owns the actual skill now.
+    if (currentActor() == QStringLiteral("engine") && m == QStringLiteral("skills.create")
+        && req.params.value(QStringLiteral("name")).toString() == QStringLiteral("video")
+        && req.params == legacyVideoSeed())
+        return Response::failure(req.id, QStringLiteral("managed_by_core"), QStringLiteral("Core installs the bundled video skill"));
     // Only an in-process replay of an approved proposal skips review — never a
     // request param (an agent could send one).
     if (isHuman(currentActor()) || m_applyingReview || !m_proactive.isOpen())
@@ -752,6 +858,8 @@ std::optional<Response> ControlServer::maybeProposeWrite(const Request &req)
     pr.payload.remove(QStringLiteral("_reviewed"));
     pr.payload.insert(QStringLiteral("_method"), m);
     const qint64 id = m_proactive.propose(pr);
+    if (!id)
+        return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Could not save the review proposal."));
     notifyUser(QStringLiteral("exec"), QStringLiteral("review"), QStringLiteral("low"),
                QStringLiteral("Review a proposed %1").arg(pr.kind),
                req.params.value(QStringLiteral("text")).toString(req.params.value(QStringLiteral("name")).toString()).left(160),

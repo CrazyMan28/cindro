@@ -242,21 +242,29 @@ QVector<Notification> ProactiveStore::due(qint64 nowMs, int limit)
     return out;
 }
 
-QVector<Notification> ProactiveStore::unacked(int limit, const QString &deviceId)
+QVector<Notification> ProactiveStore::unacked(int limit, const QString &deviceId, qint64 includeRemindersSince)
 {
     QVector<Notification> out;
     QSqlQuery q(m_db);
     // The NEWEST `limit` unacked (shown oldest-first): a backlog past the cap
     // drops the stalest, never what just happened.
-    const QString scope = deviceId.isEmpty() ? QStringLiteral("state='sent'") : QStringLiteral(
-        "(state='sent' AND kind IS NOT 'reminder') OR (kind='reminder' AND state IN ('sent','acked')"
-        " AND sent_at>=? AND NOT EXISTS (SELECT 1 FROM notification_receipts AS r"
-        " WHERE r.notification_id=notifications.id AND r.device_id=?))");
+    QString scope = QStringLiteral("state='sent'");
+    if (!deviceId.isEmpty()) {
+        scope = QStringLiteral(
+            "(state='sent' AND kind IS NOT 'reminder') OR (kind='reminder'"
+            " AND (state='sent' OR (state='acked' AND sent_at>=?))"
+            " AND NOT EXISTS (SELECT 1 FROM notification_receipts AS r"
+            " WHERE r.notification_id=notifications.id AND r.device_id=?))");
+    } else if (includeRemindersSince > 0) {
+        scope += QStringLiteral(" OR (state='acked' AND kind='reminder' AND sent_at>=?)");
+    }
     q.prepare(QStringLiteral("SELECT * FROM (SELECT %1 FROM notifications WHERE %2 ORDER BY id DESC LIMIT ?) ORDER BY id ASC")
                   .arg(QLatin1String(kNCols), scope));
     if (!deviceId.isEmpty()) {
         q.addBindValue(QDateTime::currentMSecsSinceEpoch() - kReminderReplayMs);
         q.addBindValue(deviceId);
+    } else if (includeRemindersSince > 0) {
+        q.addBindValue(includeRemindersSince);
     }
     q.addBindValue(limit);
     if (q.exec())
@@ -434,12 +442,25 @@ qint64 ProactiveStore::lastBriefingAt(const QString &kind)
 // ---- proposals -------------------------------------------------------------
 qint64 ProactiveStore::propose(const Proposal &p)
 {
+    const QString payload = js(p.payload);
+    QSqlQuery pending(m_db);
+    pending.prepare(QStringLiteral("SELECT id FROM proposals WHERE kind=? AND by IS ? AND session IS ?"
+                                   " AND payload=? AND state='pending' ORDER BY id LIMIT 1"));
+    pending.addBindValue(p.kind);
+    pending.addBindValue(p.by);
+    pending.addBindValue(p.session);
+    pending.addBindValue(payload);
+    if (!pending.exec())
+        return 0;
+    if (pending.next())
+        return pending.value(0).toLongLong();
+    pending.finish();
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("INSERT INTO proposals (kind, by, session, payload, state, created) VALUES (?,?,?,?,'pending',?)"));
     q.addBindValue(p.kind);
     q.addBindValue(p.by);
     q.addBindValue(p.session);
-    q.addBindValue(js(p.payload));
+    q.addBindValue(payload);
     q.addBindValue(QDateTime::currentMSecsSinceEpoch());
     return q.exec() ? q.lastInsertId().toLongLong() : 0;
 }
@@ -461,10 +482,13 @@ QVector<Proposal> ProactiveStore::proposals(const QString &state)
 
 std::optional<Proposal> ProactiveStore::proposal(qint64 id)
 {
-    for (const Proposal &p : proposals(QString()))
-        if (p.id == id)
-            return p;
-    return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT id, kind, by, session, payload, state, created FROM proposals WHERE id=?"));
+    q.addBindValue(id);
+    if (!q.exec() || !q.next())
+        return std::nullopt;
+    return Proposal{q.value(0).toLongLong(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(),
+                    jo(q.value(4).toString()), q.value(5).toString(), q.value(6).toLongLong()};
 }
 
 bool ProactiveStore::resolveProposal(qint64 id, const QString &state)
@@ -474,6 +498,27 @@ bool ProactiveStore::resolveProposal(qint64 id, const QString &state)
     q.addBindValue(state);
     q.addBindValue(id);
     return q.exec() && q.numRowsAffected() == 1;
+}
+
+bool ProactiveStore::retireSessionlessProposals(const QString &kind, const QJsonObject &payload)
+{
+    if (!m_db.transaction())
+        return false;
+    const QString match = QStringLiteral("kind=? AND COALESCE(session,'')='' AND payload=? AND state='pending'");
+    QSqlQuery notifications(m_db);
+    notifications.prepare(QStringLiteral("UPDATE notifications SET state='acked' WHERE kind='review' AND state IN ('sent','queued')"
+                                         " AND dedupe_key IN (SELECT 'proposal:' || id FROM proposals WHERE ")
+                          + match + QLatin1Char(')'));
+    notifications.addBindValue(kind);
+    notifications.addBindValue(js(payload));
+    QSqlQuery proposals(m_db);
+    proposals.prepare(QStringLiteral("UPDATE proposals SET state='superseded' WHERE ") + match);
+    proposals.addBindValue(kind);
+    proposals.addBindValue(js(payload));
+    if (notifications.exec() && proposals.exec() && m_db.commit())
+        return true;
+    m_db.rollback();
+    return false;
 }
 
 // ---- briefing builder ----------------------------------------------------------

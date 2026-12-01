@@ -57,6 +57,12 @@ and `value: {"get": "ram"}` shows real memory usage. Show a waiting state until 
 sample arrives. Cindro samples each source once for all active viewers and
 sends only changed state. Leaving the chat or closing a popped-out widget
 releases its lease. These data sources never run scripts or shell commands.
+For uptime in days, hours and minutes, bind a key to `core.uptime_hours` and
+use `{"op":"format_duration","args":[{"get":"uptime"}]}` as a text value.
+The same JSON expressions work in table cells and list row text, subtitles and
+badges. If the source has yet to report, bound text displays **Waiting for data**.
+For a card with live bindings, the gateway rejects text templates such as
+`{{uptime}}` and returns the property path to correct.
 For a live chart, bind a state key to `core.cpu_samples` or `core.memory_samples`
 and set a series `values` to `{"get": "theStateKey"}`. Cindro supplies the most
 recent 60 samples gathered while the chart is being viewed.

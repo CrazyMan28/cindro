@@ -377,25 +377,27 @@ void WindowController::removeTray()
     m_trayWindowId = 0;
 }
 
-bool WindowController::showReminder(const QString &title, const QString &body)
+bool WindowController::showNotification(const QString &title, const QString &body)
 {
+    installTray();
     if (!m_trayWindowId)
         return false;
-    NOTIFYICONDATAW notice{};
-    notice.cbSize = sizeof(notice);
-    notice.hWnd = reinterpret_cast<HWND>(m_trayWindowId);
-    notice.uID = kTrayIconId;
-    notice.uFlags = NIF_INFO;
-    notice.dwInfoFlags = NIIF_INFO;
-    const auto heading = title.toStdWString();
-    const auto contents = body.toStdWString();
-    wcsncpy_s(notice.szInfoTitle, heading.c_str(), _TRUNCATE);
-    wcsncpy_s(notice.szInfo, contents.c_str(), _TRUNCATE);
-    if (!::Shell_NotifyIconW(NIM_MODIFY, &notice))
-        return false;
-    if (QCoreApplication::arguments().contains(QStringLiteral("--log-ui")))
-        qInfo("uistate:reminder-delivered");
-    return true;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = reinterpret_cast<HWND>(m_trayWindowId);
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    wcsncpy_s(nid.szInfoTitle, qUtf16Printable(title), _TRUNCATE);
+    wcsncpy_s(nid.szInfo, qUtf16Printable(body), _TRUNCATE);
+    if (::Shell_NotifyIconW(NIM_MODIFY, &nid)) {
+        qInfo("WindowController: Windows shell accepted a reminder notification");
+        if (QCoreApplication::arguments().contains(QStringLiteral("--log-ui")))
+            qInfo("uistate:reminder-delivered");
+        return true;
+    }
+    qWarning("WindowController: Windows shell rejected a reminder notification");
+    return false;
 }
 
 // ---- global hotkey (configurable, default Win+Space) -------------------------

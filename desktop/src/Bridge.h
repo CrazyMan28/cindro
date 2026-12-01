@@ -15,6 +15,9 @@ class QTcpServer;
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
 
+#include <functional>
+#include <utility>
+
 #include "jarvis/ClientOutbox.h"
 #include "RemoteServer.h"
 #include "FolderSync.h"
@@ -765,7 +768,10 @@ public:
     // Fire a desktop notification now (notify-send), used for client-side attention
     // cues (approval needed / schedule done) when the daemon does not push them.
     Q_INVOKABLE void notify(const QString &title, const QString &body);
-    void acknowledgeReminder(qint64 id, const QString &occurrence = {});
+    void setReminderPresenter(std::function<bool(const QString &, const QString &)> presenter)
+    {
+        m_reminderPresenter = std::move(presenter);
+    }
 
     // ---- COMPUTER page (co-worker session + take-over + live video) --------
     // Start a co-worker session: session.create{profile:"coworker",target:"agent"}.
@@ -1163,7 +1169,6 @@ signals:
 
     // ---- Notifications ------------------------------------------------------
     void notificationsChanged();
-    void reminderReady(qint64 id, const QString &title, const QString &body, const QString &occurrence);
 
     // ---- System stats -------------------------------------------------------
     void statsChanged();
@@ -1617,6 +1622,8 @@ private:
 
     // ---- Notifications ------------------------------------------------------
     bool m_notify = true;               // mirror of settings.notifications.enabled
+    std::function<bool(const QString &, const QString &)> m_reminderPresenter;
+    bool postDesktopNotification(const QString &title, const QString &body);
     QVariantMap m_uiPrefs;
     void applyUiPrefs(const QVariantMap &prefs);
 };

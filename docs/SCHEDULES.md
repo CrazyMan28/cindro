@@ -1,24 +1,24 @@
 # Schedules and reminders
 
-Core owns the clock, the schedule and the due occurrence. In a standing
-conversation, `native__current_time` returns UTC and local ISO 8601 times,
-the configured IANA time zone, the current UTC offset and Unix milliseconds.
-Core also includes its current time in the provider context when a turn starts.
-The selected time zone comes from Proactive settings and defaults to the Core
-host zone.
+Core gives the model the current instant and local time on each turn.
+`native__time_now` and `native__current_time` read the clock during a turn.
+Set an IANA time zone in Proactive settings, such as `America/Chicago` for
+Central Time with daylight saving. With no preference, chat uses the sending
+device's zone and falls back to Core's system zone if the device supplies none.
 
 ## Schedule a reminder or a task
 
-Use `native__schedule_create` with a short `name` and a `prompt`. Set
-`kind=reminder` to deliver the prompt as a user notification. Use `kind=task`
-to wake the companion for reasoning with the prompt as its objective. Omitting
-`kind` keeps the task behavior of existing callers.
+Use `native__schedule_reminder` with a short `name`, a `prompt` to deliver,
+and a `when` expression such as `in 5 minutes`. Use `native__schedule_create`
+to schedule reasoning work with the prompt as its objective. Existing calls
+to `native__schedule_create` with `kind=reminder` also register a notification.
 
 Provide one timing input:
 
 | Input | Example | Interpretation |
 | --- | --- | --- |
 | `delay_seconds` | `300` | A one-time delay measured by Core. |
+| `when`, relative | `in 5 minutes` | A one-time delay anchored when Core receives the request. |
 | `when`, absolute | `2026-12-01T13:12:00-06:00` | One instant with an explicit offset. |
 | `when`, local | `once 2026-12-01 13:12` | One local wall time in `tz` or the configured zone. |
 | `when`, recurring | `daily 09:00`, `every 30m`, `0 9 * * 1-5` | Local clock or cron recurrence, or elapsed-time interval. Native work must be at least 15 minutes apart on the configured cadence. |
@@ -49,11 +49,12 @@ scheduler uses the schedule ID and occurrence timestamp to deduplicate the
 enqueue. If Core stops after enqueueing and before advancing the schedule, the
 same key is safe to enqueue again.
 
-- **Reminder.** Core stores a notification and routes it through the existing
-  quiet hours and personal mode rules. No additional model turn is required.
-  Paired Android and Windows clients display the notification and acknowledge
-  it independently. Recent unacknowledged reminders replay when an offline
-  device reconnects.
+- **Reminder.** Core stores a notification and adds the reminder to the
+  companion's conversation when it is due. Delivery uses the existing
+  notification routing and personal mode rules. No additional model turn is
+  required. Windows uses the system tray and Android uses its notification
+  channel. Paired devices acknowledge the same notification independently.
+  Recent reminders replay when an offline device reconnects.
 - **Task.** Core queues a structured `scheduled.task.due` event for the
   companion's existing conversation. Delivery waits for an available turn and
   follows the background work settings and budget. One delayed occurrence can
@@ -63,7 +64,7 @@ same key is safe to enqueue again.
   a fixed attempt limit. Emergency stop pauses scheduled work, and resuming
   skips occurrences that fell within the pause.
 
-Standalone `schedule.*` jobs still support brain, model, profile and optional
-workload routing overrides. Generic jobs can open their own session on each
-occurrence. See [Proxmox workload manager](PROXMOX_WORKLOAD_MANAGER.md) for an
-example that routes a job to a different target.
+Standalone `schedule.*` jobs accept relative `when` values and can use brain,
+model, profile and workload routing overrides. Generic jobs can open their
+own session on each occurrence. See [Proxmox workload manager](PROXMOX_WORKLOAD_MANAGER.md)
+for an example that routes a job to a different target.

@@ -153,14 +153,19 @@ class JarvisConnectionService : Service() {
                 fun str(k: String) = n.get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
                 fun obj(k: String) = n.get(k)?.takeIf { it.isJsonObject }?.asJsonObject
                 val id = str("id").toLongOrNull()?.takeIf { it > 0 } ?: return@collect
+                val created = if (str("kind") == "reminder") str("created").toLongOrNull() ?: 0L else 0L
                 val face = obj("face")
                 // A deliberate opt-out may be acknowledged. If Android blocks
                 // posting, leave the frame available for Core to replay.
-                val handled = !app.pairingStore.notificationsEnabled ||
+                val handled = if (app.pairingStore.notificationsEnabled) {
                     JarvisNotifier.notifyRouted(applicationContext, id, str("urgency"), str("title"), str("body"),
                         obj("payload")?.get("session_id")?.takeIf { it.isJsonPrimitive }?.asString,
                         face?.get("body")?.asString, face?.get("colour")?.asString,
-                        str("bot_id").ifBlank { null })
+                        str("bot_id").ifBlank { null }, created = created)
+                } else {
+                    JarvisNotifier.markSeen(applicationContext, id, created)
+                    true
+                }
                 if (handled) runCatching {
                     app.repository.rpc("notify.ack", com.google.gson.JsonObject().apply { addProperty("id", id) })
                 }
@@ -261,9 +266,7 @@ class JarvisConnectionService : Service() {
         }
 
         fun stop(context: Context) {
-            context.startService(
-                Intent(context, JarvisConnectionService::class.java).setAction(ACTION_STOP),
-            )
+            context.stopService(Intent(context, JarvisConnectionService::class.java))
         }
 
         /** Immediately register a home-screen pin for [widgetId] (the heartbeat loop

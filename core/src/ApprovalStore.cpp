@@ -15,7 +15,7 @@ namespace jarvis {
 namespace {
 constexpr const char *kCols =
     "id,kind,ask_kind,session_id,question,options_json,risk,payload_json,subject,"
-    "state,decision_note,resolved_by,created_at,expires_at,resolved_at,consumed";
+    "state,decision_note,resolved_by,created_at,expires_at,resolved_at,consumed,execution,execution_result";
 
 qint64 nowOr(qint64 t) { return t > 0 ? t : QDateTime::currentMSecsSinceEpoch(); }
 
@@ -38,6 +38,8 @@ ApprovalRow rowFrom(const QSqlQuery &q)
     r.expiresAt = q.value(13).toLongLong();
     r.resolvedAt = q.value(14).toLongLong();
     r.consumed = q.value(15).toInt() != 0;
+    r.execution = q.value(16).toString();
+    r.executionResult = QJsonDocument::fromJson(q.value(17).toByteArray()).object();
     return r;
 }
 } // namespace
@@ -124,6 +126,10 @@ bool ApprovalStore::migrate()
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_approvals_state"
                        " ON approvals(state, created_at)"),
     });
+    mig.addStep(2, QStringLiteral("durable approval execution"), QStringList{
+        QStringLiteral("ALTER TABLE approvals ADD COLUMN execution TEXT NOT NULL DEFAULT ''"),
+        QStringLiteral("ALTER TABLE approvals ADD COLUMN execution_result TEXT NOT NULL DEFAULT '{}'"),
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -133,7 +139,7 @@ bool ApprovalStore::migrate()
 bool ApprovalStore::insert(const ApprovalRow &row)
 {
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("INSERT INTO approvals (%1) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    q.prepare(QStringLiteral("INSERT INTO approvals (%1) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
                   .arg(QLatin1String(kCols)));
     q.addBindValue(row.id);
     q.addBindValue(row.kind);
@@ -151,6 +157,8 @@ bool ApprovalStore::insert(const ApprovalRow &row)
     q.addBindValue(row.expiresAt);
     q.addBindValue(row.resolvedAt);
     q.addBindValue(row.consumed ? 1 : 0);
+    q.addBindValue(row.execution.isEmpty() ? QStringLiteral("") : row.execution);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(row.executionResult).toJson(QJsonDocument::Compact)));
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return false;
@@ -222,9 +230,69 @@ bool ApprovalStore::consume(const QString &id)
 {
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
-        "UPDATE approvals SET consumed=1 WHERE id=? AND state='allow' AND consumed=0"));
+        "UPDATE approvals SET consumed=1 WHERE id=? AND state='allow' AND consumed=0 AND execution=''"));
     q.addBindValue(id);
     return q.exec() && q.numRowsAffected() == 1;
+}
+
+bool ApprovalStore::claimExecution(const QString &id)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE approvals SET execution='executing', consumed=1"
+                             " WHERE id=? AND state='allow' AND execution='ready' AND consumed=0"));
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
+bool ApprovalStore::finishExecution(const QString &id, bool succeeded, const QJsonObject &result)
+{
+    const auto row = get(id);
+    if (!row || row->execution != QStringLiteral("executing"))
+        return false;
+    auto payload = row->payload;
+    auto request = payload.value(QStringLiteral("action_execution")).toObject();
+    if (!request.isEmpty()) {
+        request.remove(QStringLiteral("args"));
+        payload.insert(QStringLiteral("action_execution"), request);
+    }
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE approvals SET execution=?, execution_result=?, payload_json=?"
+                             " WHERE id=? AND state='allow' AND execution='executing'"));
+    q.addBindValue(succeeded ? QStringLiteral("completed") : QStringLiteral("failed"));
+    q.addBindValue(QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)));
+    q.addBindValue(QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
+QVector<ApprovalRow> ApprovalStore::executions(const QString &state)
+{
+    QVector<ApprovalRow> out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM approvals WHERE state='allow' AND execution=? ORDER BY resolved_at")
+                  .arg(QLatin1String(kCols)));
+    q.addBindValue(state);
+    if (q.exec())
+        while (q.next())
+            out.push_back(rowFrom(q));
+    return out;
+}
+
+QVector<ApprovalRow> ApprovalStore::recentExecutions(const QString &sessionId, qint64 nowMs, qint64 windowMs)
+{
+    QVector<ApprovalRow> out;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM approvals WHERE session_id=? AND execution<>''"
+                             " AND ((state='pending' AND expires_at>=?) OR resolved_at>=?)"
+                             " ORDER BY created_at DESC")
+                  .arg(QLatin1String(kCols)));
+    q.addBindValue(sessionId);
+    q.addBindValue(nowMs);
+    q.addBindValue(nowMs - windowMs);
+    if (q.exec())
+        while (q.next())
+            out.push_back(rowFrom(q));
+    return out;
 }
 
 QVector<ApprovalRow> ApprovalStore::pending(qint64 nowMs)

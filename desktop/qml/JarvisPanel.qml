@@ -43,9 +43,13 @@ Item {
     property string pendingPartial: ""
     property var widgetDrafts: ({})
     property var widgetStates: ({})
+    property string openConnectorCardId: ""
+    property string pendingConnectorResizeId: ""
     onChatSessionIdChanged: {
         widgetDrafts = ({})
         widgetStates = ({})
+        openConnectorCardId = ""
+        pendingConnectorResizeId = ""
         pendingPartial = ""
     }
     Timer {
@@ -104,6 +108,19 @@ Item {
     function scrollChatToEnd() {
         panel.chatPinned = true
         chatView.positionViewAtEnd()
+    }
+    function updateConnectorViewport(cardId) {
+        if (cardId !== panel.pendingConnectorResizeId)
+            return
+        panel.pendingConnectorResizeId = ""
+        chatView.forceLayout()
+        if (!panel.openConnectorCardId) {
+            panel.updateChatPinned()
+            return
+        }
+        const row = panel.rowWithId("chat_card", cardId)
+        if (row >= 0)
+            chatView.positionViewAtIndex(row, ListView.Contain)
     }
 
     // In-chat right-side panel: the model's PLAN/checklist (top) stacked ON TOP of
@@ -359,11 +376,15 @@ Item {
             break
         }
         case "message":
-            panel.freezeThinkingRow()
-            panel.thinking = false
             var msgRole = ev.role !== undefined ? ev.role : "assistant"
-            var partialIndex = msgRole === "assistant" ? panel.rowWithId("message", "__partial__") : -1
-            if (msgRole === "assistant") panel.pendingPartial = ""
+            var standaloneMessage = msgRole === "teammate" || ev.source === "reminder"
+            if (!standaloneMessage) {
+                panel.freezeThinkingRow()
+                panel.thinking = false
+            }
+            var turnReply = msgRole === "assistant" && !standaloneMessage
+            var partialIndex = turnReply ? panel.rowWithId("message", "__partial__") : -1
+            if (turnReply) panel.pendingPartial = ""
             if (partialIndex >= 0) {
                 chatModel.setProperty(partialIndex, "text", ev.text || "")
                 panel.finishPartial()
@@ -459,6 +480,11 @@ Item {
                 }
                 break
             }
+            const existingApproval = ev.card_type === "approval" ? panel.rowWithId("chat_card", ev.card_id) : -1
+            if (existingApproval >= 0) {
+                chatModel.setProperty(existingApproval, "text", JSON.stringify(ev))
+                break
+            }
             chatModel.append({
                 "kind": "chat_card", "role": "system", "text": JSON.stringify(ev),
                 "callId": "" + ev.card_id, "toolName": "", "approvalId": "" + ev.card_id,
@@ -524,6 +550,7 @@ Item {
         var rows = []
         var byCall = Object.create(null)
         var byWidget = Object.create(null)
+        var byApproval = Object.create(null)
         var byAttachment = Object.create(null)
         var thinkIdx = -1          // open thinking row
         var thinkData = null
@@ -564,7 +591,7 @@ Item {
                 break
             }
             case "message":
-                closeThink(ts)
+                if (ev.role !== "teammate" && ev.source !== "reminder") closeThink(ts)
                 rows.push(mk("message", ev.role !== undefined ? "" + ev.role : "assistant",
                              cut(ev, ev.text !== undefined ? "" + ev.text : ""),
                              { toolName: ev.role === "teammate" ? (ev.sender_name || "") : "" }))
@@ -622,6 +649,14 @@ Item {
                         rows.push(row)
                     }
                     break
+                }
+                if (ev.card_type === "approval") {
+                    const at = byApproval[ev.card_id]
+                    if (at !== undefined) {
+                        rows[at].text = JSON.stringify(ev)
+                        break
+                    }
+                    byApproval[ev.card_id] = rows.length
                 }
                 rows.push(mk("chat_card", "system", JSON.stringify(ev),
                              { "callId": "" + ev.card_id, "approvalId": "" + ev.card_id }))
@@ -926,7 +961,7 @@ Item {
                 var r = fold.rows[i]
                 if (r.kind === "tool" && r.callId.length > 0 && panel.mergeOlderCall(r))
                     continue
-                if (r.kind === "generated_widget" || r.kind === "attachment") {
+                if (r.kind === "generated_widget" || r.kind === "attachment" || r.kind === "chat_card") {
                     const at = panel.rowWithId(r.kind, r.callId)
                     if (at >= 0) {
                         const latest = chatModel.get(at)
@@ -1106,6 +1141,7 @@ Item {
             panel.followTail()
             // optional TTS read-back of the assistant's final message
             if (panel.ttsReadback && ev.kind === "message"
+                && ev.source !== "reminder"
                 && (ev.role === undefined || ev.role === "assistant")
                 && ev.text !== undefined && ("" + ev.text).trim().length > 0)
                 bridge.voiceSpeak(ev.text)
@@ -1870,6 +1906,18 @@ Item {
                                          && y < chatView.contentY + chatView.height
                     widgetDraft: callId ? (panel.widgetDrafts[callId] || {}) : ({})
                     widgetState: callId ? (panel.widgetStates[callId] || {}) : ({})
+                    connectorOpen: kind === "chat_card" && !!callId && panel.openConnectorCardId === callId
+                    onConnectorToggled: function(open) {
+                        panel.pendingConnectorResizeId = callId
+                        panel.openConnectorCardId = open ? callId : ""
+                        // Keep later model output from pulling the view away from the form.
+                        if (open)
+                            panel.chatPinned = false
+                    }
+                    // The Loader's contents are measured in the next layout pass.
+                    // Positioning at click time still sees the previous row height.
+                    onHeightChanged: if (callId && callId === panel.pendingConnectorResizeId)
+                        Qt.callLater(panel.updateConnectorViewport, callId)
                     onWidgetDraftEdited: function(values) {
                         panel.widgetDrafts = Object.assign({}, panel.widgetDrafts, {[callId]: values})
                     }

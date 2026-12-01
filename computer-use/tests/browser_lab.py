@@ -15,7 +15,10 @@ a background thread; tests submit coroutines with Lab.run().
 from __future__ import annotations
 
 import asyncio
+import base64
+from collections import deque
 import functools
+import hashlib
 import http.server
 import json
 import os
@@ -39,6 +42,16 @@ EXTENSIONS = {
     "bridge": REPO / "computer-use" / "extension",
 }
 TOKEN = "lab-token-0123456789"
+# Public test key gives the unpacked copies a predictable chrome-extension URL.
+EXTENSION_KEY = (
+    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAp742n9ZzRKao+qX9aP/dxTpSsHDNCH5XBFz34CMnG3mHBGXxHoS5XP7f4JJlsVj"
+    "g7LmxszNpoxXNcLWsdfvg4Ghi+ZXDjqegC+7UG+vKAZFc2hih2u0mOeYGG5X0pKDfLJvLSkmKisCHwiJQV4qnNcI2TWtkDfJJz8/mM+w3BA"
+    "wxCkdFOffPkeaUiydUlmFE8AJyPrYCYiVJPYknjOY5uoFLEErCGMBFUFtw6WFNmCJ97/fArxvuuMjia0GBM/fHYnds+GfYgPiQMmuZ2itDI3l3"
+    "es+/P/U6pYpVNtJBNgw13V1pIJby/gIB/94hXntBEGazf8cBZVAxl8ODBUCyPQIDAQAB"
+)
+EXTENSION_ID = hashlib.sha256(base64.b64decode(EXTENSION_KEY)).hexdigest()[:32].translate(
+    str.maketrans("0123456789abcdef", "abcdefghijklmnop")
+)
 
 
 def find_chromium() -> Optional[str]:
@@ -286,6 +299,13 @@ class Lab:
         tools_browser.register(self.mcp)
 
         # Chromium with the real extension.
+        extension = self.tmp / "extension"
+        shutil.copytree(self.ext_dir, extension)
+        manifest_path = extension / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["key"] = EXTENSION_KEY
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.options_url = f"chrome-extension://{EXTENSION_ID}/{manifest['options_page']}"
         prof = self.tmp / "profile"
         # CINDRO_LAB_HEADFUL=1 (under a real or virtual X display, e.g. xvfb-run)
         # runs a real browser window: native HTML5 drags then go through the
@@ -294,20 +314,25 @@ class Lab:
         args = [chromium, *headless, "--no-sandbox", "--disable-gpu",
                 "--disable-dev-shm-usage",  # CI containers have a tiny /dev/shm
                 "--no-first-run", "--no-default-browser-check", "--disable-search-engine-choice-screen",
-                f"--user-data-dir={prof}", f"--load-extension={self.ext_dir}",
-                f"--disable-extensions-except={self.ext_dir}",
+                f"--user-data-dir={prof}", f"--load-extension={extension}",
+                f"--disable-extensions-except={extension}",
                 "--remote-debugging-port=0", "--window-size=1280,900",
                 "--force-device-scale-factor=1", "about:blank"]
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         ws_url = None
+        recent_stderr = deque(maxlen=8)
         deadline = time.time() + 30
         while time.time() < deadline and ws_url is None:
             line = self.proc.stderr.readline()
+            if not line and self.proc.poll() is not None:
+                break
+            if line:
+                recent_stderr.append(line.strip())
             m = re.search(r"DevTools listening on (ws://\S+)", line or "")
             if m:
                 ws_url = m.group(1)
         if not ws_url:
-            raise RuntimeError("chromium did not start")
+            raise RuntimeError(f"chromium did not start: {list(recent_stderr)}")
         threading.Thread(target=lambda: [None for _ in self.proc.stderr], daemon=True).start()
         self.browser_ws = ws_url
         self.run(self._configure_extension())
@@ -329,8 +354,8 @@ class Lab:
         import websockets
         return await websockets.connect(self.browser_ws, max_size=64 * 2**20)
 
-    async def _sw_eval(self, expression: str) -> Any:
-        """Evaluate JS inside the extension's service worker (via browser CDP)."""
+    async def _sw_eval(self, expression: str, from_options: bool = False) -> Any:
+        """Evaluate JS in the extension worker or its initial options tab."""
         ws = await self._cdp_session()
         try:
             mid = 0
@@ -350,39 +375,52 @@ class Lab:
                         return r["result"]
 
             target = None
+            options_target = None
+            if from_options:
+                opened = await call("Target.createTarget", {"url": self.options_url})
+                options_target = opened["targetId"]
             for _ in range(100):
                 tl = await call("Target.getTargets")
                 for t in tl["targetInfos"]:
-                    if t["type"] == "service_worker" and t["url"].endswith("/sw.js"):
+                    if from_options and t["targetId"] == options_target and t["url"] == self.options_url:
+                        target = t
+                    elif not from_options and t["type"] == "service_worker" and t["url"] == f"chrome-extension://{EXTENSION_ID}/sw.js":
                         target = t
                 if target:
                     break
                 await asyncio.sleep(0.1)
             if not target:
-                raise RuntimeError("extension service worker not found")
+                wanted = "options tab" if from_options else "service worker"
+                urls = [(t["type"], t["url"]) for t in tl["targetInfos"]]
+                raise RuntimeError(f"extension {wanted} not found among {urls}")
             att = await call("Target.attachToTarget", {"targetId": target["targetId"], "flatten": True})
             sid = att["sessionId"]
             # A stopped worker restarts on attach; evaluating before its context
             # exists lands in a bare scope ("chrome is not defined").
             await call("Runtime.enable", {}, sid)
             for _ in range(50):
-                probe = await call("Runtime.evaluate", {"expression": "typeof chrome",
+                probe = await call("Runtime.evaluate", {"expression": "globalThis.chrome?.runtime?.id",
                                                         "returnByValue": True}, sid)
-                if probe["result"].get("value") == "object":
+                if probe["result"].get("value") == EXTENSION_ID:
                     break
                 await asyncio.sleep(0.1)
             res = await call("Runtime.evaluate", {"expression": expression, "awaitPromise": True,
                                                   "returnByValue": True}, sid)
             if res.get("exceptionDetails"):
                 raise RuntimeError(res["exceptionDetails"])
+            if from_options:
+                await call("Target.closeTarget", {"targetId": target["targetId"]})
             return res["result"].get("value")
         finally:
             await ws.close()
 
     async def _configure_extension(self):
+        # An idle MV3 worker need not have a CDP target yet. Use the same
+        # storage and reconnect message as the shipped options page to wake it.
         await self._sw_eval(
             f"chrome.storage.local.set({{port: {self.ws_port}, token: '{TOKEN}'}})"
-            ".then(() => { ensureConnected(); return true; })")
+            ".then(() => chrome.runtime.sendMessage({type: 'cu-reconnect'}))",
+            from_options=True)
         for _ in range(200):
             if self.bridge.connected and self.bridge.hello:
                 return

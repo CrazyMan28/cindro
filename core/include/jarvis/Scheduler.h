@@ -61,6 +61,10 @@ struct CronSpec {
     // Parse "every Nm" / "at HH:MM" / a 5-field cron string.
     static CronSpec parse(const QString &expr);
 
+    // Turn relative delays and valid local one-offs into absolute one-offs.
+    // Keep that canonical expression when asking for approval or persisting it.
+    static QString resolveWhen(const QString &expr, const QDateTime &from, const QString &tz);
+
     // The next fire time strictly AFTER `from`. Returns an invalid QDateTime if
     // the spec is invalid. For Interval, this is from+interval. For DailyAt /
     // Cron it is the next matching wall-clock minute (local time).
@@ -69,8 +73,12 @@ struct CronSpec {
     QDate onceDate;         // Local Once: evaluated in the schedule's time zone.
     QTime onceTime;
     // E15.03: evaluated in an IANA time zone ("" = the server's local time), so
-    // a 07:00 briefing stays 07:00 across DST changes.
-    QDateTime nextAfter(const QDateTime &from, const QString &tz) const;
+    // a 07:00 briefing stays 07:00 across DST changes. Cron can return both
+    // instants of a repeated wall time; the scheduler selects the first only.
+    QDateTime nextAfter(const QDateTime &from, const QString &tz, bool includeRepeatedClockTime = true) const;
+
+private:
+    QDateTime nextAfterInZone(const QDateTime &from, bool includeRepeatedClockTime) const;
 };
 
 // One persisted schedule row.
@@ -139,7 +147,9 @@ public:
                    const QString &profile = QString(), bool enabled = true,
                    const QString &targetRef = QString(),
                    const QString &reportThread = QString(),
-                   const QString &webhookToken = QString(), const QString &tz = QString());
+                   const QString &webhookToken = QString(), const QString &tz = QString(),
+                   const QString &catchup = QStringLiteral("once"), const QString &botId = QString(),
+                   const QString &kind = QStringLiteral("job"));
     // Insert an owned schedule and its options atomically. A supplied ID can
     // bind schedule creation to a single already-authorized action.
     QString create(ScheduleRow row);
@@ -179,6 +189,7 @@ public:
     static bool validTz(const QString &tz);
     static bool validCatchup(const QString &c);
     static bool isDurableKind(const QString &kind);
+    static bool isReminderKind(const QString &kind);
     int tick(const QDateTime &now = QDateTime::currentDateTime());
 
     // schedule.run_now: fire one job immediately regardless of enabled/next_run

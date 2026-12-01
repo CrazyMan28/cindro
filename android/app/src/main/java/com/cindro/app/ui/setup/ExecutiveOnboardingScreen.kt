@@ -611,6 +611,8 @@ private fun ProposalCard(
     onObjective: (String, String) -> Unit,
 ) {
     val kind = card.text("kind")
+    val specialist = kind == "bot" || kind == "bot_update"
+    val descriptionLimits = mapOf("responsibilities" to 4000, "personality" to 240)
     val titles = mapOf(
         "identity" to "Executive identity", "model" to "Executive model", "memory" to "Review a memory",
         "bot" to "Proposed specialist", "briefing" to "Morning briefing", "connections" to "Connect accounts",
@@ -625,8 +627,8 @@ private fun ProposalCard(
         "identity" -> listOf("name", "user_name").filter { card.has(it) }
         "memory", "memory_edit" -> listOf("text")
         "memory_remove" -> listOf("reason")
-        "bot_update" -> listOf("name", "responsibilities").filter { card.has(it) }
-        "bot" -> listOf("name", "responsibilities")
+        "bot_update" -> listOf("name", "responsibilities", "personality").filter { card.has(it) }
+        "bot" -> listOf("name", "responsibilities", "personality")
         else -> emptyList()
     }
     val initialEdits = if (kind == "bot") mapOf(
@@ -642,6 +644,9 @@ private fun ProposalCard(
     }
     fun current(key: String) = edits[key] ?: card.text(key)
     fun edited(): JsonObject = JsonObject().apply { edits.forEach { (key, value) -> addProperty(key, value) } }
+    val descriptionsFit = !specialist || descriptionLimits.all { (field, limit) ->
+        current(field).trim().length <= limit
+    }
 
     Surface(
         Modifier.fillMaxWidth(),
@@ -669,19 +674,34 @@ private fun ProposalCard(
                 }
             }
         }
+        if (specialist && fields.isNotEmpty()) {
+            Text("Role and behavior", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+        }
         for (field in fields) {
             val label = when (field) {
                 "name" -> if (kind == "identity") "Executive name" else "Specialist name"
                 "user_name" -> "Your name"
-                "personality" -> "How they should communicate"
+                "personality" -> "Communication style"
                 "reason" -> "Reason"
                 "responsibilities" -> "Responsibilities"
                 else -> "Memory"
             }
+            val limit = descriptionLimits[field]
+            val tooLong = limit != null && current(field).trim().length > limit
+            val hint = when (field) {
+                "responsibilities" -> "What should this specialist take care of?"
+                "personality" -> "How should this specialist communicate?"
+                else -> ""
+            }
             OutlinedTextField(
                 value = current(field), onValueChange = { edits[field] = it },
                 label = { Text(label) },
-                modifier = Modifier.fillMaxWidth().testTag("proposal-${kind}-${field}"), maxLines = 4,
+                modifier = Modifier.fillMaxWidth().testTag("proposal-${kind}-${field}"),
+                minLines = if (limit != null) 3 else 1,
+                maxLines = if (limit != null) 6 else 4,
+                placeholder = if (hint.isNotEmpty()) ({ Text(hint) }) else null,
+                isError = tooLong,
+                supportingText = if (tooLong) ({ Text("Use at most $limit characters.") }) else null,
             )
         }
         if (kind == "bot") {
@@ -705,14 +725,16 @@ private fun ProposalCard(
                         name = current("name"),
                         onChange = { key, value -> edits[key] = value },
                     )
-                    var customVoice by remember { mutableStateOf(false) }
-                    TextButton(onClick = { customVoice = !customVoice }) {
-                        Text(if (customVoice) "Hide personality notes" else "Add personality notes")
+                    if (!specialist) {
+                        var showNotes by remember { mutableStateOf(false) }
+                        TextButton(onClick = { showNotes = !showNotes }) {
+                            Text(if (showNotes) "Hide personality notes" else "Add personality notes")
+                        }
+                        if (showNotes) OutlinedTextField(
+                            current("personality"), { edits["personality"] = it.take(240) },
+                            label = { Text("How they should communicate") }, modifier = Modifier.fillMaxWidth(), maxLines = 3,
+                        )
                     }
-                    if (customVoice) OutlinedTextField(
-                        current("personality"), { edits["personality"] = it.take(240) },
-                        label = { Text("How they should communicate") }, modifier = Modifier.fillMaxWidth(), maxLines = 3,
-                    )
                 }
             }
             if (com.cindro.app.ui.theme.LocalAppearance.current.reducedMotion) {
@@ -736,7 +758,7 @@ private fun ProposalCard(
         }
         val requiresModel = kind == "bot" || kind == "model" || (kind == "bot_update" && card.has("provider"))
         when {
-            requiresModel -> ModelSelection(providers, card, if (kind == "bot") "Request hire approval" else "Review model", enabled) {
+            requiresModel -> ModelSelection(providers, card, if (kind == "bot") "Request hire approval" else "Review model", enabled && descriptionsFit) {
                 val changes = edited()
                 it.entrySet().forEach { (key, value) -> changes.add(key, value) }
                 onApply(changes, "")
@@ -764,7 +786,7 @@ private fun ProposalCard(
                 TextButton(onClick = { onOpen(route) }) { Text("Open settings") }
             }
             else -> if (showAppearance || fields.isNotEmpty() || kind in listOf("briefing", "bot_permission", "connector_access", "objective"))
-                Button(onClick = { onApply(edited(), "") }, enabled = enabled) {
+                Button(onClick = { onApply(edited(), "") }, enabled = enabled && descriptionsFit) {
                     Text(if (kind == "briefing") "Request schedule approval" else "Apply")
                 }
         }
