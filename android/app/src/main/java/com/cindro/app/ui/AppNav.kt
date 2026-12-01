@@ -127,6 +127,7 @@ private object Routes {
     const val TAB_SETTINGS = "tab_settings"
     const val SET_APPEARANCE = "set_appearance"
     const val SET_BOTSTUDIO = "set_botstudio"
+    const val SET_DESKTOP_BUDGET = "set_desktop_budget"
     const val TAB_BOTS = "tab_bots"
     const val TAB_INBOX = "tab_inbox"
     const val TAB_SEARCH = "tab_search"
@@ -508,6 +509,13 @@ fun AppNav(
                 composable(Routes.SET_BOTSTUDIO) {
                     Gated(appUnlocked, activity, { appUnlocked = true }) {
                         com.cindro.app.ui.shell.BotStudioPanel(repo = app.repository, onBack = { nav.popBackStack() })
+                    }
+                }
+                composable(Routes.SET_DESKTOP_BUDGET) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        com.cindro.app.ui.shell.DesktopBudgetPanel(
+                            repo = app.repository, activity = activity, onBack = { nav.popBackStack() },
+                        )
                     }
                 }
                 composable(Routes.SETTINGS) {

@@ -183,8 +183,19 @@ ControlServer::~ControlServer()
 bool ControlServer::start()
 {
 #ifdef Q_OS_LINUX
-    if (m_config.isServer())
+    if (m_config.isServer()) {
         m_agentDesktops.setActiveLimit(2); // E00.11: reserve CPU until the physical footprint is measured.
+        if (qEnvironmentVariable("CINDRO_DESKTOP_BUDGETS") == QStringLiteral("delegated"))
+            m_agentDesktops.requireResourceControl();
+        QFile saved(dataDir() + QStringLiteral("/desktop_budget.json"));
+        if (saved.open(QIODevice::ReadOnly)) {
+            const auto budget = DesktopBudget::fromJson(QJsonDocument::fromJson(saved.read(4096)).object());
+            if (budget)
+                m_agentDesktops.changeResourceBudget(*budget);
+            else
+                qWarning("jarvisd: desktop budget could not be read; using the default limits");
+        }
+    }
 #endif
     if (!m_store.open()) {
         m_lastError = QStringLiteral("failed to open session store: ") + m_store.lastError();
@@ -1141,6 +1152,7 @@ bool ControlServer::isAuthorityMutation(const QString &m)
         QStringLiteral("workspace.map_device"),
         QStringLiteral("workspace.sync_peer"),
         QStringLiteral("workspace.folder.set"),
+        QStringLiteral("desktop.budget.set"),
     };
     return set.contains(m);
 }
@@ -7986,6 +7998,45 @@ QString ControlServer::botViewingSession(const QString &botId)
     return suspended.isEmpty() ? m_store.standingSession(botId) : suspended;
 }
 
+Response ControlServer::handleDesktopBudget(const Request &req)
+{
+#ifdef Q_OS_LINUX
+    const QString actor = currentActor();
+    if (actor != QStringLiteral("admin") && !actor.startsWith(QStringLiteral("device:")))
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Only your app can configure desktop budgets"));
+    const bool managed = m_config.isServer() && m_agentDesktops.requiresResourceControl() && DesktopResources::supported();
+    if (req.method == QStringLiteral("desktop.budget.set")) {
+        if (!managed)
+            return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("Desktop budgets need the Cindro Core service"));
+        const auto budget = DesktopBudget::fromJson(req.params);
+        if (!budget)
+            return Response::failure(req.id, QStringLiteral("bad_request"),
+                                     QStringLiteral("Desktop budgets allow 25–100% CPU and 512–4096 MiB of memory"));
+        QSaveFile file(dataDir() + QStringLiteral("/desktop_budget.json"));
+        const QByteArray data = QJsonDocument(budget->toJson()).toJson(QJsonDocument::Compact);
+        if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size())
+            return Response::failure(req.id, QStringLiteral("desktop_budget_failed"), QStringLiteral("Could not save the desktop budget"));
+        const auto previous = m_agentDesktops.resourceBudget();
+        QString error;
+        if (!m_agentDesktops.changeResourceBudget(*budget, &error))
+            return Response::failure(req.id, QStringLiteral("desktop_budget_failed"), error);
+        if (!file.commit()) {
+            m_agentDesktops.changeResourceBudget(previous);
+            return Response::failure(req.id, QStringLiteral("desktop_budget_failed"), QStringLiteral("Could not save the desktop budget"));
+        }
+        m_audit.record(req.method, true, QStringLiteral("medium"), QString::fromUtf8(data));
+    }
+    if (req.method == QStringLiteral("desktop.list"))
+        return Response::success(req.id, {{QStringLiteral("desktops"), m_agentDesktops.resourceUsage()}});
+    QJsonObject result = m_agentDesktops.resourceBudget().toJson();
+    result.insert(QStringLiteral("enforced"), managed);
+    result.insert(QStringLiteral("active_cap"), m_config.isServer() ? 2 : 0);
+    return Response::success(req.id, result);
+#else
+    return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("Desktop budgets need Cindro Core"));
+#endif
+}
+
 Response ControlServer::handleAgentDesktopInfo(const Request &req)
 {
     QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
@@ -10153,6 +10204,7 @@ bool ControlServer::isConfigMethod(const QString &method)
         QStringLiteral("devices.pair_start"), QStringLiteral("devices.list"),
         QStringLiteral("devices.revoke"),
         QStringLiteral("agent_desktop.info"),
+        QStringLiteral("desktop.budget.get"), QStringLiteral("desktop.budget.set"), QStringLiteral("desktop.list"),
         // 2FA unlock gate (read/action tier; harmless over the device channel).
         QStringLiteral("auth.request"),      QStringLiteral("auth.status"),
         QStringLiteral("auth.deny"),
@@ -10229,6 +10281,8 @@ Response ControlServer::dispatchConfigMethod(const Request &req, bool remote)
     if (m == QStringLiteral("devices.list"))    return handleDevicesList(req);
     if (m == QStringLiteral("devices.revoke"))  return handleDevicesRevoke(req);
     if (m == QStringLiteral("agent_desktop.info")) return handleAgentDesktopInfo(req);
+    if (m == QStringLiteral("desktop.list") || m == QStringLiteral("desktop.budget.get") ||
+        m == QStringLiteral("desktop.budget.set")) return handleDesktopBudget(req);
     if (m == QStringLiteral("auth.request"))    return handleAuthRequest(req);
     if (m == QStringLiteral("auth.status"))     return handleAuthStatus(req);
     if (m == QStringLiteral("auth.deny"))       return handleAuthDeny(req);

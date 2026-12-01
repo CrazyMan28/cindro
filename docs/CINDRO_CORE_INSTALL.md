@@ -233,3 +233,34 @@ fingerprint from the peer before approving. Configure the peer to accept the
 same folder ID at the approved local path. Use `workspace.sync_status` to check
 the local identity and per-folder status. If the share is paused after a
 mapping change or revocation, review the mapping before authorizing sync again.
+
+### Bot desktop resources
+
+The headless Core daemon starts at boot as a system service. Its systemd unit
+delegates CPU and memory controllers to the service and starts the daemon in
+a separate subgroup. Each bot desktop uses a sibling cgroup for Sway, every
+associated engine, and their child apps. The default limit per desktop is one
+CPU and 2 GiB of memory. The two-awake-desktop cap remains in place.
+
+**Settings → Bot desktops** shows each live desktop's accounted memory and
+CPU usage and lets you change its limits. A running desktop must be below a
+new memory limit before Cindro applies it.
+
+To verify kernel enforcement before deploying, use a disposable Fedora VM
+with cgroup v2, systemd, bubblewrap and a build of `desktop_resources_test`.
+Run from a directory accessible to your VM test account, with no
+`cindro-jarvisd.service` already installed or running there.
+
+```sh
+sudo systemd-run --wait --pipe --collect --unit=cindro-jarvisd \
+  --uid="$(id -un)" --property="Delegate=cpu memory" --property=DelegateSubgroup=daemon \
+  "$(realpath build/core/desktop_resources_test)" --delegated
+```
+
+The probe checks the real CPU and memory control files from inside a scope,
+checks that its children cannot edit those controls, and asks the kernel to
+terminate a test process that exceeds 64 MiB. Then start the normal Cindro
+Core service on a disposable VM, open a bot desktop, and confirm that its
+usage appears in Settings. Use the compositor and engine PIDs from
+`agent_desktop.info` to confirm the two `/proc/<pid>/cgroup` entries refer to
+the same desktop cgroup.

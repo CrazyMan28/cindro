@@ -59,6 +59,7 @@ import com.google.gson.JsonObject
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -74,6 +75,7 @@ data class SettingsRow(val route: String, val title: String, val desc: String)
 val SETTINGS_ROWS = listOf(
     SettingsRow("set_appearance", "Appearance", "Simple or detailed, motion, start-up"),
     SettingsRow("set_botstudio", "Bot Studio", "Looks and personalities"),
+    SettingsRow("set_desktop_budget", "Bot desktops", "CPU, memory and active desktop cap"),
     SettingsRow("executive_setup", "Executive setup", "Continue your setup conversation"),
     SettingsRow("brains", "Models", "Choose how your bots think"),
     SettingsRow("connectors", "Connect accounts", "Manage Google, GitHub and connected services"),
@@ -334,6 +336,103 @@ fun BotStudioPanel(repo: JarvisRepository, onBack: () -> Unit) {
                 ) { Text(if (saving) "Saving…" else "Save bot") }
             }
             Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+fun DesktopBudgetPanel(repo: JarvisRepository, activity: FragmentActivity, onBack: () -> Unit) {
+    var budget by remember { mutableStateOf<JsonObject?>(null) }
+    var usage by remember { mutableStateOf(emptyList<JsonObject>()) }
+    var cpu by remember { mutableStateOf(100) }
+    var memory by remember { mutableStateOf(2048) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    var currentBots by remember { mutableStateOf(emptyList<Bot>()) }
+
+    LaunchedEffect(repo) {
+        runCatching { repo.listBots(false) }.onSuccess { currentBots = it }
+        runCatching { repo.desktopBudget() }.onSuccess {
+            budget = it
+            cpu = it.get("cpu_percent")?.asInt ?: cpu
+            memory = it.get("memory_mib")?.asInt ?: memory
+        }.onFailure { error = it.message ?: "Desktop budgets are unavailable." }
+        while (true) {
+            runCatching { repo.desktopResourceUsage() }.onSuccess { response ->
+                usage = response.getAsJsonArray("desktops")?.map { it.asJsonObject }.orEmpty()
+            }
+            delay(3000)
+        }
+    }
+    Column(Modifier.fillMaxSize().background(JarvisPalette.Background)) {
+        PanelHead("Bot desktops", "CPU and memory limits on cindro-core", onBack)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+            val snapshot = budget
+            if (snapshot?.get("enforced")?.asBoolean == true) {
+                Opt("Active desktop cap", "Idle desktops suspend when all slots are in use.") {
+                    Text(snapshot.get("active_cap").asInt.toString(), color = JarvisPalette.TextPrimary)
+                }
+                Opt("CPU budget", "Per desktop") {
+                    BudgetStepper("${cpu}%", cpu > 25, cpu < 100,
+                        { cpu = (cpu - 5).coerceAtLeast(25) },
+                        { cpu = (cpu + 5).coerceAtMost(100) })
+                }
+                Opt("Memory budget", "Per desktop") {
+                    BudgetStepper("$memory MiB", memory > 512, memory < 4096,
+                        { memory = (memory - 128).coerceAtLeast(512) },
+                        { memory = (memory + 128).coerceAtMost(4096) })
+                }
+                val canSave = !saving && (cpu != snapshot.get("cpu_percent").asInt || memory != snapshot.get("memory_mib").asInt)
+                Button(enabled = canSave, onClick = {
+                        val approvedCpu = cpu
+                        val approvedMemory = memory
+                        scope.launch {
+                            saving = true
+                            try {
+                                if (Biometric.authenticate(activity, "Set desktop budgets", "$approvedCpu% CPU · $approvedMemory MiB")) {
+                                    budget = repo.setDesktopBudget(approvedCpu, approvedMemory)
+                                    error = ""
+                                }
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (e: Exception) {
+                                error = e.message ?: "Could not save desktop budgets."
+                            } finally {
+                                saving = false
+                            }
+                        }
+                    }, modifier = Modifier.align(Alignment.End).padding(vertical = 12.dp)) {
+                    Text(if (saving) "Saving…" else "Save")
+                }
+            }
+            if (error.isNotEmpty()) Text(error, color = JarvisPalette.TextFaint, modifier = Modifier.padding(vertical = 8.dp))
+            usage.filter { it.get("budget_enforced")?.asBoolean == true }.forEach { desktop ->
+                val id = desktop.get("bot_id")?.asString.orEmpty()
+                val name = currentBots.firstOrNull { it.id == id }?.name ?: id
+                if (name.isNotEmpty()) {
+                    val ram = desktop.get("memory_bytes")?.asLong?.div(1048576)?.let { "$it MiB" }
+                    val percent = desktop.get("cpu_percent")?.asDouble?.let { "${it.toInt()}% CPU" }
+                    val status = desktop.get("state")?.asString.orEmpty()
+                    Opt(name, status) {
+                        Text(listOfNotNull(ram, percent).joinToString(" · "), color = JarvisPalette.TextSecondary, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BudgetStepper(value: String, canDecrease: Boolean, canIncrease: Boolean,
+                          decrease: () -> Unit, increase: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(enabled = canDecrease, onClick = decrease, contentPadding = androidx.compose.foundation.layout.PaddingValues(8.dp)) {
+            Text("−")
+        }
+        Text(value, color = JarvisPalette.TextPrimary, fontSize = 13.sp)
+        TextButton(enabled = canIncrease, onClick = increase, contentPadding = androidx.compose.foundation.layout.PaddingValues(8.dp)) {
+            Text("+")
         }
     }
 }

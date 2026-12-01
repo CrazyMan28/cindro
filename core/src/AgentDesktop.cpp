@@ -259,6 +259,12 @@ bool AgentDesktop::Compositor::freeze(bool on)
 {
     if (on == suspended)
         return true;
+    if (resources.active()) {
+        if (!resources.freeze(on))
+            return false;
+        suspended = on;
+        return true;
+    }
     QSet<pid_t> changed;
     // Stop descendants that entered a separate process group while the first
     // scan was running. This is a best-effort fallback until cgroup freezing.
@@ -462,6 +468,46 @@ bool AgentDesktop::waitForEngineReady(const Desk &d, int timeoutMs)
         wait.exec();
     }
     return false;
+}
+
+bool AgentDesktop::changeResourceBudget(const DesktopBudget &budget, QString *error)
+{
+    for (const auto &[key, owner] : m_compositors) {
+        if (const auto compositor = owner.lock(); compositor && compositor->resources.active() &&
+            !compositor->resources.canApply(budget, error))
+            return false;
+    }
+    QList<std::shared_ptr<Compositor>> changed;
+    for (const auto &[key, owner] : m_compositors) {
+        const auto compositor = owner.lock();
+        if (!compositor || !compositor->resources.active())
+            continue;
+        changed.append(compositor);
+        if (!compositor->resources.setBudget(budget, error)) {
+            for (const auto &applied : changed)
+                applied->resources.setBudget(m_budget, nullptr);
+            return false;
+        }
+    }
+    m_budget = budget;
+    return true;
+}
+
+QJsonArray AgentDesktop::resourceUsage() const
+{
+    QJsonArray desks;
+    for (const auto &[key, owner] : m_compositors) {
+        const auto compositor = owner.lock();
+        if (!compositor || !compositor->process || compositor->process->state() == QProcess::NotRunning)
+            continue;
+        QJsonObject entry = compositor->resources.usage();
+        entry.insert(QStringLiteral("bot_id"), key.contains(QLatin1Char(':')) ? key.section(QLatin1Char(':'), 0, 0) : QString());
+        entry.insert(QStringLiteral("desk_id"), key);
+        entry.insert(QStringLiteral("state"), compositor->suspended ? QStringLiteral("asleep") : QStringLiteral("awake"));
+        entry.insert(QStringLiteral("budget_enforced"), compositor->resources.active());
+        desks.append(entry);
+    }
+    return desks;
 }
 
 void AgentDesktop::setProtectedSessions(const QStringList &sessions, bool protectAll)
@@ -698,14 +744,20 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         c.process->setProgram(m_opts.swayProgram);
         c.process->setArguments({QStringLiteral("-c"), c.confPath});
         c.process->setStandardInputFile(QProcess::nullDevice());
+        if (m_requireResources) {
+            QString error;
+            if (!c.resources.create(QStringLiteral("desktop-") + runtimeId, m_budget, &error) ||
+                !c.resources.attach(*c.process, &error))
+                return fail(error);
+        }
         c.process->start();
         if (!c.process->waitForStarted(5000))
             return fail(QStringLiteral("nested sway failed to start: ") + c.process->errorString());
+        m_compositors[ownerKey] = d.compositor;
         if (!discoverSockets(c, qMin(m_opts.startupTimeoutMs, 10000)))
             return fail(QStringLiteral("nested sway: could not discover wayland/ipc sockets"));
         if (!waitForHeadlessOutput(c, qMin(m_opts.startupTimeoutMs, 8000)))
             return fail(QStringLiteral("nested sway: HEADLESS-1 output never appeared"));
-        m_compositors[ownerKey] = d.compositor;
     }
     d.info.waylandDisplay = d.compositor->waylandDisplay;
     d.info.swaysock = d.compositor->swaysock;
@@ -785,6 +837,11 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
             }
         });
     }
+    if (d.compositor->resources.active()) {
+        QString error;
+        if (!d.compositor->resources.attach(*d.engine, &error))
+            return fail(error);
+    }
     d.engine->start();
     if (!d.engine->waitForStarted(5000))
         return fail(QStringLiteral("agent engine failed to start: ") + d.engine->errorString());
@@ -859,9 +916,14 @@ void AgentDesktop::teardown(const QString &sessionId)
     const QString ownerKey = it->second->info.ownerKey;
     auto desk = std::move(it->second);
     m_desks.erase(it);
-    if (desk->compositor->suspended && desk->engine->processId() > 1)
+    const bool scopeSuspended = desk->compositor->suspended && desk->compositor->resources.active();
+    if (scopeSuspended)
+        desk->compositor->freeze(false);
+    else if (desk->compositor->suspended && desk->engine->processId() > 1)
         ::kill(-pid_t(desk->engine->processId()), SIGCONT); // terminate just this private engine group
     killProc(desk->engine);
+    if (scopeSuspended && desk->compositor.use_count() > 1)
+        desk->compositor->freeze(true);
     if (desk->compositor->browserPairings.remove(desk->info.port))
         desk->compositor->writeBrowserPairings();
     if (!desk->configDir.isEmpty())

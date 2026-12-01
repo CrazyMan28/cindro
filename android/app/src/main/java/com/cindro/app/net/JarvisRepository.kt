@@ -486,6 +486,13 @@ class JarvisRepository(
 
     suspend fun getSettings(): JsonObject = client.request("settings.get").orThrow()
 
+    suspend fun desktopBudget(): JsonObject = client.request("desktop.budget.get").orThrow()
+
+    suspend fun setDesktopBudget(cpuPercent: Int, memoryMiB: Int): JsonObject =
+        client.request("desktop.budget.set", Params.of("cpu_percent" to cpuPercent, "memory_mib" to memoryMiB)).orThrow()
+
+    suspend fun desktopResourceUsage(): JsonObject = client.request("desktop.list").orThrow()
+
     /** Apply a settings patch (biometric tier). Caller MUST clear the BiometricPrompt. */
     suspend fun setSettings(patch: JsonObject) {
         client.request("settings.set", Params.of("patch" to patch)).orThrow()

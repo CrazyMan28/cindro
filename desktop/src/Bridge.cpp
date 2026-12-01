@@ -2374,6 +2374,20 @@ void Bridge::intelCall(const QString &method, const QVariantMap &params)
     request(method, params);
 }
 
+namespace {
+bool desktopBudgetMethod(const QString &method)
+{
+    return method == QStringLiteral("desktop.budget.get") || method == QStringLiteral("desktop.budget.set") ||
+           method == QStringLiteral("desktop.list");
+}
+} // namespace
+
+void Bridge::desktopBudgetCall(const QString &method, const QVariantMap &params)
+{
+    if (desktopBudgetMethod(method))
+        request(method, params);
+}
+
 void Bridge::teamCall(const QString &method, const QVariantMap &params)
 {
     if (!(method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
@@ -5329,6 +5343,10 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             emit errorOccurred(msg);
             return;
         }
+        if (desktopBudgetMethod(method)) {
+            emit desktopBudgetResult(method, {}, msg);
+            return;
+        }
         if (method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
             || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team."))) {
             emit teamResult(method, {}, code == QStringLiteral("unknown_method")
@@ -6121,6 +6139,8 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         loadRecoveryPinStatus();
     } else if (method == QStringLiteral("task.list")) {
         emit tasksListed(result.value(QStringLiteral("tasks")).toList());
+    } else if (desktopBudgetMethod(method)) {
+        emit desktopBudgetResult(method, result, QString());
     } else if (method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
                || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team."))) {
         if (ctx == QStringLiteral("__voice_conversation__")) {

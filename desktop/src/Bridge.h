@@ -529,6 +529,7 @@ public:
     Q_INVOKABLE void policyCall(const QString &method, const QVariantMap &params = {});
     // E13 the team: bots.* / inbox.* / ledger.* / team.* -> teamResult(method, result, error).
     Q_INVOKABLE void teamCall(const QString &method, const QVariantMap &params = {});
+    Q_INVOKABLE void desktopBudgetCall(const QString &method, const QVariantMap &params = {});
     // E14: profiles / usage / capacity / admission / capabilities / auth health
     // -> intelResult(method, result, error).
     Q_INVOKABLE void intelCall(const QString &method, const QVariantMap &params = {});
@@ -868,6 +869,7 @@ public:
 signals:
     void policyResult(const QString &method, const QVariantMap &result, const QString &error);
     void teamResult(const QString &method, const QVariantMap &result, const QString &error);
+    void desktopBudgetResult(const QString &method, const QVariantMap &result, const QString &error);
     void teamChanged();
     void intelResult(const QString &method, const QVariantMap &result, const QString &error);
     void uiPrefsChanged();
