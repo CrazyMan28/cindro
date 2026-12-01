@@ -62,6 +62,8 @@ import com.cindro.app.ui.chat.TypingIndicator
 import com.cindro.app.ui.chat.WidgetBubble
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.face.BotFace
+import com.cindro.app.ui.face.FaceSignals
+import com.cindro.app.ui.face.FaceStates
 import com.cindro.app.ui.face.BotAppearancePicker
 import com.cindro.app.ui.theme.ChoiceField
 import com.cindro.app.ui.theme.TimeField
@@ -125,6 +127,7 @@ fun ExecutiveOnboardingScreen(
     val executive = setup.getAsJsonObject("executive") ?: JsonObject()
     val face = executive.getAsJsonObject("face") ?: JsonObject()
     val messages = remember(sid) { mutableStateMapOf<Int, BrainEvent>() }
+    val activeTools = remember(sid) { mutableStateMapOf<String, Unit>() }
     val widgetState = remember(sid) { mutableStateMapOf<String, String>() }
     val ordered by remember(sid) {
         derivedStateOf {
@@ -242,8 +245,11 @@ fun ExecutiveOnboardingScreen(
                     if (ev.role == "assistant") partial = ""
                 }
                 "message_delta" -> partial = (partial + ev.text.orEmpty()).take(12_000)
-                "turn_started" -> { busy = true; partial = ""; error = "" }
+                "tool_call" -> ev.callId?.let { activeTools[it] = Unit }
+                "tool_result" -> ev.callId?.let { activeTools.remove(it) }
+                "turn_started" -> { busy = true; partial = ""; error = ""; activeTools.clear() }
                 "final", "error" -> {
+                    activeTools.clear()
                     busy = false
                     sending = false
                     partial = ""
@@ -305,7 +311,14 @@ fun ExecutiveOnboardingScreen(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             BotFace(body = face.text("body"), color = face.text("colour"),
-                state = if (!online) "offline" else if (busy) "thinking" else "idle", size = 44.dp)
+                personality = face.text("personality"),
+                state = FaceStates.from(FaceSignals(
+                    available = online,
+                    awaitingApproval = approvals.values.any { it.sessionId == sid },
+                    toolRunning = activeTools.isNotEmpty(),
+                    modelTurn = busy,
+                )),
+                size = 44.dp)
             Column(Modifier.weight(1f).padding(start = 8.dp)) {
                 Text(executive.text("name").ifEmpty { "Executive setup" }, color = JarvisPalette.TextPrimary)
                 val selectedProvider = providers.firstOrNull { it.text("id") == selection.text("provider") }

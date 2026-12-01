@@ -1563,8 +1563,7 @@ private:
     struct FaceTrack {
         qint64 lastEventMs = 0;   // any event (surprised window)
         qint64 completedAtMs = 0; // last CLEAN turn end (happy window)
-        bool toolRunning = false; // ToolCall seen, its ToolResult not yet
-        bool askingUser = false;  // the in-flight tool is ask_user (blocked)
+        QHash<QString, bool> tools; // active call ID -> whether it is waiting for an answer
         bool turnErrored = false; // an Error arrived this turn (no "done")
     };
     QHash<QString, FaceTrack> m_faceTrack;

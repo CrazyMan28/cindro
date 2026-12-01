@@ -13,7 +13,7 @@ ColumnLayout {
     spacing: 6
 
     Text { text: root.label; color: Tokens.mut; font.family: Tokens.fontSans; font.pixelSize: 13 }
-    ComboBox {
+    CindroComboBox {
         id: combo
         Layout.fillWidth: true
         implicitHeight: 42
@@ -48,7 +48,7 @@ ColumnLayout {
             border.color: combo.activeFocus ? Tokens.blue : Tokens.line2
             Behavior on color { ColorAnimation { duration: Theme.reducedMotion ? 0 : Tokens.motionFast } }
         }
-        popup: Popup {
+        popup: CindroPopup {
             id: choices
             y: combo.height + 4
             width: combo.width
@@ -73,7 +73,7 @@ ColumnLayout {
             }
             contentItem: ColumnLayout {
                 spacing: 4
-                TextField {
+                CindroTextField {
                     id: query
                     Layout.fillWidth: true
                     visible: root.searchable
@@ -95,10 +95,10 @@ ColumnLayout {
                     clip: true
                     model: choices.visible ? choices.matches : []
                     boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar {}
+                    ScrollBar.vertical: CindroScrollBar {}
                     Keys.onReturnPressed: choices.choose(currentIndex)
                     Keys.onSpacePressed: choices.choose(currentIndex)
-                    delegate: ItemDelegate {
+                    delegate: CindroItemDelegate {
                         id: option
                         required property var modelData
                         required property int index

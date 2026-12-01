@@ -163,7 +163,7 @@ Item {
             width: parent.width
             spacing: 0
 
-            TextField {
+            CindroTextField {
                 id: searchField
                 Layout.fillWidth: true
                 leftPadding: 18; rightPadding: 18; topPadding: 16; bottomPadding: 16

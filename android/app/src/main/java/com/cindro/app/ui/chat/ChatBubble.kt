@@ -609,6 +609,7 @@ private fun DiffBubble(item: ChatItem.Diff) {
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval, String) -> Unit) {
+    val detailed = LocalDetailedChat.current
     val riskColor = when (item.risk.lowercase()) {
         "high" -> JarvisPalette.Error
         "medium" -> JarvisPalette.Accent
@@ -619,7 +620,7 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Warning, contentDescription = null, tint = riskColor, modifier = Modifier.height(18.dp))
                 Text(
-                    text = "  Approval needed · ${item.risk.uppercase()}",
+                    text = "  Needs your approval",
                     style = MaterialTheme.typography.titleMedium,
                     color = riskColor,
                 )
@@ -630,13 +631,17 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                 // E08.09: the same structured card as the desktop.
                 Text(card.title, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
                 if (card.why.isNotBlank()) {
-                    Text("Why: ${card.why}", color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                    Text(card.why, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
                 }
-                Text(
-                    "What: ${card.what}" + if (card.target.isNotBlank()) "  →  ${card.target}" else "",
-                    color = JarvisPalette.TextSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                if (item.summary.isNotBlank() && item.summary != card.title && item.summary != card.why)
+                    Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+                if (detailed) {
+                    Text(
+                        "What: ${card.what}" + if (card.target.isNotBlank()) "  →  ${card.target}" else "",
+                        color = JarvisPalette.TextSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 card.detailText?.takeIf { it.isNotBlank() }?.let {
                     Spacer(Modifier.height(6.dp))
                     if (card.detailKind == "diff") DiffBlock(it) else MonoBlock(it.take(4000))
@@ -649,7 +654,7 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                     Text("Safer: ${card.safer.joinToString(" · ")}", color = JarvisPalette.TextSecondary,
                         style = MaterialTheme.typography.labelSmall)
                 }
-                if (card.actionHash.isNotBlank()) {
+                if (detailed && card.actionHash.isNotBlank()) {
                     Text("action ${card.actionHash.take(12)} · policy rev ${card.policyRev}",
                         color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall)
                 }

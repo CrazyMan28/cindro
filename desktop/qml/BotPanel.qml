@@ -171,7 +171,7 @@ Rectangle {
                     ColumnLayout {
                         visible: bp.choosingVoice
                         Layout.fillWidth: true
-                        ComboBox {
+                        CindroComboBox {
                             id: botVoice
                             Layout.fillWidth: true
                             model: bp.voiceOptions
@@ -281,7 +281,7 @@ Rectangle {
         property bool faint: false
         signal clicked()
         Layout.fillWidth: true
-        implicitHeight: Math.max(40, prCol.implicitHeight + 18)
+        implicitHeight: Math.max(40, prCol.implicitHeight + 18, prValue.visible ? prValue.implicitHeight + 18 : 0)
         radius: 12
         color: prMa.containsMouse && pr.clickable ? Tokens.s2 : "transparent"
         RowLayout {
@@ -292,9 +292,27 @@ Rectangle {
                 Layout.fillWidth: true; spacing: 1
                 Text { Layout.fillWidth: true; text: pr.text; color: pr.faint ? Tokens.faint : Tokens.fg; font.family: Theme.fontSans
                        font.pixelSize: pr.faint ? 12 : 13; wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight }
-                Text { visible: pr.sub.length > 0; text: pr.sub; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                Text {
+                    Layout.fillWidth: true
+                    visible: pr.sub.length > 0
+                    text: pr.sub
+                    color: Tokens.faint
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
             }
-            Text { visible: pr.value.length > 0; text: pr.value; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+            Text {
+                id: prValue
+                Layout.maximumWidth: Math.max(0, pr.width * 0.54)
+                visible: pr.value.length > 0
+                text: pr.value
+                textFormat: Text.PlainText
+                color: Tokens.mut
+                font.family: Theme.fontSans
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
             Icon { visible: pr.chevron; name: "right"; size: 14; color: Tokens.faint }
         }
         MouseArea { id: prMa; anchors.fill: parent; hoverEnabled: true; enabled: pr.clickable; cursorShape: Qt.PointingHandCursor; onClicked: pr.clicked() }

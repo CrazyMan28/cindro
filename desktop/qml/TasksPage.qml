@@ -84,7 +84,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
-            TextField {
+            CindroTextField {
                 id: newTask
                 Layout.fillWidth: true
                 placeholderText: "Describe a task — say “on my laptop” or “use my real screen” to place it"

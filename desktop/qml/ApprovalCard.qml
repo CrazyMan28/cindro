@@ -59,7 +59,9 @@ Item {
                     Layout.fillWidth: true
                     Text {
                         Layout.fillWidth: true
-                        text: card.c.title || card.ask.question || "Approval needed"
+                        readonly property string summary: card.ask.question || card.c.title || qsTr("Approval needed")
+                        text: summary.replace(/^admin wants to /i, "").replace(/^./, letter => letter.toUpperCase())
+                        textFormat: Text.PlainText
                         color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold
                         wrapMode: Text.WordWrap
                     }

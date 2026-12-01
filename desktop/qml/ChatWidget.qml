@@ -40,7 +40,7 @@ Rectangle {
     border.color: Theme.hairline
     radius: Theme.radius
 
-    component CardAction: Button {
+    component CardAction: CindroButton {
         id: action
         property string glyph: ""
         implicitWidth: 32

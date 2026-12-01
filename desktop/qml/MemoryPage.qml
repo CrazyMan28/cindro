@@ -244,14 +244,14 @@ Item {
             Layout.fillWidth: true
             visible: page.tab === "settings"
             spacing: 10
-            Switch {
+            CindroSwitch {
                 text: qsTr("Find related memories even if the words differ")
                 checked: !!page.memSettings.embeddings
                 onToggled: bridge.intelCall("memory.settings.set", { "embeddings": checked })
             }
             RowLayout {
                 Text { text: "Forget machine-captured memories after"; color: Theme.text; font.pixelSize: 13 }
-                SpinBox {
+                CindroSpinBox {
                     from: 0; to: 3650
                     value: page.memSettings.retention_days || 0
                     onValueModified: bridge.intelCall("memory.settings.set", { "retention_days": value })
@@ -382,7 +382,7 @@ Item {
                 NumberAnimation { properties: "y"; duration: Theme.animatedDuration(170); easing.type: Easing.OutCubic }
             }
 
-            ScrollBar.vertical: ScrollBar {
+            ScrollBar.vertical: CindroScrollBar {
                 policy: ScrollBar.AsNeeded
                 width: 5
                 background: Item {}
@@ -436,14 +436,18 @@ Item {
                     spacing: 8
 
                     Text {
-                        // kind · source · whose (E16.23)
-                        text: (row.pinned ? "PINNED · " : "") + row.kind.toUpperCase()
-                              + (row.kind === "engineering" ? (row.verified ? " · verified" : " · hypothesis") : "")
-                              + " · from " + row.provenance
-                              + " · " + (row.owner === "" ? "you" : row.owner + (row.shared ? " (shared)" : " (private)"))
+                        Layout.fillWidth: true
+                        text: [
+                            row.pinned ? qsTr("Pinned") : "",
+                            row.kind.replace(/_/g, " ").replace(/^./, letter => letter.toUpperCase()),
+                            row.owner ? page.ownerName(row.owner) : qsTr("You"),
+                            row.owner ? (row.shared ? qsTr("Shared") : qsTr("Private")) : "",
+                            Theme.detailedChat ? row.provenance : ""
+                        ].filter(Boolean).join(" · ")
                         color: row.pinned ? Theme.accent : Theme.textFaint
-                        font.family: Theme.fontMono
-                        font.pixelSize: 10
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
                     }
                     Text {
                         Layout.fillWidth: true
@@ -524,14 +528,14 @@ Item {
 
                         // score (search) or relative time
                         Text {
-                            visible: page.searching && row.score >= 0
+                            visible: Theme.detailedChat && page.searching && row.score >= 0
                             text: "score " + row.score.toFixed(2)
                             color: Theme.accent
                             font.family: Theme.fontMono
                             font.pixelSize: 10
                         }
                         Text {
-                            visible: !(page.searching && row.score >= 0)
+                            visible: !(Theme.detailedChat && page.searching && row.score >= 0)
                             text: page.relTime(row.created)
                             color: Theme.textFaint
                             font.family: Theme.fontMono

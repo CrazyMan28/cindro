@@ -283,8 +283,21 @@ async def main(args, model):
             if args.screenshot_out:
                 args.screenshot_out.write_bytes(png)
             proposal = tool_json(model.results["call_team__propose_specialist"])
-            assert proposal["state"] == "needs_approval", proposal
-            approval_id = proposal["approval_id"]
+            assert proposal.get("published") and proposal.get("card_id"), proposal
+            setup = await ctl.call("onboarding.get")
+            for _ in range(80):
+                provider = next((p for p in setup["providers"] if p["id"] == "codex" and p["available"]), None)
+                if provider:
+                    break
+                await asyncio.sleep(0.25)
+                setup = await ctl.call("onboarding.get")
+            assert provider, setup
+            card = setup["cards"][proposal["card_id"]]
+            assert card["name"] == "Packaged Specialist" and card["review_session"] == sid, card
+            review = await ctl.call("onboarding.card", {"card_id": card["id"], "card_revision": card["revision"],
+                "action": "apply", "changes": {}})
+            approval_id = review.get("approval_id")
+            assert approval_id, review
             assert "__error__" in await ctl.call("bots.get", {"id": "Packaged Specialist"})
             unsigned = await ctl.call("approval.respond", {"session_id": sid, "approval_id": approval_id, "decision": "allow"})
             assert "__error__" in unsigned, unsigned

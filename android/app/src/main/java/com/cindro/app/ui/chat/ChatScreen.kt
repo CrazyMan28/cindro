@@ -279,16 +279,20 @@ fun ChatScreen(
     val latestTool = state.items.lastOrNull { it is ChatItem.ToolCall } as? ChatItem.ToolCall
     val activeTool = state.busy && latestTool != null && latestTool.ok == null
     val approval = state.items.any { it is ChatItem.Approval && it.resolved == null }
-    val faceState = if (bot?.faceState == FaceStates.SLEEPING && !state.busy) FaceStates.SLEEPING else
-        FaceStates.from(FaceSignals(
-            available = connection == DeviceClient.State.CONNECTED,
-            awaitingUser = approval,
-            listening = voicePhase == VoiceController.Phase.RECORDING,
-            speaking = voicePhase == VoiceController.Phase.SPEAKING,
-            toolRunning = activeTool,
-            modelTurn = state.busy,
-            verifiedRecently = recentlyCompleted,
-        ))
+    val serverFace = bot?.faceState
+    val faceState = FaceStates.from(FaceSignals(
+        available = connection == DeviceClient.State.CONNECTED && serverFace != FaceStates.OFFLINE,
+        urgent = serverFace == FaceStates.ALERT,
+        awaitingApproval = approval || serverFace == FaceStates.APPROVAL,
+        awaitingUser = serverFace == FaceStates.BLOCKED,
+        paused = serverFace == FaceStates.SLEEPING && !state.busy,
+        listening = voicePhase == VoiceController.Phase.RECORDING,
+        speaking = voicePhase == VoiceController.Phase.SPEAKING,
+        toolRunning = activeTool,
+        workerRunning = serverFace == FaceStates.WORKING,
+        modelTurn = state.busy,
+        verifiedRecently = recentlyCompleted,
+    ))
     Scaffold(
         containerColor = JarvisPalette.Background,
         topBar = {

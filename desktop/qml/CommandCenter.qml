@@ -36,9 +36,9 @@ Rectangle {
         RowLayout {
             Text { text: "COMMAND CENTER"; color: Theme.accentBright; font.family: Theme.fontDisplay; font.pixelSize: 10; font.letterSpacing: Theme.trackWide }
             Item { Layout.fillWidth: true }
-            Button { text: "BRIEF ME"; onClicked: bridge.intelCall("briefing.run_now", { "kind": "briefing" }) }
-            Button { text: "RECAP"; onClicked: bridge.intelCall("briefing.run_now", { "kind": "recap" }) }
-            Button { text: "PREP TOMORROW"; onClicked: bridge.intelCall("briefing.run_now", { "kind": "prep" }) }
+            CindroButton { text: "BRIEF ME"; onClicked: bridge.intelCall("briefing.run_now", { "kind": "briefing" }) }
+            CindroButton { text: "RECAP"; onClicked: bridge.intelCall("briefing.run_now", { "kind": "recap" }) }
+            CindroButton { text: "PREP TOMORROW"; onClicked: bridge.intelCall("briefing.run_now", { "kind": "prep" }) }
         }
         Repeater {
             model: [["NOW", cc.info.active || [], function (x) { return (x.title || x.task_id || "work") + " — " + (x.activity || "") }],

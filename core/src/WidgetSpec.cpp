@@ -10,6 +10,7 @@
 #include <QXmlStreamReader>
 #include <QtEndian>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -137,6 +138,40 @@ bool svg(const QJsonValue &value)
         }
     }
     return !reader.hasError() && count > 0;
+}
+
+const QHash<QString, QStringList> &componentProperties()
+{
+    static const QHash<QString, QStringList> properties{
+        {u"column"_s, {u"children"_s}}, {u"row"_s, {u"children"_s}}, {u"grid"_s, {u"children"_s, u"cols"_s}},
+        {u"card"_s, {u"children"_s, u"title"_s}}, {u"section"_s, {u"children"_s, u"title"_s}},
+        {u"form"_s, {u"children"_s, u"title"_s}},
+        {u"text"_s, {u"text"_s, u"bold"_s, u"weight"_s, u"italic"_s, u"spacing"_s, u"line"_s, u"mono"_s, u"display"_s, u"maxLines"_s}},
+        {u"heading"_s, {u"text"_s, u"level"_s}}, {u"markdown"_s, {u"text"_s}},
+        {u"badge"_s, {u"text"_s}}, {u"icon"_s, {u"name"_s, u"text"_s}},
+        {u"rect"_s, {}}, {u"spacer"_s, {}}, {u"divider"_s, {u"vertical"_s}},
+        {u"progress"_s, {u"value"_s, u"label"_s, u"track"_s}},
+        {u"gauge"_s, {u"value"_s, u"label"_s, u"track"_s, u"min"_s, u"max"_s, u"unit"_s}},
+        {u"list"_s, {u"rows"_s}}, {u"timeline"_s, {u"rows"_s}}, {u"table"_s, {u"rows"_s, u"headers"_s}},
+        {u"link"_s, {u"text"_s, u"url"_s}}, {u"image"_s, {u"url"_s, u"alt"_s}},
+        {u"svg"_s, {u"svg"_s}}, {u"canvas"_s, {u"ops"_s}},
+        {u"button"_s, {u"text"_s, u"textColor"_s, u"action"_s}},
+        {u"pager"_s, {u"pages"_s, u"page"_s, u"dots"_s}}, {u"tabs"_s, {u"pages"_s, u"page"_s, u"labels"_s}},
+        {u"accordion"_s, {u"pages"_s, u"page"_s, u"labels"_s}},
+        {u"carousel"_s, {u"pages"_s, u"page"_s, u"labels"_s, u"dots"_s}},
+        {u"checkbox"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s}},
+        {u"switch"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s}},
+        {u"slider"_s, {u"label"_s, u"bind"_s, u"value"_s, u"min"_s, u"max"_s, u"step"_s, u"unit"_s, u"required"_s}},
+        {u"input"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s, u"minLength"_s, u"maxLength"_s, u"placeholder"_s}},
+        {u"textarea"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s, u"minLength"_s, u"maxLength"_s, u"placeholder"_s}},
+        {u"select"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s, u"options"_s}},
+        {u"radio"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s, u"options"_s}},
+        {u"segmented"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s, u"options"_s}},
+        {u"date"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s}},
+        {u"time"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s}},
+        {u"chart"_s, {u"kind"_s, u"labels"_s, u"series"_s, u"title"_s}}
+    };
+    return properties;
 }
 
 class Validator {
@@ -325,35 +360,7 @@ public:
     {
         if (!value.isObject() || depth > kMaxDepth || ++nodes > kMaxNodes)
             return reject(u"Widget exceeds its node or depth limit, or a node is not an object."_s);
-        static const QHash<QString, QStringList> properties{
-            {u"column"_s, {u"children"_s}}, {u"row"_s, {u"children"_s}}, {u"grid"_s, {u"children"_s, u"cols"_s}},
-            {u"card"_s, {u"children"_s, u"title"_s}}, {u"section"_s, {u"children"_s, u"title"_s}},
-            {u"form"_s, {u"children"_s, u"title"_s}},
-            {u"text"_s, {u"text"_s, u"bold"_s, u"weight"_s, u"italic"_s, u"spacing"_s, u"line"_s, u"mono"_s, u"display"_s, u"maxLines"_s}},
-            {u"heading"_s, {u"text"_s, u"level"_s}}, {u"markdown"_s, {u"text"_s}},
-            {u"badge"_s, {u"text"_s}}, {u"icon"_s, {u"name"_s, u"text"_s}},
-            {u"rect"_s, {}}, {u"spacer"_s, {}}, {u"divider"_s, {u"vertical"_s}},
-            {u"progress"_s, {u"value"_s, u"label"_s, u"track"_s}},
-            {u"gauge"_s, {u"value"_s, u"label"_s, u"track"_s, u"min"_s, u"max"_s, u"unit"_s}},
-            {u"list"_s, {u"rows"_s}}, {u"timeline"_s, {u"rows"_s}}, {u"table"_s, {u"rows"_s, u"headers"_s}},
-            {u"link"_s, {u"text"_s, u"url"_s}}, {u"image"_s, {u"url"_s, u"alt"_s}},
-            {u"svg"_s, {u"svg"_s}}, {u"canvas"_s, {u"ops"_s}},
-            {u"button"_s, {u"text"_s, u"textColor"_s, u"action"_s}},
-            {u"pager"_s, {u"pages"_s, u"page"_s, u"dots"_s}}, {u"tabs"_s, {u"pages"_s, u"page"_s, u"labels"_s}},
-            {u"accordion"_s, {u"pages"_s, u"page"_s, u"labels"_s}},
-            {u"carousel"_s, {u"pages"_s, u"page"_s, u"labels"_s, u"dots"_s}},
-            {u"checkbox"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s}},
-            {u"switch"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s}},
-            {u"slider"_s, {u"label"_s, u"bind"_s, u"value"_s, u"min"_s, u"max"_s, u"step"_s, u"unit"_s, u"required"_s}},
-            {u"input"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s, u"minLength"_s, u"maxLength"_s, u"placeholder"_s}},
-            {u"textarea"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s, u"minLength"_s, u"maxLength"_s, u"placeholder"_s}},
-            {u"select"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s, u"options"_s}},
-            {u"radio"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s, u"options"_s}},
-            {u"segmented"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s, u"options"_s}},
-            {u"date"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s}},
-            {u"time"_s, {u"label"_s, u"bind"_s, u"value"_s, u"required"_s}},
-            {u"chart"_s, {u"kind"_s, u"labels"_s, u"series"_s, u"title"_s}}
-        };
+        const auto &properties = componentProperties();
         const QJsonObject obj = value.toObject();
         const QString type = obj.value(u"type"_s).toString();
         const auto supported = properties.constFind(type);
@@ -551,6 +558,10 @@ QJsonObject renderTool()
     const QJsonObject children = array(node());
     properties.insert(u"children"_s, children);
     properties.insert(u"pages"_s, children);
+    QStringList componentTypes = componentProperties().keys();
+    std::sort(componentTypes.begin(), componentTypes.end());
+    properties.insert(u"type"_s, QJsonObject{{u"type"_s, u"string"_s},
+        {u"enum"_s, QJsonArray::fromStringList(componentTypes)}});
     properties.insert(u"state"_s, object);
     properties.insert(u"bindings"_s, object);
     const QJsonObject specSchema = node();

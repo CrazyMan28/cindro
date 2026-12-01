@@ -14,7 +14,7 @@ Item {
     required property Window win
     property bool dockedSurface: false
     property bool nativeFrame: false
-    readonly property bool compact: nativeFrame && width < 760
+    readonly property bool compact: width < (nativeFrame ? 760 : 950)
     // the AppShell this bar drives (palette, voice)
     property var shell: null
     property var overview: ({})
@@ -68,7 +68,7 @@ Item {
         Rectangle {
             id: search
             Layout.preferredWidth: Math.min(420, bar.width * 0.32)
-            Layout.minimumWidth: bar.nativeFrame ? 34 : 160
+            Layout.minimumWidth: 34
             implicitHeight: 26
             radius: 8
             color: Tokens.s2
@@ -79,7 +79,7 @@ Item {
                 Icon { name: "search"; size: 14; color: Tokens.faint }
                 Text { visible: search.width >= 90; Layout.fillWidth: true; text: "Search everything or ask"; color: Tokens.faint; font.pixelSize: 12; font.family: Theme.fontSans; elide: Text.ElideRight }
                 Rectangle {
-                    visible: !bar.nativeFrame || search.width >= 205
+                    visible: search.width >= 205
                     implicitWidth: kbd.implicitWidth + 10; implicitHeight: 17; radius: 5
                     color: "transparent"; border.width: 1; border.color: Tokens.line2
                     Text { id: kbd; anchors.centerIn: parent; text: "Ctrl K"; color: Tokens.mut; font.family: Theme.fontMono; font.pixelSize: 11 }
@@ -109,7 +109,7 @@ Item {
             Layout.alignment: Qt.AlignVCenter
             kind: !bridge.connected ? "bad" : (bridge.outboxCount > 0 ? "warn" : "ok")
             icon: "server"
-            text: bar.nativeFrame && bar.width < 1080 ? "" : description
+            text: bar.width < 1080 ? "" : description
             Accessible.name: description
             HoverHandler { id: connectionHover }
             ToolTip.text: description
@@ -119,7 +119,7 @@ Item {
             model: [["laptop", "Laptop"], ["phone", "Phone"]]
             delegate: RowLayout {
                 required property var modelData
-                visible: bar.hasDev(modelData[0]) && (!bar.nativeFrame || bar.width >= 1200)
+                visible: bar.hasDev(modelData[0]) && bar.width >= 1200
                 spacing: 5
                 Rectangle { width: 7; height: 7; radius: 3.5
                     color: bar.devOnline(modelData[0]) ? Tokens.green : Tokens.red }
@@ -127,10 +127,10 @@ Item {
             }
         }
 
-        ModeChip { visible: !bar.nativeFrame || bar.width >= 500; Layout.alignment: Qt.AlignVCenter }
+        ModeChip { visible: bar.width >= (bar.nativeFrame ? 500 : 800); Layout.alignment: Qt.AlignVCenter }
 
         Seg {
-            visible: !bar.nativeFrame || bar.width >= 550
+            visible: bar.width >= (bar.nativeFrame ? 550 : 840)
             small: true
             options: [["simple", "Simple"], ["detailed", "Detailed"]]
             value: Theme.detailedChat ? "detailed" : "simple"
@@ -181,6 +181,12 @@ Item {
         Layout.alignment: Qt.AlignVCenter
         implicitWidth: 30
         implicitHeight: 30
+        activeFocusOnTab: visible
+        Accessible.role: Accessible.Button
+        Accessible.name: tip
+        Accessible.onPressAction: clicked()
+        Keys.onReturnPressed: clicked()
+        Keys.onSpacePressed: clicked()
 
         Rectangle {
             id: tbBg
@@ -190,7 +196,7 @@ Item {
                    ? (tb.danger ? Qt.rgba(1, 0.42, 0.42, 0.16) : Theme.surfaceStrong)
                    : "transparent"
             border.width: 1
-            border.color: ma.containsMouse
+            border.color: tb.activeFocus ? Tokens.blue : ma.containsMouse
                           ? (tb.danger ? Qt.rgba(1, 0.42, 0.42, 0.35) : Theme.hairline)
                           : "transparent"
             Behavior on color { ColorAnimation { duration: 110 } }

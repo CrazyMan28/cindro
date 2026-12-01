@@ -24,7 +24,7 @@ Rectangle {
                                  : variant === "ghost" ? (ma.containsMouse ? Tokens.s3 : "transparent")
                                  : (ma.containsMouse ? Tokens.s4 : Tokens.s3)
     readonly property color inkC: variant === "pri" ? Theme.inkOnAccent
-                                : variant === "amber" ? "#1a1000"
+                                : variant === "amber" ? Theme.inkFor(Tokens.amber)
                                 : variant === "danger" ? "#ffb3b5"
                                 : variant === "ghost" ? (ma.containsMouse ? Tokens.fg : Tokens.mut)
                                 : Tokens.fg

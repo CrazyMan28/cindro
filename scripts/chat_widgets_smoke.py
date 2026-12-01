@@ -245,7 +245,7 @@ async def try_real_tool_calls(daemon, model):
                                                        "parameters": widget["inputSchema"]}}
         prompts = [
             ("gauge", "How much RAM is Cindro Core using? I'd like a live memory gauge I can glance at."),
-            ("quiz", "Give me a one-question true or false quiz about networking with immediate answer feedback."),
+            ("quiz", "Give me an interactive true or false quiz about the Moon's orbit. Write an original question and show feedback after the answer."),
         ]
 
         def nodes(spec):
@@ -256,8 +256,8 @@ async def try_real_tool_calls(daemon, model):
 
         for expected, prompt in prompts:
             messages = [{"role": "system", "content": "You are Cindro. Use the supplied tool for useful interactive replies. "
-                         "Quizzes have buttons with true or false action.correct. Live gauges bind a null state key "
-                         "to the measured value. Never use invented readings for a live metric."},
+                         "Quizzes have buttons with true or false action.correct. For live RAM, use the existing gauge "
+                         "component and bind a null state key to core.memory_percent. Never use invented readings."},
                         {"role": "user", "content": prompt}]
             payload = {"model": model, "stream": False, "max_tokens": 160 if expected == "gauge" else 220,
                        "tools": [function], "messages": messages,
@@ -274,13 +274,20 @@ async def try_real_tool_calls(daemon, model):
             errors = []
             for tool in message.get("tool_calls", []):
                 call = tool["function"]
-                arguments = json.loads(call["arguments"]) if isinstance(call["arguments"], str) else call["arguments"]
+                if call["name"] != widget["name"]:
+                    errors.append("model did not choose the advertised widget tool")
+                    continue
+                try:
+                    arguments = json.loads(call["arguments"]) if isinstance(call["arguments"], str) else call["arguments"]
+                except ValueError:
+                    errors.append("model returned incomplete JSON arguments")
+                    continue
                 status, result = await mcp(auth, "tools/call", {"name": call["name"], "arguments": arguments})
                 if status == 200 and not result["result"].get("isError"):
                     spec = arguments["spec"]
                     if expected == "quiz":
                         answers = [node.get("action", {}).get("correct") for node in nodes(spec) if node["type"] == "button"]
-                        if True in answers and False in answers:
+                        if True in answers and False in answers and "moon" in json.dumps(spec).lower():
                             accepted.append(spec["type"])
                     elif "core.memory_percent" in spec.get("bindings", {}).values() and any(
                         node["type"] == "gauge" for node in nodes(spec)

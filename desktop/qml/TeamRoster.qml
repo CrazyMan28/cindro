@@ -67,13 +67,13 @@ ColumnLayout {
             text: roster.error
             color: Theme.danger; font.pixelSize: 11
         }
-        Button {
+        CindroButton {
             text: Theme.detailedChat ? "DETAILED" : "SIMPLE"
             onClicked: bridge.setUiPrefs({ "detail": Theme.detailedChat ? "simple" : "detailed" })
             ToolTip.visible: hovered
             ToolTip.text: "Detailed also shows temporary workers"
         }
-        Button { text: "HIRE"; onClicked: hireDlg.open() }
+        CindroButton { text: "HIRE"; onClicked: hireDlg.open() }
     }
 
     Flow {
@@ -125,7 +125,7 @@ ColumnLayout {
     }
 
     // ---- the bot panel (E13.11) --------------------------------------------------------
-    Popup {
+    CindroPopup {
         id: panelPop
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -187,7 +187,7 @@ ColumnLayout {
                 delegate: RowLayout {
                     required property var modelData
                     Text { text: modelData.text; color: Theme.text; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true; Layout.maximumWidth: 420 }
-                    Button {
+                    CindroButton {
                         text: "HIDE"
                         onClicked: bridge.teamCall("bots.suggestion.hide", { "id": panelPop.b.id, "suggestion_id": modelData.id })
                     }
@@ -195,30 +195,30 @@ ColumnLayout {
             }
             RowLayout {
                 spacing: 8
-                Button {
+                CindroButton {
                     text: "OPEN CHAT"
                     enabled: panelPop.b.kind !== "worker"
                     onClicked: { bridge.teamCall("bots.standing", { "id": panelPop.b.id }); panelPop.close() }
                 }
-                Button {
+                CindroButton {
                     visible: panelPop.b.stage !== "trusted" && panelPop.b.kind !== "worker"
                     text: panelPop.b.stage === "observe" ? "MAKE SUPERVISED" : "TRUST (FINGERPRINT)"
                     onClicked: bridge.teamCall("bots.stage.set", { "id": panelPop.b.id,
                                                                    "stage": panelPop.b.stage === "observe" ? "supervised" : "trusted" })
                 }
-                Button {
+                CindroButton {
                     visible: panelPop.b.kind === "specialist"
                     text: panelPop.b.archived ? "RESTORE" : "ARCHIVE"
                     onClicked: bridge.teamCall(panelPop.b.archived ? "bots.restore" : "bots.archive", { "id": panelPop.b.id })
                 }
                 Item { Layout.fillWidth: true }
-                Button { text: "CLOSE"; onClicked: panelPop.close() }
+                CindroButton { text: "CLOSE"; onClicked: panelPop.close() }
             }
         }
     }
 
     // ---- hire a specialist directly (the user is hiring: no proposal needed) ----
-    Popup {
+    CindroPopup {
         id: hireDlg
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -230,19 +230,19 @@ ColumnLayout {
             spacing: 8
             Text { text: "Hire a specialist"; color: Theme.text; font.pixelSize: 15; font.weight: Font.DemiBold }
             Text { text: "New bots start supervised: every change asks you first."; color: Theme.textMuted; font.pixelSize: 11 }
-            TextField { id: hName; placeholderText: "Name"; Layout.fillWidth: true }
-            TextField { id: hPers; placeholderText: "Personality (one line)"; Layout.fillWidth: true }
-            ComboBox { id: hBody; model: ["blob", "star", "flower", "drop", "circle", "cloud", "clover"]; Layout.fillWidth: true }
-            CheckBox { id: hObserve; text: "Start in Observe (suggestions only)" }
+            CindroTextField { id: hName; placeholderText: "Name"; Layout.fillWidth: true }
+            CindroTextField { id: hPers; placeholderText: "Personality (one line)"; Layout.fillWidth: true }
+            CindroComboBox { id: hBody; model: ["blob", "star", "flower", "drop", "circle", "cloud", "clover"]; Layout.fillWidth: true }
+            CindroCheckBox { id: hObserve; text: "Start in Observe (suggestions only)" }
             // E21.09: pick the bot's folder on this laptop (two-way sync with its server workspace)
-            CheckBox { id: hSync; text: "Give it a folder on this laptop (syncs both ways)"; checked: true }
-            TextField { id: hFolder; visible: hSync.checked; Layout.fillWidth: true
+            CindroCheckBox { id: hSync; text: "Give it a folder on this laptop (syncs both ways)"; checked: true }
+            CindroTextField { id: hFolder; visible: hSync.checked; Layout.fillWidth: true
                         placeholderText: bridge.defaultBotFolder(hName.text.trim() || "Bot")
                         text: "" }
             RowLayout {
                 Item { Layout.fillWidth: true }
-                Button { text: "CANCEL"; onClicked: hireDlg.close() }
-                Button {
+                CindroButton { text: "CANCEL"; onClicked: hireDlg.close() }
+                CindroButton {
                     text: "HIRE"
                     enabled: hName.text.trim().length > 0
                     onClicked: {

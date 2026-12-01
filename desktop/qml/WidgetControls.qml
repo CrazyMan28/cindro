@@ -38,7 +38,7 @@ ColumnLayout {
         border.color: field.errorKey ? Theme.danger : focused ? Theme.accent : Theme.hairline
         Behavior on border.color { ColorAnimation { duration: Theme.animatedDuration(120) } }
     }
-    component ChoiceButton: Button {
+    component ChoiceButton: CindroButton {
         id: choice
         property bool selected: false
         font.family: Theme.fontSans
@@ -65,7 +65,7 @@ ColumnLayout {
             Behavior on color { ColorAnimation { duration: Theme.animatedDuration(120) } }
         }
     }
-    component NumberField: SpinBox {
+    component NumberField: CindroSpinBox {
         id: number
         editable: true
         font.family: Theme.fontSans
@@ -116,7 +116,7 @@ ColumnLayout {
 
     Component {
         id: switchControl
-        Switch {
+        CindroSwitch {
             id: toggle
             text: field.label
             checked: !!field.value
@@ -150,7 +150,7 @@ ColumnLayout {
     }
     Component {
         id: checkControl
-        CheckBox {
+        CindroCheckBox {
             id: check
             text: field.label
             checked: !!field.value
@@ -184,7 +184,7 @@ ColumnLayout {
     Component {
         id: sliderControl
         RowLayout {
-            Slider {
+            CindroSlider {
                 id: slider
                 Layout.fillWidth: true
                 from: Number(field.node.min ?? 0)
@@ -227,7 +227,7 @@ ColumnLayout {
     }
     Component {
         id: inputControl
-        TextField {
+        CindroTextField {
             id: input
             text: field.value === null ? "" : String(field.value)
             placeholderText: String(field.node.placeholder || "")
@@ -245,7 +245,7 @@ ColumnLayout {
     }
     Component {
         id: textControl
-        TextArea {
+        CindroTextArea {
             id: area
             text: field.value === null ? "" : String(field.value)
             property bool userEditing: false
@@ -271,7 +271,7 @@ ColumnLayout {
     }
     Component {
         id: selectControl
-        ComboBox {
+        CindroComboBox {
             id: select
             textRole: "label"
             valueRole: "value"
@@ -296,7 +296,7 @@ ColumnLayout {
         ColumnLayout {
             Repeater {
                 model: field.options
-                delegate: RadioButton {
+                delegate: CindroRadioButton {
                     id: optionButton
                     required property var modelData
                     text: modelData.label
@@ -355,7 +355,7 @@ ColumnLayout {
                 field.edited(String(yearField.value) + "-" + String(monthField.currentIndex + 1).padStart(2, "0")
                              + "-" + String(day).padStart(2, "0"))
             }
-            ComboBox {
+            CindroComboBox {
                 id: monthField
                 Layout.fillWidth: true
                 model: Array.from({length: 12}, (_, index) => Qt.locale().standaloneMonthName(index, Locale.ShortFormat))

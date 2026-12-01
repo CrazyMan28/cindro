@@ -176,7 +176,7 @@ Item {
             RowLayout {
                 visible: companionTools.expanded
                 Layout.fillWidth: true
-                TextField {
+                CindroTextField {
                     id: query
                     Layout.fillWidth: true
                     Accessible.name: qsTr("Search companion tools")
@@ -184,7 +184,7 @@ Item {
                     color: Tokens.fg
                     background: Rectangle { color: Tokens.s2; radius: 8; border.color: Tokens.line2 }
                 }
-                ComboBox {
+                CindroComboBox {
                     id: companion
                     Accessible.name: qsTr("Companion")
                     Layout.maximumWidth: 160
@@ -208,7 +208,7 @@ Item {
                 clip: true
                 spacing: 4
                 model: companionTools.searchResults
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
                 delegate: Rectangle {
                     id: accessRow
                     required property var modelData
@@ -351,7 +351,7 @@ Item {
             model: mcpModel
             boundsBehavior: Flickable.StopAtBounds
 
-            ScrollBar.vertical: ScrollBar {
+            ScrollBar.vertical: CindroScrollBar {
                 policy: ScrollBar.AsNeeded
                 width: 5
                 background: Item {}
@@ -569,7 +569,7 @@ Item {
                 model: cliMcpModel
                 boundsBehavior: Flickable.StopAtBounds
 
-                ScrollBar.vertical: ScrollBar {
+                ScrollBar.vertical: CindroScrollBar {
                     policy: ScrollBar.AsNeeded
                     width: 5
                     background: Item {}
@@ -676,7 +676,7 @@ Item {
     }
 
     // ===== Add MCP server dialog ============================================
-    Popup {
+    CindroPopup {
         id: addDialog
         anchors.centerIn: Overlay.overlay
         width: Math.min(page.width - 40, 420)
@@ -852,7 +852,7 @@ Item {
                             anchors.fill: parent
                             anchors.margins: 8
                             clip: true
-                            TextArea {
+                            CindroTextArea {
                                 id: pasteField
                                 placeholderText: "{ \"mcpServers\": { \"my-server\": { \"url\": \"https://…\", \"headers\": { \"Authorization\": \"Bearer …\" } } } }"
                                 placeholderTextColor: Theme.textFaint

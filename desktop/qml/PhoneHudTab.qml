@@ -97,7 +97,7 @@ Item {
     Flickable {
         anchors.fill: parent
         contentWidth: width; contentHeight: _hudCol.implicitHeight + 24; clip: true
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
 
         ColumnLayout {
             id: _hudCol; width: parent.width; spacing: 14
@@ -313,7 +313,7 @@ Item {
                     }
                     RowLayout {
                         Layout.fillWidth: true; spacing: 8
-                        TextField {
+                        CindroTextField {
                             id: _hudAlertField; Layout.fillWidth: true; placeholderText: "Alert message…"
                             background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _hudAlertField.activeFocus ? Theme.danger : Theme.hairlineSoft; border.width: 1 }
                             color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32

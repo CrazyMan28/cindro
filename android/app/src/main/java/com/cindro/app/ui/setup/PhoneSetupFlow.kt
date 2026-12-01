@@ -238,11 +238,11 @@ private fun StepScaffold(
 private fun Btn(text: String, primary: Boolean, busy: Boolean = false, onClick: () -> Unit) {
     Box(
         Modifier.fillMaxWidth().height(50.dp)
-            .background(if (primary) JarvisPalette.TextPrimary else JarvisPalette.SurfaceVariant, RoundedCornerShape(99.dp))
+            .background(if (primary) JarvisPalette.Accent else JarvisPalette.SurfaceVariant, RoundedCornerShape(99.dp))
             .clickable(enabled = !busy, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(if (busy) "…" else text, color = if (primary) Color.Black else JarvisPalette.TextPrimary,
+        Text(if (busy) "…" else text, color = if (primary) JarvisPalette.OnAccent else JarvisPalette.TextPrimary,
             fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     }
 }
@@ -507,8 +507,8 @@ private fun Seg(value: String, onPick: (String) -> Unit) {
     Row(Modifier.background(JarvisPalette.SurfaceVariant, RoundedCornerShape(99.dp)).padding(3.dp)) {
         listOf("off" to "Off", "ask" to "Ask", "on" to "On").forEach { (k, l) ->
             val sel = k == value
-            Text(l, color = if (sel) Color.Black else JarvisPalette.TextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
-                modifier = Modifier.background(if (sel) JarvisPalette.TextPrimary else Color.Transparent, RoundedCornerShape(99.dp))
+            Text(l, color = if (sel) JarvisPalette.OnAccent else JarvisPalette.TextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.background(if (sel) JarvisPalette.Accent else Color.Transparent, RoundedCornerShape(99.dp))
                     .clickable { onPick(k) }.padding(horizontal = 11.dp, vertical = 5.dp))
         }
     }

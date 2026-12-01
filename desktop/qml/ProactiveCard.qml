@@ -76,22 +76,22 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             Text { Layout.fillWidth: true; text: qsTr("Digest interval (minutes)"); color: Tokens.mut; font.pixelSize: 13 }
-            SpinBox { from: 15; to: 720; stepSize: 15; value: pc.cfg.digest_every_min || 120; onValueModified: pc.set("digest_every_min", value) }
+            CindroSpinBox { from: 15; to: 720; stepSize: 15; value: pc.cfg.digest_every_min || 120; onValueModified: pc.set("digest_every_min", value) }
         }
         RowLayout {
             visible: pc.advanced
             Layout.fillWidth: true
             Text { Layout.fillWidth: true; text: qsTr("Background budget (tokens per day)"); color: Tokens.mut; font.pixelSize: 13 }
-            SpinBox { from: 0; to: 5000000; stepSize: 50000; editable: true; value: pc.cfg.background_budget_tokens || 0; onValueModified: pc.set("background_budget_tokens", value) }
+            CindroSpinBox { from: 0; to: 5000000; stepSize: 50000; editable: true; value: pc.cfg.background_budget_tokens || 0; onValueModified: pc.set("background_budget_tokens", value) }
         }
-        Switch { text: qsTr("Alert my phone for urgent items"); checked: pc.cfg.wake_signal === true; onToggled: pc.set("wake_signal", checked) }
+        CindroSwitch { text: qsTr("Alert my phone for urgent items"); checked: pc.cfg.wake_signal === true; onToggled: pc.set("wake_signal", checked) }
         Text { text: qsTr("Active routines"); color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
         Flow {
             Layout.fillWidth: true
             spacing: 10
             Repeater {
                 model: Object.keys(pc.cfg.rules || {})
-                delegate: Switch {
+                delegate: CindroSwitch {
                     required property string modelData
                     text: modelData.replace(/_/g, " ")
                     checked: (pc.cfg.rules || {})[modelData] === true
@@ -105,7 +105,7 @@ Rectangle {
             delegate: RowLayout {
                 required property var modelData
                 spacing: 8
-                CheckBox {
+                CindroCheckBox {
                     checked: modelData.enabled
                     onToggled: bridge.intelCall("checkin.update", { "id": modelData.id, "enabled": checked })
                 }
@@ -114,7 +114,7 @@ Rectangle {
                     text: modelData.next_run ? "next " + new Date(modelData.next_run).toLocaleString(Qt.locale(), "ddd HH:mm") : "paused"
                     color: Theme.textFaint; font.pixelSize: 10
                 }
-                Button {
+                CindroButton {
                     visible: modelData.kind === "checkin"
                     text: "REMOVE"
                     onClicked: bridge.intelCall("checkin.remove", { "id": modelData.id })
@@ -133,7 +133,7 @@ Rectangle {
             zone: pc.checkin.tz
             onChanged: (key, value) => pc.checkin = Object.assign({}, pc.checkin, {[key]: value})
         }
-        TextField {
+        CindroTextField {
             id: ciWhen
             Layout.fillWidth: true
             visible: pc.advanced
@@ -141,7 +141,7 @@ Rectangle {
         }
         RowLayout {
             Layout.fillWidth: true
-            TextField { id: ciPrompt; placeholderText: qsTr("What should Cindro check?"); Layout.fillWidth: true }
+            CindroTextField { id: ciPrompt; placeholderText: qsTr("What should Cindro check?"); Layout.fillWidth: true }
             Btn {
                 text: qsTr("Add check-in")
                 variant: "pri"
@@ -166,8 +166,8 @@ Rectangle {
                     text: modelData.kind + ": " + (modelData.payload.text || modelData.payload.name || modelData.payload.summary || "")
                     color: Theme.text; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight
                 }
-                Button { text: "APPROVE"; onClicked: bridge.intelCall("review.approve", { "id": modelData.id }) }
-                Button { text: "REJECT"; onClicked: bridge.intelCall("review.reject", { "id": modelData.id }) }
+                CindroButton { text: "APPROVE"; onClicked: bridge.intelCall("review.approve", { "id": modelData.id }) }
+                CindroButton { text: "REJECT"; onClicked: bridge.intelCall("review.reject", { "id": modelData.id }) }
             }
         }
     }

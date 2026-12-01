@@ -313,7 +313,7 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
-                    Slider {
+                    CindroSlider {
                         id: scrub
                         Layout.fillWidth: true
                         from: 0; to: Math.max(1, page.total)

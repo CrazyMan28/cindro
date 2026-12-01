@@ -333,7 +333,7 @@ ColumnLayout {
         spacing: 6
         Repeater {
             model: chart.entries
-            delegate: Button {
+            delegate: CindroButton {
                 id: entry
                 required property int index
                 required property var modelData

@@ -18,7 +18,7 @@ ColumnLayout {
         changed("time", String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0"))
     }
 
-    component TimePart: SpinBox {
+    component TimePart: CindroSpinBox {
         id: part
         editable: true
         implicitWidth: 68
@@ -48,7 +48,7 @@ ColumnLayout {
             x: part.width - width - 3; y: 3
             width: 23; height: 17; radius: 3
             color: part.up.pressed ? Tokens.s4 : Tokens.s2
-            Icon { anchors.centerIn: parent; name: "up"; size: 12; color: Tokens.mut }
+            Icon { anchors.centerIn: parent; name: "down"; rotation: 180; size: 12; color: Tokens.mut }
         }
         down.indicator: Rectangle {
             x: part.width - width - 3; y: part.height - height - 3

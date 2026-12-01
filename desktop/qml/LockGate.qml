@@ -241,7 +241,7 @@ Item {
                     NumberAnimation { target: pinShakeT; property: "x"; to: -5; duration: 50 }
                     NumberAnimation { target: pinShakeT; property: "x"; to: 0; duration: 50 }
                 }
-                TextField {
+                CindroTextField {
                     id: pinField
                     anchors.fill: parent
                     anchors.leftMargin: 14; anchors.rightMargin: 64
@@ -293,7 +293,7 @@ Item {
                     width: 220; height: 44; radius: Theme.radiusSm
                     color: Theme.surfaceInput
                     border.width: 1; border.color: Theme.hairlineSoft
-                    TextField {
+                    CindroTextField {
                         objectName: setupBox.index === 0 ? "pinNew" : "pinAgain"
                         anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 14
                         verticalAlignment: TextInput.AlignVCenter

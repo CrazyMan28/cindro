@@ -237,7 +237,7 @@ Item {
             Item { id: slot; implicitWidth: childrenRect.width; implicitHeight: childrenRect.height }
         }
     }
-    component Toggle: Switch {
+    component Toggle: CindroSwitch {
         id: toggle
         property bool on: false
         property string label: ""
@@ -363,7 +363,7 @@ Item {
                     title: qsTr("Chat text size")
                     desc: qsTr("Preview the text size here before saving.")
                     RowLayout {
-                        Slider {
+                        CindroSlider {
                             from: 85; to: 140; stepSize: 5
                             value: Theme.preference("chat_scale", 100)
                             implicitWidth: 112
@@ -382,7 +382,7 @@ Item {
                     title: qsTr("Animation intensity")
                     desc: qsTr("Set the duration of interface motion.")
                     RowLayout {
-                        Slider {
+                        CindroSlider {
                             from: 50; to: 100; stepSize: 10
                             value: Theme.preference("animation_intensity", 100)
                             implicitWidth: 112
@@ -513,7 +513,7 @@ Item {
                         id: card
                         x: 18; y: 18; width: parent.width - 36
                         spacing: 16
-                        TextField {
+                        CindroTextField {
                             id: companionName
                             Layout.fillWidth: true
                             text: bs.b.name || ""
@@ -525,6 +525,7 @@ Item {
                             onEditingFinished: if (text.trim().length && text.trim() !== bs.b.name) bs.setId({name: text.trim()})
                         }
                         BotAppearance {
+                            viewport: bs
                             Layout.fillWidth: true
                             name: bs.b.name || ""
                             body: bs.b.body || "blob"

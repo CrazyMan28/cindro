@@ -14,6 +14,7 @@ ColumnLayout {
     property bool editColour: true
     property bool editPersonality: true
     property string previewState: "idle"
+    property Flickable viewport: null
     property string colorPreview: ""
     readonly property color displayedColour: Qt.color(colorPreview.length > 0 ? colorPreview : colour)
     signal edited(string key, string value)
@@ -25,6 +26,15 @@ ColumnLayout {
     ]
 
     spacing: 10
+
+    function faceInViewport(item) {
+        if (!viewport || !viewport.contentItem)
+            return true
+        const top = viewport.contentY
+        const height = Math.min(viewport.height, viewport.contentHeight)
+        const center = item.mapToItem(viewport.contentItem, 0, item.height / 2).y
+        return center - item.height / 2 >= top && center + item.height / 2 <= top + height
+    }
 
     Rectangle {
         Layout.fillWidth: true
@@ -38,13 +48,20 @@ ColumnLayout {
             anchors.margins: 16
             spacing: 16
 
-            BotFace {
-                size: 82
-                track: true
-                bodyName: design.body
-                color: design.displayedColour
-                personality: design.personality
-                state: design.previewState
+            Item {
+                Layout.preferredWidth: 82
+                Layout.preferredHeight: 82
+                BotFace {
+                    id: previewFace
+                    anchors.centerIn: parent
+                    visible: design.faceInViewport(previewFace)
+                    size: 82
+                    track: true
+                    bodyName: design.body
+                    color: design.displayedColour
+                    personality: design.personality
+                    state: design.previewState
+                }
             }
             ColumnLayout {
                 Layout.fillWidth: true
@@ -105,13 +122,20 @@ ColumnLayout {
                 }
                 contentItem: Column {
                     spacing: 2
-                    BotFace {
+                    Item {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        size: 32
-                        bodyName: shape.modelData[0]
-                        color: design.displayedColour
-                        still: true
-                        Accessible.ignored: true
+                        width: 32
+                        height: 32
+                        BotFace {
+                            id: shapeFace
+                            anchors.centerIn: parent
+                            visible: design.faceInViewport(shapeFace)
+                            size: 32
+                            bodyName: shape.modelData[0]
+                            color: design.displayedColour
+                            still: true
+                            Accessible.ignored: true
+                        }
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter

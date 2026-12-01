@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
-import QtQuick.Dialogs
 import QtQuick.Layouts
 
 ColumnLayout {
@@ -67,8 +66,7 @@ ColumnLayout {
         Btn {
             text: qsTr("Custom color")
             onClicked: {
-                colorDialog.selectedColor = picker.value || Tokens.fg
-                colorDialog.open()
+                colorDialog.choose(picker.value ? Qt.color(picker.value) : Tokens.fg)
             }
         }
         Btn {
@@ -89,7 +87,7 @@ ColumnLayout {
     RowLayout {
         visible: advanced.expanded
         Layout.fillWidth: true
-        TextField {
+        CindroTextField {
             id: hex
             Layout.fillWidth: true
             Layout.maximumWidth: 180
@@ -109,14 +107,120 @@ ColumnLayout {
         }
     }
 
-    ColorDialog {
+    CindroDialog {
         id: colorDialog
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(390, parent.width - 28)
+        modal: true
         title: qsTr("Choose a custom color")
-        onSelectedColorChanged: if (visible) picker.previewed(selectedColor.toString().toLowerCase())
-        onAccepted: {
-            picker.picked(selectedColor.toString().toLowerCase())
-            picker.previewed("")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        property real hue: 0.58
+        property real saturation: 0
+        property real brightness: 1
+        readonly property color draft: Qt.hsva(hue, saturation, brightness, 1)
+
+        function choose(original) {
+            hue = original.hsvHue < 0 ? 0.58 : original.hsvHue
+            saturation = original.hsvSaturation
+            brightness = original.hsvValue
+            open()
         }
-        onRejected: picker.previewed("")
+        onDraftChanged: if (visible) picker.previewed(draft.toString().toLowerCase())
+        onAccepted: picker.picked(draft.toString().toLowerCase())
+        onClosed: picker.previewed("")
+
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            Rectangle {
+                id: colors
+                Layout.fillWidth: true
+                Layout.preferredHeight: 180
+                radius: 8
+                clip: true
+                color: Qt.hsva(colorDialog.hue, 1, 1, 1)
+
+                Rectangle {
+                    anchors.fill: parent
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: "white" }
+                        GradientStop { position: 1; color: Qt.rgba(1, 1, 1, 0) }
+                    }
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: Qt.rgba(0, 0, 0, 0) }
+                        GradientStop { position: 1; color: "black" }
+                    }
+                }
+                Rectangle {
+                    x: Math.max(2, Math.min(colors.width - width - 2, colors.width * colorDialog.saturation - width / 2))
+                    y: Math.max(2, Math.min(colors.height - height - 2, colors.height * (1 - colorDialog.brightness) - height / 2))
+                    width: 16; height: 16; radius: 8
+                    color: colorDialog.draft
+                    border.color: "white"
+                    border.width: 2
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.CrossCursor
+                    function chooseAt(px, py) {
+                        colorDialog.saturation = Math.max(0, Math.min(1, px / width))
+                        colorDialog.brightness = 1 - Math.max(0, Math.min(1, py / height))
+                    }
+                    onPressed: mouse => chooseAt(mouse.x, mouse.y)
+                    onPositionChanged: mouse => { if (pressed) chooseAt(mouse.x, mouse.y) }
+                }
+            }
+
+            CindroSlider {
+                id: hueSlider
+                Layout.fillWidth: true
+                from: 0; to: 1; stepSize: 0.005
+                value: colorDialog.hue
+                onMoved: colorDialog.hue = value
+                Accessible.name: qsTr("Hue")
+                background: Rectangle {
+                    x: 10; y: (hueSlider.height - height) / 2
+                    width: Math.max(0, hueSlider.width - 20)
+                    height: 8; radius: 4
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: "#ff0000" }
+                        GradientStop { position: 1/6; color: "#ffff00" }
+                        GradientStop { position: 2/6; color: "#00ff00" }
+                        GradientStop { position: 3/6; color: "#00ffff" }
+                        GradientStop { position: 4/6; color: "#0000ff" }
+                        GradientStop { position: 5/6; color: "#ff00ff" }
+                        GradientStop { position: 1; color: "#ff0000" }
+                    }
+                }
+            }
+
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: 8
+                Text { text: qsTr("Saturation"); color: Tokens.mut; font.family: Theme.fontSans }
+                CindroSlider {
+                    Layout.fillWidth: true
+                    from: 0; to: 1; stepSize: 0.01
+                    value: colorDialog.saturation
+                    Accessible.name: qsTr("Saturation")
+                    onMoved: colorDialog.saturation = value
+                }
+                Text { text: qsTr("Brightness"); color: Tokens.mut; font.family: Theme.fontSans }
+                CindroSlider {
+                    Layout.fillWidth: true
+                    from: 0; to: 1; stepSize: 0.01
+                    value: colorDialog.brightness
+                    Accessible.name: qsTr("Brightness")
+                    onMoved: colorDialog.brightness = value
+                }
+            }
+        }
     }
 }

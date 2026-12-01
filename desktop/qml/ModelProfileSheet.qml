@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import "ModelSettings.js" as Models
 import "Configuration.js" as Configuration
 
-Popup {
+CindroPopup {
     id: panel
     property var snapshot: ({})
     property var settings: ({})
@@ -199,7 +199,7 @@ Popup {
                               : Models.sourceLabel(panel.currentSettings)
                     }
                 }
-                ToolButton {
+                CindroToolButton {
                     id: closeModel
                     text: "×"; Accessible.name: "Close model settings"
                     onClicked: panel.close(); palette.buttonText: Tokens.fg; font.pixelSize: 20
@@ -223,7 +223,7 @@ Popup {
                     label: "Model"; key: panel.chosenModel; options: panel.modelOptions; searchable: true
                     onPicked: value => { panel.dirty = true; panel.chosenModel = value; if (!panel.effortOptions.includes(panel.effort)) panel.effort = "" }
                 }
-                TextField {
+                CindroTextField {
                     Layout.fillWidth: true
                     visible: panel.chosenProvider.indexOf("api:") === 0 && (panel.technical || panel.executionLimits)
                     placeholderText: "Custom model ID"
@@ -243,7 +243,7 @@ Popup {
                     text: panel.chatRequired ? "This model can chat without access to Cindro tools."
                           : (panel.capability ? ["Tools supported", panel.capability.vision ? "Image input supported" : ""].filter(Boolean).join(" · ") : "")
                 }
-                CheckBox {
+                CindroCheckBox {
                     visible: panel.chatRequired || panel.chatOnly
                     checked: panel.chatOnly
                     text: "Allow chat-only mode"
@@ -267,7 +267,7 @@ Popup {
                                                                 : Models.roleTitle(parent.modelData, panel.snapshot.bots) + " · missing profile")
                                 color: Tokens.fg; font.pixelSize: 13; font.family: Tokens.fontSans; wrapMode: Text.Wrap
                             }
-                            ToolButton {
+                            CindroToolButton {
                                 text: "Remove"
                                 palette.buttonText: Tokens.mut
                                 onClicked: { panel.dirty = true; panel.fallback = panel.fallback.filter((_, i) => i !== index) }
@@ -298,9 +298,9 @@ Popup {
                     visible: panel.executionLimits
                     spacing: 6
                     Text { text: "Memory context budget · tokens"; color: Tokens.mut }
-                    TextField { id: contextBudget; Layout.fillWidth: true; placeholderText: "Model default"; validator: IntValidator { bottom: 0 } onTextEdited: panel.dirty = true }
+                    CindroTextField { id: contextBudget; Layout.fillWidth: true; placeholderText: "Model default"; validator: IntValidator { bottom: 0 } onTextEdited: panel.dirty = true }
                     Text { visible: concurrency.visible; text: "Parallel background turns"; color: Tokens.mut }
-                    TextField { id: concurrency; visible: panel.roleKey.indexOf("agent:") === 0; Layout.fillWidth: true; placeholderText: "Provider default"; validator: IntValidator { bottom: 0 } onTextEdited: panel.dirty = true }
+                    CindroTextField { id: concurrency; visible: panel.roleKey.indexOf("agent:") === 0; Layout.fillWidth: true; placeholderText: "Provider default"; validator: IntValidator { bottom: 0 } onTextEdited: panel.dirty = true }
                 }
             }
 

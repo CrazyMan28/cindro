@@ -99,7 +99,7 @@ Rectangle {
                     size: 22
                     color: Theme.textMuted
                 }
-                BusyIndicator {
+                CindroBusyIndicator {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredWidth: 26
                     Layout.preferredHeight: 26
@@ -117,7 +117,7 @@ Rectangle {
                     color: Theme.textMuted
                     textFormat: Text.PlainText
                 }
-                Button {
+                CindroButton {
                     Layout.alignment: Qt.AlignHCenter
                     visible: (card.error || shot.status === Image.Error) && bridge.connected
                     text: qsTr("Retry")

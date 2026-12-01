@@ -1215,8 +1215,7 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
                 {QStringLiteral("policy_rev"), m_policy.rev()}};
             QString title = kind;
             if (kind == QStringLiteral("bot"))
-                title = QStringLiteral("hire %1 as a supervised specialist with %2 / %3")
-                    .arg(str(card, "name"), str(card, "provider"), str(card, "model"));
+                title = QStringLiteral("add %1 to your team as a supervised specialist").arg(str(card, "name"));
             if (kind == QStringLiteral("bot_permission"))
                 title = QStringLiteral("set %1 to %2 for specialist %3")
                     .arg(str(card, "tool"), str(card, "decision"), str(card, "bot_id"));
@@ -1228,6 +1227,14 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
                 title = QStringLiteral("schedule the morning briefing (%1, %2, %3)")
                     .arg(str(card, "time"), str(card, "days"), str(card, "tz"));
             QJsonObject review = PolicyEngine::approvalCard(approval, decision, QStringLiteral("high"));
+            if (kind == QStringLiteral("bot")) {
+                review.insert(QStringLiteral("title"), QStringLiteral("Hire %1?").arg(str(card, "name")));
+                const QString duties = str(card, "responsibilities");
+                review.insert(QStringLiteral("why"), duties.size() > 280 ? duties.left(279) + QChar(0x2026) : duties);
+            } else {
+                review.insert(QStringLiteral("title"), QStringLiteral("Confirm this setup change"));
+                review.insert(QStringLiteral("why"), QString());
+            }
             review.insert(QStringLiteral("choices"), QJsonArray{QStringLiteral("once"), QStringLiteral("deny")});
             const QString aid = registerAsk(QStringLiteral("ask"), QStringLiteral("onboarding"),
                 reviewSession.isEmpty() ? sid : reviewSession,

@@ -498,7 +498,7 @@ Item {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
 
-        ScrollBar.vertical: ScrollBar {
+        ScrollBar.vertical: CindroScrollBar {
             policy: ScrollBar.AsNeeded
             width: 5
             background: Item {}
@@ -2693,23 +2693,23 @@ Item {
                 }
                 RowLayout {
                     Layout.fillWidth: true; spacing: 6
-                    TextField { id: vOrigin; Layout.fillWidth: true; placeholderText: "https://site.example"
+                    CindroTextField { id: vOrigin; Layout.fillWidth: true; placeholderText: "https://site.example"
                                 color: Theme.text; placeholderTextColor: Theme.textFaint
                                 background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                    TextField { id: vUser; implicitWidth: 140; placeholderText: "username"
+                    CindroTextField { id: vUser; implicitWidth: 140; placeholderText: "username"
                                 color: Theme.text; placeholderTextColor: Theme.textFaint
                                 background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                    TextField { id: vPass; implicitWidth: 140; placeholderText: "password"; echoMode: TextInput.Password
+                    CindroTextField { id: vPass; implicitWidth: 140; placeholderText: "password"; echoMode: TextInput.Password
                                 inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                                 color: Theme.text; placeholderTextColor: Theme.textFaint
                                 background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
                 }
                 RowLayout {
                     Layout.fillWidth: true; spacing: 6
-                    ComboBox { id: vProfile; implicitWidth: 200
+                    CindroComboBox { id: vProfile; implicitWidth: 200
                                model: vaultCard.profiles.filter(function(p) { return p.vault_bound })
                                                        .map(function(p) { return p.id + " · " + p.bot_id + " · " + p.trust_domain }) }
-                    ComboBox { id: vMode; implicitWidth: 170; model: ["ask me each time", "log in by itself"] }
+                    CindroComboBox { id: vMode; implicitWidth: 170; model: ["ask me each time", "log in by itself"] }
                     Widgets.PillButton {
                         label: "Save login"; primary: true
                         enabledBtn: bridge.connected && vOrigin.text.length > 0 && vPass.text.length > 0
@@ -2760,11 +2760,11 @@ Item {
                 }
                 RowLayout {
                     Layout.fillWidth: true; spacing: 8
-                    TextField { id: curPin; visible: approvalsCard.st.set === true; implicitWidth: 120
+                    CindroTextField { id: curPin; visible: approvalsCard.st.set === true; implicitWidth: 120
                                 placeholderText: "current PIN"; echoMode: TextInput.Password
                                 color: Theme.text; placeholderTextColor: Theme.textFaint
                                 background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                    TextField { id: newPin; implicitWidth: 120; placeholderText: "new PIN (6–12)"; echoMode: TextInput.Password
+                    CindroTextField { id: newPin; implicitWidth: 120; placeholderText: "new PIN (6–12)"; echoMode: TextInput.Password
                                 color: Theme.text; placeholderTextColor: Theme.textFaint
                                 background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
                     Widgets.PillButton {

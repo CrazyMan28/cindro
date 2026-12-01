@@ -117,7 +117,7 @@ Rectangle {
                     }
                     RowLayout {
                         Layout.fillWidth: true; spacing: 6
-                        TextField { id: manual; Layout.fillWidth: true; color: Tokens.fg; font.pixelSize: 13; placeholderText: "Or type its address: cindro-core.tailnet:8796"
+                        CindroTextField { id: manual; Layout.fillWidth: true; color: Tokens.fg; font.pixelSize: 13; placeholderText: "Or type its address: cindro-core.tailnet:8796"
                             background: Rectangle { radius: 10; color: Tokens.s2; border.width: 1; border.color: Tokens.line }
                             onAccepted: if (text.trim().length) { cs.pick = { name: text.trim().split(":")[0], url: text.trim() }; cs.step = "pair" } }
                         Btn { small: true; text: "Search again"; onClicked: cs.search() }
@@ -128,7 +128,7 @@ Rectangle {
                 ColumnLayout {
                     visible: cs.step === "pair"
                     Layout.fillWidth: true; spacing: 10
-                    TextField {
+                    CindroTextField {
                         id: code
                         Layout.alignment: Qt.AlignHCenter; Layout.preferredWidth: 220
                         horizontalAlignment: Text.AlignHCenter; color: Tokens.fg; font.family: Theme.fontMono; font.pixelSize: 28; font.letterSpacing: 6

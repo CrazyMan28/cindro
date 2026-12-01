@@ -206,7 +206,7 @@ fun AppearancePanel(repo: JarvisRepository, onBack: () -> Unit) {
                 }
             }
             ColorChoices("Accent color", draft.accent, { draft = draft.copy(accent = it) }, allowDefault = true)
-            Opt("Spacing", "Set the space between conversation items.") {
+            Opt("Spacing", "Set the space inside cards and between messages.") {
                 Seg(listOf("compact" to "Compact", "comfortable" to "Comfortable", "spacious" to "Spacious"), draft.density) {
                     draft = draft.copy(density = it)
                 }

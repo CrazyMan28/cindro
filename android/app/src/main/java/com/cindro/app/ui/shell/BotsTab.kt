@@ -44,6 +44,10 @@ import com.cindro.app.ui.brains.modelName
 import com.cindro.app.ui.brains.providerName
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.face.BotFace
+import com.cindro.app.ui.face.FaceSpecLoader
+import com.cindro.app.ui.theme.LocalAppearance
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.platform.LocalContext
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
@@ -225,18 +229,23 @@ private fun BotPanelSheet(
             .onSuccess { p = it }.onFailure { error = true }
     }
     val face = p?.o("face")
+    val context = LocalContext.current
+    val faceSpec = remember(context) { FaceSpecLoader.spec(context) }
+    val state = faceSpec.resolveState(b.faceState)
+    val motion = LocalAppearance.current.duration(160)
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             BotFace(body = face?.s("body")?.ifBlank { null } ?: b.body, color = face?.s("colour")?.ifBlank { null } ?: b.colour,
-                state = face?.s("state")?.ifBlank { null } ?: b.faceState, size = 84.dp)
+                personality = b.personality, state = state, size = 84.dp)
             Text(b.name, color = JarvisPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            Text((if (b.kind == "executive") "Executive" else "Specialist") + " · " + (face?.s("state")?.ifBlank { null } ?: b.faceState),
+            Text((if (b.kind == "executive") "Executive" else "Specialist") + " · " + faceSpec.label(state),
                 color = JarvisPalette.TextFaint, fontSize = 12.sp)
             onUnpin?.let { SmallPill("Unpin", it) }
             Row(Modifier.background(JarvisPalette.Surface, RoundedCornerShape(99.dp)).padding(3.dp)) {
                 listOf("activity" to "Activity", "tasks" to "Tasks", "library" to "Library").forEach { (k, l) ->
-                    val bg by animateColorAsState(if (tab == k) JarvisPalette.TextPrimary else Color.Transparent, label = "seg")
-                    Text(l, color = if (tab == k) Color.Black else JarvisPalette.TextSecondary, fontSize = 12.sp,
+                    val bg by animateColorAsState(if (tab == k) JarvisPalette.Accent else Color.Transparent,
+                        animationSpec = tween(motion), label = "seg")
+                    Text(l, color = if (tab == k) JarvisPalette.OnAccent else JarvisPalette.TextSecondary, fontSize = 12.sp,
                         modifier = Modifier.background(bg, RoundedCornerShape(99.dp)).clickable { tab = k }.padding(horizontal = 12.dp, vertical = 6.dp))
                 }
             }

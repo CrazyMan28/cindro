@@ -217,64 +217,6 @@ Item {
     // said" bug). Any OTHER session change still wipes.
     property bool pendingNewSession: false
 
-    // Whimsical "working" status — a spinning mark + a rotating funny phrase shown
-    // while busy (Claude-Code flavored). Pure cosmetics.
-    property var thinkingPhrases: [
-        "Conquering the world", "Just chillin", "Pondering the universe", "Cooking", "Summoning electrons",
-        "Reticulating splines", "Bending spacetime", "Consulting the oracle", "Doing crimes (legal ones)", "Vibing",
-        "Untangling the matrix", "Herding photons", "Caffeinating neurons", "Computing the meaning of life", "Manifesting",
-        "Hacking the mainframe", "Plotting world domination", "Aligning the stars", "Overthinking it", "Galaxy-braining",
-        "Locking in", "Spinning up the hamster wheel", "Bribing the compiler", "Negotiating with the GPU", "Untangling spaghetti code",
-        "Counting to infinity (twice)", "Dividing by almost-zero", "Asking the rubber duck", "Polishing the pixels", "Warming up the flux capacitor",
-        "Rerouting the neutrinos", "Feeding the neural net", "Petting the algorithm", "Convincing the linter", "Wrangling tensors",
-        "Buffering enthusiasm", "Defragmenting thoughts", "Compiling brilliance", "Loading the vibes", "Tuning the antennae",
-        "Charging the arc reactor", "Greasing the gears", "Whispering to the kernel", "Consulting ancient scrolls", "Brewing more coffee",
-        "Sharpening the pencils", "Rolling for initiative", "Aligning the chakras", "Untwisting the logic", "Counting electrons",
-        "Stretching before the sprint", "Booting the brain cells", "Summoning the muse", "Crunching the numbers", "Cross-referencing the cosmos",
-        "Tickling the transistors", "Asking nicely", "Reading the fine print", "Triangulating the answer", "Synthesizing wisdom",
-        "Doing the math (carrying the one)", "Politely arguing with physics", "Folding the proteins", "Dusting off the manual", "Calibrating the vibes",
-        "Reverse-engineering reality", "Threading the needle", "Untangling the headphones", "Chasing the bug", "Following the breadcrumbs",
-        "Connecting the dots", "Spinning plates", "Juggling chainsaws (safely)", "Pondering orbs", "Decrypting the universe",
-        "Loading the enthusiasm", "Looking busy", "Pretending to think", "Actually thinking", "Thinking very hard",
-        "Doing a little dance", "Consulting the spreadsheet", "Counting sheep (the smart ones)", "Rebooting the imagination", "Stacking the bytes",
-        "Optimizing the optimizer", "Refactoring the cosmos", "Untangling causality", "Negotiating with entropy", "Bargaining with the deadline",
-        "Warming the tubes", "Spooling up", "Engaging warp drive", "Plotting a course", "Scanning the horizon",
-        "Reading the room", "Doing recon", "Gathering intel", "Assembling the squad", "Sharpening the axe",
-        "Filing the paperwork", "Stamping the forms", "Convincing myself", "Double-checking twice", "Triple-checking once",
-        "Measuring twice, cutting once", "Untying the Gordian knot", "Solving for x", "Carrying the remainder", "Rounding up the usual suspects",
-        "Herding cats", "Counting the cats", "Naming the cats", "Befriending the firewall", "Sweet-talking the database",
-        "Coaxing the cache", "Flattering the framework", "Whittling the wood", "Sketching the blueprint", "Drafting the masterplan",
-        "Consulting my notes", "Remembering where I put it", "Finding the thing", "Locating the other thing", "Cross-stitching the logic",
-        "Knitting the threads", "Weaving the tapestry", "Tightening the bolts", "Oiling the joints", "Spinning the dials",
-        "Flipping the switches", "Pulling the levers", "Pressing the big red button (carefully)", "Reading the tea leaves", "Shaking the magic 8-ball",
-        "Rolling the dice", "Drawing the cards", "Casting the runes", "Channeling the energy", "Focusing the beam",
-        "Adjusting the dials", "Fine-tuning the model", "Annealing the network", "Backpropagating vibes", "Gradient-descending",
-        "Climbing the loss landscape", "Escaping a local minimum", "Avoiding the saddle point", "Embedding the meaning", "Tokenizing the thoughts",
-        "Attention is all I need", "Sampling the distribution", "Lowering the temperature", "Raising the stakes", "Doubling down",
-        "Hedging my bets", "Reading ahead", "Skipping to the good part", "Saving the best for last", "Connecting to the hive mind",
-        "Pinging the satellites", "Bouncing off the moon", "Phoning a friend", "Asking the audience", "Going with my gut",
-        "Trusting the process", "Embracing the chaos", "Taming the chaos", "Befriending the chaos", "Surfing the data stream",
-        "Riding the wave", "Catching the current", "Sailing the seven C's", "Charting the unknown", "Mapping the territory",
-        "Drawing the map", "Folding the map", "Reading the compass", "Finding true north", "Recalculating the route",
-        "Taking the scenic path", "Avoiding the traffic", "Beating the rush", "Catching the train of thought", "Boarding the idea express",
-        "Connecting the flights", "Packing light", "Checking the luggage", "Going through customs", "Stamping the passport",
-        "Touching grass (virtually)", "Stretching the legs", "Taking a deep breath", "Centering myself", "Finding my zen",
-        "Channeling my inner genius", "Unleashing the kraken", "Releasing the hounds", "Wrapping it up", "Sprinkling in some magic"
-    ]
-    property string thinkingPhrase: thinkingPhrases[0]
-    // A RANDOM interval each time (not a fixed beat) so the quips drift in
-    // organically — feels alive, like Claude Code / Codex.
-    function randPhraseMs() { return 5000 + Math.floor(Math.random() * 9000) }
-    Timer {
-        id: thinkRoll
-        interval: 7000; repeat: true; running: panel.busy
-        onRunningChanged: if (running) { interval = panel.randPhraseMs(); thinkRoll.triggered() }
-        onTriggered: {
-            panel.thinkingPhrase =
-                panel.thinkingPhrases[Math.floor(Math.random() * panel.thinkingPhrases.length)]
-            interval = panel.randPhraseMs()   // reschedule the NEXT change at a random time
-        }
-    }
     // Poll the sub-agent tree while the right panel is open so dispatched subagents
     // (and their status) stay live in the pop-out. Cheap (session.list). Runs while
     // a turn is in flight too, so a subagent the MODEL dispatches (agent_start, via
@@ -1277,7 +1219,7 @@ Item {
                     }
                 }
 
-                Popup {
+                CindroPopup {
                     id: sessionPicker
                     y: switchBtn.height + 8
                     x: 0
@@ -1471,7 +1413,7 @@ Item {
 
             // brain picker — codex / claude. Changing it re-queries model.list so
             // the model picker repopulates with that brain's models.
-            ComboBox {
+            CindroComboBox {
                 id: brainPicker
                 Layout.preferredWidth: 108
                 Layout.preferredHeight: 32
@@ -1516,7 +1458,7 @@ Item {
                         ctx.beginPath(); ctx.moveTo(1,1); ctx.lineTo(5,5); ctx.lineTo(9,1); ctx.stroke()
                     }
                 }
-                popup: Popup {
+                popup: CindroPopup {
                     y: brainPicker.height + 6
                     width: brainPicker.width
                     implicitHeight: Math.min(contentItem.implicitHeight + 10, 300)
@@ -1535,7 +1477,7 @@ Item {
                         ScrollIndicator.vertical: ScrollIndicator {}
                     }
                 }
-                delegate: ItemDelegate {
+                delegate: CindroItemDelegate {
                     required property var modelData
                     required property int index
                     width: brainPicker.width - 10
@@ -1566,7 +1508,7 @@ Item {
             }
 
             // model picker — fully restyled ComboBox (no default Qt look)
-            ComboBox {
+            CindroComboBox {
                 id: modelPicker
                 Layout.preferredWidth: 188
                 Layout.preferredHeight: 32
@@ -1619,7 +1561,7 @@ Item {
                         ctx.beginPath(); ctx.moveTo(1,1); ctx.lineTo(5,5); ctx.lineTo(9,1); ctx.stroke()
                     }
                 }
-                popup: Popup {
+                popup: CindroPopup {
                     y: modelPicker.height + 6
                     width: modelPicker.width
                     implicitHeight: Math.min(contentItem.implicitHeight + 10, 300)
@@ -1638,7 +1580,7 @@ Item {
                         ScrollIndicator.vertical: ScrollIndicator {}
                     }
                 }
-                delegate: ItemDelegate {
+                delegate: CindroItemDelegate {
                     required property var modelData
                     required property int index
                     width: modelPicker.width - 10
@@ -1678,7 +1620,7 @@ Item {
                 anchors.rightMargin: 8
                 spacing: 8
                 Text { text: "⌕"; color: Theme.accent; font.pixelSize: 15 }
-                TextField {
+                CindroTextField {
                     id: searchField
                     Layout.fillWidth: true
                     placeholderText: "Search this chat…  (Enter = next, Esc = close)"
@@ -1809,7 +1751,7 @@ Item {
                     }
                 }
 
-                ScrollBar.vertical: ScrollBar {
+                ScrollBar.vertical: CindroScrollBar {
                     id: chatScrollBar
                     policy: ScrollBar.AsNeeded
                     onPressedChanged: if (!pressed) panel.updateChatPinned()
@@ -1834,6 +1776,8 @@ Item {
                         BotFace {
                             Layout.alignment: Qt.AlignHCenter
                             size: 132
+                            bodyName: panel.botBody
+                            color: Qt.color(panel.botColour)
                             state: bridge.connected ? "idle" : "offline"
                         }
                         Text {
@@ -1944,11 +1888,13 @@ Item {
                         BotFace {
                             anchors.verticalCenter: parent.verticalCenter
                             size: 46
+                            bodyName: panel.botBody
+                            color: Qt.color(panel.botColour)
                             state: "thinking"
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: panel.thinkingPhrase + "…"
+                            text: qsTr("Thinking…")
                             color: Theme.accent
                             opacity: 0.92
                             font.family: Theme.fontDisplay
@@ -2039,7 +1985,7 @@ Item {
                     Layout.fillHeight: true
                     clip: true
 
-                    TextArea {
+                    CindroTextArea {
                         id: inputArea
                         placeholderText: bridge.sessionId.length > 0
                                          ? "Message " + panel.botName
@@ -2490,7 +2436,7 @@ Item {
                         contentWidth: width
                         contentHeight: docText.implicitHeight
                         boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
                         Text {
                             id: docText
                             width: parent.width

@@ -22,7 +22,7 @@ ColumnLayout {
         }
     }
 
-    Popup {
+    CindroPopup {
         id: zonePopup
         parent: zones
         y: zones.height + 4
@@ -38,7 +38,7 @@ ColumnLayout {
         ColumnLayout {
             anchors.fill: parent
             spacing: 6
-            TextField {
+            CindroTextField {
                 id: query
                 Layout.fillWidth: true
                 color: Tokens.fg
@@ -53,7 +53,7 @@ ColumnLayout {
                 boundsBehavior: Flickable.StopAtBounds
                 clip: true
                 model: [""].concat(zones.zoneIds).filter(zone => zones.label(zone).toLowerCase().includes(query.text.trim().toLowerCase()))
-                delegate: ItemDelegate {
+                delegate: CindroItemDelegate {
                     id: result
                     required property string modelData
                     width: ListView.view.width
@@ -76,7 +76,7 @@ ColumnLayout {
                         verticalAlignment: Text.AlignVCenter
                     }
                 }
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: CindroScrollBar {}
             }
         }
     }

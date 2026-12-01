@@ -146,7 +146,7 @@ Item {
                     anchors.fill: parent
                     anchors.margins: 10
                     clip: true
-                    TextArea {
+                    CindroTextArea {
                         id: promptArea
                         placeholderText: qsTr("What should Cindro do each time?")
                         placeholderTextColor: Theme.textFaint
@@ -247,7 +247,7 @@ Item {
             model: schedModel
             boundsBehavior: Flickable.StopAtBounds
 
-            ScrollBar.vertical: ScrollBar {
+            ScrollBar.vertical: CindroScrollBar {
                 policy: ScrollBar.AsNeeded
                 width: 5
                 background: Item {}

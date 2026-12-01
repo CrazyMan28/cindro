@@ -282,7 +282,7 @@ Item {
                 spacing: 5
                 Repeater {
                     model: tabs.visible ? pager.pageCount : 0
-                    delegate: Button {
+                    delegate: CindroButton {
                         id: tab
                         required property int index
                         text: String(pager.labels[index] || qsTr("Page %1").arg(index + 1))
@@ -357,8 +357,8 @@ Item {
                 anchors.topMargin: 8
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: 8
-                Button { text: qsTr("Previous"); enabled: pager.curPage > 0; onClicked: pager.navigate({prev: true}) }
-                Button { text: qsTr("Next"); enabled: pager.curPage < pager.pageCount - 1; onClicked: pager.navigate({next: true}) }
+                CindroButton { text: qsTr("Previous"); enabled: pager.curPage > 0; onClicked: pager.navigate({prev: true}) }
+                CindroButton { text: qsTr("Next"); enabled: pager.curPage < pager.pageCount - 1; onClicked: pager.navigate({next: true}) }
             }
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -520,7 +520,7 @@ Item {
                     onModelDataChanged: if (content.item) content.item.node = modelData
                     property bool expanded: false
                     spacing: 0
-                    Button {
+                    CindroButton {
                         id: disclosureButton
                         Layout.fillWidth: true
                         text: String((root.node.labels || [])[disclosure.index]
@@ -836,7 +836,7 @@ Item {
 
     Component {
         id: buttonComp
-        Button {
+        CindroButton {
             id: button
             property string feedback: ""
             readonly property color fillColor: root.colorOr(root.node ? root.node.color : "", Theme.accent)

@@ -19,7 +19,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,6 +36,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.fragment.app.FragmentActivity
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.ui.theme.JarvisPalette
+import com.cindro.app.ui.theme.ChoiceCheckbox
 import com.cindro.app.ui.util.Biometric
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -125,9 +125,9 @@ internal fun OnboardingConnections(
         Text("Choose the services Cindro can use. Google will show you what to approve.", style = MaterialTheme.typography.bodySmall)
         for ((id, title) in contextualServices) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = id in services, onCheckedChange = { checked ->
+                ChoiceCheckbox(title, checked = id in services, enabled = enabled && !busy && requested.isEmpty()) { checked ->
                     services = if (checked) services + id else services - id
-                }, enabled = enabled && !busy && requested.isEmpty())
+                }
                 Column(Modifier.weight(1f)) {
                     Text(title, color = JarvisPalette.TextPrimary)
                     Text(if (id == "calendar") "View events and make approved changes" else "Read only",

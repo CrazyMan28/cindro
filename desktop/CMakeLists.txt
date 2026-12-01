@@ -51,6 +51,24 @@ qt_add_qml_module(cindro-sidebar
         qml/CommandPalette.qml
         qml/PageHeader.qml
         qml/EmptyState.qml
+        qml/CindroCheckBox.qml
+        qml/CindroRadioButton.qml
+        qml/CindroSwitch.qml
+        qml/CindroSlider.qml
+        qml/CindroTextField.qml
+        qml/CindroTextArea.qml
+        qml/CindroButton.qml
+        qml/CindroToolButton.qml
+        qml/CindroSpinBox.qml
+        qml/CindroComboBox.qml
+        qml/CindroPopup.qml
+        qml/CindroDialog.qml
+        qml/CindroMenu.qml
+        qml/CindroMenuItem.qml
+        qml/CindroScrollBar.qml
+        qml/CindroBusyIndicator.qml
+        qml/CindroProgressBar.qml
+        qml/CindroItemDelegate.qml
         qml/Widgets.qml
         qml/JarvisPanel.qml
         qml/ChatDelegate.qml

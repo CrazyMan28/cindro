@@ -199,7 +199,7 @@ private fun Chip(text: String, ink: Color = JarvisPalette.TextSecondary) {
 
 @Composable
 private fun Pill(text: String, primary: Boolean = false, onClick: () -> Unit) {
-    Text(text, color = if (primary) Color.Black else JarvisPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-        modifier = Modifier.background(if (primary) JarvisPalette.TextPrimary else JarvisPalette.SurfaceVariant, RoundedCornerShape(99.dp))
+    Text(text, color = if (primary) JarvisPalette.OnAccent else JarvisPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+        modifier = Modifier.background(if (primary) JarvisPalette.Accent else JarvisPalette.SurfaceVariant, RoundedCornerShape(99.dp))
             .clickable { onClick() }.padding(horizontal = 14.dp, vertical = 8.dp))
 }

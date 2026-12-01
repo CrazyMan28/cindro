@@ -901,7 +901,7 @@ Item {
                         boundsBehavior: Flickable.StopAtBounds
                         model: (page.scoutStatus && page.scoutStatus.results)
                                ? page.scoutStatus.results : []
-                        ScrollBar.vertical: ScrollBar {
+                        ScrollBar.vertical: CindroScrollBar {
                             policy: ScrollBar.AsNeeded; width: 5
                             background: Item {}
                             contentItem: Rectangle { implicitWidth: 4; radius: 2; color: Theme.hairline; opacity: 0.5 }
@@ -1093,7 +1093,7 @@ Item {
                         spacing: 8
                         model: reportModel
                         boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar {
+                        ScrollBar.vertical: CindroScrollBar {
                             policy: ScrollBar.AsNeeded; width: 5
                             background: Item {}
                             contentItem: Rectangle { implicitWidth: 4; radius: 2; color: Theme.hairline; opacity: 0.5 }
@@ -1454,7 +1454,7 @@ Item {
                     spacing: 8
                     model: consoleModel
                     boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar {
+                    ScrollBar.vertical: CindroScrollBar {
                         policy: ScrollBar.AsNeeded; width: 5
                         background: Item {}
                         contentItem: Rectangle { implicitWidth: 4; radius: 2; color: Theme.hairline; opacity: 0.5 }
@@ -1533,7 +1533,7 @@ Item {
     // ===== RESTART VM confirm dialog (mirrors ComputerPage's take-over confirm) =====
     // proxmox.restart_vm is the ONLY call that bounces a VM — never fire it without
     // this gate, and never as a side effect of a status refresh.
-    Popup {
+    CindroPopup {
         id: restartConfirm
         anchors.centerIn: Overlay.overlay
         width: Math.min(page.width - 60, 420)
@@ -1612,7 +1612,7 @@ Item {
     }
 
     // ===== per-VM JARVIS.md profile viewer (proxmox.vm_profile) ================
-    Popup {
+    CindroPopup {
         id: profilePopup
         anchors.centerIn: Overlay.overlay
         width: Math.min(page.width - 60, 640)
@@ -1689,7 +1689,7 @@ Item {
                     contentWidth: width
                     contentHeight: profileBody.implicitHeight
                     boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar {
+                    ScrollBar.vertical: CindroScrollBar {
                         policy: ScrollBar.AsNeeded; width: 5
                         background: Item {}
                         contentItem: Rectangle { implicitWidth: 4; radius: 2; color: Theme.hairline; opacity: 0.5 }

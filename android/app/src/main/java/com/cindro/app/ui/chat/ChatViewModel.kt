@@ -674,7 +674,8 @@ class ChatViewModel(
                 freezeThinking()
                 finishStreaming(hapticComplete = live && ev.bool("cancelled") != true)
                 _uiState.update { st ->
-                    val completed = live && ev.bool("cancelled") != true && ev.bool("success") != false
+                    val completed = live && ev.bool("cancelled") != true && ev.bool("success") != false &&
+                        st.items.lastOrNull() !is ChatItem.Error
                     st.copy(busy = false, partial = "", completedAt = if (completed) System.currentTimeMillis() else null)
                 }
                 // Speak the turn's final assistant message if read-back is on.

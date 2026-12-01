@@ -16,7 +16,7 @@ Item {
     id: page
 
     // Themed dropdown (the Basic style's default is a white box).
-    component PolicyCombo: ComboBox {
+    component PolicyCombo: CindroComboBox {
         id: pc
         implicitWidth: 90; implicitHeight: 28
         font.pixelSize: 12
@@ -246,16 +246,16 @@ Item {
             GridLayout {
                 Layout.fillWidth: true
                 columns: 2; columnSpacing: 8; rowSpacing: 6
-                TextField { id: toolField; Layout.fillWidth: true; placeholderText: "tool, e.g. outpost.service.restart"
+                CindroTextField { id: toolField; Layout.fillWidth: true; placeholderText: "tool, e.g. outpost.service.restart"
                             color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                TextField { id: targetField; Layout.fillWidth: true; placeholderText: "target, e.g. vm:voidcraft or repo:cindro"
+                CindroTextField { id: targetField; Layout.fillWidth: true; placeholderText: "target, e.g. vm:voidcraft or repo:cindro"
                             color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                TextField { id: pathField; Layout.fillWidth: true; placeholderText: "path (optional)"
+                CindroTextField { id: pathField; Layout.fillWidth: true; placeholderText: "path (optional)"
                             color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                TextField { id: argsField; Layout.fillWidth: true; placeholderText: "args JSON, e.g. {\"command\":\"ls\"}"
+                CindroTextField { id: argsField; Layout.fillWidth: true; placeholderText: "args JSON, e.g. {\"command\":\"ls\"}"
                             color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12; font.family: Theme.fontMono
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
             }
@@ -268,7 +268,7 @@ Item {
                 }
                 Text { text: "with a hypothetical"; color: Theme.textFaint; font.pixelSize: 11 }
                 PolicyCombo { id: hypLayer; model: ["none", "allow", "ask", "deny"] }
-                TextField { id: hypTool; Layout.fillWidth: true; placeholderText: "rule tool glob (e.g. outpost.*)"
+                CindroTextField { id: hypTool; Layout.fillWidth: true; placeholderText: "rule tool glob (e.g. outpost.*)"
                             color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
                 Widgets.PillButton {
@@ -328,7 +328,7 @@ Item {
                 Layout.fillWidth: true
                 Text { text: "RULES"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
                 Item { Layout.fillWidth: true }
-                TextField { id: filterField; implicitWidth: 260; placeholderText: "filter: tool, vm:, repo:, path, domain"
+                CindroTextField { id: filterField; implicitWidth: 260; placeholderText: "filter: tool, vm:, repo:, path, domain"
                             color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
                             onTextChanged: page.ruleFilter = text
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
@@ -362,10 +362,10 @@ Item {
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
                 PolicyCombo { id: newLayer; model: ["deny", "ask", "allow"] }
-                TextField { id: newTool; Layout.fillWidth: true; placeholderText: "tool glob (outpost.*)"
+                CindroTextField { id: newTool; Layout.fillWidth: true; placeholderText: "tool glob (outpost.*)"
                             color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                TextField { id: newTarget; Layout.fillWidth: true; placeholderText: "target prefix (vm:, repo:, mail:)"
+                CindroTextField { id: newTarget; Layout.fillWidth: true; placeholderText: "target prefix (vm:, repo:, mail:)"
                             color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
                 Widgets.PillButton {
@@ -400,10 +400,10 @@ Item {
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
                 PolicyCombo { id: jProv; implicitWidth: 150; model: ["anthropic", "openai", "gemini", "openai_compatible", "codex_cli", "claude_cli"] }
-                TextField { id: jModel; implicitWidth: 140; placeholderText: "model"
+                CindroTextField { id: jModel; implicitWidth: 140; placeholderText: "model"
                             color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                TextField { id: jUrl; Layout.fillWidth: true; visible: jProv.currentText === "openai_compatible"; placeholderText: "https://…/v1"
+                CindroTextField { id: jUrl; Layout.fillWidth: true; visible: jProv.currentText === "openai_compatible"; placeholderText: "https://…/v1"
                             color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
                 Widgets.PillButton { label: "Set judge"; enabledBtn: bridge.connected && jModel.text.trim().length > 0
@@ -439,7 +439,7 @@ Item {
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
                 PolicyCombo { id: cKind; model: ["preference", "hard"]; implicitWidth: 110 }
-                TextField { id: cText; Layout.fillWidth: true; placeholderText: "e.g. Never restart production VMs on weekends"
+                CindroTextField { id: cText; Layout.fillWidth: true; placeholderText: "e.g. Never restart production VMs on weekends"
                             color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
                 Widgets.PillButton { label: "Add rule"; enabledBtn: bridge.connected && cText.text.trim().length > 0
@@ -521,7 +521,7 @@ Item {
                 visible: page.advanced
                 Layout.fillWidth: true; spacing: 8
                 PolicyCombo { id: swScope; model: ["agent", "device", "tool", "domain"] }
-                TextField { id: swId; Layout.fillWidth: true; placeholderText: "agent name / device id / tool group (mail) / domain (school)"
+                CindroTextField { id: swId; Layout.fillWidth: true; placeholderText: "agent name / device id / tool group (mail) / domain (school)"
                             color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
                 Widgets.PillButton { label: "Stop"; enabledBtn: bridge.connected && swId.text.trim().length > 0

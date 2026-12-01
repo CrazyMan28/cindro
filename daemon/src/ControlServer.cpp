@@ -14367,29 +14367,29 @@ void ControlServer::noteFaceEvent(const QString &sessionId, const NormalizedBrai
     ft.lastEventMs = now;
     switch (ev.kind) {
     case K::TurnStarted:
-        ft.toolRunning = ft.askingUser = ft.turnErrored = false;
+        ft.tools.clear();
+        ft.turnErrored = false;
         break;
     case K::ToolCall: {
         const QString name = ev.fields.value(QStringLiteral("name")).toString();
-        ft.toolRunning = true;
-        // ask_user (computer-use) / proxmox_ask_user, under any MCP prefix: the
-        // bot is literally waiting on the user's answer.
-        ft.askingUser = name.endsWith(QStringLiteral("ask_user"));
+        const QString id = ev.fields.value(QStringLiteral("call_id")).toString();
+        ft.tools.insert(id, name.endsWith(QStringLiteral("ask_user")));
         break;
     }
     case K::ToolResult:
-        ft.toolRunning = ft.askingUser = false;
+        ft.tools.remove(ev.fields.value(QStringLiteral("call_id")).toString());
         break;
     case K::Error:
         ft.turnErrored = true;
-        ft.toolRunning = ft.askingUser = false;
+        ft.tools.clear();
         break;
     case K::Final:
         // "Done" only for a turn that really completed: not cancelled by the
         // user, no error along the way.
         if (!ft.turnErrored && !ev.fields.value(QStringLiteral("cancelled")).toBool())
             ft.completedAtMs = now;
-        ft.toolRunning = ft.askingUser = ft.turnErrored = false;
+        ft.tools.clear();
+        ft.turnErrored = false;
         break;
     default:
         break;
@@ -14414,7 +14414,9 @@ QString ControlServer::executiveFaceState()
         if (it->sessionId.isEmpty() && it->expiresAt > now)
             best = qMin(best, int(urgency.indexOf(QStringLiteral("approval"))));
     for (const SessionRow &row : m_store.list()) {
-        if (!row.parentSessionId.isEmpty())
+        if (!row.parentSessionId.isEmpty() ||
+            (!row.standingBotId.isEmpty() && row.standingBotId != QStringLiteral("exec")) ||
+            (row.standingBotId.isEmpty() && !row.agent.isEmpty() && row.agent != QStringLiteral("cindro")))
             continue;
         const int i = urgency.indexOf(faceStateFor(row.id, now));
         if (i >= 0)
@@ -14440,8 +14442,8 @@ QString ControlServer::faceStateFor(const QString &sessionId, qint64 nowMs) cons
             break;
         }
     }
-    sig.inputPending = busy && ft.askingUser;
-    sig.toolRunning = busy && ft.toolRunning;
+    sig.inputPending = busy && std::any_of(ft.tools.cbegin(), ft.tools.cend(), [](bool awaiting) { return awaiting; });
+    sig.toolRunning = busy && !ft.tools.isEmpty();
     // A dispatched subagent of this session still running = a worker running.
     for (auto it = m_subagentPendingWake.cbegin(); it != m_subagentPendingWake.cend(); ++it) {
         if (it.value() != sessionId)

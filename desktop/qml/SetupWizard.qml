@@ -600,7 +600,7 @@ Item {
                                   + "unlocks Cindro only if your phone is lost or can't be reached. 3 wrong tries lock it for 30 minutes."
                             color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11
                         }
-                        TextField {
+                        CindroTextField {
                             implicitWidth: 200
                             placeholderText: "Recovery PIN"
                             echoMode: TextInput.Password

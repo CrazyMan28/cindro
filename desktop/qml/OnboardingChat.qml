@@ -17,6 +17,7 @@ Rectangle {
     property var widgetStates: ({})
     property var cardEdits: ({})
     property int lastSeq: -1
+    property bool followingTail: true
     property string errorText: ""
     property bool busy: false
     property bool waiting: false
@@ -104,10 +105,16 @@ Rectangle {
         call("card", {card_id: card.id, card_revision: card.revision ?? 1, action: action, changes: changes || {}})
     }
 
-    onMessagesChanged: {
-        if (cards.length === 0 && scroll.contentItem && scroll.contentHeight > scroll.availableHeight)
-            Qt.callLater(() => scroll.contentItem.contentY = Math.max(0, scroll.contentHeight - scroll.availableHeight))
+    function followLatestMessage() {
+        if (!followingTail || cards.length > 0 || !scroll.contentItem)
+            return
+        Qt.callLater(function () {
+            if (setup.followingTail && setup.cards.length === 0 && scroll.contentItem)
+                scroll.contentItem.contentY = Math.max(0, scroll.contentHeight - scroll.availableHeight)
+        })
     }
+    onMessagesChanged: followLatestMessage()
+    onCardsChanged: followLatestMessage()
     readonly property string latestProposalId: {
         const order = setupData.card_order || []
         return order.length ? order[order.length - 1] : ""
@@ -202,7 +209,7 @@ Rectangle {
         font.pixelSize: 14
         color: Tokens.fg
     }
-    component SetupField: TextField {
+    component SetupField: CindroTextField {
         id: input
         color: Tokens.fg
         placeholderTextColor: Tokens.mut
@@ -219,7 +226,7 @@ Rectangle {
             border.color: input.activeFocus ? Tokens.mut : Tokens.line
         }
     }
-    component SetupChoice: ComboBox {
+    component SetupChoice: CindroComboBox {
         palette.base: Tokens.s2
         palette.window: Tokens.s2
         palette.button: Tokens.s2
@@ -306,6 +313,14 @@ Rectangle {
             Layout.fillHeight: true
             contentWidth: availableWidth
             clip: true
+            onContentHeightChanged: setup.followLatestMessage()
+            Connections {
+                target: scroll.contentItem
+                ignoreUnknownSignals: true
+                function onMovementEnded() {
+                    setup.followingTail = scroll.contentItem.contentY >= scroll.contentHeight - scroll.availableHeight - 40
+                }
+            }
             ColumnLayout {
                 width: Math.min(scroll.availableWidth, 840)
                 x: Math.max(0, (scroll.availableWidth - width) / 2)
@@ -321,6 +336,7 @@ Rectangle {
                     }
                     BotAppearance {
                         id: firstLook
+                        viewport: scroll.contentItem
                         Layout.fillWidth: true
                         name: setup.executive.name || qsTr("Cindro")
                         body: setup.firstAppearance.body || setup.face.body || "blob"
@@ -514,6 +530,7 @@ Rectangle {
                                 color: Tokens.mut
                             }
                             BotAppearance {
+                                viewport: scroll.contentItem
                                 visible: ["identity", "bot", "bot_update"].includes(proposal.kind)
                                 Layout.fillWidth: true
                                 name: proposal.changes.name ?? proposal.modelData.name ?? setup.executive.name ?? ""

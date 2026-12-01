@@ -152,7 +152,7 @@ Item {
             model: skillModel
             boundsBehavior: Flickable.StopAtBounds
 
-            ScrollBar.vertical: ScrollBar {
+            ScrollBar.vertical: CindroScrollBar {
                 policy: ScrollBar.AsNeeded
                 width: 5
                 background: Item {}
@@ -350,7 +350,7 @@ Item {
     }
 
     // ===== View skill dialog (skills.get) ==================================
-    Popup {
+    CindroPopup {
         id: viewDialog
         anchors.centerIn: Overlay.overlay
         width: Math.min(page.width - 36, 560)
@@ -439,7 +439,7 @@ Item {
                 Layout.topMargin: 12
                 clip: true
                 contentHeight: bodyCol.implicitHeight
-                ScrollBar.vertical: ScrollBar { width: 5 }
+                ScrollBar.vertical: CindroScrollBar { width: 5 }
 
                 ColumnLayout {
                     id: bodyCol
@@ -502,7 +502,7 @@ Item {
     }
 
     // ===== Create skill dialog (skills.create — SELF-AUTHORING) ============
-    Popup {
+    CindroPopup {
         id: createDialog
         anchors.centerIn: Overlay.overlay
         width: Math.min(page.width - 36, 520)
@@ -591,7 +591,7 @@ Item {
                         anchors.fill: parent
                         anchors.margins: 10
                         clip: true
-                        TextArea {
+                        CindroTextArea {
                             id: bodyField
                             placeholderText: "## Steps\n1. …\n\nUse {{VAR}} for template vars the loader substitutes at /invoke."
                             placeholderTextColor: Theme.textFaint

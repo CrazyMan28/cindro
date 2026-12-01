@@ -25,7 +25,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.cindro.app.ui.theme.ChoiceField
+import com.cindro.app.ui.theme.ChoiceCheckbox
 import com.cindro.app.ui.theme.LocalAppearance
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
@@ -132,7 +132,7 @@ internal fun WidgetControl(node: JsonObject, modifier: Modifier) {
         when (type) {
             "checkbox", "switch" -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                if (type == "checkbox") Checkbox(value.widgetTruthy(), { update(JsonPrimitive(it)) }, enabled = enabled)
+                if (type == "checkbox") ChoiceCheckbox(label, value.widgetTruthy(), enabled) { update(JsonPrimitive(it)) }
                 else Switch(value.widgetTruthy(), { update(JsonPrimitive(it)) }, enabled = enabled)
             }
             "slider" -> {

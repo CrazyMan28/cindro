@@ -7,7 +7,6 @@ import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -28,6 +27,12 @@ import androidx.fragment.app.FragmentActivity
 import com.cindro.app.JarvisApp
 import com.cindro.app.fcm.JarvisNotifier
 import com.cindro.app.ui.theme.JarvisTheme
+import com.cindro.app.ui.theme.InterfaceAppearance
+import com.cindro.app.ui.theme.JarvisPalette
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.safeDrawingPadding
 import com.google.gson.JsonParser
 import kotlinx.coroutines.launch
 
@@ -38,6 +43,7 @@ import kotlinx.coroutines.launch
  */
 class ApprovalActivity : FragmentActivity() {
 
+    @OptIn(ExperimentalLayoutApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setShowWhenLocked(true)
@@ -51,39 +57,49 @@ class ApprovalActivity : FragmentActivity() {
             ?.let { runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull() }
         val repo = (application as JarvisApp).repository
         setContent {
-            JarvisTheme {
+            val prefs by repo.uiPrefs.collectAsStateWithLifecycle()
+            JarvisTheme(InterfaceAppearance.from(prefs)) {
                 val scope = rememberCoroutineScope()
                 var status by remember { mutableStateOf("") }
+                var busy by remember { mutableStateOf(false) }
                 Surface(Modifier.fillMaxSize()) {
-                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.Center) {
-                        Text("Approval needed · ${risk.uppercase()}", style = MaterialTheme.typography.labelLarge)
+                    Column(Modifier.safeDrawingPadding().padding(24.dp), verticalArrangement = Arrangement.Center) {
+                        Text("Needs your approval", style = MaterialTheme.typography.labelLarge,
+                            color = if (risk == "high") JarvisPalette.Error else JarvisPalette.Warning)
                         Spacer(Modifier.height(8.dp))
                         Text(title, style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(8.dp))
                         Text(body, style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.height(20.dp))
                         if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedButton(onClick = {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedButton(enabled = !busy, onClick = {
                                 scope.launch {
-                                    ApprovalFlow.deny(repo, sessionId, approvalId)
-                                    JarvisNotifier.cancelApproval(this@ApprovalActivity, approvalId)
-                                    finish()
+                                    busy = true
+                                    try {
+                                        ApprovalFlow.deny(repo, sessionId, approvalId)
+                                        JarvisNotifier.cancelApproval(this@ApprovalActivity, approvalId)
+                                        finish()
+                                    } finally { busy = false }
                                 }
                             }) { Text("Deny") }
-                            Button(onClick = {
+                            Button(enabled = !busy, onClick = {
                                 scope.launch {
-                                    when (val out = ApprovalFlow.approve(this@ApprovalActivity, repo, sessionId,
-                                                                         approvalId, challenge, "once", title)) {
-                                        is ApprovalFlow.Outcome.Approved -> {
-                                            JarvisNotifier.cancelApproval(this@ApprovalActivity, approvalId)
-                                            getSystemService(KeyguardManager::class.java)
-                                                ?.requestDismissKeyguard(this@ApprovalActivity, null)
-                                            finish()
+                                    busy = true
+                                    try {
+                                        when (val out = ApprovalFlow.approve(
+                                            this@ApprovalActivity, repo, sessionId, approvalId, challenge, "once", title,
+                                        )) {
+                                            is ApprovalFlow.Outcome.Approved -> {
+                                                JarvisNotifier.cancelApproval(this@ApprovalActivity, approvalId)
+                                                getSystemService(KeyguardManager::class.java)
+                                                    ?.requestDismissKeyguard(this@ApprovalActivity, null)
+                                                finish()
+                                            }
+                                            is ApprovalFlow.Outcome.Failed -> status = out.message
+                                            else -> Unit
                                         }
-                                        is ApprovalFlow.Outcome.Failed -> status = out.message
-                                        else -> Unit
-                                    }
+                                    } finally { busy = false }
                                 }
                             }) { Text("Approve with fingerprint") }
                         }
@@ -107,8 +123,8 @@ class ApprovalActivity : FragmentActivity() {
                 putExtra(EXTRA_APPROVAL_ID, c.approvalId)
                 putExtra(EXTRA_SESSION_ID, c.sessionId.orEmpty())
                 putExtra(EXTRA_TITLE, c.title)
-                putExtra(EXTRA_BODY, listOf(c.why, c.what + if (c.target.isNotBlank()) " → ${c.target}" else "",
-                                            c.question).filter { it.isNotBlank() }.joinToString("\n"))
+                putExtra(EXTRA_BODY, listOf(c.question, c.why)
+                    .filter { it.isNotBlank() && it != c.title }.distinct().joinToString("\n\n"))
                 putExtra(EXTRA_RISK, c.risk)
                 c.challenge?.let { putExtra(EXTRA_CHALLENGE, it.toString()) }
             }

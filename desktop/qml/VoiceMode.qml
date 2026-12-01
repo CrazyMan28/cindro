@@ -22,7 +22,7 @@ Item {
     focus: true
 
     // ---- voice state (mirrors bridge.voiceState) ---------------------------
-    readonly property string vstate: bridge.voiceState   // idle|listening|thinking|speaking
+    readonly property string vstate: bridge.connected ? bridge.voiceState : "offline"
     property string heardText: ""        // last transcript (sttText)
     property string replyText: ""        // last assistant message
     property string voiceError: ""       // capture/playback failure surfaced to the user
@@ -96,7 +96,7 @@ Item {
     // doesn't re-trigger startListening.
     // Space toggles the hands-free conversation on/off (no holding).
     Keys.onPressed: function(e) {
-        if (e.key === Qt.Key_Space && !e.isAutoRepeat) {
+        if (bridge.connected && e.key === Qt.Key_Space && !e.isAutoRepeat) {
             if (bridge.handsFree) bridge.stopConversation()
             else bridge.startConversation()
             e.accepted = true
@@ -230,7 +230,7 @@ Item {
                         color: "transparent"
                         border.width: 1
                         border.color: page.vstate === "listening" ? Tokens.blue : Tokens.accent
-                        opacity: page.vstate === "idle" ? 0.12 : 0.32 - index * 0.07
+                        opacity: page.vstate === "offline" ? 0.04 : page.vstate === "idle" ? 0.12 : 0.32 - index * 0.07
                         scale: Theme.reducedMotion ? 1 : 1 + orbCluster.microphone * (0.07 + index * 0.025)
                         Behavior on scale { NumberAnimation { duration: Theme.animatedDuration(115) } }
                         Behavior on opacity { NumberAnimation { duration: Theme.animatedDuration(160) } }
@@ -243,12 +243,13 @@ Item {
                     id: reactor
                     anchors.centerIn: parent
                     size: orbCluster.width * 0.66
-                    state: page.vstate === "listening" ? "listening" : page.vstate === "thinking" ? "thinking" : page.vstate === "speaking" ? "talking" : "idle"
+                    state: page.vstate === "offline" ? "offline" : page.vstate === "listening" ? "listening" : page.vstate === "thinking" ? "thinking" : page.vstate === "speaking" ? "talking" : "idle"
                 }
 
                 // tap the orb to start/stop the hands-free conversation
                 MouseArea {
                     anchors.fill: parent
+                    enabled: bridge.connected
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
                         page.forceActiveFocus()
@@ -278,6 +279,7 @@ Item {
             font.letterSpacing: Theme.trackMid
             text: {
                 switch (page.vstate) {
+                case "offline": return qsTr("Offline")
                 case "listening": return "LISTENING…"
                 case "thinking":  return qsTr("Thinking…")
                 case "speaking":  return qsTr("Speaking…")
@@ -355,7 +357,7 @@ Item {
 
                 Text {
                     anchors.centerIn: parent
-                    text: bridge.handsFree ? "STOP" : "START TALKING"
+                    text: !bridge.connected ? qsTr("Offline") : bridge.handsFree ? qsTr("Stop") : qsTr("Start talking")
                     color: Theme.text
                     font.family: Theme.fontDisplay
                     font.pixelSize: 13
@@ -367,6 +369,7 @@ Item {
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
+                enabled: bridge.connected
                 onClicked: {
                     page.forceActiveFocus()
                     if (bridge.handsFree) bridge.stopConversation()

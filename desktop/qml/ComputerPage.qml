@@ -192,7 +192,7 @@ Item {
             Layout.fillWidth: true
             title: ""
 
-            RowLayout {
+            Flow {
                 Layout.fillWidth: true
                 spacing: 10
 
@@ -201,7 +201,6 @@ Item {
                     variant: "ghost"
                     onClicked: page.modelSettings = !page.modelSettings
                 }
-                Item { Layout.fillWidth: true }
 
                 // Start / Stop co-worker
                 Widgets.PillButton {
@@ -269,6 +268,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredWidth: page.width * 0.58
                 Layout.minimumWidth: 0
+                Layout.preferredHeight: page.width < 700 ? 225 : 0
                 Layout.minimumHeight: 158
                 color: Tokens.s2
                 radius: Tokens.radiusR2
@@ -456,6 +456,8 @@ Item {
                 // plain black-first panel (was HudFrame)
                 Layout.fillHeight: true
                 Layout.fillWidth: true
+                Layout.preferredWidth: page.width * 0.42
+                Layout.preferredHeight: page.width < 700 ? 148 : 0
                 Layout.minimumWidth: 0
                 color: Tokens.s2
                 radius: Tokens.radiusR2
@@ -488,7 +490,7 @@ Item {
                         reuseItems: true
                         boundsBehavior: Flickable.StopAtBounds
 
-                        ScrollBar.vertical: ScrollBar {
+                        ScrollBar.vertical: CindroScrollBar {
                             policy: ScrollBar.AsNeeded
                             width: 5
                             background: Item {}
@@ -554,7 +556,7 @@ Item {
     }
 
     // ===== TAKE OVER confirm dialog (approval-aware) ========================
-    Popup {
+    CindroPopup {
         id: takeOverConfirm
         anchors.centerIn: Overlay.overlay
         width: Math.min(page.width - 60, 440)

@@ -98,7 +98,7 @@ Rectangle {
         font.family: Theme.fontSans
         font.pixelSize: 13
     }
-    component Field: TextField {
+    component Field: CindroTextField {
         id: entry
         Layout.fillWidth: true
         color: Tokens.fg
@@ -199,17 +199,17 @@ Rectangle {
                 Layout.fillWidth: true
                 visible: !card.requestedService
                 spacing: 5
-                CheckBox {
+                CindroCheckBox {
                     text: qsTr("Calendar")
                     checked: card.googleServices.includes("calendar")
                     onToggled: card.selectGoogleService("calendar", checked)
                 }
-                CheckBox {
+                CindroCheckBox {
                     text: qsTr("Gmail")
                     checked: card.googleServices.includes("gmail")
                     onToggled: card.selectGoogleService("gmail", checked)
                 }
-                CheckBox {
+                CindroCheckBox {
                     text: qsTr("Drive")
                     checked: card.googleServices.includes("drive")
                     onToggled: card.selectGoogleService("drive", checked)
@@ -378,7 +378,7 @@ Rectangle {
         ColumnLayout {
             visible: access.expanded && access.visible
             Layout.fillWidth: true
-            ComboBox {
+            CindroComboBox {
                 id: accessBot
                 Layout.fillWidth: true
                 model: card.bots
@@ -388,7 +388,7 @@ Rectangle {
             }
             Repeater {
                 model: access.expanded ? card.relevantScopes : []
-                delegate: Switch {
+                delegate: CindroSwitch {
                     id: scopeSwitch
                     required property string modelData
                     text: Copy.scopeLabel(modelData)

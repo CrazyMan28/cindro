@@ -65,8 +65,8 @@ Rectangle {
         contentHeight: col.implicitHeight + 2 * Tokens.spaceS5
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar {}
-        ScrollBar.horizontal: ScrollBar {}
+        ScrollBar.vertical: CindroScrollBar {}
+        ScrollBar.horizontal: CindroScrollBar {}
 
         Column {
             id: col

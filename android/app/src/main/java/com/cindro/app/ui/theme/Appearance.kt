@@ -23,6 +23,12 @@ internal data class InterfaceAppearance(
         else -> 12
     }
 
+    val cardPadding get() = when (density) {
+        "compact" -> 12
+        "spacious" -> 20
+        else -> 16
+    }
+
     fun duration(default: Int) = if (reducedMotion) 0 else default * animationIntensity / 100
 
     fun changedFrom(previous: InterfaceAppearance) = JsonObject().apply {

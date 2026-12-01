@@ -1,142 +1,103 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
-import QtQuick.Effects
-import CindroSidebar
 
-// TODAY // BRIEFING — a compact HUD panel summarizing "what I'm working on today"
-// from skills.today (project-tracker + recent sessions/memories). Refreshes on
-// connect. Renders nothing useful until a digest arrives; a placeholder line
-// keeps the HUD frame coherent while linking / when the daemon has no digest yet.
-Item {
-    id: brief
-    implicitHeight: shell.implicitHeight
-
+Rectangle {
+    id: briefing
     property string digest: ""
     property bool loading: false
+    property bool expanded: Theme.detailedChat
+    implicitHeight: content.implicitHeight + 24
+    color: Tokens.s1
+    border.color: Tokens.line2
+    radius: 14
 
     function refresh() {
-        if (!bridge.connected) return
-        brief.loading = true
+        if (!bridge.connected || loading) return
+        loading = true
         bridge.skillsToday()
     }
-    Component.onCompleted: if (bridge.connected) refresh()
 
+    function recentCount(heading) {
+        let count = 0
+        let active = false
+        for (const line of digest.split("\n")) {
+            if (line.startsWith("## ")) {
+                if (active) break
+                active = line.slice(3).trim() === heading
+            } else if (active && line.startsWith("- ")) {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    onVisibleChanged: if (visible) refresh()
+    Component.onCompleted: if (visible) refresh()
     Connections {
         target: bridge
-        function onConnectedChanged() { if (bridge.connected) brief.refresh() }
-        function onTodayDigest(d) {
-            brief.loading = false
-            brief.digest = d
+        function onConnectedChanged() {
+            if (bridge.connected && briefing.visible) briefing.refresh()
+            else briefing.loading = false
+        }
+        function onTodayDigest(value) {
+            briefing.loading = false
+            briefing.digest = value
         }
     }
 
-    Rectangle {
-        id: shell
-        anchors.left: parent.left
-        anchors.right: parent.right
-        implicitHeight: col.implicitHeight + 28
-        radius: Theme.radius
-        color: Theme.panelSoft
-        border.width: 1
-        border.color: Theme.accentDim
+    ColumnLayout {
+        id: content
+        x: 12; y: 12
+        width: parent.width - 24
+        spacing: 8
 
-        // top neon seam
-        Rectangle {
-            anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-            anchors.leftMargin: Theme.radius; anchors.rightMargin: Theme.radius; anchors.topMargin: 1
-            height: 2; radius: 1
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0.0; color: "transparent" }
-                GradientStop { position: 0.5; color: Theme.accentGlow }
-                GradientStop { position: 1.0; color: "transparent" }
-            }
-            opacity: 0.9
-        }
-
-        ColumnLayout {
-            id: col
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.leftMargin: 16
-            anchors.rightMargin: 16
-            anchors.topMargin: 14
-            spacing: 10
-
-            // header strip
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 9
-
-                // pulsing reactor dot
-                Rectangle {
-                    Layout.alignment: Qt.AlignVCenter
-                    width: 8; height: 8; radius: 4
-                    color: Theme.accent
-                    layer.enabled: true
-                    layer.effect: MultiEffect { blurEnabled: true; blur: 0.7; blurMax: 12; brightness: 0.3 }
-                    SequentialAnimation on opacity {
-                        running: true; loops: Animation.Infinite
-                        NumberAnimation { from: 0.45; to: 1.0; duration: 1100; easing.type: Easing.InOutSine }
-                        NumberAnimation { from: 1.0; to: 0.45; duration: 1100; easing.type: Easing.InOutSine }
-                    }
-                }
-
-                Text {
-                    text: "TODAY // BRIEFING"
-                    color: Theme.accentBright
-                    font.family: Theme.fontDisplay
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    font.letterSpacing: Theme.trackWide
-                }
-
-                Item { Layout.fillWidth: true }
-
-                // refresh affordance
-                Text {
-                    text: brief.loading ? "SYNCING…" : "↻"
-                    color: Theme.textFaint
-                    font.family: Theme.fontDisplay
-                    font.pixelSize: brief.loading ? 9 : 14
-                    font.letterSpacing: brief.loading ? Theme.trackMid : 0
-                    MouseArea {
-                        anchors.fill: parent
-                        anchors.margins: -6
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: brief.refresh()
-                    }
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true; height: 1
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: Theme.accentDim }
-                    GradientStop { position: 1.0; color: "transparent" }
-                }
-            }
-
-            // digest body — HARD-BOUNDED so an oversized digest (e.g. a memory
-            // that captured a big pasted blob) can never overflow the empty-state
-            // column and shove the rest of the chat off-screen. Capped to a sane
-            // number of lines and elided; the daemon also previews memory rows.
+        RowLayout {
+            Layout.fillWidth: true
+            Icon { name: "clock"; size: 16; color: Tokens.blue }
             Text {
                 Layout.fillWidth: true
-                text: brief.digest.length > 0
-                      ? brief.digest
-                      : (brief.loading
-                         ? "Compiling today's briefing…"
-                         : "No briefing yet — project status, recent sessions, and fresh memories will summarize here.")
-                color: brief.digest.length > 0 ? Theme.text : Theme.textFaint
+                text: qsTr("Today’s briefing")
+                color: Tokens.fg
                 font.family: Theme.fontSans
-                font.pixelSize: 13
-                lineHeight: 1.4
-                wrapMode: Text.WordWrap
-                maximumLineCount: 16
-                elide: Text.ElideRight
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+            }
+            Btn {
+                small: true
+                text: briefing.loading ? qsTr("Refreshing…") : qsTr("Refresh")
+                enabledBtn: bridge.connected && !briefing.loading
+                onClicked: briefing.refresh()
+            }
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 6
+            Chip { text: qsTr("Recent conversations · %1").arg(briefing.recentCount("Recent sessions")) }
+            Chip { text: qsTr("Recent memories · %1").arg(briefing.recentCount("Recent memory")) }
+        }
+        Btn {
+            visible: !!briefing.digest
+            text: briefing.expanded ? qsTr("Hide briefing details") : qsTr("Show briefing details")
+            small: true
+            variant: "ghost"
+            onClicked: briefing.expanded = !briefing.expanded
+        }
+        ScrollView {
+            id: contentWindow
+            property real reveal: briefing.expanded && briefing.digest.length > 0 ? 1 : 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: reveal * Math.min(250, formatted.contentHeight + 8)
+            visible: reveal > 0
+            opacity: reveal
+            clip: true
+            contentWidth: availableWidth
+            Behavior on reveal { NumberAnimation { duration: Theme.animatedDuration(175); easing.type: Easing.OutCubic } }
+            ChatMarkdown {
+                id: formatted
+                width: contentWindow.availableWidth
+                markdown: briefing.digest
+                textSize: Math.round(13 * Theme.chatScale)
             }
         }
     }
