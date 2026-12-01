@@ -224,12 +224,26 @@ async def main(args, model):
             try:
                 approved = await phone.approve(approval_id, session_id=sid)
                 assert "__error__" not in approved, approved
+                hire = await ctl.call("bots.get", {"id": "Packaged Specialist"})
+                assert hire.get("kind") == "specialist" and hire["identity"]["personality"] == "Methodical", hire
+
+                model.expected = [("team__configure_specialist", {"id": hire["id"], "personality": "Concise and methodical"})]
+                request_count = len(model.requests)
+                sent = await ctl.call("session.send", {"session_id": sid, "text": "Update the specialist's personality."})
+                assert sent.get("accepted"), sent
+                await completed_turn(ctl, sid, model, request_count)
+                change = tool_json(model.results["call_team__configure_specialist"])
+                assert change["state"] == "needs_approval", change
+                unchanged = await ctl.call("bots.get", {"id": hire["id"]})
+                assert unchanged["identity"]["personality"] == "Methodical", unchanged
+                approved = await phone.approve(change["approval_id"], session_id=sid)
+                assert "__error__" not in approved, approved
+                configured = await ctl.call("bots.get", {"id": hire["id"]})
+                assert configured["identity"]["personality"] == "Concise and methodical", configured
             finally:
                 await phone.rpc.close()
-            hire = await ctl.call("bots.get", {"id": "Packaged Specialist"})
-            assert hire.get("kind") == "specialist" and hire["identity"]["personality"] == "Methodical", hire
             assert not started.exists()
-            print("PASS real Codex resumed the executive, called native tools, received screenshot pixels, and requested a signed hire", flush=True)
+            print("PASS real Codex resumed the executive, received screenshot pixels, and hired and configured a specialist with signed approvals", flush=True)
 
             specialist = await ctl.call("bots.standing", {"id": hire["id"]}, timeout=130)
             specialist_sid = specialist["session_id"]
@@ -243,6 +257,7 @@ async def main(args, model):
             await completed_turn(ctl, specialist_sid, model, request_count)
             instructions = model.requests[request_count]["instructions"]
             assert "Packaged Specialist" in instructions and "Maintain the project release schedule." in instructions
+            assert "Concise and methodical" in instructions
             assert "team__list_bots" not in model.catalog
             geometry = str(model.results["call_computer_use__session_info"])
             assert "HEADLESS-1" in geometry, geometry[:1000]
