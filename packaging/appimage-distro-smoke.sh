@@ -43,7 +43,10 @@ if [[ "${ID}" == "fedora" ]]; then
   chmod o+x "$W"
   install -d -o cindro-smoke -g cindro-smoke "$W/native"
   # Sway refuses root; use the same unprivileged launch mode as the system unit.
-  runuser -u cindro-smoke -- bash -c 'cd "$1" && "$2" --appimage-extract >/dev/null' _ "$W/native" "$IMG"
+  (
+    cd "$W/native"
+    runuser -u cindro-smoke -- "$IMG" --appimage-extract >/dev/null
+  )
   runuser -u cindro-smoke -- env -u PYTHONPATH python3 "$HERE/appimage-native-tools-smoke.py" \
     "$W/native/squashfs-root" "$W/cli/node_modules/.bin/codex"
 fi
