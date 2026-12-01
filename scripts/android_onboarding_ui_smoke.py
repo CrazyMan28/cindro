@@ -5,12 +5,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import re
+import shutil
 import subprocess
 import time
 import xml.etree.ElementTree as ET
 
-from onboarding_smoke import FIXTURE, history, start, until
-from smoke_lib import Daemon, approval_phone, control, finish
+from onboarding_smoke import NATIVE_CARD_FIXTURE, history, start, until
+from smoke_lib import Daemon, approval_phone, control
 
 APP = "com.cindro.app.debug"
 PROMPT = "Please create a calendar specialist"
@@ -18,47 +19,17 @@ NORMAL_MESSAGE = "Check that this message appears once"
 CONNECTORS = "Show the connector settings"
 NAME = "Calendar Pilot"
 
-# Exercise the session-scoped native MCP tool in the provider subprocess.
-NATIVE = r'''
-        if "Please create a calendar specialist" in actual or "Show the connector settings" in actual:
-            import os
-            import urllib.request
-            option = next(arg for arg in sys.argv if arg.startswith("mcp_servers.cindro_gateway.url="))
-            url = option.split("=", 1)[1].strip('"')
-            token = os.environ["CINDRO_GATEWAY_TOKEN"]
-
-            def mcp(method, params):
-                request = urllib.request.Request(url, data=json.dumps(
-                    {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
-                    headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
-                with urllib.request.urlopen(request, timeout=20) as reply:
-                    return json.load(reply)["result"]
-
-            mcp("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
-                               "clientInfo": {"name": "android-ui-smoke", "version": "1"}})
-            catalog = mcp("tools/list", {})
-            tool = "team__configure_connectors"
-            args = {}
-            if "Please create a calendar specialist" in actual:
-                tool = "team__propose_specialist"
-                args = {"name": "Calendar Helper", "personality": "Thorough and attentive",
-                        "responsibilities": "Organize meetings and check for scheduling conflicts"}
-            assert any(entry["name"] == tool for entry in catalog["tools"])
-            result_card = mcp("tools/call", {"name": tool, "arguments": args})
-            assert not result_card.get("isError"), result_card
-            response = "Review the card when you're ready."
-'''
-
-
 class Device:
     def __init__(self, adb):
         self.adb = adb
         self.last_labels = []
 
     async def run(self, *args):
-        completed = await asyncio.to_thread(
-            subprocess.run, [self.adb, *args], check=True, capture_output=True, timeout=35,
-        )
+        completed = await asyncio.to_thread(subprocess.run, [self.adb, *args],
+                                            capture_output=True, timeout=35)
+        if completed.returncode:
+            details = (completed.stdout + completed.stderr).decode(errors="replace").strip()
+            raise RuntimeError(f"adb {args[0]} failed: {details}")
         return completed.stdout
 
     async def screen(self):
@@ -114,7 +85,7 @@ async def test(d, device, apk):
     await device.run("install", "-r", apk)
     await device.run("shell", "wm", "size", "720x1500")
     await device.run("shell", "wm", "density", "240")
-    await device.run("shell", "settings", "put", "system", "show_touches", "0")
+    await device.run("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
     await device.run("reverse", "tcp:8796", f"tcp:{d.dport}")
     await device.run("shell", "am", "start", "-n", f"{APP}/com.cindro.app.MainActivity")
     await device.type("pairing-code", pair["code"])
@@ -181,15 +152,16 @@ def main():
     args = parser.parse_args()
 
     async def run():
-        fixture = FIXTURE.replace('        if "PROPOSE" in actual:', NATIVE + '        if "PROPOSE" in actual:')
-        daemon = Daemon(args.jarvisd, "android-onboarding-", fake_codex=fixture)
+        daemon = Daemon(args.jarvisd, "android-onboarding-", fake_codex=NATIVE_CARD_FIXTURE)
         device = Device(args.adb)
         daemon.start()
         try:
             await daemon.wait_ready()
             await test(daemon, device, args.apk)
         finally:
-            finish(daemon, False)
+            daemon.stop()
+            daemon.log.close()
+            shutil.rmtree(daemon.home)
 
     asyncio.run(run())
 

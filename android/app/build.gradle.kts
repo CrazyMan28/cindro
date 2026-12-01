@@ -45,6 +45,9 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             isMinifyEnabled = false
+            if (providers.gradleProperty("includeEmulatorAbi").isPresent) {
+                ndk { abiFilters.addAll(listOf("arm64-v8a", "x86_64")) }
+            }
         }
         release {
             isMinifyEnabled = false

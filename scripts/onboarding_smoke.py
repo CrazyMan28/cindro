@@ -99,6 +99,46 @@ for line in sys.stdin:
 '''
 
 
+# Exercise the session-scoped native MCP tool in the provider subprocess.
+NATIVE = r'''
+        if any(trigger in actual for trigger in (
+                "Please create a calendar specialist", "Show the connector settings", "PAIR_CARD")):
+            import os
+            import urllib.request
+            option = next(arg for arg in sys.argv if arg.startswith("mcp_servers.cindro_gateway.url="))
+            url = option.split("=", 1)[1].strip('"')
+            token = os.environ["CINDRO_GATEWAY_TOKEN"]
+
+            def mcp(method, params):
+                request = urllib.request.Request(url, data=json.dumps(
+                    {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
+                    headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+                with urllib.request.urlopen(request, timeout=20) as reply:
+                    return json.load(reply)["result"]
+
+            mcp("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                               "clientInfo": {"name": "android-ui-smoke", "version": "1"}})
+            catalog = mcp("tools/list", {})
+            tool = "team__configure_connectors"
+            args = {}
+            if "Please create a calendar specialist" in actual:
+                tool = "team__propose_specialist"
+                args = {"name": "Calendar Helper", "personality": "Thorough and attentive",
+                        "responsibilities": "Organize meetings and check for scheduling conflicts"}
+            elif "PAIR_CARD" in actual:
+                tool = "team__setup_card"
+                args = {"card": {"kind": "pair"}}
+            assert any(entry["name"] == tool for entry in catalog["tools"])
+            result_card = mcp("tools/call", {"name": tool, "arguments": args})
+            assert not result_card.get("isError"), result_card
+            response = "Review the card when you're ready."
+'''
+
+NATIVE_CARD_FIXTURE = FIXTURE.replace(
+    "        emit(id=rid, result=result)", NATIVE + "        emit(id=rid, result=result)",
+)
+
+
 def rejected(reply: dict, code: str | None = None):
     return "__error__" in reply and (code is None or reply["__error__"].get("code") == code)
 

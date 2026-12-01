@@ -384,6 +384,10 @@ Rectangle {
                         id: proposal
                         required property var modelData
                         readonly property string kind: modelData.kind
+                        Component.onCompleted: {
+                            if (typeof shotMode !== "undefined" && shotMode)
+                                console.info("uistate:onboarding-card:" + kind)
+                        }
                         readonly property var changes: setup.cardEdits[modelData.id] || {}
                         readonly property var labels: ({
                             identity: qsTr("Executive identity"), model: qsTr("Executive model"),
