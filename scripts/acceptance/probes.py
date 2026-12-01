@@ -70,18 +70,42 @@ async def history_unknown_session_refused(ctx) -> None:
 async def session_streams_reply(ctx) -> None:
     """A real turn streams NormalizedBrainEvents back (needs a signed-in brain on the daemon)."""
     sid = await ctx.probe_session()
-    await ctx.call("session.subscribe", {"session_id": sid})
-    await ctx.call("session.send", {"session_id": sid, "text": "Reply with exactly the word PONG and stop."})
+    subscription = await ctx.call("session.subscribe", {"session_ids": [sid]})
+    _require(sid in subscription.get("subscribed", []), f"session {sid} was not subscribed")
+    timeout = float(ctx.env.get("JARVIS_ACCEPT_TURN_S", "120"))
+    sent = await ctx.call("session.send", {"session_id": sid, "text": "Reply with exactly the word PONG and stop."})
+    _require(sent.get("accepted") is True, "the daemon did not accept the turn")
+    deadline = time.monotonic() + timeout
 
-    def terminal(d):
-        return d.get("session_id") == sid and d.get("ev", {}).get("kind") in ("message", "final", "error")
+    def outcome(data):
+        event = data.get("ev", {})
+        return data.get("session_id") == sid and (
+            event.get("kind") in ("final", "error")
+            or (event.get("kind") == "message" and event.get("role") == "assistant")
+        )
 
-    data = await ctx.wait_event("session.event", terminal, timeout=float(ctx.env.get("JARVIS_ACCEPT_TURN_S", "120")))
-    _require(data is not None, "no message/final/error event for the turn")
-    kind = data.get("ev", {}).get("kind")
-    _require(kind != "error", f"brain turn errored: {data.get('ev')}")
+    data = await ctx.wait_event("session.event", outcome, timeout=timeout)
+    _require(data is not None, "no assistant reply or terminal event for the turn")
+    reply = data["ev"]
+    _require(reply.get("kind") != "error", f"brain turn errored: {reply}")
+    _require(reply.get("kind") == "message" and reply.get("text"), "the turn ended without an assistant reply")
+    seq = data.get("seq")
+    _require(isinstance(seq, int), "the assistant reply arrived without a history sequence")
+
+    def terminal(data):
+        return (data.get("session_id") == sid and data.get("seq", -1) > seq
+                and data.get("ev", {}).get("kind") in ("final", "error"))
+
+    finished = await ctx.wait_event("session.event", terminal, timeout=max(0, deadline - time.monotonic()))
+    _require(finished is not None, "the turn did not finish after streaming a reply")
+    result = finished["ev"]
+    _require(result.get("kind") != "error", f"brain turn errored after streaming a reply: {result}")
+    _require(not result.get("cancelled"), "the turn was cancelled")
+
     hist = await ctx.call("session.history", {"session_id": sid, "compact": True, "limit": 50})
-    _require(len(hist.get("events", [])) > 0, "the streamed turn was not persisted to history")
+    _require(any(
+        row.get("seq") == seq and row.get("ev") == reply for row in hist.get("events", [])
+    ), "the streamed assistant reply was not persisted to history")
 
 
 # --- approvals / policy --------------------------------------------------------------------------
