@@ -208,6 +208,7 @@ public:
     //   * when maxFieldChars > 0, oversized text fields (message/thinking text,
     //     tool output, diff patch) are cut to that many chars and the event is
     //     tagged {"truncated":true,"full_chars":N}.
+    // If supplied, project runs on each returned event before text is capped.
     // beforeSeq < 0 => start from the newest event; otherwise only events with
     // seq < beforeSeq (the cursor from the previous page's `oldestSeq`).
     struct HistoryPage {
@@ -215,8 +216,8 @@ public:
         bool hasMore = false;        // older events remain before oldestSeq
         int oldestSeq = -1;          // raw seq of the oldest row consumed (-1 = none)
     };
-    HistoryPage historyPage(const QString &sessionId, int beforeSeq, int maxItems,
-                            int maxFieldChars = 0);
+    HistoryPage historyPage(const QString &sessionId, int beforeSeq, int maxItems, int maxFieldChars = 0,
+                            NormalizedBrainEvent (*project)(NormalizedBrainEvent) = nullptr);
     // Cross-session full-text search over message/thinking text and tool
     // outputs (FTS5-ranked, LIKE fallback). Optional sessionId narrows to one
     // session; contextWindow (clamped 0..5) events either side ride along.

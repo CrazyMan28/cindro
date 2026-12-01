@@ -42,7 +42,7 @@ Item {
     // poll the mirror while it's actually on screen (battery), and START it on
     // arrival (the chat peek stops it when the chat page hides).
     property bool pageVisible: false
-    readonly property bool wantMirror: pageVisible && hasLiveDesktop
+    readonly property bool wantMirror: pageVisible && hasLiveDesktop && bridge.connected
     onWantMirrorChanged: wantMirror ? bridge.mirrorStart() : bridge.mirrorStop()
 
     Component.onCompleted: {
@@ -297,16 +297,16 @@ Item {
                         // mirror/live indicator
                         Row {
                             spacing: 6
-                            visible: page.hasCoworker
+                            visible: page.hasLiveDesktop
                             Rectangle {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 6; height: 6; radius: 3
-                                color: bridge.mirroring ? Theme.success : Theme.textFaint
+                                color: liveFrame.ready ? Theme.success : Theme.textFaint
                             }
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: bridge.mirroring ? "LIVE" : "PAUSED"
-                                color: bridge.mirroring ? Theme.success : Theme.textFaint
+                                text: !bridge.connected ? qsTr("OFFLINE") : liveFrame.ready ? qsTr("LIVE") : qsTr("CONNECTING")
+                                color: liveFrame.ready ? Theme.success : Theme.textFaint
                                 font.family: Theme.fontDisplay
                                 font.pixelSize: 9
                                 font.letterSpacing: Theme.trackMid
@@ -335,11 +335,12 @@ Item {
                             cache: false
                             asynchronous: false
                             smooth: true
-                            opacity: page.hasLiveDesktop && bridge.frameSeq > 0 && status === Image.Ready ? 1 : 0
+                            readonly property bool ready: page.wantMirror && status === Image.Ready
+                            opacity: ready ? 1 : 0
                             visible: opacity > 0
                             Behavior on opacity { NumberAnimation { duration: Theme.animatedDuration(170) } }
-                            // bumping the query on frameReady defeats the QML cache
-                            source: ""
+                            source: page.wantMirror && bridge.frameSeq > 0
+                                    ? "image://jarvisframe/agent?" + bridge.frameSeq : ""
                         }
 
                         // empty / connecting state — bot face centerpiece
@@ -415,38 +416,6 @@ Item {
                             }
                         }
 
-                        // ---- "JARVIS IS USING THIS DESKTOP" banner -----------
-                        Rectangle {
-                            visible: liveFrame.visible && bridge.mirroring
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            anchors.top: parent.top
-                            anchors.topMargin: 12
-                            width: bannerRow.implicitWidth + 32
-                            height: 36
-                            radius: height / 2
-                            color: Qt.rgba(0.039, 0.055, 0.086, 0.92)
-                            border.width: 1
-                            border.color: Theme.accent
-                            Row {
-                                id: bannerRow
-                                anchors.centerIn: parent
-                                spacing: 8
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: "⚡"
-                                    color: Theme.accentBright
-                                    font.pixelSize: 14
-                                }
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: "Cindro is using this desktop"
-                                    color: Theme.text
-                                    font.family: Theme.fontSans
-                                    font.pixelSize: 13
-                                    font.weight: Font.Medium
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -538,20 +507,6 @@ Item {
                     }
                 }
             }
-        }
-    }
-
-    // ---- frame source bumping ---------------------------------------------
-    // The C++ Bridge pushes new JPEGs into the FrameProvider and emits frameReady;
-    // we re-point the Image source with the new seq so QML re-fetches it.
-    Connections {
-        target: bridge
-        function onFrameReady(seq) {
-            liveFrame.source = seq > 0 ? "image://jarvisframe/agent?" + seq : ""
-        }
-        function onMirroringChanged() {
-            if (!bridge.mirroring)
-                liveFrame.source = ""
         }
     }
 

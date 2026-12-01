@@ -287,6 +287,24 @@ async def test(d, device, apk):
     await device.run("shell", "input", "keyevent", "4")
 
     await device.run("shell", "input", "keyevent", "4")
+    await device.tap("Settings")
+    await device.tap("Bot desktops", scroll=True)
+    await device.wait("This Core does not enforce desktop limits.")
+    await device.capture("06a-desktop-limits")
+    await device.run("shell", "input", "keyevent", "4")
+
+    workspace = (await admin.call("workspace.list", {"bot": "exec"}))["roots"][0]
+    workspace_file = Path(workspace["server_path"]) / "onboarding-workspace-smoke.txt"
+    workspace_file.write_text("Disposable workspace document", encoding="utf-8")
+    await device.tap("Files", scroll=True)
+    await device.tap(workspace["name"], scroll=True)
+    await device.wait(workspace_file.name)
+    workspace_file.unlink()
+    await device.tap("Download")
+    await device.wait("This file or folder is no longer available. Try refreshing.")
+    await device.capture("06b-workspace-file-unavailable")
+    await device.run("shell", "input", "keyevent", "4")
+
     await device.tap("Bots")
     await device.tap(NAME)
     await device.wait("conversation-composer", resource=True)

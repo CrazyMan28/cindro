@@ -200,7 +200,9 @@ void ControlServer::deliverInbox()
                 continue; // archived / unknown: stays queued (visible in inbox.list)
         }
         Brain *brain = m_brains.value(target, nullptr);
-        if ((brain && brain->isBusy()) || m_injectionHeld.contains(target))
+        const bool waitingForSetup = m.from == QStringLiteral("system") &&
+            m.thread.startsWith(QStringLiteral("workspace-conflicts:")) && isActiveOnboarding(target);
+        if ((brain && brain->isBusy()) || m_injectionHeld.contains(target) || waitingForSetup)
             continue; // delivered when the session is idle and unblocked
         // Marked delivered BEFORE the inject: a restart never delivers it twice.
         if (!m_team.markDelivered(m.id))

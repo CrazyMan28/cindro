@@ -106,10 +106,10 @@ Rectangle {
     }
 
     function followLatestMessage() {
-        if (!followingTail || cards.length > 0 || !scroll.contentItem)
+        if (!sid || !followingTail || cards.length > 0 || !scroll.contentItem)
             return
         Qt.callLater(function () {
-            if (setup.followingTail && setup.cards.length === 0 && scroll.contentItem)
+            if (setup.sid && setup.followingTail && setup.cards.length === 0 && scroll.contentItem)
                 scroll.contentItem.contentY = Math.max(0, scroll.contentHeight - scroll.availableHeight)
         })
     }

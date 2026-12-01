@@ -40,10 +40,15 @@ private:
         std::function<AgentDesktopInfo()> resolve;
         std::function<void()> onRemove;
     };
+    struct Viewer {
+        QString id;
+        int port;
+        QString bearer;
+    };
 
     void tick();
     void remove(const QString &id);
-    void capture(const AgentDesktopInfo &upstream, const QStringList &viewers, int width);
+    void capture(const AgentDesktopInfo &upstream, const QList<Viewer> &viewers, int width);
 
     QHash<QString, Watch> m_watch;
     QSet<QString> m_inFlight;

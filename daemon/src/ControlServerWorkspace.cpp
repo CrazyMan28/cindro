@@ -203,6 +203,7 @@ bool safeRel(const QString &rel, QString *clean)
 constexpr int kConflictReviewLimit = 96;
 constexpr int kConflictPreviewBytes = 64 * 1024;
 constexpr int kConflictJournalBytes = 8 * 1024 * 1024;
+constexpr qint64 kConflictNoticeCooldown = 3 * 60 * 1000;
 
 QString conflictReviewFile(const QString &rootId)
 {
@@ -655,21 +656,39 @@ void ControlServer::notifyWorkspaceConflict(const WorkspaceRoot &root, const QSt
     if (!bot || bot->archived || !accessibleWorkspaceRoot(root))
         return;
     const FileBroker broker(root.serverPath, kMaxFile);
-    if (broker.metadata(copy).status != FileBroker::Status::Ok)
+    const auto conflict = broker.metadata(copy);
+    if (conflict.status != FileBroker::Status::Ok)
         return;
     const auto current = broker.metadata(original);
     if (current.status != FileBroker::Status::Ok && current.status != FileBroker::Status::Missing)
         return;
+    const QString copyRevision = conflictRevision(conflict);
+    const QString originalRevision = conflictRevision(current);
     const auto key = QStringLiteral("workspace-conflict:") + root.id + QLatin1Char(':') + QString::fromLatin1(
-        QCryptographicHash::hash(copy.toUtf8(), QCryptographicHash::Sha256).toHex());
+        QCryptographicHash::hash(copy.toUtf8() + '\0' + copyRevision.toLatin1() + originalRevision.toLatin1(),
+                                 QCryptographicHash::Sha256).toHex());
     if (m_workspaceConflictNotices.contains(key))
         return;
-    if (m_workspaceConflictNotices.size() >= 1024)
-        m_workspaceConflictNotices.clear();
-    m_workspaceConflictNotices.insert(key);
+    const auto retryLater = [&] {
+        auto &pending = m_pendingWorkspaceConflictNotices[root.id];
+        if (pending.size() < kConflictReviewLimit)
+            pending.insert(copy);
+    };
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (now - m_workspaceConflictNoticeTime.value(root.id) < 3 * 60 * 1000)
-        return; // One specialist turn can cover a batch of preserved versions.
+    if (now - m_workspaceConflictNoticeTime.value(root.id) < kConflictNoticeCooldown) {
+        retryLater();
+        return;
+    }
+    // A pending conflict may have been reviewed while its notice was waiting.
+    const auto reviews = readConflictReviews(root.id);
+    if (!reviews) {
+        retryLater();
+        return;
+    }
+    const auto marker = reviews->value(QStringLiteral("reviewed")).toObject().value(copy).toObject();
+    if (marker.value(QStringLiteral("copy_revision")).toString() == copyRevision &&
+        marker.value(QStringLiteral("original_revision")).toString() == originalRevision)
+        return;
     InboxMessage message;
     message.toAgent = root.owner;
     message.from = QStringLiteral("system");
@@ -680,9 +699,12 @@ void ControlServer::notifyWorkspaceConflict(const WorkspaceRoot &root, const QSt
     bool duplicate = false;
     const qint64 sent = m_team.send(message, &duplicate);
     if (!sent && !duplicate) {
-        m_workspaceConflictNotices.remove(key);
+        retryLater();
         return;
     }
+    if (m_workspaceConflictNotices.size() >= 1024)
+        m_workspaceConflictNotices.clear();
+    m_workspaceConflictNotices.insert(key);
     if (sent) {
         m_workspaceConflictNoticeTime.insert(root.id, now);
         broadcastAdminEvent(QStringLiteral("workspace.conflict.detected"), {{QStringLiteral("root_id"), root.id}});
@@ -690,6 +712,25 @@ void ControlServer::notifyWorkspaceConflict(const WorkspaceRoot &root, const QSt
 #else
     Q_UNUSED(root);
     Q_UNUSED(copy);
+#endif
+}
+
+void ControlServer::retryWorkspaceConflictNotices()
+{
+#ifdef Q_OS_UNIX
+    if (m_pendingWorkspaceConflictNotices.isEmpty() || m_workspaceSyncTransition ||
+        m_emergency.isEngaged() || !m_workspaces.open())
+        return;
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    const auto roots = m_pendingWorkspaceConflictNotices.keys();
+    for (const auto &id : roots) {
+        if (now - m_workspaceConflictNoticeTime.value(id) < kConflictNoticeCooldown)
+            continue;
+        const auto pending = m_pendingWorkspaceConflictNotices.take(id);
+        if (const auto root = m_workspaces.root(id))
+            for (const auto &copy : pending)
+                notifyWorkspaceConflict(*root, copy);
+    }
 #endif
 }
 

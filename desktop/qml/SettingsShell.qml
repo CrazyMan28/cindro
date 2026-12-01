@@ -630,10 +630,13 @@ Item {
             property var usage: ({})
             property string budgetError: ""
             property bool savingBudget: false
+            property bool loadingBudget: false
 
             function refresh() {
                 if (!bridge.connected)
                     return
+                loadingBudget = true
+                budgetError = ""
                 bridge.teamCall("bots.list", {})
                 bridge.desktopBudgetCall("desktop.budget.get", {})
                 bridge.desktopBudgetCall("desktop.list", {})
@@ -658,12 +661,24 @@ Item {
             }
             Connections {
                 target: bridge
-                function onConnectedChanged() { dk.refresh() }
+                function onConnectedChanged() {
+                    if (bridge.connected) {
+                        dk.refresh()
+                    } else {
+                        dk.bots = []
+                        dk.budget = ({})
+                        dk.usage = ({})
+                        dk.budgetError = ""
+                        dk.savingBudget = false
+                        dk.loadingBudget = false
+                    }
+                }
                 function onTeamResult(method, result, error) {
-                    if (!error && method === "bots.list")
+                    if (bridge.connected && !error && method === "bots.list")
                         dk.bots = (result.bots || []).filter(function (x) { return x.kind !== "worker" })
                 }
                 function onDesktopBudgetResult(method, result, error) {
+                    if (!bridge.connected) return
                     if (method === "desktop.list") {
                         if (error) return
                         const map = ({})
@@ -673,6 +688,7 @@ Item {
                         return
                     }
                     dk.savingBudget = false
+                    dk.loadingBudget = false
                     dk.budgetError = error
                     if (!error) {
                         dk.budget = result
@@ -687,13 +703,22 @@ Item {
                 width: Math.min(780, parent.width - 2 * x)
                 spacing: 14
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12
-                       text: "Each bot has its own desktop on cindro-core. It sleeps until a task needs it, then streams here and in the bot’s panel. Open one to watch it full size." }
+                       text: qsTr("Each bot has its own desktop on Cindro Core. Open the bot’s Computer view to watch it full size.") }
+                Text {
+                    Layout.fillWidth: true
+                    visible: bridge.connected && (dk.loadingBudget || dk.budget.enforced === false)
+                    text: dk.loadingBudget ? qsTr("Loading desktop limits…") : qsTr("This Core does not enforce desktop limits.")
+                    wrapMode: Text.Wrap
+                    color: Tokens.faint
+                    font.family: Theme.fontSans
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     visible: dk.budget.enforced === true
                     Text {
                         Layout.fillWidth: true
-                        text: "Active desktop cap"
+                        text: qsTr("Maximum active desktops")
+                        wrapMode: Text.Wrap
                         color: Tokens.fg
                         font.family: Theme.fontSans
                         font.pixelSize: 13
@@ -705,43 +730,70 @@ Item {
                     visible: dk.budget.enforced === true
                     Text {
                         Layout.fillWidth: true
-                        text: "CPU budget per desktop (%)"
+                        text: qsTr("CPU budget per desktop (%)")
+                        wrapMode: Text.Wrap
                         color: Tokens.fg
                         font.family: Theme.fontSans
                         font.pixelSize: 13
                     }
-                    CindroSpinBox { id: cpuBudget; from: 25; to: 100; stepSize: 5; editable: true }
+                    CindroSpinBox {
+                        id: cpuBudget
+                        from: 25; to: 100; stepSize: 5; editable: true
+                        enabled: !dk.savingBudget
+                        Accessible.name: qsTr("CPU budget per desktop, percent")
+                        onActiveFocusChanged: if (activeFocus) set.revealControl(dk, cpuBudget)
+                    }
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     visible: dk.budget.enforced === true
                     Text {
                         Layout.fillWidth: true
-                        text: "Memory budget per desktop (MiB)"
+                        text: qsTr("Memory budget per desktop (MiB)")
+                        wrapMode: Text.Wrap
                         color: Tokens.fg
                         font.family: Theme.fontSans
                         font.pixelSize: 13
                     }
-                    CindroSpinBox { id: memBudget; from: 512; to: 4096; stepSize: 128; editable: true }
-                    CindroButton {
-                        highlighted: true
-                        text: dk.savingBudget ? "Saving…" : "Save"
-                        enabled: !dk.savingBudget && bridge.connected &&
-                            (cpuBudget.value !== dk.budget.cpu_percent || memBudget.value !== dk.budget.memory_mib)
-                        onClicked: {
-                            dk.savingBudget = true
-                            bridge.desktopBudgetCall("desktop.budget.set",
-                                { cpu_percent: cpuBudget.value, memory_mib: memBudget.value })
-                        }
+                    CindroSpinBox {
+                        id: memBudget
+                        from: 512; to: 4096; stepSize: 128; editable: true
+                        enabled: !dk.savingBudget
+                        Accessible.name: qsTr("Memory budget per desktop, mebibytes")
+                        onActiveFocusChanged: if (activeFocus) set.revealControl(dk, memBudget)
+                    }
+                }
+                CindroButton {
+                    id: saveBudget
+                    Layout.alignment: Qt.AlignRight
+                    visible: dk.budget.enforced === true
+                    highlighted: true
+                    text: dk.savingBudget ? qsTr("Saving…") : qsTr("Save limits")
+                    enabled: !dk.savingBudget && bridge.connected &&
+                        (cpuBudget.value !== dk.budget.cpu_percent || memBudget.value !== dk.budget.memory_mib)
+                    onActiveFocusChanged: if (activeFocus) set.revealControl(dk, saveBudget)
+                    onClicked: {
+                        dk.budgetError = ""
+                        dk.savingBudget = true
+                        bridge.desktopBudgetCall("desktop.budget.set",
+                            { cpu_percent: cpuBudget.value, memory_mib: memBudget.value })
                     }
                 }
                 Text {
                     Layout.fillWidth: true
                     visible: dk.budgetError !== ""
-                    text: dk.budgetError
+                    text: Theme.detailedChat ? dk.budgetError : dk.budget.enforced === true
+                        ? qsTr("Couldn’t save the desktop limits. Try again.")
+                        : qsTr("Couldn’t load the desktop limits. Try again.")
+                    textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     color: Tokens.faint
                     font.family: Theme.fontSans
+                }
+                CindroButton {
+                    visible: dk.budgetError !== "" && dk.budget.enforced !== true
+                    text: qsTr("Reload limits")
+                    onClicked: dk.refresh()
                 }
                 Text { visible: dk.bots.length === 0; text: bridge.connected ? "Loading your team…" : "cindro-core isn’t reachable, so no desktops can stream."
                        color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 13 }
