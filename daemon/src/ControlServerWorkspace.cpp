@@ -1507,6 +1507,8 @@ Response ControlServer::dispatchWorkspace(const Request &req, const QString &nat
         result.insert(QStringLiteral("removed"), operation.removed);
     else
         result.insert(QStringLiteral("sha256"), operation.sha256);
+    if (native && method == QStringLiteral("workspace.write"))
+        result.insert(QStringLiteral("executable"), (operation.permissions & 0111) != 0);
     if (method != QStringLiteral("workspace.read"))
         broadcastAdminEvent(QStringLiteral("workspace.changed"), {{QStringLiteral("bot"), bot},
                                                                  {QStringLiteral("path"), rel}});

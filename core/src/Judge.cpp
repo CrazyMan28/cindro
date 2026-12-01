@@ -141,20 +141,49 @@ bool IntentEnvelope::permitsRoutine(const QString &operation, const QString &tar
         routineOperations.value(operation).toArray().contains(QJsonValue(target));
 }
 
+namespace {
+
+QString unquotedLead(const QString &request)
+{
+    // Keep quoted documents and fenced examples out of the scope negotiation.
+    static const QRegularExpression attachedText(QStringLiteral("\\n\\s*\\n|\\n\\s*```"));
+    static const QRegularExpression quoted(QStringLiteral(
+        R"quote("[^"\n]*"|`[^`\n]*`|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])|“[^”\n]*”|‘[^’\n]*’)quote"));
+    return request.trimmed().left(3000).section(attachedText, 0, 0).replace(quoted, QStringLiteral(" [quoted text] ")).simplified();
+}
+
+QStringList publicationClauses(const QString &lead)
+{
+    const auto options = QRegularExpression::CaseInsensitiveOption;
+    static const QRegularExpression humanReview(QStringLiteral(
+        R"(\b(?:after|until|once|when|if)\s+(?:(?:I|you|we|the user)\s+(?:have\s+)?(?:approv\w*|confirm\w*|review\w*|sign\w*)|(?:signed )?(?:confirmation|approval|review))\b|\b(?:wait|ask)\b.{0,30}\b(?:approval|confirmation|permission)\b|\bwith (?:my|your|the user's) approval\b)"), options);
+    if (humanReview.match(lead).hasMatch())
+        return {};
+    static const QRegularExpression sentenceBreak(QStringLiteral(R"([.!?]\s+)"));
+    static const QRegularExpression imperative(QStringLiteral(
+        R"(^(?:please )?(?:(?:can|could|would) you )?(?:fix|repair|resolve|implement|update|modify|edit|write|patch|build|test|run|complete|open|create|submit|then)\b)"), options);
+    static const QRegularExpression pullRequest(QStringLiteral(
+        R"((?:^(?:please )?(?:(?:can|could|would) you )?|\b(?:and|then),?\s+(?:please )?)(?:open|create|submit) (?:a |the )?(?:draft )?(?:pull request|PR)\b)"), options);
+    QStringList clauses;
+    for (const auto &sentence : lead.split(sentenceBreak, Qt::SkipEmptyParts))
+        if (imperative.match(sentence).hasMatch())
+            if (const auto match = pullRequest.match(sentence); match.hasMatch())
+                clauses.append(sentence.mid(match.capturedEnd()));
+    return clauses;
+}
+
+} // namespace
+
 QStringList IntentEnvelope::requestedRoutineOperations(const QString &request)
 {
     const auto options = QRegularExpression::CaseInsensitiveOption;
-    // Keep quoted documents and fenced examples out of the scope negotiation.
-    static const QRegularExpression attachedText(QStringLiteral("\\n\\s*\\n|\\n\\s*```"));
-    QString text = request.trimmed().left(3000).section(attachedText, 0, 0).simplified();
+    const QString text = unquotedLead(request);
     static const QRegularExpression readOnlyLead(QStringLiteral(
         R"(^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:summari[sz]e|describe|explain|inspect|review|read|show|list|evaluate|classify|translate|analy[sz]e|quote|compare|tell me about)\b)"), options);
     if (readOnlyLead.match(text).hasMatch())
         return {};
-    static const QRegularExpression quoted(QStringLiteral(R"quote("[^"\n]*"|`[^`\n]*`)quote"));
-    text.replace(quoted, QStringLiteral(" [quoted text] "));
     static const QRegularExpression negation(QStringLiteral(
-        R"(\b(?:do not|don't|never|without)\b.{0,35}\b(?:edit|write|update|change|modify|fix|alter|touch|remember|remind|schedule|build|test|compile)\b)"), options);
+        R"(\b(?:do not|don't|never|without)\b.{0,35}\b(?:edit|write|update|change|modify|fix|alter|touch|remember|remind|schedule|build|test|compile|open|create|publish|push|submit)\b)"), options);
     if (negation.match(text).hasMatch())
         return {};
     static const QRegularExpression coding(QStringLiteral(
@@ -176,7 +205,25 @@ QStringList IntentEnvelope::requestedRoutineOperations(const QString &request)
     if (reminder.match(text).hasMatch()) operations << QStringLiteral("checkin.create");
     if (memory.match(text).hasMatch()) operations << QStringLiteral("memory.add");
     if (memoryEdit.match(text).hasMatch()) operations << QStringLiteral("memory.edit");
+    if (!publicationClauses(text).isEmpty()) operations << QStringLiteral("github.pr.create");
     return operations;
+}
+
+QString IntentEnvelope::requestedPullRequestRepository(const QString &request)
+{
+    if (!requestedRoutineOperations(request).contains(QStringLiteral("github.pr.create")))
+        return {};
+    const auto clauses = publicationClauses(unquotedLead(request));
+    if (clauses.size() != 1)
+        return {};
+    static const QRegularExpression link(QStringLiteral(
+        R"(^\s+(?:in|for|against|on|at)\s+\(?https://github\.com/([A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}?)\)?(?:\s+targeting main)?[.!?]?\s*$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    QString repository = link.match(clauses.first()).captured(1).toLower();
+    if (repository.endsWith(QStringLiteral(".git")))
+        repository.chop(4);
+    const QString project = repository.section(QLatin1Char('/'), 1);
+    return project.isEmpty() || project == QStringLiteral(".") || project == QStringLiteral("..") ? QString() : repository;
 }
 
 std::optional<IntentEnvelope> IntentEnvelope::narrow(const IntentEnvelope &child, QString *why) const

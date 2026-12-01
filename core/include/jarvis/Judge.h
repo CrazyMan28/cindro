@@ -61,6 +61,7 @@ struct IntentEnvelope {
     bool unattended() const { return trigger != QStringLiteral("user"); }
     bool permitsRoutine(const QString &operation, const QString &target) const;
     static QStringList requestedRoutineOperations(const QString &request);
+    static QString requestedPullRequestRepository(const QString &request);
     // A child derived from this envelope: may only narrow. Returns nullopt (+why)
     // if the requested child widens anything.
     std::optional<IntentEnvelope> narrow(const IntentEnvelope &child, QString *why = nullptr) const;

@@ -350,7 +350,9 @@ FileBroker::Result FileBroker::write(const QString &path, const QByteArray &cont
         if (::renameat(parent.get(), temporary.constData(), parent.get(), leaf.constData()) != 0)
             return {Status::IoError};
     }
-    return {Status::Ok, {}, digest(contents)};
+    Result written{Status::Ok, {}, digest(contents)};
+    written.permissions = previous.status == Status::Ok ? previous.permissions : 0600;
+    return written;
 }
 
 FileBroker::Result FileBroker::remove(const QString &path, const QString *baseSha) const

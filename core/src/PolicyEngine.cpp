@@ -470,7 +470,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     const bool scopedNative = a.verifiedNativeScope &&
         (t == QStringLiteral("memory.add") || t == QStringLiteral("memory.edit") ||
          t == QStringLiteral("workspace.write") || t == QStringLiteral("workspace.build.run") ||
-         t == QStringLiteral("workspace.test.run") || t == QStringLiteral("checkin.create") ||
+         t == QStringLiteral("workspace.test.run") || t == QStringLiteral("github.pr.create") || t == QStringLiteral("checkin.create") ||
          t == QStringLiteral("reminder.create"));
 
     // ---- 1. platform -----------------------------------------------------

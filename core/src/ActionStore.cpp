@@ -92,6 +92,8 @@ QJsonObject ActionRow::publicJson() const
             summary = QStringLiteral("The event was added to your calendar.");
         } else if (operation == QStringLiteral("github.pr.merge")) {
             summary = QStringLiteral("The approved pull request was merged.");
+        } else if (operation == QStringLiteral("github.pr.create")) {
+            summary = QStringLiteral("Draft pull request #%1 is ready for review.").arg(result.value(QStringLiteral("number")).toInteger());
         } else if (operation == QStringLiteral("permissions.request")) {
             const auto expiry = QDateTime::fromMSecsSinceEpoch(result.value(QStringLiteral("until")).toInteger(), QTimeZone::UTC);
             const QString target = details.value(QStringLiteral("target_label")).toString(result.value(QStringLiteral("target")).toString());
@@ -339,7 +341,9 @@ QVector<ActionRow> ActionStore::recover(qint64 now)
 {
     QSqlQuery q(m_approvals.m_db);
     execute(q, QStringLiteral("UPDATE actions SET status='uncertain',args='{}',updated_at=MAX(updated_at+1,?),next_delivery=?,execution_owner='',"
-                              " error='Core stopped during execution. Review the target before trying again.'"
+                              " error=CASE WHEN operation='github.pr.create' THEN "
+                              "'Core stopped during publication. Check GitHub branch cindro/action-' || substr(id,5) || ' before retrying.' "
+                              "ELSE 'Core stopped during execution. Review the target before trying again.' END"
                               " WHERE status='executing'"), {now, now});
     return query(QStringLiteral("WHERE status='uncertain' AND next_delivery=?"), {now});
 }

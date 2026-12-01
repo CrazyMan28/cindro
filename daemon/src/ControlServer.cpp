@@ -17190,6 +17190,13 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
     const QString request = trustedTask ? task->title + QLatin1Char(' ') + task->prompt : text;
     const QStringList routine = e.trigger == QStringLiteral("user") && (human || trustedTask)
         ? IntentEnvelope::requestedRoutineOperations(request) : QStringList();
+    if (routine.contains(QStringLiteral("github.pr.create"))) {
+        static const QRegularExpression repository(QStringLiteral(R"(\A[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}\z)"));
+        const QString taskRepository = trustedTask ? task->spec.value(QStringLiteral("github_repo")).toString().toLower() : QString();
+        const QString target = repository.match(taskRepository).hasMatch() ? taskRepository : IntentEnvelope::requestedPullRequestRepository(request);
+        if (!target.isEmpty())
+            e.routineOperations.insert(QStringLiteral("github.pr.create"), QJsonArray{QStringLiteral("repo:") + target});
+    }
     if (bot && !bot->archived) {
         e.bounds.domains << agentDesktopDomain(sessionId);
         e.allowedSideEffects << QStringLiteral("memory:private") << QStringLiteral("inbox:linked");

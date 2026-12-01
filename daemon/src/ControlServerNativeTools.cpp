@@ -25,7 +25,7 @@ namespace jarvis {
 namespace {
 
 enum class Family { Memory, History, Team, Schedule, Briefing, Skill, Workspace, Connector, Desktop, Tasks, Actions, Clock, Permissions, Coding };
-enum class Kind { String, Integer, Boolean };
+enum class Kind { String, Integer, Boolean, WriteReceipts };
 
 struct NativeField {
     const char *key;
@@ -182,6 +182,12 @@ const QList<NativeTool> &registry()
         {"github_pull", "Read a GitHub pull request", "Read the title, description and status of a pull request in an authorized repository.", "github.pull.read", Family::Connector, {repo, pull}, false, "github.read"},
         {"github_merge", "Merge a pull request", "Request signed approval to merge the reviewed GitHub pull request head.", "github.pr.merge", Family::Connector,
          {repo, pull, word("head_sha", "Exact full head commit SHA of the reviewed pull request.", 40, true)}, false, "github.write"},
+#ifdef Q_OS_UNIX
+        {"github_submit_changes", "Publish changes in a draft pull request", "Use action IDs from this task's completed workspace writes. Core verifies their revisions, creates a new branch and commit, and opens a draft pull request in the selected repository.",
+         "github.pr.create", Family::Connector, {repo, root,
+          word("base", "Target branch, for example main.", 120, true), word("title", "Pull request title.", 180, true),
+          NativeField{"write_ids", Kind::WriteReceipts, "Completed workspace write action IDs from this task.", 12, true}}, false, "github.write"},
+#endif
         {"canvas_courses", "List Canvas courses", "List active courses in authorized Canvas.", "canvas.courses.read", Family::Connector, {}, false, "canvas.read"},
         {"canvas_assignments", "Read Canvas assignments", "Read upcoming assignments in an authorized Canvas course.", "canvas.assignments.read", Family::Connector,
          {number("course_id", "Course ID from the course list.", std::numeric_limits<int>::max(), true)}, false, "canvas.read"},
@@ -231,7 +237,7 @@ QJsonObject schemaFor(const NativeTool &tool)
     for (const auto &field : tool.fields) {
         const QLatin1String key(field.key);
         const char *type = field.type == Kind::String ? "string" : field.type == Kind::Integer ? "integer"
-                          : "boolean";
+                          : field.type == Kind::WriteReceipts ? "array" : "boolean";
         QJsonObject property{{QStringLiteral("type"), QString::fromLatin1(type)},
                              {QStringLiteral("description"), QString::fromUtf8(field.description)}};
         if (field.type == Kind::String) {
@@ -244,6 +250,11 @@ QJsonObject schemaFor(const NativeTool &tool)
         if (field.type == Kind::Integer) {
             property.insert(QStringLiteral("minimum"), 1);
             property.insert(QStringLiteral("maximum"), field.bound);
+        }
+        if (field.type == Kind::WriteReceipts) {
+            property.insert(QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}});
+            property.insert(QStringLiteral("minItems"), 1);
+            property.insert(QStringLiteral("maxItems"), field.bound);
         }
         properties.insert(key, property);
         if (field.required)
@@ -294,6 +305,16 @@ bool validArgs(const NativeTool &tool, const QJsonObject &args)
             if (!value.isBool())
                 return false;
             break;
+        case Kind::WriteReceipts: {
+            static const QRegularExpression id(QStringLiteral(R"(\Aact_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z)"));
+            const auto selected = value.toArray();
+            if (selected.isEmpty() || selected.size() > field.bound)
+                return false;
+            for (const auto &item : selected)
+                if (!id.match(item.toString()).hasMatch())
+                    return false;
+            break;
+        }
         }
     }
     return fields == args.size();
@@ -803,7 +824,10 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     }
     const bool workspaceRequest = toolName == QLatin1String("workspace_request");
     const bool coding = tool.family == Family::Coding;
-    const bool externalMutation = toolName == QLatin1String("calendar_create") || toolName == QLatin1String("github_merge");
+    const bool publishing = toolName == QLatin1String("github_submit_changes");
+    QJsonArray publishFiles;
+    bool publicationReview = false;
+    const bool externalMutation = toolName == QLatin1String("calendar_create") || toolName == QLatin1String("github_merge") || publishing;
     const bool scheduleMutation = tool.family == Family::Schedule && toolName != QLatin1String("schedule_list");
     const bool routineCompletion = scheduleMutation || toolName == QLatin1String("inbox_ack") ||
         toolName == QLatin1String("inbox_send") || toolName == QLatin1String("calendar_create") ||
@@ -871,11 +895,27 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             if (!calendarEvent(args))
                 return fail("bad_time", QStringLiteral("Choose a valid start and end time, with UTC offsets."));
             action.target = QStringLiteral("calendar:primary");
-        } else {
+        } else if (!publishing) {
             static const QRegularExpression sha(QStringLiteral(R"(\A[0-9a-f]{40}\z)"));
             if (!sha.match(args.value(QStringLiteral("head_sha")).toString()).hasMatch())
                 return fail("bad_revision", QStringLiteral("Use the full head commit SHA of the pull request you reviewed."));
         }
+    }
+    if (publishing) {
+        action.target = action.target.toLower();
+        const auto task = m_actionIntent.value(row.id, m_intents.value(row.id));
+        action.verifiedNativeScope = action.source == QStringLiteral("user") &&
+            args.value(QStringLiteral("base")) == QStringLiteral("main") &&
+            (execution ? execution->details.value(QStringLiteral("verified_routine")).toBool()
+             : task.permitsRoutine(method, action.target) && task.permitsRoutine(QStringLiteral("workspace.write"),
+                 QStringLiteral("workspace:") + args.value(QStringLiteral("root_id")).toString()));
+        const auto result = prepareGitHubChanges(row, action, execution != nullptr);
+        if (!result.ok)
+            return result;
+        publishFiles = result.result.value(QStringLiteral("files")).toArray();
+        publicationReview = result.result.value(QStringLiteral("review")).toBool();
+        if (!execution)
+            requestHash = ActionCanon::hash(QJsonArray{method, action.target, args.value(QStringLiteral("base"))});
     }
     if ((tool.family == Family::Workspace || coding) && args.contains(QStringLiteral("root_id"))) {
         const QString root = args.value(QStringLiteral("root_id")).toString();
@@ -1082,7 +1122,8 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     const bool forceReview = parentNeedsApproval || permissionRequest || toolName == QLatin1String("github_merge") ||
         (toolName == QLatin1String("calendar_create") && !scopeGranted) || workspaceRequest || toolName == QLatin1String("skill_create")
         || (workerParent && toolName == QLatin1String("workspace_write"))
-        || (scheduleMutation && !scopeGranted && !deterministicReminder);
+        || (scheduleMutation && !scopeGranted && !deterministicReminder)
+        || (publishing && (!action.verifiedNativeScope || publicationReview));
     const bool needsApproval = decision.decision == QStringLiteral("ask") || forceReview;
     if (decision.decision == QStringLiteral("deny"))
         return fail("policy_denied", decision.reason);
@@ -1112,6 +1153,14 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             details << QStringLiteral("Content length is %1 bytes.").arg(action.args.value(QStringLiteral("bytes")).toInt());
         if (coding)
             details << QStringLiteral("Offline snapshot SHA-256: %1").arg(action.args.value(QStringLiteral("snapshot_sha256")).toString());
+        if (publishing) {
+            QStringList files;
+            for (const auto &file : action.args.value(QStringLiteral("files")).toArray())
+                files << Redactor::redact(file.toObject().value(QStringLiteral("path")).toString());
+            details = {QStringLiteral("Draft pull request in %1 → %2").arg(action.target.mid(5), args.value(QStringLiteral("base")).toString()),
+                       QStringLiteral("%1\nFiles: %2\nRepository workflows may run.")
+                           .arg(Redactor::redact(args.value(QStringLiteral("title")).toString()), files.join(QStringLiteral(", ")))};
+        }
         if (permissionRequest) {
             const auto operation = std::find_if(tools.cbegin(), tools.cend(), [&](const NativeTool &candidate) {
                 return QLatin1String(candidate.method) == permissionGrant.tool;
@@ -1461,6 +1510,11 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         const QString formatted = segments.join(QLatin1Char('.'));
         if (toolName == QLatin1String("workspace_write")) {
             result.result.insert(QStringLiteral("revision"), formatted);
+            result.result.insert(QStringLiteral("path"), args.value(QStringLiteral("path")));
+            result.result.insert(QStringLiteral("root_id"), args.value(QStringLiteral("root_id")));
+            result.result.insert(QStringLiteral("base_revision"), args.value(QStringLiteral("revision")).toString());
+            if (execution)
+                result.result.insert(QStringLiteral("action_id"), execution->id);
             return result;
         }
         const QByteArray bytes = QByteArray::fromBase64(result.result.value(QStringLiteral("data_b64")).toString().toLatin1());
@@ -1475,6 +1529,8 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         return ok({{QStringLiteral("text"), contents}, {QStringLiteral("revision"), formatted}});
     }
     case Family::Connector: {
+        if (publishing)
+            return publishGitHubChanges(*execution, action, publishFiles, complete);
         if (scope.isEmpty()) {
             QJsonArray capabilities;
             for (const QString &known : ConnectorBroker::knownScopes()) {

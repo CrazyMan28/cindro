@@ -45,6 +45,11 @@ binds the request to the captured bytes. Build logs are available to the calling
 companion. Action History shows the outcome. To run the offline capability smoke,
 use `scripts/workspace_recipe_smoke.py --jarvisd build/daemon/jarvisd`.
 
+With a connected GitHub account, Core can publish completed file writes from the
+current task as a new branch, commit, and draft pull request. Name the repository
+with its GitHub URL when assigning the coding task. The workspace and GitHub read
+and write permissions must already be active. Core publishes the selected revisions.
+
 The Linux protocol smoke passed 61 assertions against the standalone daemon. It
 exercised the Codex app-server adapter during onboarding, the paired-device Tool
 Studio, context budget, private memory and conversation search, a scoped briefing,

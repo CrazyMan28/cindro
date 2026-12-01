@@ -1252,6 +1252,11 @@ private:
     Response runWorkspaceRecipe(const ActionRow &action, const QJsonObject &args, const QString &root,
                                 const std::shared_ptr<QTemporaryDir> &snapshot,
                                 const std::function<void(const Response &)> &complete);
+    struct GitHubPublication;
+    Response prepareGitHubChanges(const SessionRow &row, CanonicalAction &action, bool includeContents);
+    Response publishGitHubChanges(const ActionRow &action, const CanonicalAction &canonical, const QJsonArray &files,
+                                  const std::function<void(const Response &)> &complete);
+    void advanceGitHubPublication(const std::shared_ptr<GitHubPublication> &run);
     QString workspaceRecipeReadPolicyHash();
     Response requestNativeAction(const SessionRow &row, const QString &tool, const QString &label,
                                  const QJsonObject &args, const CanonicalAction &action,
