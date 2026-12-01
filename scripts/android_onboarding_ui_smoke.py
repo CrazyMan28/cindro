@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import re
+from pathlib import Path
 import shutil
 import subprocess
 import time
@@ -20,9 +21,18 @@ CONNECTORS = "Show the connector settings"
 NAME = "Calendar Pilot"
 
 class Device:
-    def __init__(self, adb):
+    def __init__(self, adb, captures=None):
         self.adb = adb
+        self.captures = captures
         self.last_labels = []
+        if captures:
+            captures.mkdir(parents=True, exist_ok=True)
+
+    async def capture(self, name):
+        if self.captures:
+            data = await self.run("exec-out", "screencap", "-p")
+            if data.startswith(b"\x89PNG\r\n\x1a\n"):
+                (self.captures / f"{name}.png").write_bytes(data)
 
     async def run(self, *args):
         completed = await asyncio.to_thread(subprocess.run, [self.adb, *args],
@@ -91,15 +101,25 @@ async def test(d, device, apk):
     await device.run("reverse", "tcp:8796", f"tcp:{d.dport}")
     activity = await device.run("shell", "am", "start", "-W", "-n", f"{APP}/com.cindro.app.MainActivity")
     assert b"Status: ok" in activity, activity.decode(errors="replace")
+    await device.wait("pairing-code", resource=True)
+    await device.capture("01-pairing")
     await device.type("pairing-code", pair["code"])
     await device.tap("Pair")
     for _ in range(5):
         await device.tap("Later")
         await asyncio.sleep(0.5)
     await device.tap("Open executive setup")
+    await device.wait("executive-setup-composer", resource=True)
+    await device.capture("02-executive-setup")
+    recording = None
+    if device.captures:
+        recording = subprocess.Popen([device.adb, "shell", "screenrecord", "--time-limit", "35",
+                                      "--size", "720x1488", "/sdcard/cindro-onboarding-review.mp4"])
     await device.type("executive-setup-composer", PROMPT)
     await device.tap("Send")
     await device.wait("Proposed specialist", scroll=True)
+    await device.capture("03-specialist-proposal")
+    await device.wait("proposal-bot-name", resource=True, scroll=True)
     await device.type("proposal-bot-name", NAME, previous="Calendar Helper")
     await device.tap("Request hire approval", scroll=True)
 
@@ -108,6 +128,7 @@ async def test(d, device, apk):
     proposal = next(a for a in pending["approvals"] if a["session_id"] == sid)
     await device.tap(proposal["question"])
     await device.wait("Approve with fingerprint")
+    await device.capture("04-signed-approval")
     # A separately paired test device signs the real challenge. No biometric
     # enrollment or authenticator state of the Android client is emulated.
     accepted = await signer.approve(proposal["approval_id"], session_id=sid)
@@ -125,8 +146,13 @@ async def test(d, device, apk):
     await device.type("conversation-composer", CONNECTORS)
     await device.tap("Send")
     await device.wait("Open connector settings")
+    await device.capture("05-connector-card")
     assert any(row["ev"].get("kind") == "chat_card" and row["ev"].get("card_type") == "connectors"
                for row in await history(admin, sid))
+    await device.tap("Open connector settings")
+    await device.wait("Google")
+    await device.capture("06-connected-accounts")
+    await device.run("shell", "input", "keyevent", "4")
 
     await device.run("shell", "input", "keyevent", "4")
     await device.tap("Bots")
@@ -143,6 +169,11 @@ async def test(d, device, apk):
     await until(lambda: admin.call("session.history", {"session_id": standing}),
                 lambda result: any(row["ev"].get("role") == "user" and row["ev"].get("text") == greeting
                                    for row in result.get("events", [])))
+    await device.capture("07-specialist-conversation")
+    if recording:
+        await asyncio.to_thread(recording.wait, 40)
+        if recording.returncode == 0:
+            await device.run("pull", "/sdcard/cindro-onboarding-review.mp4", str(device.captures / "onboarding-review.mp4"))
     print("Android rendered the native proposal, edited and hired the bot with signed approval, "
           "opened its permanent chat, and rendered one executive user bubble.")
 
@@ -152,17 +183,19 @@ def main():
     parser.add_argument("--jarvisd", required=True)
     parser.add_argument("--apk", required=True)
     parser.add_argument("--adb", default="adb")
+    parser.add_argument("--captures", type=Path, help="write Android screenshots and a short recording here")
     args = parser.parse_args()
 
     async def run():
         daemon = Daemon(args.jarvisd, "android-onboarding-", fake_codex=NATIVE_CARD_FIXTURE)
-        device = Device(args.adb)
+        device = Device(args.adb, args.captures)
         daemon.start()
         try:
             await daemon.wait_ready()
             await test(daemon, device, args.apk)
         except Exception:
             try:
+                await device.capture("failure")
                 crash = await device.run("logcat", "-b", "crash", "-d", "-t", "70")
                 if crash:
                     print(crash.decode(errors="replace"))

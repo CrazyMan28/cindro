@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Effects
 
 // M4 / E18.10: the ONE approval card every desktop surface renders (Home,
 // chat, Bots panel) — the prototype `.need` card: amber hairline + wash,
@@ -30,43 +29,11 @@ Item {
         return d.getHours() + ":" + (d.getMinutes() < 10 ? "0" : "") + d.getMinutes()
     }
 
-    // breathing amber glow (prototype needGlow 3.2s)
     Rectangle {
-        id: glowSrc
-        anchors.fill: bg
-        radius: 16
-        color: Tokens.amber
-        visible: false
-    }
-    MultiEffect {
-        anchors.fill: bg
-        source: glowSrc
-        shadowEnabled: true
-        shadowColor: Tokens.amber
-        shadowBlur: 1.0
-        shadowHorizontalOffset: 0
-        shadowVerticalOffset: 0
-        opacity: 0
-        visible: !Theme.reducedMotion
-        maskEnabled: false
-        SequentialAnimation on opacity {
-            running: !Theme.reducedMotion && card.visible
-            loops: Animation.Infinite
-            NumberAnimation { from: 0; to: 0.22; duration: 1600; easing.type: Easing.InOutSine }
-            NumberAnimation { from: 0.22; to: 0; duration: 1600; easing.type: Easing.InOutSine }
-        }
-    }
-    Rectangle {
-        id: bg
         anchors.fill: parent
         radius: 16
-        border.width: 1
-        border.color: Qt.rgba(0.961, 0.647, 0.141, 0.28)
-        gradient: Gradient {
-            GradientStop { position: 0; color: Qt.rgba(0.961 * 0.07, 0.647 * 0.07, 0.141 * 0.07, 1) }
-            GradientStop { position: 1; color: Qt.rgba(0.961 * 0.02, 0.647 * 0.02, 0.141 * 0.02, 1) }
-        }
-        Rectangle { anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter; width: parent.width - 24; height: 1; color: Qt.rgba(1, 1, 1, 0.03) }
+        color: Qt.tint(Tokens.s1, Tokens.amberDim)
+        border.color: Qt.rgba(Tokens.amber.r, Tokens.amber.g, Tokens.amber.b, 0.36)
     }
 
     ColumnLayout {
@@ -81,7 +48,7 @@ Item {
             BotFace {
                 Layout.alignment: Qt.AlignTop
                 size: 34
-                state: "blocked"
+                state: card.actionable ? "approval" : "idle"
                 bodyName: card.bot.body || "blob"
                 color: card.bot.colour || "#f4f4f5"
             }
@@ -107,7 +74,7 @@ Item {
                     Layout.topMargin: 4
                     visible: (!card.compact || card.open) && (card.c.why || "").length > 0
                     text: card.c.why || ""
-                    color: "#cfcfd4"; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.WordWrap
+                    color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.WordWrap
                 }
             }
         }
@@ -115,12 +82,16 @@ Item {
         // exact action (prototype .tool block)
         Rectangle {
             Layout.fillWidth: true
-            visible: card.open || card.detailed
+            property real reveal: card.open || card.detailed ? 1 : 0
+            visible: reveal > 0
+            opacity: reveal
+            clip: true
+            Behavior on reveal { NumberAnimation { duration: Theme.animatedDuration(160); easing.type: Easing.OutCubic } }
             radius: 12
             color: Tokens.s1
             border.width: 1
             border.color: Tokens.line
-            implicitHeight: toolCol.implicitHeight
+            implicitHeight: toolCol.implicitHeight * reveal
             ColumnLayout {
                 id: toolCol
                 anchors.left: parent.left; anchors.right: parent.right
@@ -139,7 +110,7 @@ Item {
                           + ((card.c.destinations || []).length ? "\nto      " + card.c.destinations.join(", ") : "")
                           + (card.c.detail && card.c.detail.text ? "\n" + card.c.detail.text.substring(0, 1200) : "")
                           + ((card.c.safer || []).length ? "\nsafer option: " + card.c.safer[0] : "")
-                    color: "#c9c9cf"; font.family: Theme.fontMono; font.pixelSize: 11; wrapMode: Text.WrapAnywhere
+                    color: Tokens.fg; font.family: Theme.fontMono; font.pixelSize: 11; wrapMode: Text.WrapAnywhere
                     maximumLineCount: 12; elide: Text.ElideRight
                 }
             }
@@ -186,7 +157,7 @@ Item {
             Btn { small: true; text: "Always"; visible: card.risk !== "high" && card.choices.indexOf("standing") >= 0
                   onClicked: bridge.decideApproval(card.ask.id, "standing") }
             Btn { small: true; text: "Deny"; onClicked: bridge.decideApproval(card.ask.id, "deny") }
-            Btn { small: true; variant: "ghost"; visible: (card.c.safer || []).length > 0; text: (card.c.safer || [""])[0]
+            Btn { small: true; variant: "ghost"; visible: (card.c.safer || []).length > 0; text: (card.c.safer || [])[0] || ""
                   onClicked: bridge.decideApproval(card.ask.id, "deny", "Do the safer option instead: " + card.c.safer[0]) }
             Btn { small: true; variant: "ghost"; text: card.open ? "Less" : "Why & exact action"; onClicked: card.open = !card.open }
         }

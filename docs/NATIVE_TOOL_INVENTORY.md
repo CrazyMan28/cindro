@@ -35,12 +35,14 @@ request, and a cached tool name gives no rights after revocation.
 | Computer | Desktop status, Core resource usage | Desktop status is tied to this conversation. Core resource usage is executive-only. |
 | Widgets | Render and update an inline widget | The separate built-in widget capability checks conversation scope and validated data bindings. |
 
-The Linux protocol smoke exercises the standalone daemon on the same MCP gateway used by
-Codex and Claude, including a Codex app-server fixture that discovers and invokes a
-native tool during onboarding. It checks schema validation, memory, history, workspace
-binding, signed approval, scheduling and connection revocation. A provider fixture proves
-the integration with the adapter. Verification against a separately authenticated hosted
-model depends on a usable provider account.
+The Linux protocol smoke passed 61 assertions against the standalone daemon. It
+exercised the Codex app-server adapter during onboarding, the paired-device Tool
+Studio, context budget, private memory and conversation search, a scoped briefing,
+team messaging, reviewed skill creation, live Core metrics, signed scheduling,
+workspace grants and file revisions. A local Canvas endpoint verified an actual
+connector read and revocation during a request. GitHub policy denial was checked
+against a configured connection. Provider authentication and successful Google
+and GitHub account queries still need their own integration runs.
 
 ## Milestone 5 audit
 

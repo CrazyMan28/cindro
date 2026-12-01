@@ -1339,6 +1339,11 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devApprovalRespond(req);
     } else if (m == QStringLiteral("approval.pending")) {
         resp = m_control->dispatchRequest(nullptr, req);
+    } else if (m == QStringLiteral("mcp.studio.native")) {
+        resp = selfRow && selfRow->role == QStringLiteral("phone")
+            ? m_control->dispatchRequest(nullptr, req)
+            : Response::failure(req.id, QStringLiteral("forbidden"),
+                                QStringLiteral("Tool access is available on your paired apps."));
     } else if (m == QStringLiteral("device.approval_key.challenge")) {
         resp = m_control->approvalKeyChallenge(req, c.deviceId);
     } else if (m == QStringLiteral("device.approval_key.register")) {

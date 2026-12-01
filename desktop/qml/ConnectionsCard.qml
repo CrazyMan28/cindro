@@ -181,6 +181,7 @@ Rectangle {
                     text: !bridge.connected ? qsTr("Cindro is offline")
                         : !card.loaded ? qsTr("Checking connection…")
                         : card.linked ? qsTr("Connected")
+                        : card.selectedProvider === "google" && !card.googleReady ? qsTr("Sign-in setup required")
                         : card.current.status === "revoked" ? qsTr("Access revoked") : qsTr("Ready to connect")
                     color: card.linked ? Tokens.green : Tokens.mut
                     Behavior on color { ColorAnimation { duration: Theme.animatedDuration(170) } }

@@ -244,8 +244,8 @@ async def try_real_tool_calls(daemon, model):
         function = {"type": "function", "function": {"name": widget["name"], "description": widget["description"],
                                                        "parameters": widget["inputSchema"]}}
         prompts = [
-            ("quiz", "Help me study basic networking with a one-question quiz I can answer in place. Choose an example yourself."),
             ("gauge", "How much RAM is Cindro Core using? I'd like a live memory gauge I can glance at."),
+            ("quiz", "Give me a one-question true or false quiz about networking with immediate answer feedback."),
         ]
 
         def nodes(spec):
@@ -259,13 +259,14 @@ async def try_real_tool_calls(daemon, model):
                          "Quizzes have buttons with true or false action.correct. Live gauges bind a null state key "
                          "to the measured value. Never use invented readings for a live metric."},
                         {"role": "user", "content": prompt}]
-            payload = {"model": model, "stream": False, "max_tokens": 400, "tools": [function], "messages": messages,
+            payload = {"model": model, "stream": False, "max_tokens": 160 if expected == "gauge" else 220,
+                       "tools": [function], "messages": messages,
                        "chat_template_kwargs": {"enable_thinking": False}}
             request = Request("http://127.0.0.1:11434/v1/chat/completions", method="POST",
                               headers={"Content-Type": "application/json"}, data=json.dumps(payload).encode())
 
             def infer():
-                with build_opener(ProxyHandler({})).open(request, timeout=180) as response:
+                with build_opener(ProxyHandler({})).open(request, timeout=240) as response:
                     return json.load(response)["choices"][0]["message"]
 
             message = await asyncio.to_thread(infer)

@@ -94,7 +94,7 @@ class FaceMotionTest {
     @Test
     fun parsesBodiesStatesAndPersonalities() {
         assertEquals(setOf("blob", "star", "flower", "drop", "circle", "cloud", "clover"), spec.bodies.keys)
-        assertEquals(11, spec.states.size)
+        assertEquals(13, spec.states.size)
         assertEquals(7, spec.personalities.size)
         for ((name, b) in spec.bodies) assertTrue(name, b.path != null || b.circles.isNotEmpty())
         assertArrayEquals(floatArrayOf(-6f, -6f, 112f, 112f), spec.viewBox, 0f)
@@ -251,7 +251,9 @@ class FaceMotionTest {
         assertEquals("sleeping", FaceStates.from(FaceSignals(paused = true, listening = true)))
         assertEquals("listening", FaceStates.from(FaceSignals(listening = true, speaking = true)))
         assertEquals("talking", FaceStates.from(FaceSignals(speaking = true, toolRunning = true)))
-        assertEquals("working", FaceStates.from(FaceSignals(toolRunning = true, modelTurn = true)))
+        assertEquals("using_tool", FaceStates.from(FaceSignals(toolRunning = true, modelTurn = true)))
+        assertEquals("working", FaceStates.from(FaceSignals(workerRunning = true)))
+        assertEquals("approval", FaceStates.from(FaceSignals(awaitingApproval = true, awaitingUser = true)))
         assertEquals("thinking", FaceStates.from(FaceSignals(modelTurn = true, verifiedRecently = true)))
         assertEquals("happy", FaceStates.from(FaceSignals(verifiedRecently = true, newEventRecently = true)))
         assertEquals("surprised", FaceStates.from(FaceSignals(newEventRecently = true)))
