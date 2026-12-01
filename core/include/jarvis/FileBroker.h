@@ -50,7 +50,7 @@ public:
     Page listPage(const QString &directory, const QString &after, int pageSize, int scanLimit = 100000) const;
     Result inspect(const QString &path, const QByteArray &knownVersion, const QString &knownHash) const;
     Result write(const QString &path, const QByteArray &contents,
-                 const QString *baseSha = nullptr) const;
+                 const QString *baseSha = nullptr, const Result *attributes = nullptr) const;
     Result remove(const QString &path, const QString *baseSha = nullptr) const;
 
     static bool validPath(const QString &path);

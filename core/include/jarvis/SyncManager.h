@@ -19,6 +19,7 @@ struct SyncFolder {
     QString absolutePath;
     QList<SyncPeer> peers;
     QStringList requiredIgnores;
+    QString versionPath;
 };
 
 // A dedicated Syncthing instance owned by Cindro. Its REST credentials stay

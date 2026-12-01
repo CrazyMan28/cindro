@@ -234,6 +234,18 @@ same folder ID at the approved local path. Use `workspace.sync_status` to check
 the local identity and per-folder status. If the share is paused after a
 mapping change or revocation, review the mapping before authorizing sync again.
 
+Core retains file versions for 30 days when its dedicated Syncthing instance
+receives a deletion or replacement. The versions directory is private and
+outside the share. A peer that needs its own recovery history needs versioning
+enabled on that peer as well. Direct filesystem changes flow through Syncthing
+under that share's versioning rules.
+
+The desktop's built-in folder sync requests approval before propagating five
+or more removals. It moves approved laptop copies to the system trash. Core
+retains exact versions from app-driven removals and renames in a separate
+30-day store with a 256 MiB limit per workspace. A full store holds the removal
+in place. Keep independent backups for host or disk failure.
+
 ### Bot desktop resources
 
 The headless Core daemon starts at boot as a system service. Its systemd unit

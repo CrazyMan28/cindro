@@ -5,6 +5,7 @@ import argparse
 import ipaddress
 import json
 import os
+import re
 import secrets
 import subprocess
 import tempfile
@@ -41,7 +42,7 @@ def read_registry(path):
     return value
 
 
-def pause_unapproved_folders(root, registry, devices_file):
+def migrate_approved_folders(root, registry, devices_file, home):
     if registry is None:
         return
     records = read_registry(registry)
@@ -58,6 +59,26 @@ def pause_unapproved_folders(root, registry, devices_file):
                 not approved or (devices is not None and not set(approved) <= devices) or
                 not {peer["fingerprint"] for peer in approved.values()} <= known_peers):
             folder.set("paused", "true")
+            continue
+        versioning = folder.find("versioning")
+        if versioning is not None and versioning.get("type"):
+            continue
+        folder_id = folder.get("id", "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", folder_id):
+            raise ValueError("Invalid folder ID for version retention")
+        archive = home / "versions" / folder_id
+        archive.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if archive.resolve() != archive or not archive.is_dir():
+            raise ValueError("Syncthing version storage cannot contain symlinks")
+        archive.chmod(0o700)
+        if versioning is None:
+            versioning = ET.SubElement(folder, "versioning")
+        versioning.set("type", "staggered")
+        for param in versioning.findall("param"):
+            versioning.remove(param)
+        ET.SubElement(versioning, "param", {"key": "maxAge", "val": "2592000"})
+        for name, value in (("fsPath", str(archive)), ("fsType", "basic"), ("cleanupIntervalS", "3600")):
+            set_option(versioning, name, value)
 
 
 def initialize(binary, home, address, peer_port, gui_port, registry=None, devices_file=None):
@@ -106,7 +127,7 @@ def initialize(binary, home, address, peer_port, gui_port, registry=None, device
                 raise ValueError("An existing Syncthing peer has an address outside the tailnet")
         device.set("introducer", "false")
         device.set("autoAcceptFolders", "false")
-    pause_unapproved_folders(root, registry, devices_file)
+    migrate_approved_folders(root, registry, devices_file, home)
     fd, temporary = tempfile.mkstemp(prefix=".config-", dir=home)
     try:
         with os.fdopen(fd, "wb") as stream:
