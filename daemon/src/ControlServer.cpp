@@ -1683,16 +1683,14 @@ Response ControlServer::handleSettingsGet(const Request &req)
 
     // Per-brain "can drive the computer-use nested desktop headless" capability,
     // so the picker can HONESTLY mark which brains drive (no silent swapping).
-    //   claude -> yes (bypassPermissions for coworker+agent)
-    //   codex  -> yes (danger-full-access on the isolated nested desktop)
-    //   api    -> only when an OpenAI/Mistral key is set: the function-calling
-    //            (computer-use tool) loop covers the OpenAI-compatible providers
-    //            (openai/mistral). Anthropic stays chat-only (no tool loop).
+    // CLI adapters use the Cindro gateway. The API picker can offer desktop
+    // use when an eligible provider key is present.
     QJsonObject canDrive;
     canDrive.insert(QStringLiteral("claude"), true);
     canDrive.insert(QStringLiteral("codex"), true);
     canDrive.insert(QStringLiteral("api"),
-                    m_settings.hasApiKey(QStringLiteral("openai")) ||
+                    m_settings.hasApiKey(QStringLiteral("anthropic")) ||
+                        m_settings.hasApiKey(QStringLiteral("openai")) ||
                         m_settings.hasApiKey(QStringLiteral("mistral")));
     s.insert(QStringLiteral("can_drive"), canDrive);
 
@@ -3229,7 +3227,6 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.provider = profile->provider.mid(4);
             opts.effort = profile->effort;
         }
-        const bool toolsAllowed = !onboarding && (!hasModelProfile || !profile->chatOnly);
         opts.systemPrompt = memorySystemBlock();
         opts.streamTextDeltas = onboarding;
         // Resolve a key (or pool of keys — jarvis#76 item 5) for the model's
@@ -3237,6 +3234,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         // family (incl. gemini/xai/deepseek — jarvis#76 item 11) reads its own
         // provider entry.
         const QString provider = ApiBrain::resolveProvider(opts);
+        const bool toolsAllowed = !onboarding && (!hasModelProfile || !profile->chatOnly) &&
+                                  provider != QStringLiteral("gemini");
         if (provider != QStringLiteral("ollama")) {
             opts.apiKey = m_settings.apiKey(provider);
             opts.apiKeyPool = m_settings.apiKeyPool(provider);
@@ -3247,8 +3246,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         opts.sessionId = row.id;
         configureApiBrainMemory(opts, row.id); // E16.15 compaction records
         // Proxmox sessions retain their dedicated catalogs and operator approval.
-        if (toolsAllowed && row.targetRef.startsWith(QStringLiteral("proxmox-op-")) &&
-            provider != QStringLiteral("anthropic")) {
+        if (toolsAllowed && row.targetRef.startsWith(QStringLiteral("proxmox-op-"))) {
             // Cindro dashboard's INTERACTIVE operator: the FULL-power catalog
             // (:8800), with every mutating tool gated by the user's permission
             // policy. Checked BEFORE the generic "proxmox-" branch since
@@ -3264,14 +3262,13 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.maxBackoffRetries = 6;
             opts.backoffBaseMs = 3000;
             opts.backoffMaxMs = 120000;
-        } else if (toolsAllowed && row.targetRef.startsWith(QStringLiteral("proxmox-")) &&
-            provider != QStringLiteral("anthropic")) {
+        } else if (toolsAllowed && row.targetRef.startsWith(QStringLiteral("proxmox-"))) {
             opts.mcpEndpoint = McpRegistry::proxmoxAgentEndpoint();
             opts.mcpBearer = McpRegistry::proxmoxAgentBearer();
             opts.maxBackoffRetries = 6;
             opts.backoffBaseMs = 3000;
             opts.backoffMaxMs = 120000;
-        } else if (useGateway) {
+        } else if (toolsAllowed && useGateway) {
             opts.mcpEndpoint = mcpUrl;
             opts.mcpBearer = mcpToken;
         }
@@ -3846,9 +3843,8 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
     // still works, it just can't use the computer). A coworker+agent session
     // always provisions (its whole point); target="real" take-over uses the
     // global engine, not a nested desktop, so it is never auto-provisioned here.
-    // The api brain drives via the OpenAI-compatible function-calling loop, which
-    // covers the openai/mistral providers (anthropic stays chat-only).
-    const bool apiCanDrive = m_settings.hasApiKey(QStringLiteral("openai")) ||
+    const bool apiCanDrive = m_settings.hasApiKey(QStringLiteral("anthropic")) ||
+                             m_settings.hasApiKey(QStringLiteral("openai")) ||
                              m_settings.hasApiKey(QStringLiteral("mistral"));
     const bool brainCanDrive =
         row.brain == QStringLiteral("codex") || row.brain == QStringLiteral("claude") ||
@@ -4460,7 +4456,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             // SessionRow, so an explicit target="real" take-over resumes as an
             // auto-computer session instead; rare and not harmful.
             const bool isCoworkerResume = (row->profile == QStringLiteral("coworker"));
-            const bool apiCanDriveResume = m_settings.hasApiKey(QStringLiteral("openai")) ||
+            const bool apiCanDriveResume = m_settings.hasApiKey(QStringLiteral("anthropic")) ||
+                                          m_settings.hasApiKey(QStringLiteral("openai")) ||
                                           m_settings.hasApiKey(QStringLiteral("mistral"));
             const bool brainCanDriveResume =
                 row->brain == QStringLiteral("codex") || row->brain == QStringLiteral("claude") ||

@@ -13,7 +13,7 @@ The admission controller trusts only reported rate limits. Estimates drive budge
 | `chatgpt` (official `codex app-server`) | **reported**: `thread/tokenUsage/updated` (last + total, cached, reasoning) | **reported**: `account/rateLimits/updated` (primary/secondary window, `usedPercent`, `resetsAt`). Also `account/rateLimits/read` | subscription: 0 | A limit at 100 % defers background work until `resetsAt` |
 | `server_claude` (pinned Claude Code 2.1.112 on cindro-core) | **reported**: `result.usage` | **reported**: `rate_limit_event` (`status`, `resetsAt`, `rateLimitType` five_hour / weekly) | subscription: 0 | Concurrency capped (`capacity.provider_caps.server_claude`, default 2) |
 | `claude` (the laptop's current Claude Code) | **reported**: as above, when the laptop streams it | **reported**: as above | subscription: 0 | Models and sign-in come from the laptop's heartbeat (`claude_models`, `claude_auth`), never from server credentials |
-| `api:anthropic` | **reported**: `usage` | HTTP 429 + `retry-after` only (no window) | **estimated**: list price per 1M tokens | Chat-only in ApiBrain: a profile must say `chat_only` |
+| `api:anthropic` | **reported**: `usage` | HTTP 429 + `retry-after` only (no window) | **estimated**: list price per 1M tokens | Tool loop supported |
 | `api:openai`, `api:mistral` | **reported**: `usage` (OpenAI-compatible) | 429 + headers only | **estimated** | Tool loop supported |
 | `api:gemini` | **reported** when present | 429 only | **estimated** | Chat-only: needs `chat_only` |
 | any brain that reports nothing | **estimated**: ~4 characters per token from the turn's text | **unavailable** | **estimated** | Shown as estimated in the Intelligence Resource Center |

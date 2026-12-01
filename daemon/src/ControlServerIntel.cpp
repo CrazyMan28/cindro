@@ -167,7 +167,7 @@ void ControlServer::seedCapabilities()
         const QString provider = QStringLiteral("api:") + ApiBrain::resolveProvider(opts);
         if (!ProfileStore::providers().contains(provider))
             continue;
-        const bool tools = provider != QStringLiteral("api:anthropic") && provider != QStringLiteral("api:gemini");
+        const bool tools = provider != QStringLiteral("api:gemini");
         m_caps.upsert(ModelCapability{opts.model, provider, ProfileStore::efforts(provider),
                                       false, tools, QStringLiteral("static"), now});
     }

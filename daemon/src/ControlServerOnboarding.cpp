@@ -379,8 +379,7 @@ std::optional<ModelProfile> ControlServer::onboardingProfile(const QJsonObject &
             profile.model = model;
             profile.effort = effort;
             const auto capability = m_caps.find(provider, model);
-            profile.chatOnly = (capability && !capability->tools)
-                || provider == QStringLiteral("api:anthropic") || provider == QStringLiteral("api:gemini");
+            profile.chatOnly = (capability && !capability->tools) || provider == QStringLiteral("api:gemini");
             return profile;
         }
     }

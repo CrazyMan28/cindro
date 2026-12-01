@@ -233,8 +233,7 @@ void ModelCapabilities::markTested(const QString &provider, const QString &id, b
 QString ModelCapabilities::unsupportedReason(const ModelProfile &p) const
 {
     // Providers that can't run tools: a profile must say chat_only explicitly.
-    // ApiBrain runs Cindro's tool loop only on the OpenAI-compatible providers.
-    const bool toolless = p.provider == QStringLiteral("api:anthropic") || p.provider == QStringLiteral("api:gemini");
+    const bool toolless = p.provider == QStringLiteral("api:gemini");
     if (toolless && !p.chatOnly)
         return QStringLiteral("%1 runs without Cindro's tools here; mark the profile chat-only to accept that").arg(p.provider);
     if (p.model.isEmpty())
