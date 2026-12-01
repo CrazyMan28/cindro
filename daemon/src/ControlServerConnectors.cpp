@@ -9,6 +9,7 @@
 
 #include "jarvis/Config.h"
 #include "jarvis/DataPaths.h"
+#include "jarvis/InjectionGuard.h"
 #include "jarvis/PolicyEngine.h"
 #include "jarvis/Redactor.h"
 
@@ -36,6 +37,20 @@ QString rnd(int n)
 QString githubApi() { return qEnvironmentVariable("JARVIS_GITHUB_API", QStringLiteral("https://api.github.com")); }
 QString googleApi() { return qEnvironmentVariable("JARVIS_GOOGLE_API", QStringLiteral("https://www.googleapis.com")); }
 QString googleTokenUrl() { return qEnvironmentVariable("JARVIS_GOOGLE_TOKEN_URL", QStringLiteral("https://oauth2.googleapis.com/token")); }
+
+void collectConnectorText(const QJsonValue &value, QString &input)
+{
+    if (value.isString()) {
+        input += value.toString();
+        input += QLatin1Char('\n');
+    } else if (value.isArray()) {
+        for (const auto &item : value.toArray())
+            collectConnectorText(item, input);
+    } else if (value.isObject()) {
+        for (const auto &item : value.toObject())
+            collectConnectorText(item, input);
+    }
+}
 } // namespace
 
 bool ControlServer::isConnectorMethod(const QString &m) { return m.startsWith(QStringLiteral("connector.")); }
@@ -373,6 +388,7 @@ Response ControlServer::connectorQuery(const Request &req)
     auto done = [this, rc](const Response &r) { completeDeferred(rc, r); };
     auto json = [](const QByteArray &b) { return QJsonDocument::fromJson(b); };
     QString conn = source == QStringLiteral("github") ? QStringLiteral("github") : source == QStringLiteral("canvas") ? QStringLiteral("canvas") : QStringLiteral("google");
+    const auto connection = m_broker.connection(conn);
     QUrl url;
     std::function<QJsonObject(const QByteArray &)> shape;
     const QString repo = str(p, "repo");
@@ -446,11 +462,26 @@ Response ControlServer::connectorQuery(const Request &req)
     } else {
         return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("unknown query %1.%2").arg(source, what));
     }
-    brokerHttp(conn, QStringLiteral("GET"), url, {}, [done, shape, rc](int, const QByteArray &b, const QString &err) {
+    brokerHttp(conn, QStringLiteral("GET"), url, {}, [this, done, shape, rc, conn, connection, bot, scope](int, const QByteArray &b, const QString &err) {
         if (!err.isEmpty())
             return done(Response::failure(rc.req.id, QStringLiteral("upstream"), err));
+        const auto current = m_broker.connection(conn);
+        if (!current || !connection || current->account != connection->account || current->created != connection->created ||
+            !m_broker.refusal(bot, scope).isEmpty())
+            return done(Response::failure(rc.req.id, QStringLiteral("forbidden"), QStringLiteral("Access changed before the connector replied.")));
         // redact: nothing token-shaped leaves, even if an API echoed one
-        QJsonObject o = shape(b);
+        const QJsonObject o = shape(b);
+        if (!isHuman(rc.actor) || rc.nativeReply) {
+            QString input;
+            collectConnectorText(o, input);
+            const auto scan = InjectionGuard::scanText(input, QStringLiteral("connector result"));
+            if (scan.risk == QStringLiteral("high")) {
+                m_audit.record(QStringLiteral("injection.connector_read"), false, scan.risk, scan.summary(),
+                               str(rc.req.params, "session_id"));
+                return done(Response::failure(rc.req.id, QStringLiteral("untrusted_content"),
+                    QStringLiteral("Core withheld this connector result because it contained unsafe instructions. Continue with the authorized task.")));
+            }
+        }
         const QString txt = Redactor::redact(QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)));
         done(Response::success(rc.req.id, QJsonDocument::fromJson(txt.toUtf8()).object()));
     });

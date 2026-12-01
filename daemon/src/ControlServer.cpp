@@ -7129,10 +7129,10 @@ bool ControlServer::saveStandingGrant(const StandingGrant &grant, const QString 
 // retryable once the cause is gone).
 static QString requestIdOf(const Request &req)
 {
-    // Conflict file data must always pass the current workspace checks.
+    // Live connector and conflict reads must pass today's access and content checks.
     // The resolution handler deduplicates against the reviewed revisions.
     if (req.method == QStringLiteral("workspace.conflicts") || req.method == QStringLiteral("workspace.conflict.inspect") ||
-        req.method == QStringLiteral("workspace.resolve_conflict"))
+        req.method == QStringLiteral("workspace.resolve_conflict") || req.method == QStringLiteral("connector.query"))
         return {};
     const QJsonValue v = req.params.value(QStringLiteral("request_id"));
     if (!v.isString())
