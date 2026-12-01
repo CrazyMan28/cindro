@@ -38,6 +38,8 @@ struct FolderSync::Run {
     bool first = false;
     QStringList todo;                   // paths still to handle
     int up = 0, down = 0, delRemote = 0, delLocal = 0, conflicts = 0;
+    int awaitingRemoval = 0;
+    QString removalStatus;
     QStringList errors;
 };
 
@@ -166,8 +168,74 @@ void FolderSync::sync(const QString &bot, const QString &localDir, Done done)
                           all.insert(it.key());
               r->todo = QStringList(all.begin(), all.end());
               r->todo.sort();
-              step(r);
+              reviewRemovals(r, Op::DeleteRemote);
           });
+}
+
+void FolderSync::reviewRemovals(const std::shared_ptr<Run> &r, Op operation)
+{
+    constexpr int bulkMinimum = 5;
+    constexpr int batchLimit = 64;
+    const bool local = operation == Op::DeleteLocal;
+    const QString key = local ? QStringLiteral("localRemoval") : QStringLiteral("serverRemoval");
+    const auto next = [this, r, local] {
+        if (local)
+            step(r);
+        else
+            reviewRemovals(r, Op::DeleteLocal);
+    };
+    if (r->truncated) {
+        // A partial view cannot establish that a path disappeared from Core.
+        return next();
+    }
+    QStringList paths;
+    QVariantList files;
+    for (const auto &path : std::as_const(r->todo)) {
+        const QString here = r->local.value(path), there = r->remote.value(path);
+        if (r->skipped.contains(path) || decide(here, there, r->base.value(path), r->first) != operation)
+            continue;
+        paths.append(path);
+        if (files.size() < batchLimit)
+            files.append(QVariantMap{{QStringLiteral("path"), path}, {QStringLiteral("base_sha"), local ? here : there}});
+    }
+    if (paths.size() < bulkMinimum) {
+        r->state.remove(key);
+        return next();
+    }
+    const auto hold = [r, paths](const QString &status) {
+        for (const auto &path : paths)
+            r->skipped.insert(path);
+        r->awaitingRemoval += paths.size();
+        if (!r->removalStatus.isEmpty())
+            r->removalStatus += QStringLiteral(" · ");
+        r->removalStatus += status;
+    };
+    if (paths.size() > batchLimit) {
+        hold(QStringLiteral("%1 deletions held. Review at most %2 files at a time").arg(paths.size()).arg(batchLimit));
+        return next();
+    }
+    const QString fingerprint = sha256(QJsonDocument::fromVariant(files).toJson(QJsonDocument::Compact));
+    const auto saved = r->state.value(key).toObject();
+    const QString approval = saved.value(QStringLiteral("digest")) == fingerprint
+        ? saved.value(QStringLiteral("approval_id")).toString() : QString();
+    m_rpc(QStringLiteral("workspace.remove_many"), {{QStringLiteral("bot"), r->bot}, {QStringLiteral("files"), files},
+          {QStringLiteral("local"), local}, {QStringLiteral("mapping_path"), r->dir}, {QStringLiteral("approval_id"), approval}},
+          [r, paths, local, key, fingerprint, hold, next](bool ok, const QVariantMap &result, const QString &error) {
+        const QString id = result.value(QStringLiteral("approval_id")).toString();
+        if (ok && !id.isEmpty())
+            r->state.insert(key, QJsonObject{{QStringLiteral("digest"), fingerprint}, {QStringLiteral("approval_id"), id}});
+        if (local && ok && result.value(QStringLiteral("approved")).toBool())
+            return next();
+        if (ok && result.value(QStringLiteral("needs_approval")).toBool()) {
+            hold(QStringLiteral("%1 deletions need approval").arg(paths.size()));
+        } else if (ok && result.value(QStringLiteral("denied")).toBool()) {
+            hold(QStringLiteral("%1 deletions were declined").arg(paths.size()));
+        } else {
+            hold(QStringLiteral("%1 deletions held").arg(paths.size()));
+            r->errors.append(error.isEmpty() ? QStringLiteral("Could not apply the approved deletion") : error);
+        }
+        next();
+    });
 }
 
 void FolderSync::step(std::shared_ptr<Run> r)
@@ -193,7 +261,24 @@ void FolderSync::step(std::shared_ptr<Run> r)
             r->base.remove(rel);
             continue;
         case Op::DeleteLocal:
-            QFile::remove(abs);
+            if (r->truncated)
+                continue;
+            if (const QFileInfo info(abs); !info.isFile() || info.isSymLink() ||
+                info.canonicalFilePath() != QDir(r->dir).canonicalPath() + QLatin1Char('/') + rel) {
+                r->errors.append(rel + QStringLiteral(": the file changed during sync"));
+                continue;
+            }
+            {
+                QFile file(abs);
+                if (!file.open(QIODevice::ReadOnly) || file.size() > kMaxFile || sha256(file.read(kMaxFile + 1)) != l) {
+                    r->errors.append(rel + QStringLiteral(": newer changes were kept"));
+                    continue;
+                }
+            }
+            if (!QFile::moveToTrash(abs)) {
+                r->errors.append(rel + QStringLiteral(": could not move it to the system trash"));
+                continue;
+            }
             r->base.remove(rel);
             r->cache.remove(rel);
             ++r->delLocal;
@@ -290,6 +375,7 @@ void FolderSync::finish(std::shared_ptr<Run> r, bool ok, const QString &why)
         if (r->down) parts << QStringLiteral("%1 down").arg(r->down);
         if (r->delRemote + r->delLocal) parts << QStringLiteral("%1 removed").arg(r->delRemote + r->delLocal);
         if (r->conflicts) parts << QStringLiteral("%1 kept both").arg(r->conflicts);
+        if (r->awaitingRemoval) parts << r->removalStatus;
         summary = QStringLiteral("Synced · %1 files").arg(r->base.size())
                 + (parts.isEmpty() ? QString() : QStringLiteral(" · ") + parts.join(QStringLiteral(", ")));
         if (!r->errors.isEmpty())

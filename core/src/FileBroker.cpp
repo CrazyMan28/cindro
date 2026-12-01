@@ -16,6 +16,10 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef Q_OS_LINUX
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#endif
 
 namespace jarvis {
 namespace {
@@ -309,7 +313,8 @@ FileBroker::Result FileBroker::inspect(const QString &path, const QByteArray &kn
                                 : Result{status};
 }
 
-FileBroker::Result FileBroker::write(const QString &path, const QByteArray &contents, const QString *baseSha) const
+FileBroker::Result FileBroker::write(const QString &path, const QByteArray &contents, const QString *baseSha,
+                                    const Result *attributes) const
 {
     if (contents.size() > m_byteLimit)
         return {Status::TooLarge};
@@ -332,11 +337,20 @@ FileBroker::Result FileBroker::write(const QString &path, const QByteArray &cont
     if (staging.get() < 0)
         return {Status::IoError};
     const auto cleanup = qScopeGuard([&] { ::unlinkat(parent.get(), temporary.constData(), 0); });
-    if (previous.status == Status::Ok && ::fchmod(staging.get(), previous.permissions) != 0)
+    if ((attributes || previous.status == Status::Ok) &&
+        ::fchmod(staging.get(), attributes ? attributes->permissions & 0777 : previous.permissions) != 0)
         return {Status::IoError};
     QFile stream;
     if (!stream.open(staging.get(), QIODevice::WriteOnly) ||
-        stream.write(contents) != contents.size() || !stream.flush() || ::fsync(staging.get()) != 0)
+        stream.write(contents) != contents.size() || !stream.flush())
+        return {Status::IoError};
+    if (attributes && attributes->modifiedMs >= 0) {
+        const timespec times[]{{0, UTIME_OMIT}, {time_t(attributes->modifiedMs / 1000),
+                                                long(attributes->modifiedMs % 1000) * 1000000}};
+        if (::futimens(staging.get(), times) != 0)
+            return {Status::IoError};
+    }
+    if (::fsync(staging.get()) != 0)
         return {Status::IoError};
     if (baseSha && baseSha->isEmpty()) {
         // linkat is an atomic publish-if-absent. The temp inode is unlinked
@@ -365,6 +379,29 @@ FileBroker::Result FileBroker::remove(const QString &path, const QString *baseSh
         return {Status::Missing};
     if (const auto verify = precondition(previous, baseSha); verify != Status::Ok)
         return {verify};
+#ifdef Q_OS_LINUX
+    if (baseSha) {
+        // Claim the actual filesystem entry before checking its contents again.
+        // A sync or atomic save can replace the visible path between the first
+        // hash and removal. Keep a changed entry if the old path is occupied.
+        const QByteArray quarantine = ".cindro-remove-" + QUuid::createUuid().toByteArray(QUuid::Id128);
+        if (::syscall(SYS_renameat2, parent.get(), leaf.constData(), parent.get(),
+                      quarantine.constData(), RENAME_NOREPLACE) != 0)
+            return {openFailure()};
+        const auto captured = readAt(parent.get(), quarantine, m_byteLimit);
+        const auto verified = precondition(captured, baseSha);
+        if (verified != Status::Ok) {
+            ::syscall(SYS_renameat2, parent.get(), quarantine.constData(), parent.get(),
+                      leaf.constData(), RENAME_NOREPLACE);
+            return {Status::Conflict};
+        }
+        if (::unlinkat(parent.get(), quarantine.constData(), 0) != 0) {
+            ::syscall(SYS_renameat2, parent.get(), quarantine.constData(), parent.get(),
+                      leaf.constData(), RENAME_NOREPLACE);
+            return {Status::IoError};
+        }
+    } else
+#endif
     if (::unlinkat(parent.get(), leaf.constData(), 0) != 0)
         return {openFailure()};
     QString folder = path.section(QLatin1Char('/'), 0, -2);

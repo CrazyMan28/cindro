@@ -34,8 +34,13 @@
 #include <QSaveFile>
 #include <QScopedValueRollback>
 #include <QStringDecoder>
+#include <QTemporaryDir>
 #include <QXmlStreamReader>
 #include <QUuid>
+#include <algorithm>
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 using namespace jarvis;
 
@@ -200,6 +205,156 @@ bool safeRel(const QString &rel, QString *clean)
 }
 
 #ifdef Q_OS_UNIX
+constexpr int kMaxRemovalBatch = 64;
+constexpr qint64 kRetentionBytes = 256LL * 1024 * 1024;
+constexpr qint64 kRetentionDays = 30;
+
+QString retentionDirectory(const WorkspaceRoot &root)
+{
+    return dataDir() + QStringLiteral("/workspace-retention/") + root.id;
+}
+
+struct RetainedBatch {
+    QJsonArray entries;
+    qint64 bytes = 0;
+    int batches = 0;
+};
+
+bool syncDirectory(const QString &path)
+{
+    const int descriptor = FileBroker::openDirectory(path);
+    if (descriptor < 0)
+        return false;
+    const bool synced = ::fsync(descriptor) == 0;
+    ::close(descriptor);
+    return synced;
+}
+
+RetainedBatch retainedFiles(const QString &directory)
+{
+    RetainedBatch result;
+    const auto snapshots = QDir(directory).entryInfoList({QStringLiteral("removal-*")},
+        QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDir::Time);
+    const QDateTime cutoff = QDateTime::currentDateTimeUtc().addDays(-kRetentionDays);
+    for (const auto &item : snapshots) {
+        // This store is outside every workspace, and only root-owned journal
+        // directories can be removed under the retention policy.
+        if (item.lastModified().toUTC() < cutoff && QDir(item.absoluteFilePath()).removeRecursively())
+            continue;
+        ++result.batches;
+        for (const auto &file : QDir(item.absoluteFilePath()).entryInfoList(QDir::Files | QDir::Hidden | QDir::NoSymLinks))
+            result.bytes += file.size();
+        QFile journal(QDir(item.absoluteFilePath()).filePath(QStringLiteral("manifest.json")));
+        const QFileInfo manifest(journal);
+        if (!manifest.isFile() || manifest.isSymLink() || manifest.size() > 256 * 1024 || !journal.open(QIODevice::ReadOnly))
+            continue;
+        const auto data = QJsonDocument::fromJson(journal.read(256 * 1024)).object();
+        for (const auto &value : data.value(QStringLiteral("entries")).toArray()) {
+            if (result.entries.size() >= 256)
+                break;
+            auto entry = value.toObject();
+            entry.insert(QStringLiteral("batch_id"), item.fileName());
+            result.entries.append(entry);
+        }
+    }
+    return result;
+}
+
+bool normalizeRemovalList(const QJsonArray &requested, QJsonArray *files, int minimum)
+{
+    static const QRegularExpression hash(QStringLiteral("\\A[0-9a-f]{64}\\z"));
+    if (requested.size() < minimum || requested.size() > kMaxRemovalBatch)
+        return false;
+    QMap<QString, QString> unique;
+    for (const auto &value : requested) {
+        const auto entry = value.toObject();
+        const QString path = entry.value(QStringLiteral("path")).toString();
+        const QString digest = entry.value(QStringLiteral("base_sha")).toString();
+        QString clean;
+        if (path.size() > 1024 || !FileBroker::validPath(path) || !safeRel(path, &clean) || clean != path ||
+            std::any_of(path.cbegin(), path.cend(), [](QChar c) { return c.category() == QChar::Other_Control; }) ||
+            !hash.match(digest).hasMatch() || unique.contains(path))
+            return false;
+        unique.insert(path, digest);
+    }
+    for (auto it = unique.cbegin(); it != unique.cend(); ++it)
+        files->append(QJsonObject{{QStringLiteral("path"), it.key()}, {QStringLiteral("base_sha"), it.value()}});
+    return true;
+}
+
+bool stillAbsentOnCore(const FileBroker &broker, const QJsonArray &files)
+{
+    for (const auto &value : files)
+        if (broker.metadata(value.toObject().value(QStringLiteral("path")).toString()).status != FileBroker::Status::Missing)
+            return false;
+    return true;
+}
+
+bool retainAndRemove(const WorkspaceRoot &root, const QJsonArray &files, QString *error, const QString &destination = {})
+{
+    const auto fail = [error](const QString &message) { *error = message; return false; };
+    const QString archive = retentionDirectory(root);
+    if (!accessibleWorkspaceRoot(root) || !QDir().mkpath(archive) || QFileInfo(archive).canonicalFilePath() != archive ||
+        !QFile::setPermissions(archive, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        return fail(QStringLiteral("The private workspace retention directory is unavailable"));
+    const auto previous = retainedFiles(archive);
+    if (previous.batches >= 4096)
+        return fail(QStringLiteral("Workspace retention is full. The files were kept."));
+    QTemporaryDir batch(archive + QStringLiteral("/removal-XXXXXXXXXXXXXXXX"));
+    if (!batch.isValid())
+        return fail(QStringLiteral("Could not open a new retention batch"));
+    const FileBroker broker(root.serverPath, kMaxFile);
+    const FileBroker archiveBroker(batch.path(), kMaxFile);
+    const QString absent;
+    QJsonArray records;
+    FileBroker::Result renameAttributes;
+    qint64 bytes = 0;
+    const qint64 removedAt = QDateTime::currentMSecsSinceEpoch();
+    for (const auto &value : files) {
+        const auto entry = value.toObject();
+        const QString path = entry.value(QStringLiteral("path")).toString();
+        const auto original = broker.read(path);
+        if (original.status != FileBroker::Status::Ok || entry.value(QStringLiteral("base_sha")) != original.sha256)
+            return fail(QStringLiteral("A file changed since deletion was requested: %1").arg(path));
+        bytes += original.size;
+        if (previous.bytes + bytes > kRetentionBytes)
+            return fail(QStringLiteral("Workspace retention is full. The files were kept."));
+        const QString object = QString::number(records.size()) + QStringLiteral(".data");
+        if (archiveBroker.write(object, original.contents, &absent).status != FileBroker::Status::Ok)
+            return fail(QStringLiteral("Could not retain %1 before deletion").arg(path));
+        if (!destination.isEmpty()) {
+            renameAttributes.permissions = original.permissions;
+            renameAttributes.modifiedMs = original.modifiedMs;
+        }
+        records.append(QJsonObject{{QStringLiteral("path"), path}, {QStringLiteral("sha256"), original.sha256},
+                                    {QStringLiteral("object"), object}, {QStringLiteral("size"), original.size},
+                                    {QStringLiteral("permissions"), int(original.permissions)}, {QStringLiteral("modified_ms"), original.modifiedMs},
+                                    {QStringLiteral("retained_ms"), removedAt}});
+    }
+    const QJsonObject manifest{{QStringLiteral("bytes"), bytes}, {QStringLiteral("entries"), records}};
+    if (archiveBroker.write(QStringLiteral("manifest.json"), QJsonDocument(manifest).toJson(QJsonDocument::Compact),
+                            &absent).status != FileBroker::Status::Ok || !syncDirectory(batch.path()) ||
+        !syncDirectory(archive) || !syncDirectory(QFileInfo(archive).absolutePath()) || !syncDirectory(dataDir()))
+        return fail(QStringLiteral("Could not commit the removal history"));
+    if (!destination.isEmpty()) {
+        const auto captured = archiveBroker.read(QStringLiteral("0.data"));
+        if (captured.status != FileBroker::Status::Ok ||
+            broker.write(destination, captured.contents, &absent, &renameAttributes).status != FileBroker::Status::Ok)
+            return fail(QStringLiteral("The new file could not be created. The original was kept."));
+    }
+    batch.setAutoRemove(false);
+    QStringList unchanged;
+    for (const auto &value : files) {
+        const auto entry = value.toObject();
+        const QString path = entry.value(QStringLiteral("path")).toString();
+        const QString expected = entry.value(QStringLiteral("base_sha")).toString();
+        if (broker.remove(path, &expected).status != FileBroker::Status::Ok)
+            unchanged.append(path);
+    }
+    return unchanged.isEmpty() || fail(QStringLiteral("Some files changed before removal. Retention captured the approved versions. Left in place: %1")
+                                      .arg(unchanged.join(QStringLiteral(", "))));
+}
+
 constexpr int kConflictReviewLimit = 96;
 constexpr int kConflictPreviewBytes = 64 * 1024;
 constexpr int kConflictJournalBytes = 8 * 1024 * 1024;
@@ -825,7 +980,7 @@ bool ControlServer::applyWorkspaceSyncPeer(const QJsonObject &action, QString *e
     approved.insert(device, QJsonObject{{QStringLiteral("fingerprint"), fingerprint},
                                        {QStringLiteral("address"), address}, {QStringLiteral("port"), port},
                                        {QStringLiteral("device_path"), root->devicePaths.value(device)}});
-    SyncFolder folder{rootId, root->name, root->serverPath, {}, {}};
+    SyncFolder folder{rootId, root->name, root->serverPath, {}, {}, syncHome() + QStringLiteral("/versions/") + rootId};
     const auto devices = approved.keys();
     for (const auto &deviceId : devices) {
         const auto peer = approved.value(deviceId).toObject();
@@ -904,7 +1059,35 @@ bool ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QStr
         error = QStringLiteral("workspace bot is no longer active");
     } else if (m_workspaces.open(&error)) {
         const QString op = action.value(QStringLiteral("op")).toString();
-        if (op == QStringLiteral("sync_peer")) {
+        if (op == QStringLiteral("remove_many")) {
+#ifdef Q_OS_UNIX
+            const auto root = m_workspaces.root(rootId);
+            const QString requester = action.value(QStringLiteral("requester")).toString();
+            const QString botId = action.value(QStringLiteral("bot")).toString();
+            const auto requestingBot = botId.isEmpty() ? std::nullopt : m_team.bot(botId);
+            QJsonArray files;
+            if (!root || root->owner != owner || root->ownerAccess != WorkspaceAccess::Write ||
+                root->serverPath != action.value(QStringLiteral("server_path")).toString() ||
+                action.value(QStringLiteral("policy_rev")).toInteger() != m_policy.rev() ||
+                (!botId.isEmpty() && (!requestingBot || requestingBot->archived ||
+                 !m_workspaces.canAccess(rootId, botId, WorkspaceAccess::Write))) ||
+                (requester != QStringLiteral("admin") &&
+                 (!requester.startsWith(QStringLiteral("device:")) || !m_deviceReg.get(requester.mid(7)))) ||
+                !normalizeRemovalList(action.value(QStringLiteral("files")).toArray(), &files, 2)) {
+                error = QStringLiteral("The deletion scope or requesting device changed before approval");
+            } else if (action.value(QStringLiteral("local")).toBool()) {
+                const QString mapping = action.value(QStringLiteral("mapping_path")).toString();
+                applied = accessibleWorkspaceRoot(*root) && !mapping.isEmpty() && root->devicePaths.values().contains(mapping) &&
+                    stillAbsentOnCore(FileBroker(root->serverPath, kMaxFile), files);
+                if (!applied)
+                    error = QStringLiteral("The laptop mapping or files changed before approval");
+            } else {
+                applied = retainAndRemove(*root, files, &error);
+            }
+#else
+            error = QStringLiteral("Workspace retention requires Cindro Core");
+#endif
+        } else if (op == QStringLiteral("sync_peer")) {
             applied = applyWorkspaceSyncPeer(action, &error);
         } else if (op == QStringLiteral("create") || op == QStringLiteral("register")) {
             const QString path = action.value(QStringLiteral("server_path")).toString();
@@ -1282,6 +1465,95 @@ Response ControlServer::dispatchWorkspace(const Request &req, const QString &nat
 
 #ifdef Q_OS_UNIX
     const FileBroker broker(root, native ? 512 * 1024 : kMaxFile);
+    if (method == QStringLiteral("workspace.retention.list")) {
+        const QString archive = retentionDirectory(*record);
+        const QFileInfo directory(archive);
+        if (directory.isSymLink() || (directory.exists() && directory.canonicalFilePath() != archive))
+            return fail(QStringLiteral("unavailable"), QStringLiteral("The retention directory changed"));
+        const auto retained = retainedFiles(archive);
+        return Response::success(req.id, {{QStringLiteral("entries"), retained.entries},
+                                         {QStringLiteral("retention_days"), kRetentionDays}});
+    }
+    if (method == QStringLiteral("workspace.rename")) {
+        if (record->ownerAccess != WorkspaceAccess::Write ||
+            (!bot.isEmpty() && !m_workspaces.canAccess(record->id, bot, WorkspaceAccess::Write)))
+            return fail(QStringLiteral("forbidden"), QStringLiteral("This workspace is read-only"));
+        if (m_emergency.isEngaged())
+            return fail(QStringLiteral("emergency_stopped"), QStringLiteral("Resume Cindro before renaming files"));
+        QJsonArray files;
+        const QJsonObject source{{QStringLiteral("path"), p.value(QStringLiteral("path"))},
+                                 {QStringLiteral("base_sha"), p.value(QStringLiteral("base_sha"))}};
+        const QString target = p.value(QStringLiteral("to")).toString();
+        QString clean;
+        if (!normalizeRemovalList(QJsonArray{source}, &files, 1) || !FileBroker::validPath(target) ||
+            !safeRel(target, &clean) || clean != target || target == source.value(QStringLiteral("path")).toString())
+            return fail(QStringLiteral("bad_path"), QStringLiteral("Choose a source revision and a new workspace path"));
+        if (!retainAndRemove(*record, files, &error, target))
+            return fail(QStringLiteral("rename_failed"), error);
+        broadcastAdminEvent(QStringLiteral("workspace.changed"), {{QStringLiteral("bot"), record->owner},
+                                                                 {QStringLiteral("path"), target}});
+        return Response::success(req.id, {{QStringLiteral("path"), target}, {QStringLiteral("retained"), true}});
+    }
+    if (method == QStringLiteral("workspace.remove_many")) {
+        if (record->ownerAccess != WorkspaceAccess::Write ||
+            (!bot.isEmpty() && !m_workspaces.canAccess(record->id, bot, WorkspaceAccess::Write)))
+            return fail(QStringLiteral("forbidden"), QStringLiteral("This workspace is read-only"));
+        if (m_emergency.isEngaged())
+            return fail(QStringLiteral("emergency_stopped"), QStringLiteral("Resume Cindro before deleting files"));
+        QJsonArray files;
+        if (!normalizeRemovalList(p.value(QStringLiteral("files")).toArray(), &files, 2))
+            return fail(QStringLiteral("bad_request"), QStringLiteral("Choose 2–64 workspace files and their current hashes"));
+        const bool local = p.value(QStringLiteral("local")).toBool();
+        const QString mapping = local ? p.value(QStringLiteral("mapping_path")).toString() : QString();
+        if (local && (mapping.isEmpty() || !record->devicePaths.values().contains(mapping) || !stillAbsentOnCore(broker, files)))
+            return fail(QStringLiteral("conflict"), QStringLiteral("The laptop mapping or files are no longer current"));
+        const QJsonObject action{{QStringLiteral("op"), QStringLiteral("remove_many")},
+                                 {QStringLiteral("root_id"), record->id}, {QStringLiteral("server_path"), root},
+                                 {QStringLiteral("owner"), record->owner}, {QStringLiteral("requester"), actor},
+                                 {QStringLiteral("bot"), bot}, {QStringLiteral("policy_rev"), m_policy.rev()},
+                                 {QStringLiteral("local"), local}, {QStringLiteral("mapping_path"), mapping},
+                                 {QStringLiteral("files"), files}};
+        reapResolvedApprovals();
+        for (auto it = m_pendingApprovals.cbegin(); it != m_pendingApprovals.cend(); ++it)
+            if (it->payload.value(QStringLiteral("workspace_action")).toObject() == action)
+                return Response::success(req.id, {{QStringLiteral("needs_approval"), true}, {QStringLiteral("approval_id"), it.key()}});
+        const QString previousId = p.value(QStringLiteral("approval_id")).toString();
+        if (const auto prior = previousId.isEmpty() ? std::nullopt : m_approvalStore.get(previousId);
+            prior && prior->payload.value(QStringLiteral("workspace_action")).toObject() == action) {
+            if (prior->state == QStringLiteral("deny"))
+                return Response::success(req.id, {{QStringLiteral("denied"), true}, {QStringLiteral("approval_id"), prior->id}});
+            if (prior->state == QStringLiteral("allow")) {
+                const bool approved = local && prior->expiresAt > QDateTime::currentMSecsSinceEpoch();
+                if (approved || !local)
+                    return Response::success(req.id, {{QStringLiteral("approved"), approved},
+                                                     {QStringLiteral("approval_id"), prior->id}});
+            }
+        }
+        QStringList paths;
+        for (const auto &entry : files)
+            paths.append(entry.toObject().value(QStringLiteral("path")).toString());
+        const auto question = local
+            ? QStringLiteral("Move %1 files from %2 to the laptop’s trash?\n%3").arg(files.size()).arg(mapping, paths.join(QLatin1Char('\n')))
+            : QStringLiteral("Remove %1 files from %2? Core will retain the approved versions for %3 days.\n%4")
+                  .arg(files.size()).arg(record->name).arg(kRetentionDays).arg(paths.join(QLatin1Char('\n')));
+        CanonicalAction canonical;
+        canonical.tool = method;
+        canonical.actor = actor;
+        canonical.actorKind = QStringLiteral("user");
+        canonical.args = action;
+        Decision decision;
+        decision.decision = QStringLiteral("ask");
+        decision.reason = question;
+        decision.policyRev = m_policy.rev();
+        auto card = PolicyEngine::approvalCard(canonical, decision, QStringLiteral("high"));
+        card.insert(QStringLiteral("choices"), QJsonArray{QStringLiteral("once"), QStringLiteral("deny")});
+        const QJsonObject payload{{QStringLiteral("workspace_action"), action}, {QStringLiteral("card"), card},
+            {QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), canonical.toJson()},
+                {QStringLiteral("action_hash"), canonical.hash()}, {QStringLiteral("policy_rev"), decision.policyRev}}}};
+        const QString approval = registerAsk(QStringLiteral("ask"), QStringLiteral("workspace"), {}, question,
+            QJsonArray{QStringLiteral("Approve"), QStringLiteral("Deny")}, QStringLiteral("high"), payload, 15 * 60 * 1000);
+        return Response::success(req.id, {{QStringLiteral("needs_approval"), true}, {QStringLiteral("approval_id"), approval}});
+    }
     if (method == QStringLiteral("workspace.conflicts") || method == QStringLiteral("workspace.conflict.inspect") ||
         method == QStringLiteral("workspace.resolve_conflict")) {
         if (method == QStringLiteral("workspace.resolve_conflict") && m_emergency.isEngaged())
@@ -1470,8 +1742,21 @@ Response ControlServer::dispatchWorkspace(const Request &req, const QString &nat
     else if (method == QStringLiteral("workspace.write"))
         operation = broker.write(rel, QByteArray::fromBase64(p.value(QStringLiteral("data_b64")).toString().toLatin1()),
                                  expected);
-    else if (method == QStringLiteral("workspace.remove"))
-        operation = broker.remove(rel, expected);
+    else if (method == QStringLiteral("workspace.remove")) {
+        if (record->ownerAccess != WorkspaceAccess::Write)
+            return fail(QStringLiteral("forbidden"), QStringLiteral("This workspace is read-only"));
+        if (m_emergency.isEngaged())
+            return fail(QStringLiteral("emergency_stopped"), QStringLiteral("Resume Cindro before deleting files"));
+        operation = broker.read(rel);
+        if (operation.status == FileBroker::Status::Ok) {
+            if (expected && operation.sha256 != *expected)
+                return fail(QStringLiteral("conflict"), QStringLiteral("The file changed since the last sync"));
+            const QJsonArray removal{QJsonObject{{QStringLiteral("path"), rel}, {QStringLiteral("base_sha"), operation.sha256}}};
+            if (!retainAndRemove(*record, removal, &error))
+                return fail(QStringLiteral("retention_failed"), error);
+            operation.removed = true;
+        }
+    }
     else
         return fail(QStringLiteral("unknown_method"), method);
 

@@ -55,6 +55,13 @@ def test_private_configuration_and_restart_pause(tmp_path):
     assert root.find("device").get("autoAcceptFolders") == "false"
     assert [(node.get("id"), node.get("paused")) for node in root.findall("folder")] == [
         ("approved", "false"), ("revoked", "true"), ("wrong-path", "true"), ("interrupted", "true")]
+    approved = root.find("folder[@id='approved']/versioning")
+    assert approved.get("type") == "staggered"
+    assert approved.find("param[@key='maxAge']").get("val") == "2592000"
+    archive = home / "versions" / "approved"
+    assert approved.findtext("fsPath") == str(archive)
+    assert archive.stat().st_mode & 0o777 == 0o700
+    assert not (home / "versions" / "revoked").exists()
     assert home.stat().st_mode & 0o777 == 0o700
     assert config.stat().st_mode & 0o777 == 0o600
 
@@ -63,4 +70,4 @@ def test_corrupted_security_registry_prevents_service_start(tmp_path):
     bad = tmp_path / "bad-registry"
     bad.write_text("corrupt")
     with pytest.raises(ValueError):
-        setup.pause_unapproved_folders(ET.Element("configuration"), bad, None)
+        setup.migrate_approved_folders(ET.Element("configuration"), bad, None, tmp_path)

@@ -44,6 +44,7 @@ signals:
 
 private:
     struct Run;
+    void reviewRemovals(const std::shared_ptr<Run> &r, Op operation);
     void step(std::shared_ptr<Run> r);
     void finish(std::shared_ptr<Run> r, bool ok, const QString &why);
     QString statePath(const QString &bot) const;
