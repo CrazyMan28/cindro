@@ -133,6 +133,7 @@ qt_add_qml_module(cindro-sidebar
         qml/BigView.qml
         qml/BotDeskThumb.qml
         qml/SettingsShell.qml
+        qml/CoreSettings.qml
         qml/InboxPage.qml
         qml/PlansPage.qml
         qml/FilesPage.qml

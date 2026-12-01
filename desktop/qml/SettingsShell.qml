@@ -4,8 +4,8 @@ import QtQuick.Controls.Basic
 
 // M4 / E18.11: Grok-style Settings, the prototype LSettings. One black list of
 // plain rows (icon, title, one-line description); each opens a focused panel.
-// Appearance and Bot Studio are native here; panels whose page already exists
-// host that page; the rest say plainly what isn't available yet (E18.16).
+// Settings links to existing feature pages and provides dedicated panels for
+// preferences that belong to the current Core.
 Item {
     id: set
     property string cur: "appearance"
@@ -25,11 +25,11 @@ Item {
         ["skills", "layers", "Skill Studio", "Shared with Claude Code"],
         ["mcp", "grid", "Tools & MCP", "One gateway for every bot"],
         ["usage", "gauge", "Usage", "Limits, budgets, reserves"],
-        ["modes", "moon", "Modes", "School, Competition, Family…"],
+        ["modes", "moon", "Modes", "Manage when Cindro interrupts you"],
         ["automations", "flow", "Automations", "Triggers, rules, workflows"],
         ["phone", "phone", "Phone tools", "What the phone lets bots do"],
-        ["security", "lock", "Security center", "Audit, revoke, emergency stop"],
-        ["backups", "backup", "Backups & recovery", "Snapshots, restore tests, upgrades"],
+        ["security", "lock", "Security center", "Stop status, activity history and access"],
+        ["backups", "backup", "Backups & recovery", "Find saved file copies on your Core"],
         ["server", "server", "Server setup", "The cindro-core VM"]
     ]
     // E18.15: pages the server declares in ui.manifest that the desktop has no
@@ -246,11 +246,14 @@ Item {
                     case "skills": return skillsPage
                     case "mcp": return mcpPage
                     case "automations": return schedulesPage
+                    case "modes": return modesComp
+                    case "security": return securityComp
+                    case "backups": return backupsComp
                     case "phone": return phonePage
                     case "server": return serverPage
                     case "files": return filesComp
                     case "computer": return computerComp
-                    default: return set.cur.indexOf("m:") === 0 ? manifestComp : notYetComp
+                    default: return set.cur.indexOf("m:") === 0 ? manifestComp : appearanceComp
                     }
                 }
             }
@@ -794,24 +797,16 @@ Item {
         }
     }
 
-    // ---- honest "not available yet" (E18.16) ----
     Component {
-        id: notYetComp
-        Item {
-            ColumnLayout {
-                x: set.narrow ? 14 : 32
-                width: Math.min(780, parent.width - 2 * x)
-                spacing: 10
-                NotYet {
-                    icon: set.meta(set.cur)[1]
-                    text: ({
-                                usage: "Usage limits are enforced on the server; this panel for budgets and reserves isn't built yet.",
-                                modes: "Modes work from the mode chip; this panel for editing them isn't built yet.",
-                                security: "Emergency stop works from the title bar; the audit and revoke views aren't built yet.",
-                                backups: "Snapshots and restore tests aren't wired into the app yet."
-                            })[set.cur] || "This panel isn't built yet."
-                }
-            }
-        }
+        id: modesComp
+        CoreSettings { section: "modes"; narrow: set.narrow }
+    }
+    Component {
+        id: securityComp
+        CoreSettings { section: "security"; narrow: set.narrow; onOpenSection: name => set.open(name) }
+    }
+    Component {
+        id: backupsComp
+        CoreSettings { section: "backups"; narrow: set.narrow }
     }
 }

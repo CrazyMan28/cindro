@@ -2270,6 +2270,8 @@ static bool isIntelMethodName(const QString &m)
            || m.startsWith(QStringLiteral("review.")) || m.startsWith(QStringLiteral("mode."))
            || m.startsWith(QStringLiteral("connector.")) || m == QStringLiteral("command.center")
            || m == QStringLiteral("events.list")
+           || m == QStringLiteral("emergency.status") || m == QStringLiteral("audit.verify")
+           || m == QStringLiteral("snapshot.list")
            // E16 layered memory (the legacy memory.list/search/add/remove keep their own signals)
            || m == QStringLiteral("memory.get") || m == QStringLiteral("memory.edit")
            || m == QStringLiteral("memory.supersede") || m == QStringLiteral("memory.revisions")
@@ -5317,7 +5319,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         const QString code = error.value(QStringLiteral("code")).toString();
         if (isIntelMethodName(method)) {
             emit intelResult(method, {}, code == QStringLiteral("unknown_method")
-                                             ? QStringLiteral("This server has no usage controller yet.")
+                                             ? QStringLiteral("This server does not support this action yet.")
                                              : msg);
             return;
         }
