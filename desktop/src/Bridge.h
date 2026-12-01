@@ -1215,6 +1215,7 @@ signals:
 
     // Surfaced protocol/transport errors for the UI.
     void errorOccurred(const QString &message);
+    void connectionErrorOccurred(const QString &message, bool trustFailure);
 
 private slots:
     void onConnected();

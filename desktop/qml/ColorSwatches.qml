@@ -10,6 +10,7 @@ ColumnLayout {
     property bool allowDefault: false
     signal picked(string value)
     signal previewed(string value)
+    signal controlFocused(Item control)
     readonly property var colors: [
         [qsTr("Pearl"), "#e8eaed"], [qsTr("Sky"), "#6aa8ff"], [qsTr("Iris"), "#b095f5"],
         [qsTr("Rose"), "#f087a8"], [qsTr("Saffron"), "#f5b958"], [qsTr("Mint"), "#70d5ad"],
@@ -41,6 +42,7 @@ ColumnLayout {
                 Accessible.name: modelData[0]
                 Accessible.checkable: true
                 Accessible.checked: selected
+                onActiveFocusChanged: if (activeFocus) picker.controlFocused(swatch)
                 onClicked: picker.picked(modelData[1])
                 ToolTip.visible: hovered
                 ToolTip.text: modelData[0]
@@ -64,15 +66,19 @@ ColumnLayout {
         }
 
         Btn {
+            id: customColor
             text: qsTr("Custom color")
+            onActiveFocusChanged: if (activeFocus) picker.controlFocused(customColor)
             onClicked: {
                 colorDialog.choose(picker.value ? Qt.color(picker.value) : Tokens.fg)
             }
         }
         Btn {
+            id: defaultColor
             visible: picker.allowDefault && !!picker.value
             text: qsTr("Use default")
             variant: "ghost"
+            onActiveFocusChanged: if (activeFocus) picker.controlFocused(defaultColor)
             onClicked: picker.picked("")
         }
         Btn {
@@ -80,6 +86,7 @@ ColumnLayout {
             property bool expanded: false
             text: expanded ? qsTr("Hide advanced") : qsTr("Advanced")
             variant: "ghost"
+            onActiveFocusChanged: if (activeFocus) picker.controlFocused(advanced)
             onClicked: expanded = !expanded
         }
     }
@@ -98,11 +105,14 @@ ColumnLayout {
             color: Tokens.fg
             background: Rectangle { radius: 8; color: Tokens.s2; border.color: hex.activeFocus ? Tokens.fg : Tokens.line2 }
             validator: RegularExpressionValidator { regularExpression: /#[0-9a-fA-F]{6}/ }
+            onActiveFocusChanged: if (activeFocus) picker.controlFocused(hex)
             onAccepted: if (acceptableInput) picker.picked(text.toLowerCase())
         }
         Btn {
+            id: applyColor
             text: qsTr("Use color")
             enabledBtn: hex.acceptableInput
+            onActiveFocusChanged: if (activeFocus) picker.controlFocused(applyColor)
             onClicked: picker.picked(hex.text.toLowerCase())
         }
     }
@@ -131,12 +141,17 @@ ColumnLayout {
         onClosed: picker.previewed("")
 
         contentItem: ColumnLayout {
+            id: colorContent
             spacing: 10
+            readonly property real colorAreaBudget: colorDialog.parent.height - 28
+                - colorDialog.implicitHeaderHeight - colorDialog.implicitFooterHeight
+                - colorDialog.topPadding - colorDialog.bottomPadding - 2 * colorDialog.spacing
+                - hueSlider.implicitHeight - colorAxes.implicitHeight - 2 * spacing
 
             Rectangle {
                 id: colors
                 Layout.fillWidth: true
-                Layout.preferredHeight: 180
+                Layout.preferredHeight: Math.max(48, Math.min(180, colorContent.colorAreaBudget))
                 radius: 8
                 clip: true
                 color: Qt.hsva(colorDialog.hue, 1, 1, 1)
@@ -201,6 +216,7 @@ ColumnLayout {
             }
 
             GridLayout {
+                id: colorAxes
                 Layout.fillWidth: true
                 columns: 2
                 columnSpacing: 8

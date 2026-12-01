@@ -1359,7 +1359,15 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         Layout.maximumWidth: errBox.parent.width - errBox.x - 50
-                        text: del.text
+                        text: {
+                            if (Theme.detailedChat && del.text.length) return del.text
+                            if (del.toolName === "connection-trust")
+                                return qsTr("Cindro couldn’t verify this connection. Review the server in Settings.")
+                            if (del.toolName === "connection")
+                                return bridge.connected ? qsTr("Cindro had a connection problem.")
+                                                        : qsTr("Cindro is offline. Check your connection to continue.")
+                            return qsTr("Cindro couldn’t complete this request. See Detailed for more information.")
+                        }
                         color: Tokens.red
                         wrapMode: Text.Wrap
                         font.pixelSize: 13

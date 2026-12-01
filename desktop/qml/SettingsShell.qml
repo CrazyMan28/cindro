@@ -48,6 +48,13 @@ Item {
         return sets[0]
     }
     function open(id) { if (id !== cur) { cur = id; paneT.t = 0; paneIn.restart() } }
+    function revealControl(viewport, control) {
+        const top = control.mapToItem(viewport.contentItem, 0, 0).y
+        if (top < viewport.contentY)
+            viewport.contentY = top
+        else if (top + control.height > viewport.contentY + viewport.height)
+            viewport.contentY = top + control.height - viewport.height
+    }
     Component.onCompleted: {
         var a = Qt.application.arguments, i = a.indexOf("--settings")
         if (i >= 0 && i + 1 < a.length) cur = a[i + 1]
@@ -55,6 +62,69 @@ Item {
     }
 
     readonly property bool narrow: width < 620
+
+    component SectionButton: AbstractButton {
+        id: sectionButton
+        required property string title
+        required property string summary
+        required property string glyph
+        required property bool current
+        required property Flickable viewport
+        implicitHeight: 52
+        leftPadding: 12
+        rightPadding: 12
+        topPadding: 0
+        bottomPadding: 0
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: title
+        Accessible.description: summary
+        Accessible.checkable: true
+        Accessible.checked: current
+        Keys.onReturnPressed: clicked()
+        onActiveFocusChanged: if (activeFocus) set.revealControl(viewport, sectionButton)
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        background: Rectangle {
+            radius: 12
+            color: sectionButton.current ? Tokens.s3 : sectionButton.hovered ? Tokens.s2 : "transparent"
+            border.width: sectionButton.activeFocus ? 1 : 0
+            border.color: Tokens.blue
+            Behavior on color { ColorAnimation { duration: Theme.animatedDuration(150) } }
+        }
+        contentItem: RowLayout {
+            spacing: 12
+            Rectangle {
+                Layout.preferredWidth: 30
+                Layout.preferredHeight: 30
+                radius: 9
+                color: Tokens.s2
+                border.width: 1
+                border.color: Tokens.line
+                Icon { anchors.centerIn: parent; name: sectionButton.glyph; size: 15; color: Tokens.mut }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text {
+                    Layout.fillWidth: true
+                    text: sectionButton.title
+                    color: Tokens.fg
+                    elide: Text.ElideRight
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: sectionButton.summary
+                    color: Tokens.faint
+                    elide: Text.ElideRight
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                }
+            }
+        }
+    }
 
     ModelChoice {
         id: compactSettings
@@ -85,6 +155,7 @@ Item {
             color: Tokens.bg
             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Tokens.line }
             Flickable {
+                id: sectionList
                 anchors.fill: parent
                 anchors.rightMargin: 1
                 contentHeight: list.implicitHeight + 36
@@ -99,54 +170,30 @@ Item {
                            font.family: Theme.fontSans; font.pixelSize: 20; font.weight: Font.DemiBold; font.letterSpacing: -0.4 }
                     Repeater {
                         model: set.sets
-                        delegate: Rectangle {
+                        delegate: SectionButton {
                             required property var modelData
-                            readonly property bool on: set.cur === modelData[0]
                             Layout.fillWidth: true
-                            implicitHeight: 52
-                            radius: 12
-                            color: on ? Tokens.s3 : (rowMa.containsMouse ? Tokens.s2 : "transparent")
-                            Behavior on color { ColorAnimation { duration: 150 } }
-                            RowLayout {
-                                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
-                                Rectangle {
-                                    width: 30; height: 30; radius: 9
-                                    color: Tokens.s2; border.width: 1; border.color: Tokens.line
-                                    Icon { anchors.centerIn: parent; name: modelData[1]; size: 15; color: Tokens.mut }
-                                }
-                                ColumnLayout {
-                                    Layout.fillWidth: true; spacing: 1
-                                    Text { text: modelData[2]; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
-                                    Text { Layout.fillWidth: true; text: modelData[3]; color: Tokens.faint; elide: Text.ElideRight
-                                           font.family: Theme.fontSans; font.pixelSize: 12 }
-                                }
-                            }
-                            MouseArea { id: rowMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: set.open(modelData[0]) }
+                            title: modelData[2]
+                            summary: modelData[3]
+                            glyph: modelData[1]
+                            current: set.cur === modelData[0]
+                            viewport: sectionList
+                            onClicked: set.open(modelData[0])
                         }
                     }
                     Text { visible: set.manifestPages.length > 0; Layout.leftMargin: 12; Layout.topMargin: 16; Layout.bottomMargin: 6
-                           text: "FROM THE SERVER"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.Medium; font.letterSpacing: 0.8 }
+                           text: qsTr("ADDITIONAL PAGES"); color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.Medium; font.letterSpacing: 0.8 }
                     Repeater {
                         model: set.manifestPages
-                        delegate: Rectangle {
+                        delegate: SectionButton {
                             required property var modelData
-                            readonly property bool on: set.cur === "m:" + modelData.id
                             Layout.fillWidth: true
-                            implicitHeight: 52
-                            radius: 12
-                            color: on ? Tokens.s3 : (mRowMa.containsMouse ? Tokens.s2 : "transparent")
-                            RowLayout {
-                                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
-                                Rectangle { width: 30; height: 30; radius: 9; color: Tokens.s2; border.width: 1; border.color: Tokens.line
-                                    Icon { anchors.centerIn: parent; name: "grid"; size: 15; color: Tokens.mut } }
-                                ColumnLayout { Layout.fillWidth: true; spacing: 1
-                                    Text { text: modelData.title || modelData.id; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
-                                    Text { text: modelData.source === "custom" ? "Custom page" : "From the manifest"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
-                                }
-                            }
-                            MouseArea { id: mRowMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: set.open("m:" + modelData.id) }
+                            title: modelData.title || modelData.id
+                            summary: modelData.source === "custom" ? qsTr("Custom page") : qsTr("Added by your server")
+                            glyph: "grid"
+                            current: set.cur === "m:" + modelData.id
+                            viewport: sectionList
+                            onClicked: set.open("m:" + modelData.id)
                         }
                     }
                 }
@@ -348,6 +395,7 @@ Item {
                     title: qsTr("Accent color")
                     allowDefault: true
                     value: Theme.preference("accent", "")
+                    onControlFocused: control => set.revealControl(appearance, control)
                     onPicked: value => appearance.change("accent", value)
                 }
                 Opt {
@@ -460,8 +508,6 @@ Item {
                 { id: "ledger", identity: { name: "Ledger", body: "drop", colour: "#2dd4bf", personality: "Strict coach" } }] : []
             property string sel: bots.length ? bots[0].id : ""
             readonly property var b: { for (var i = 0; i < bots.length; i++) if (bots[i].id === sel) return bots[i].identity || {}; return {} }
-            readonly property var states: [["idle", "Idle"], ["listening", "Listening"], ["thinking", "Thinking"], ["talking", "Talking"], ["working", "Working"], ["using_tool", "Using a tool"], ["approval", "Waiting for approval"],
-                                           ["happy", "Done"], ["surprised", "Surprised"], ["blocked", "Needs you"], ["alert", "Urgent"], ["sleeping", "Paused"], ["offline", "Offline"]]
             function setId(patch) {
                 // optimistic locally, then the server (which broadcasts bots.changed)
                 var copy = bots.slice()
@@ -494,13 +540,36 @@ Item {
                     Layout.fillWidth: true; spacing: 8
                     Repeater {
                         model: bs.bots
-                        delegate: Rectangle {
+                        delegate: AbstractButton {
+                            id: companionButton
                             required property var modelData
-                            width: 56; height: 56; radius: 14
-                            color: bs.sel === modelData.id ? Tokens.s3 : (pkMa.containsMouse ? Tokens.s2 : "transparent")
-                            border.width: bs.sel === modelData.id ? 1 : 0; border.color: Tokens.line2
-                            BotFace { anchors.centerIn: parent; size: 40; bodyName: (modelData.identity || {}).body || "blob"; color: (modelData.identity || {}).colour || "#f4f4f5" }
-                            MouseArea { id: pkMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: bs.sel = modelData.id }
+                            readonly property var identity: modelData.identity || ({})
+                            readonly property bool current: bs.sel === modelData.id
+                            width: 56
+                            height: 56
+                            hoverEnabled: true
+                            focusPolicy: Qt.StrongFocus
+                            Accessible.name: identity.name || qsTr("Companion")
+                            Accessible.checkable: true
+                            Accessible.checked: current
+                            Keys.onReturnPressed: clicked()
+                            onClicked: bs.sel = modelData.id
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            background: Rectangle {
+                                radius: 14
+                                color: companionButton.current ? Tokens.s3 : companionButton.hovered ? Tokens.s2 : "transparent"
+                                border.width: companionButton.current || companionButton.activeFocus ? 1 : 0
+                                border.color: companionButton.activeFocus ? Tokens.blue : Tokens.line2
+                            }
+                            BotFace {
+                                anchors.centerIn: parent
+                                size: 40
+                                bodyName: companionButton.identity.body || "blob"
+                                color: companionButton.identity.colour || "#f4f4f5"
+                                still: true
+                                reducedMotion: true
+                                Accessible.ignored: true
+                            }
                         }
                     }
                 }
@@ -536,19 +605,6 @@ Item {
                         // E21.09: the bot's folder on this laptop, synced both ways with its server workspace
                         Text { text: "FOLDER ON THIS LAPTOP"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.letterSpacing: 0.8 }
                         BotFolderRow { Layout.fillWidth: true; botId: bs.sel; botName: bs.b.name || "Bot" }
-                        Text { text: "WHAT IT DOES IN EACH MOMENT"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; font.letterSpacing: 0.8 }
-                        Flow {
-                            Layout.fillWidth: true; spacing: 14
-                            Repeater {
-                                model: bs.states
-                                delegate: Column {
-                                    required property var modelData
-                                    spacing: 4
-                                    BotFace { anchors.horizontalCenter: parent.horizontalCenter; size: 50; bodyName: bs.b.body || "blob"; color: bs.b.colour || "#f4f4f5"; personality: bs.b.personality || ""; state: modelData[0] }
-                                    Text { anchors.horizontalCenter: parent.horizontalCenter; text: modelData[1]; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11 }
-                                }
-                            }
-                        }
                     }
                 }
             }

@@ -40,6 +40,7 @@ Basic.Dialog {
         delegate: Basic.Button {
             id: action
             hoverEnabled: true
+            Accessible.name: text
             font.family: Theme.fontSans
             font.pixelSize: 13
             font.weight: Font.Medium

@@ -635,8 +635,8 @@ void Bridge::connectToDaemon()
         m_remoteMode = false;
         if (readControlToken().isEmpty()) {
             setStatus(QStringLiteral("no token"));
-            emit errorOccurred(QStringLiteral("admin token not found at ~/.config/jarvis/admin/admin_token "
-                                              "(is jarvisd running?)"));
+            emit connectionErrorOccurred(QStringLiteral("admin token not found at ~/.config/jarvis/admin/admin_token "
+                                                        "(is jarvisd running?)"), false);
             // Still attempt connect; daemon may reject, which surfaces a clear error.
         }
         m_socket->open(QUrl(controlUrl()));
@@ -701,8 +701,8 @@ bool Bridge::handleRemoteHandshake(const QJsonObject &obj)
                                    obj.value(QStringLiteral("challenge")).toString())) {
             m_remoteBlocked = true;
             setStatus(QStringLiteral("server identity not proven — re-pair"));
-            emit errorOccurred(QStringLiteral("cindro-core could not prove it is the server you paired "
-                                              "with; not connecting (re-pair in Settings → Server)"));
+            emit connectionErrorOccurred(QStringLiteral("cindro-core could not prove it is the server you paired "
+                                                        "with; not connecting (re-pair in Settings → Server)"), true);
             m_socket->close();
             return true;
         }
@@ -730,8 +730,8 @@ bool Bridge::handleRemoteHandshake(const QJsonObject &obj)
         if (m_remote.pinnedFingerprint().isEmpty() || fp != m_remote.pinnedFingerprint()) {
             m_remoteBlocked = true;
             setStatus(QStringLiteral("server identity changed — re-pair"));
-            emit errorOccurred(QStringLiteral("cindro-core's identity changed since pairing; "
-                                              "refusing to connect (re-pair in Settings)"));
+            emit connectionErrorOccurred(QStringLiteral("cindro-core's identity changed since pairing; "
+                                                        "refusing to connect (re-pair in Settings)"), true);
             m_socket->close();
             return true;
         }
@@ -753,6 +753,8 @@ bool Bridge::handleRemoteHandshake(const QJsonObject &obj)
             emit pairingResult(false, msg);
         }
         setStatus(QStringLiteral("server refused: ") + msg);
+        if (m_remoteBlocked)
+            emit connectionErrorOccurred(msg, true);
         return true;
     }
     return false;
@@ -964,8 +966,8 @@ void Bridge::onSocketError()
     } else {
         setStatus(QStringLiteral("error"));
     }
-    if (!quiet)
-        emit errorOccurred(m_socket->errorString());
+    if (!quiet && !m_remoteBlocked)
+        emit connectionErrorOccurred(m_socket->errorString(), false);
 }
 
 int Bridge::nextId()
@@ -994,7 +996,7 @@ void Bridge::send(const QString &method, const QVariantMap &params, int id)
             QStringLiteral("widget.unpin")
         };
         if (!kQuiet.contains(method))
-            emit errorOccurred(QStringLiteral("not connected: dropped ") + method);
+            emit connectionErrorOccurred(QStringLiteral("not connected: dropped ") + method, m_remoteBlocked);
         return;
     }
     m_socket->sendTextMessage(QString::fromUtf8(payload));

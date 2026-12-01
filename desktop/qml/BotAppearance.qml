@@ -36,6 +36,15 @@ ColumnLayout {
         return center - item.height / 2 >= top && center + item.height / 2 <= top + height
     }
 
+    function revealFocusedControl(item) {
+        if (!item.activeFocus || !viewport) return
+        const top = item.mapToItem(viewport.contentItem, 0, 0).y
+        if (top < viewport.contentY)
+            viewport.contentY = top
+        else if (top + item.height > viewport.contentY + viewport.height)
+            viewport.contentY = top + item.height - viewport.height
+    }
+
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: 128
@@ -76,13 +85,13 @@ ColumnLayout {
                     font.pixelSize: 19
                     font.weight: Font.DemiBold
                 }
-                Text {
-                    Layout.fillWidth: true
-                    text: qsTr("See how your companion looks as you make changes.")
-                    color: Tokens.mut
-                    font.family: Theme.fontSans
-                    font.pixelSize: 13
-                    wrapMode: Text.WordWrap
+                ModelChoice {
+                    Layout.maximumWidth: 240
+                    label: qsTr("Preview expression")
+                    key: design.previewState
+                    searchable: false
+                    options: FaceSpec.spec.states.map(state => ({key: state, label: FaceSpec.spec.stateLabels[state]}))
+                    onPicked: state => design.previewState = state
                 }
             }
         }
@@ -111,6 +120,7 @@ ColumnLayout {
                 Accessible.name: modelData[1]
                 Accessible.checkable: true
                 Accessible.checked: selected
+                onActiveFocusChanged: design.revealFocusedControl(shape)
                 onClicked: design.edited("body", modelData[0])
                 scale: down ? 0.94 : 1
                 Behavior on scale { NumberAnimation { duration: Theme.animatedDuration(125); easing.type: Easing.OutCubic } }
@@ -153,6 +163,7 @@ ColumnLayout {
         visible: design.editColour
         Layout.fillWidth: true
         value: design.colour
+        onControlFocused: control => design.revealFocusedControl(control)
         onPicked: value => design.edited("colour", value)
         onPreviewed: value => design.colorPreview = value
     }
@@ -172,11 +183,13 @@ ColumnLayout {
         Repeater {
             model: Object.values(FaceSpec.spec.personalities)
             delegate: Btn {
+                id: personalityButton
                 required property var modelData
                 text: modelData.label
                 variant: design.personality === text ? "pri" : ""
                 Accessible.checkable: true
                 Accessible.checked: design.personality === text
+                onActiveFocusChanged: design.revealFocusedControl(personalityButton)
                 onClicked: design.edited("personality", text)
             }
         }

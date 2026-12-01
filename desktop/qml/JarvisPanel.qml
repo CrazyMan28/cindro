@@ -954,12 +954,29 @@ Item {
         }
 
         function onErrorOccurred(message) {
+            appendError(message, "")
+        }
+
+        function onConnectionErrorOccurred(message, trustFailure) {
+            appendError(message, trustFailure ? "connection-trust" : "connection")
+        }
+
+        function appendError(message, category) {
             panel.loadingConversation = false
             panel.freezeThinkingRow()
             panel.busy = false
+            const lastIndex = chatModel.count - 1
+            if (category.length && lastIndex >= 0) {
+                const last = chatModel.get(lastIndex)
+                if (last.kind === "error" && last.toolName === category) {
+                    if (last.text.length < 1400 && !last.text.includes(message))
+                        chatModel.setProperty(lastIndex, "text", last.text + "\n" + message)
+                    return
+                }
+            }
             chatModel.append({
                 "kind": "error", "role": "system", "text": message,
-                "callId": "", "toolName": "", "approvalId": "", "risk": "", "ok": true,
+                "callId": "", "toolName": category, "approvalId": "", "risk": "", "ok": true,
                 "streaming": false
             })
             panel.followTail()
