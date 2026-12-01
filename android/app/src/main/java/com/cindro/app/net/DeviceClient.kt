@@ -5,6 +5,8 @@ import com.google.gson.JsonObject
 import com.cindro.app.crypto.DeviceIdentity
 import com.cindro.app.crypto.WidgetPreviewProof
 import com.cindro.app.data.PairingStore
+import com.cindro.app.protocol.ActionRecord
+import com.cindro.app.protocol.ApprovalCardEvent
 import com.cindro.app.protocol.AuthChallenge
 import com.cindro.app.protocol.Protocol
 import com.cindro.app.protocol.FileOfferEvent
@@ -95,20 +97,36 @@ class DeviceClient(
     val sessionOpened: SharedFlow<SessionOpened> = _sessionOpened.asSharedFlow()
 
     /** E08.09: bound policy asks (approval.requested) — the same card as the desktop. */
-    private val _approvalCards = MutableSharedFlow<com.cindro.app.protocol.ApprovalCardEvent>(extraBufferCapacity = 16)
-    val approvalCards: SharedFlow<com.cindro.app.protocol.ApprovalCardEvent> = _approvalCards.asSharedFlow()
+    private val _approvalCards = MutableSharedFlow<ApprovalCardEvent>(extraBufferCapacity = 16)
+    val approvalCards: SharedFlow<ApprovalCardEvent> = _approvalCards.asSharedFlow()
 
     /** E10.04: approval.resolved — other prompts for that id are stale. */
     private val _approvalResolved = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val approvalResolved: SharedFlow<String> = _approvalResolved.asSharedFlow()
+    private val _approvalOutcomes = MutableStateFlow<Map<String, String>>(emptyMap())
+    val approvalOutcomes = _approvalOutcomes.asStateFlow()
 
-    /** E04.05/E04.07: a device came online / went offline / changed what it lends. */
-    // E18.01: the server's interface prefs (detail, screens, motion, boot, pins)
-    // M4 / E19.10: approvals still waiting on you (the Home tab badge)
-    private val pendingIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val _pendingApprovals = MutableStateFlow<Map<String, ApprovalCardEvent>>(emptyMap())
+    val pendingApprovals = _pendingApprovals.asStateFlow()
     private val _pendingApprovalCount = MutableStateFlow(0)
     val pendingApprovalCount: StateFlow<Int> = _pendingApprovalCount.asStateFlow()
-    private fun pendingChanged() { _pendingApprovalCount.value = pendingIds.size }
+    private fun publishApprovals(cards: Map<String, ApprovalCardEvent>) {
+        _pendingApprovals.value = cards
+        _pendingApprovalCount.value = cards.size
+    }
+
+    private val _actions = MutableStateFlow<List<ActionRecord>>(emptyList())
+    val actions = _actions.asStateFlow()
+    private val actionOrder = compareByDescending<ActionRecord> { it.status == "awaiting_approval" }
+        .thenByDescending { it.createdAt ?: 0L }.thenBy { it.id }
+
+    private fun applyAction(action: ActionRecord) {
+        val current = _actions.value
+        val previous = current.firstOrNull { it.id == action.id }
+        if (previous == action || (previous?.updatedAt ?: 0L) > (action.updatedAt ?: 0L)) return
+        _actions.value = (current.filterNot { it.id == action.id } + action)
+            .sortedWith(actionOrder).take(200)
+    }
 
     private val _onboarding = MutableStateFlow<JsonObject?>(null)
     val onboarding: StateFlow<JsonObject?> = _onboarding.asStateFlow()
@@ -153,7 +171,12 @@ class DeviceClient(
     fun dismissIdentityWarning() { _identityWarning.value = null }
 
     private val nextId = AtomicInteger(1)
-    private val pending = ConcurrentHashMap<Int, CompletableDeferred<WsResponse>>()
+    private data class PendingRequest(
+        val method: String,
+        val globalList: Boolean,
+        val response: CompletableDeferred<WsResponse>,
+    )
+    private val pending = ConcurrentHashMap<Int, PendingRequest>()
 
     @Volatile private var socket: WebSocket? = null
     @Volatile private var activeListener: Listener? = null
@@ -173,6 +196,11 @@ class DeviceClient(
     /** Start (or retarget) the connection. Safe to call repeatedly. */
     @Synchronized
     fun connect(url: String, name: String) {
+        if (wsUrl != url) {
+            _actions.value = emptyList()
+            _approvalOutcomes.value = emptyMap()
+            publishApprovals(emptyMap())
+        }
         if (wsUrl != url && socket != null) {
             activeListener = null
             socket?.close(1000, "client retargeted")
@@ -196,6 +224,9 @@ class DeviceClient(
         socket = null
         authReady?.complete(false)
         failAllPending("client shutdown")
+        publishApprovals(emptyMap())
+        _approvalOutcomes.value = emptyMap()
+        _actions.value = emptyList()
         _state.value = State.DISCONNECTED
     }
 
@@ -224,7 +255,7 @@ class DeviceClient(
         val ws = socket ?: throw IllegalStateException("not connected")
         val id = nextId.getAndIncrement()
         val deferred = CompletableDeferred<WsResponse>()
-        pending[id] = deferred
+        pending[id] = PendingRequest(method, method == "action.list" && params.size() == 0, deferred)
         val sent = ws.send(Protocol.request(id, method, params))
         if (!sent) {
             pending.remove(id)
@@ -249,7 +280,7 @@ class DeviceClient(
     private fun failAllPending(reason: String) {
         val snapshot = pending.values.toList()
         pending.clear()
-        snapshot.forEach { it.completeExceptionally(IllegalStateException(reason)) }
+        snapshot.forEach { it.response.completeExceptionally(IllegalStateException(reason)) }
     }
 
     private inner class Listener : WebSocketListener() {
@@ -378,23 +409,38 @@ class DeviceClient(
                 _sessionOpened.tryEmit(it.opened)
                 return
             }
-            com.cindro.app.protocol.ApprovalCardEvent.from(obj)?.let {
-                pendingIds.add(it.approvalId); pendingChanged()
+            ApprovalCardEvent.from(obj)?.let {
+                publishApprovals(_pendingApprovals.value + (it.approvalId to it))
                 _approvalCards.tryEmit(it)
                 return
             }
             // E10.04: on reconnect the daemon pushes every still-pending approval once.
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "approval.pending") {
-                val all = com.cindro.app.protocol.ApprovalCardEvent.fromPending(obj)
-                pendingIds.clear(); all.forEach { pendingIds.add(it.approvalId) }; pendingChanged()
+                val all = ApprovalCardEvent.fromPending(obj)
+                publishApprovals(all.associateBy { it.approvalId })
                 all.forEach { _approvalCards.tryEmit(it) }
                 return
             }
-            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "approval.resolved") {
-                obj.getAsJsonObject("data")?.get("approval_id")?.takeIf { it.isJsonPrimitive }?.asString
-                    ?.let { pendingIds.remove(it); pendingChanged(); _approvalResolved.tryEmit(it) }
-                // fall through: the session stream may also use it
+            val approvalEvent = obj.stringField("event")
+            if (approvalEvent == "approval.resolved" || approvalEvent == "approval.withdrawn") {
+                val data = obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject ?: return
+                val id = data.stringField("approval_id")
+                if (!id.isNullOrBlank()) {
+                    val decision = when {
+                        !data.stringField("apply_error").isNullOrBlank() -> "failed"
+                        approvalEvent == "approval.withdrawn" -> "cancelled"
+                        else -> data.stringField("decision")
+                    }
+                    if (!decision.isNullOrBlank()) {
+                        _approvalOutcomes.value = ((_approvalOutcomes.value - id) + (id to decision))
+                            .toList().takeLast(200).toMap()
+                    }
+                    publishApprovals(_pendingApprovals.value - id)
+                    _approvalResolved.tryEmit(id)
+                }
+                return
             }
+            ActionRecord.parseEvent(obj)?.let { applyAction(it); return }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "onboarding.changed") {
                 _onboarding.value = obj.getAsJsonObject("data")
                 return
@@ -427,7 +473,25 @@ class DeviceClient(
                 return
             }
             WsResponse.from(obj)?.let { resp ->
-                pending.remove(resp.id)?.complete(resp)
+                val call = pending.remove(resp.id) ?: return
+                if (resp.ok) resp.result?.let { result ->
+                    // RPC snapshots and updates share the same ordered socket.
+                    // Apply the snapshot here before resuming its caller.
+                    when (call.method) {
+                        "action.list" -> if (call.globalList) {
+                            _actions.value = ActionRecord.parseSnapshot(result).distinctBy { it.id }
+                                .sortedWith(actionOrder).take(200)
+                        }
+                        "action.cancel", "action.get" -> ActionRecord.parse(result)?.let(::applyAction)
+                        "approval.pending" -> {
+                            val rows = result.get("approvals")?.takeIf { it.isJsonArray }?.asJsonArray
+                            if (rows != null) publishApprovals(rows.mapNotNull {
+                                it.takeIf { row -> row.isJsonObject }?.asJsonObject?.let(ApprovalCardEvent::fromData)
+                            }.associateBy { it.approvalId })
+                        }
+                    }
+                }
+                call.response.complete(resp)
                 return
             }
         }
@@ -484,6 +548,9 @@ class DeviceClient(
         activeListener = null
         _lastError.value = msg
         authed = false
+        publishApprovals(emptyMap())
+        _approvalOutcomes.value = emptyMap()
+        _actions.value = emptyList()
         authReady?.complete(false)
         _state.value = State.ERROR
         shouldRun = false
@@ -500,6 +567,7 @@ class DeviceClient(
         activeListener = null
         val wasAuthed = authed
         authed = false
+        publishApprovals(emptyMap())
         socket = null
         authReady?.takeIf { !it.isCompleted }?.complete(false)
         failAllPending(reason)

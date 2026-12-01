@@ -67,6 +67,24 @@ int main(int argc, char **argv)
     check(ps.unacked().size() == dueNow.size(), "sent-not-acked are kept for replay on reconnect");
     ps.ackNotification(dueNow.first().id);
     check(ps.unacked().size() == dueNow.size() - 1, "ack removes it from the replay set");
+    Notification reminder = n;
+    reminder.kind = "reminder";
+    reminder.dedupeKey = "reminder1";
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 reminderId = ps.route(reminder, {}, now);
+    const auto reminderPending = [&](const QString &device) {
+        for (const Notification &pending : ps.unacked(10, device))
+            if (pending.id == reminderId)
+                return true;
+        return false;
+    };
+    check(ps.markSent(reminderId, now) && reminderPending("android") && reminderPending("windows"),
+          "an offline Android and Windows device each have the same reminder to catch up");
+    check(ps.ackNotification(reminderId, "android") && ps.ackNotification(reminderId, "android") &&
+          !reminderPending("android") && reminderPending("windows"),
+          "repeated Android acknowledgements leave the reminder ready for Windows");
+    check(ps.ackNotification(reminderId, "windows") && !reminderPending("windows"),
+          "Windows acknowledgement independently ends Windows replay");
     DeliveryPolicy held = pol; held.quietStartMin = -1;
     held.modeHold = [](const Notification &x, qint64 now) { return x.urgency == "normal" ? now + 3600000 : 0; };
     Notification m = n; m.dedupeKey = "m1";

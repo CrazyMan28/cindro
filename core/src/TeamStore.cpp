@@ -20,7 +20,8 @@ constexpr const char *kBotCols =
     "id,slug,kind,parent_id,name,body,colour,personality,memory_scope,workspace_root,"
     "profile_ref,trust_domain,stage,archived,created,updated,voice_id";
 constexpr const char *kMsgCols =
-    "id,to_agent,to_session,from_agent,thread,kind,body,dedupe_key,state,created,delivered_at,acked_at";
+    "id,to_agent,to_session,from_agent,thread,kind,body,dedupe_key,state,created,delivered_at,acked_at,"
+    "task_id,wake,delivery_attempts";
 
 BotRow botFrom(const QSqlQuery &q)
 {
@@ -60,6 +61,9 @@ InboxMessage msgFrom(const QSqlQuery &q)
     m.created = q.value(9).toLongLong();
     m.deliveredAt = q.value(10).toLongLong();
     m.ackedAt = q.value(11).toLongLong();
+    m.taskId = q.value(12).toString();
+    m.wake = q.value(13).toString();
+    m.deliveryAttempts = q.value(14).toInt();
     return m;
 }
 } // namespace
@@ -124,7 +128,10 @@ QJsonObject InboxMessage::toJson() const
                   {QStringLiteral("kind"), kind},
                   {QStringLiteral("body"), body},
                   {QStringLiteral("state"), state},
+                  {QStringLiteral("wake"), wake},
                   {QStringLiteral("created"), created}};
+    if (!taskId.isEmpty())
+        o.insert(QStringLiteral("task_id"), taskId);
     if (deliveredAt)
         o.insert(QStringLiteral("delivered_at"), deliveredAt);
     if (ackedAt)
@@ -208,6 +215,14 @@ bool TeamStore::migrate()
     });
     mig.addStep(2, QStringLiteral("per-bot speech voice"), QStringList{
         QStringLiteral("ALTER TABLE bots ADD COLUMN voice_id TEXT DEFAULT ''"),
+    });
+    mig.addStep(3, QStringLiteral("durable inbox dispatch"), QStringList{
+        QStringLiteral("ALTER TABLE agent_messages ADD COLUMN task_id TEXT NOT NULL DEFAULT ''"),
+        QStringLiteral("ALTER TABLE agent_messages ADD COLUMN wake TEXT NOT NULL DEFAULT 'normal'"),
+        QStringLiteral("ALTER TABLE agent_messages ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0"),
+        QStringLiteral("ALTER TABLE agent_messages ADD COLUMN next_attempt INTEGER NOT NULL DEFAULT 0"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_msgs_thread ON agent_messages(thread, id)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_msgs_sender ON agent_messages(from_agent, created)"),
     });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
@@ -380,8 +395,8 @@ qint64 TeamStore::send(const InboxMessage &m, bool *duplicate)
     if (duplicate)
         *duplicate = false;
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("INSERT INTO agent_messages (to_agent,to_session,from_agent,thread,kind,body,dedupe_key,state,created)"
-                             " VALUES (?,?,?,?,?,?,?,'queued',?)"));
+    q.prepare(QStringLiteral("INSERT INTO agent_messages (to_agent,to_session,from_agent,thread,kind,body,dedupe_key,state,created,task_id,wake)"
+                             " VALUES (?,?,?,?,?,?,?,'queued',?,COALESCE(?, ''),?)"));
     q.addBindValue(m.toAgent);
     q.addBindValue(m.toSession);
     q.addBindValue(m.from);
@@ -390,6 +405,8 @@ qint64 TeamStore::send(const InboxMessage &m, bool *duplicate)
     q.addBindValue(m.body);
     q.addBindValue(m.dedupeKey.isEmpty() ? QVariant() : QVariant(m.dedupeKey)); // NULLs never collide
     q.addBindValue(now());
+    q.addBindValue(m.taskId);
+    q.addBindValue(m.wake);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         if (duplicate && m_lastError.contains(QStringLiteral("UNIQUE"), Qt::CaseInsensitive))
@@ -397,6 +414,24 @@ qint64 TeamStore::send(const InboxMessage &m, bool *duplicate)
         return 0;
     }
     return q.lastInsertId().toLongLong();
+}
+
+std::optional<InboxMessage> TeamStore::message(qint64 id)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM agent_messages WHERE id=?").arg(QLatin1String(kMsgCols)));
+    q.addBindValue(id);
+    return q.exec() && q.next() ? std::optional<InboxMessage>{msgFrom(q)} : std::nullopt;
+}
+
+std::optional<InboxMessage> TeamStore::messageWithKey(const QString &key)
+{
+    if (key.isEmpty())
+        return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM agent_messages WHERE dedupe_key=?").arg(QLatin1String(kMsgCols)));
+    q.addBindValue(key);
+    return q.exec() && q.next() ? std::optional<InboxMessage>{msgFrom(q)} : std::nullopt;
 }
 
 QVector<InboxMessage> TeamStore::messages(const QString &toAgent, const QString &state, int limit)
@@ -433,8 +468,12 @@ QVector<InboxMessage> TeamStore::queued(int limit)
 {
     QVector<InboxMessage> out;
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT %1 FROM agent_messages WHERE state='queued' ORDER BY id ASC LIMIT ?")
+    q.prepare(QStringLiteral("SELECT %1 FROM (SELECT %1, ROW_NUMBER() OVER (PARTITION BY to_agent "
+                             "ORDER BY CASE wake WHEN 'urgent' THEN 0 ELSE 1 END,id) AS inbox_rank "
+                             "FROM agent_messages WHERE state='queued' AND next_attempt<=?) "
+                             "ORDER BY inbox_rank,CASE wake WHEN 'urgent' THEN 0 ELSE 1 END,id LIMIT ?")
                   .arg(QLatin1String(kMsgCols)));
+    q.addBindValue(now());
     q.addBindValue(limit);
     if (q.exec())
         while (q.next())
@@ -452,6 +491,36 @@ QVector<InboxMessage> TeamStore::thread(const QString &t)
         while (q.next())
             out << msgFrom(q);
     return out;
+}
+
+bool TeamStore::threadBetween(const QString &thread, const QString &a, const QString &b)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM agent_messages WHERE thread=? AND "
+                             "((from_agent=? AND to_agent=?) OR (from_agent=? AND to_agent=?)) LIMIT 1"));
+    q.addBindValue(thread);
+    q.addBindValue(a);
+    q.addBindValue(b);
+    q.addBindValue(b);
+    q.addBindValue(a);
+    return q.exec() && q.next();
+}
+
+int TeamStore::messageCountSince(const QString &sender, qint64 since)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT COUNT(*) FROM agent_messages WHERE from_agent=? AND created>=?"));
+    q.addBindValue(sender);
+    q.addBindValue(since);
+    return q.exec() && q.next() ? q.value(0).toInt() : -1;
+}
+
+int TeamStore::threadMessageCount(const QString &thread)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT COUNT(*) FROM agent_messages WHERE thread=?"));
+    q.addBindValue(thread);
+    return q.exec() && q.next() ? q.value(0).toInt() : -1;
 }
 
 QJsonArray TeamStore::threads(const QString &agent)
@@ -483,13 +552,62 @@ bool TeamStore::markDelivered(qint64 id)
 bool TeamStore::ack(qint64 id, const QString &byAgent)
 {
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("UPDATE agent_messages SET state='acked', acked_at=? WHERE id=? AND state<>'acked'%1")
+    q.prepare(QStringLiteral("UPDATE agent_messages SET state=CASE WHEN state='dispatching' THEN state ELSE 'acked' END,"
+                             " acked_at=? WHERE id=? AND acked_at=0 AND state<>'acked'%1")
                   .arg(byAgent.isEmpty() ? QString() : QStringLiteral(" AND to_agent=?")));
     q.addBindValue(now());
     q.addBindValue(id);
     if (!byAgent.isEmpty())
         q.addBindValue(byAgent);
     return q.exec() && q.numRowsAffected() == 1;
+}
+
+bool TeamStore::claimDelivery(qint64 id, const QString &botId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE agent_messages SET state='dispatching', delivery_attempts=delivery_attempts+1"
+                             " WHERE id=? AND to_agent=? AND state='queued' AND next_attempt<=?"));
+    q.addBindValue(id);
+    q.addBindValue(botId);
+    q.addBindValue(now());
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
+QString TeamStore::finishDelivery(qint64 id, const QString &botId, bool succeeded)
+{
+    QSqlQuery q(m_db);
+    const qint64 finished = now();
+    q.prepare(QStringLiteral("UPDATE agent_messages "
+                             "SET state=CASE WHEN acked_at>0 THEN 'acked' WHEN ? THEN 'delivered'"
+                             " WHEN delivery_attempts>=4 THEN 'held' ELSE 'queued' END,"
+                             " delivered_at=CASE WHEN acked_at>0 OR ? THEN ? ELSE delivered_at END,"
+                             " next_attempt=?+30000*delivery_attempts WHERE id=? AND to_agent=? AND state='dispatching'"
+                             " RETURNING state"));
+    q.addBindValue(succeeded);
+    q.addBindValue(succeeded);
+    q.addBindValue(finished);
+    q.addBindValue(finished);
+    q.addBindValue(id);
+    q.addBindValue(botId);
+    return q.exec() && q.next() ? q.value(0).toString() : QString();
+}
+
+void TeamStore::holdDelivery(qint64 id)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE agent_messages SET state='held' WHERE id=? AND state='queued'"));
+    q.addBindValue(id);
+    q.exec();
+}
+
+bool TeamStore::recoverDeliveries()
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE agent_messages SET state=CASE WHEN acked_at>0 THEN 'acked' "
+                             "WHEN delivery_attempts>=4 THEN 'held' ELSE 'queued' END,"
+                             " delivered_at=CASE WHEN acked_at>0 THEN ? ELSE delivered_at END WHERE state='dispatching'"));
+    q.addBindValue(now());
+    return q.exec();
 }
 
 bool TeamStore::link(const QString &a, const QString &b)

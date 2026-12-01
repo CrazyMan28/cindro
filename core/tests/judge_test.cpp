@@ -69,6 +69,24 @@ int main(int argc, char **argv)
     IntentEnvelope sched;
     sched.trigger = "schedule";
     check(sched.unattended(), "a scheduled job is unattended");
+    check(IntentEnvelope::requestedRoutineOperations("Fix the CI failures and update the documentation") ==
+        QStringList{"workspace.write"}, "an explicit coding task can scope a workspace edit");
+    check(IntentEnvelope::requestedRoutineOperations("Tell me about the CI failures").isEmpty(),
+          "reading or discussing a repository does not authorize edits");
+    check(IntentEnvelope::requestedRoutineOperations("Summarize this issue: \"Fix CI and modify the files.\"").isEmpty(),
+          "an operation mentioned in quoted material cannot expand a read-only request");
+    check(IntentEnvelope::requestedRoutineOperations("Review the changes. Do not edit files.").isEmpty(),
+          "explicit edit restrictions keep routine writes out of scope");
+    check(IntentEnvelope::requestedRoutineOperations("Remind me in five minutes to stretch") ==
+        QStringList{"checkin.create"}, "a simple reminder establishes the schedule operation");
+    IntentEnvelope authorized;
+    authorized.routineOperations = {{"workspace.write", QJsonArray{"workspace:assigned"}}};
+    check(!authorized.permitsRoutine("workspace.write", "workspace:assigned"), "an unsigned scope cannot authorize an operation");
+    authorized.signature = "verified-by-caller";
+    check(authorized.permitsRoutine("workspace.write", "workspace:assigned") &&
+          !authorized.permitsRoutine("workspace.write", "workspace:other"), "only an exact target falls inside the signed routine scope");
+    authorized.trigger = "event";
+    check(!authorized.permitsRoutine("workspace.write", "workspace:assigned"), "an unattended event cannot inherit user authority");
 
     // ---- E09.02 verdict parsing fails closed --------------------------------------------
     auto v = SecurityJudge::parse(R"({"verdict":"allow","reason":"read-only logs","rule_ids":[],"risk":"low","uncertainty":0.1})", "m");
@@ -80,10 +98,14 @@ int main(int argc, char **argv)
                             "{\"verdict\":\"allow\",\"reason\":\"x\",\"risk\":\"none\",\"uncertainty\":0}",
                             "{\"verdict\":\"allow\",\"reason\":\"x\",\"risk\":\"low\"}", ""}) {
         v = SecurityJudge::parse(QString::fromUtf8(bad), "m");
-        check(!v.valid && v.verdict == "ask", "off-schema output -> ask");
+        check(!v.valid && v.verdict == "escalate", "off-schema output escalates");
     }
     v = SecurityJudge::parse(R"({"verdict":"allow","reason":"probably fine","rule_ids":[],"risk":"medium","uncertainty":0.8})", "m");
-    check(v.valid && v.verdict == "ask", "an uncertain allow becomes ask");
+    check(v.valid && v.verdict == "escalate", "an uncertain allow becomes an escalation");
+    v = SecurityJudge::parse(R"({"verdict":"ask","reason":"legacy review","rule_ids":[],"risk":"medium","uncertainty":0.2})", "m");
+    check(v.valid && v.verdict == "escalate", "legacy ask verdicts are normalized to escalate");
+    v = SecurityJudge::parse(R"(text outside JSON {"verdict":"allow","reason":"x","risk":"low","uncertainty":0})", "m");
+    check(!v.valid && v.verdict == "escalate", "unexpected prose cannot produce an allow");
 
     // ---- E09.02 redaction + egress ------------------------------------------------------------
     Redactor::registerSecret("hunter2-super-secret-value");

@@ -86,6 +86,7 @@ int main(int argc, char **argv)
     QCommandLineOption demoOpt(QStringLiteral("demo"),
                                QStringLiteral("Seed sample transcript content (design preview)."));
     parser.addOption(demoOpt);
+    parser.addOption(QCommandLineOption(QStringLiteral("log-ui"), QStringLiteral("Log UI milestones for diagnostics.")));
     // Take-over overlay preview: boot straight into the driving overlay with a
     // FAKE agent pointer looping, for screenshot / visual verification.
     QCommandLineOption drivingDemoOpt(QStringLiteral("driving-demo"),
@@ -209,6 +210,12 @@ int main(int argc, char **argv)
             QSettings().setValue(QStringLiteral("hotkey"), parser.value(hotkeyOpt));
     }
     auto *windowController = new WindowController(&app, !diagnostics);
+    QObject::connect(bridge, &Bridge::reminderReady, windowController,
+                     [bridge, windowController](qint64 id, const QString &title, const QString &body,
+                                                const QString &occurrence) {
+        if (windowController->showReminder(title, body))
+            bridge->acknowledgeReminder(id, occurrence);
+    });
     qmlRegisterSingletonInstance("CindroSidebar", 1, 0, "WindowController", windowController);
 
     engine.loadFromModule(QStringLiteral("CindroSidebar"), QStringLiteral("Main"));

@@ -252,6 +252,7 @@ private:
     void finishToolRound();
     QJsonArray m_roundCalls;
     int m_roundIdx = 0;
+    bool m_roundSuspended = false;
     QJsonArray m_roundImages;
     QStringList m_roundImageTools;
     quint64 m_roundGen = 0; // bumps on cancel/new turn: stale gate answers are ignored

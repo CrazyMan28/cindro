@@ -182,6 +182,7 @@ public:
     // Highest seq stored for the session, -1 when it has no events.
     int lastSeq(const QString &sessionId);
     bool hasUserMessage(const QString &sessionId, const QString &messageId);
+    bool hasTeammateMessage(const QString &sessionId, qint64 messageId);
 
     // Server-authored widget revisions are scoped to a session, with the first
     // sequence anchoring the card and the latest sequence carrying its content.

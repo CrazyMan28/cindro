@@ -66,6 +66,13 @@ struct CanonicalAction {
     QString intentText;
     bool authValid = true;
     QString batchKey;        // E08.06: actions of one batch share it
+    // Set by the native gateway after it binds an inbox operation to the
+    // caller's own inbox or an authorized teammate. RPC callers cannot set it.
+    bool scopedTeamOperation = false;
+    QString verifiedBotId;   // native gateway identity, never taken from an RPC action
+    bool verifiedNativeScope = false;  // native capability verified current ownership and arguments
+    bool classifierMayAllow = false;   // an executor has independently confirmed resource authority
+    QJsonObject reviewContext;        // bounded policy metadata assembled by Core, not part of signed arguments
 
     QJsonObject toJson() const;   // the canonical action object (what gets hashed)
     // From an RPC payload (policy.decide{action}); unknown fields ignored.
@@ -98,10 +105,18 @@ struct StandingGrant {
     QString target;
     QString task;            // empty = standing
     qint64 until = 0;        // 0 = no expiry
+    QString actor;          // empty only for grants created by legacy Core
+    qint64 notBefore = 0;
+    QJsonObject arguments;  // canonical, exact-match constraints
+
+    bool matches(const CanonicalAction &action, qint64 nowMs) const;
+    static QString normalizedTool(const QString &tool);
+    QJsonObject toJson() const;
+    static StandingGrant fromJson(const QJsonObject &o);
 };
 
 struct Verdict {             // the independent judge's answer (E09)
-    QString verdict;         // allow | ask | deny
+    QString verdict;         // allow | deny | escalate
     QString reason;
     QString model;
 };
@@ -145,13 +160,14 @@ struct PolicyContext {
     bool unattended = false;
     bool standingAuthorized = false;
     bool classifierAvailable = false;
+    QString classifierUnavailableReason;
     bool judgeShadow = true;        // E09.08: shadow until promoted
     std::function<Verdict(const CanonicalAction &)> classifier;
 };
 
 struct Decision {
     QString decision;   // allow | ask | deny
-    QString layer;      // platform | hard_deny | mandatory_ask | mode | allow | routine | classifier | fail_closed
+    QString layer;      // platform | hard_deny | mandatory_ask | mode | allow | routine | classifier | fail_closed | standing_grant
     QStringList ruleIds;
     int policyRev = 0;
     QString actionHash;
@@ -171,6 +187,7 @@ public:
     static QString effectiveMode(const PolicyContext &ctx);
     static bool isMutation(const QString &tool);
     static bool isRoutine(const QString &tool);
+    static bool supportsNativeStandingGrant(const QString &tool);
     static bool globMatch(const QString &glob, const QString &s);
     static bool ruleMatches(const PolicyRule &r, const CanonicalAction &a, qint64 nowMs);
     // E08.06: a subagent/worker's grant is the INTERSECTION of its parent's

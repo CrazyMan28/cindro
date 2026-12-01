@@ -20,6 +20,7 @@ int urgencyRank(const QString &u)
     return u == QStringLiteral("critical") ? 3 : u == QStringLiteral("high") ? 2 : u == QStringLiteral("low") ? 0 : 1;
 }
 constexpr const char *kNCols = "id,agent,kind,urgency,dedupe_key,title,body,payload,state,created,deliver_after,sent_at";
+constexpr qint64 kReminderReplayMs = 48LL * 60 * 60 * 1000;
 Notification nFrom(const QSqlQuery &q)
 {
     Notification n;
@@ -113,6 +114,13 @@ bool ProactiveStore::open(const QString &dbPath, const QString &conn)
                        " body TEXT, created INTEGER)"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, by TEXT,"
                        " session TEXT, payload TEXT, state TEXT DEFAULT 'pending', created INTEGER)"),
+    });
+    mig.addStep(2, QStringLiteral("Per-device reminder receipts"), QStringList{
+        QStringLiteral("CREATE TABLE IF NOT EXISTS notification_receipts (notification_id INTEGER NOT NULL,"
+                       " device_id TEXT NOT NULL, acknowledged_at INTEGER NOT NULL, PRIMARY KEY(notification_id,device_id))"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS notification_receipts_age ON notification_receipts(acknowledged_at)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS reminders_replay ON notifications(sent_at)"
+                       " WHERE kind='reminder' AND state IN ('sent','acked')"),
     });
     return mig.run().ok;
 }
@@ -234,14 +242,22 @@ QVector<Notification> ProactiveStore::due(qint64 nowMs, int limit)
     return out;
 }
 
-QVector<Notification> ProactiveStore::unacked(int limit)
+QVector<Notification> ProactiveStore::unacked(int limit, const QString &deviceId)
 {
     QVector<Notification> out;
     QSqlQuery q(m_db);
     // The NEWEST `limit` unacked (shown oldest-first): a backlog past the cap
     // drops the stalest, never what just happened.
-    q.prepare(QStringLiteral("SELECT * FROM (SELECT %1 FROM notifications WHERE state='sent' ORDER BY id DESC LIMIT ?) ORDER BY id ASC")
-                  .arg(QLatin1String(kNCols)));
+    const QString scope = deviceId.isEmpty() ? QStringLiteral("state='sent'") : QStringLiteral(
+        "(state='sent' AND kind IS NOT 'reminder') OR (kind='reminder' AND state IN ('sent','acked')"
+        " AND sent_at>=? AND NOT EXISTS (SELECT 1 FROM notification_receipts AS r"
+        " WHERE r.notification_id=notifications.id AND r.device_id=?))");
+    q.prepare(QStringLiteral("SELECT * FROM (SELECT %1 FROM notifications WHERE %2 ORDER BY id DESC LIMIT ?) ORDER BY id ASC")
+                  .arg(QLatin1String(kNCols), scope));
+    if (!deviceId.isEmpty()) {
+        q.addBindValue(QDateTime::currentMSecsSinceEpoch() - kReminderReplayMs);
+        q.addBindValue(deviceId);
+    }
     q.addBindValue(limit);
     if (q.exec())
         while (q.next())
@@ -270,9 +286,34 @@ bool ProactiveStore::markSent(qint64 id, qint64 nowMs)
     return q.exec() && q.numRowsAffected() == 1;
 }
 
-bool ProactiveStore::ackNotification(qint64 id)
+bool ProactiveStore::ackNotification(qint64 id, const QString &deviceId)
 {
     QSqlQuery q(m_db);
+    if (!deviceId.isEmpty()) {
+        q.prepare(QStringLiteral("SELECT 1 FROM notifications WHERE id=? AND kind='reminder' AND state IN ('sent','acked')"));
+        q.addBindValue(id);
+        if (!q.exec())
+            return false;
+        if (q.next()) {
+            q.finish();
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            q.prepare(QStringLiteral("INSERT INTO notification_receipts (notification_id, device_id, acknowledged_at)"
+                                     " VALUES (?,?,?) ON CONFLICT(notification_id,device_id) DO NOTHING"));
+            q.addBindValue(id);
+            q.addBindValue(deviceId);
+            q.addBindValue(now);
+            if (!q.exec())
+                return false;
+            q.prepare(QStringLiteral("UPDATE notifications SET state='acked' WHERE id=? AND state='sent'"));
+            q.addBindValue(id);
+            q.exec();
+            q.prepare(QStringLiteral("DELETE FROM notification_receipts WHERE acknowledged_at<?"));
+            q.addBindValue(now - kReminderReplayMs);
+            q.exec();
+            return true;
+        }
+        q.finish();
+    }
     q.prepare(QStringLiteral("UPDATE notifications SET state='acked' WHERE id=? AND state IN ('sent','queued')"));
     q.addBindValue(id);
     return q.exec() && q.numRowsAffected() == 1;

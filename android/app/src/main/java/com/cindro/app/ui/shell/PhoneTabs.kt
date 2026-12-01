@@ -36,13 +36,16 @@ import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,12 +53,15 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cindro.app.net.JarvisRepository
+import com.cindro.app.net.DeviceClient
+import com.cindro.app.approvals.ApprovalActivity
 import com.cindro.app.ui.theme.JarvisPalette
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
@@ -147,39 +153,73 @@ private fun RowCard(title: String, sub: String = "", onClick: (() -> Unit)? = nu
 }
 
 /**
- * Inbox tab: what's waiting on you (approval.pending — approve from the
- * notification / Approve screen) and what your bots sent you (inbox.list for
- * the user; tapping acks it and opens the bot's chat).
+ * Inbox and durable action history. Only the approval registry supplies
+ * challenges for the native review activity.
  */
 @Composable
 fun InboxTab(repo: JarvisRepository, onOpenBot: (String) -> Unit) {
-    var approvals by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    val approvals by repo.pendingApprovals.collectAsState()
+    val actions by repo.actions.collectAsState()
+    val actionError by repo.actionError.collectAsState()
+    val connection by repo.connectionState.collectAsState()
+    val connected = connection == DeviceClient.State.CONNECTED
+    val context = LocalContext.current
+    var showActions by rememberSaveable { mutableStateOf(false) }
     var messages by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
+    LaunchedEffect(repo, connected, showActions) {
+        if (!connected || showActions) return@LaunchedEffect
         while (true) {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    val a = repo.approvalPending().getAsJsonArray("approvals")?.mapNotNull { it.takeIf { it.isJsonObject }?.asJsonObject }.orEmpty()
-                    val m = repo.rpc("inbox.list", JsonObject().apply { addProperty("agent", "user"); addProperty("limit", 50) })
-                        .getAsJsonArray("messages")?.mapNotNull { it.takeIf { it.isJsonObject }?.asJsonObject }.orEmpty()
-                    a to m
-                }
-            }.onSuccess { (a, m) -> approvals = a; messages = m; error = null }
-                .onFailure { error = "cindro-core isn’t reachable, so the inbox can’t load." }
+            try {
+                messages = repo.rpc("inbox.list", JsonObject().apply { addProperty("agent", "user"); addProperty("limit", 50) })
+                    .getAsJsonArray("messages")?.mapNotNull { it.takeIf { it.isJsonObject }?.asJsonObject }.orEmpty()
+                error = null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = "The inbox could not load."
+            }
             delay(8000)
         }
     }
+    val actionsByApproval = remember(actions) { actions.filter { it.approvalId.isNotBlank() }.associateBy { it.approvalId } }
     Column(Modifier.fillMaxSize().background(JarvisPalette.Background)) {
         PhoneHead("Inbox")
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !showActions, onClick = { showActions = false }, label = { Text("Inbox") })
+            FilterChip(selected = showActions, onClick = { showActions = true }, label = { Text("Action history") })
+        }
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!connected) {
+                item {
+                    Text(if (showActions) "Cindro Core is offline. Showing the last received action states." else "Cindro Core is offline.",
+                        color = JarvisPalette.Warning, fontSize = 13.sp)
+                }
+            }
+            if (showActions) {
+                if (connected) actionError?.let { message ->
+                    item { Text(message, color = JarvisPalette.Error, fontSize = 13.sp) }
+                }
+                if (connected && actionError == null && actions.isEmpty())
+                    item { Text("No actions yet.", color = JarvisPalette.TextFaint, fontSize = 13.sp) }
+                items(actions, key = { it.id }) { action ->
+                    ActionHistoryCard(action, approvals[action.approvalId], connected, repo::cancelAction)
+                }
+                return@LazyColumn
+            }
             error?.let { e -> item { Text(e, color = JarvisPalette.TextFaint, fontSize = 13.sp) } }
             if (approvals.isNotEmpty()) {
                 item { Label("Needs you") }
-                items(approvals) { a ->
-                    RowCard(a.get("title")?.asString ?: a.get("tool")?.asString ?: "Approval needed",
-                        "Approve with your fingerprint from the notification")
+                items(approvals.values.toList(), key = { it.approvalId }) { approval ->
+                    val action = actionsByApproval[approval.approvalId]
+                    if (action != null) {
+                        ActionHistoryCard(action, approval, connected, repo::cancelAction)
+                    } else {
+                        RowCard(approval.title, "Review approval") {
+                            if (connected) context.startActivity(ApprovalActivity.intent(context, approval))
+                        }
+                    }
                 }
             }
             item { Label("From your bots") }

@@ -319,6 +319,7 @@ private fun MessageBubble(
 ) {
     val appearance = LocalAppearance.current
     val isUser = item.role == "user"
+    val isTeammate = item.role == "teammate"
     val align = if (isUser) Alignment.End else Alignment.Start
 
     // Typewriter reveal: while streaming, animate the number of visible characters
@@ -400,7 +401,10 @@ private fun MessageBubble(
                     lineHeight = it.lineHeight * (appearance.chatScale / 100f))
             }
             Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (isTeammate) Text(item.senderName.ifBlank { "Teammate" }, color = JarvisPalette.Accent,
+                    style = MaterialTheme.typography.labelMedium)
                 if (isUser) Text(display, color = JarvisPalette.TextPrimary, style = style, fontWeight = FontWeight.Medium)
+                else if (isTeammate) Text(display, color = JarvisPalette.TextPrimary, style = style)
                 else ChatMarkdown(display, style = style, color = JarvisPalette.TextPrimary)
                 if (truncation != null) Text(truncation, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
             }
@@ -673,6 +677,8 @@ private fun DiffBubble(item: ChatItem.Diff) {
 @Composable
 private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval, String) -> Unit) {
     val detailed = LocalDetailedChat.current
+    val action = item.action
+    val pending = item.resolved == null && (action == null || action.status == "awaiting_approval")
     val riskColor = when (item.risk.lowercase()) {
         "high" -> JarvisPalette.Error
         "medium" -> JarvisPalette.Accent
@@ -683,14 +689,17 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Warning, contentDescription = null, tint = riskColor, modifier = Modifier.height(18.dp))
                 Text(
-                    text = "  Needs your approval",
+                    text = "  " + (action?.stateLabel ?: if (pending) "Needs your approval" else "Approval response"),
                     style = MaterialTheme.typography.titleMedium,
                     color = riskColor,
                 )
             }
             Spacer(Modifier.height(6.dp))
             val card = item.card
-            if (card != null && card.what.isNotBlank()) {
+            if (action != null) {
+                Text(action.label, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
+                com.cindro.app.ui.shell.ActionContext(action, detailed)
+            } else if (card != null && card.what.isNotBlank()) {
                 // E08.09: the same structured card as the desktop.
                 Text(card.title, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
                 if (card.why.isNotBlank()) {
@@ -725,7 +734,7 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                 Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
             }
             Spacer(Modifier.height(12.dp))
-            if (item.resolved == null && card != null) {
+            if (pending && card != null) {
                 androidx.compose.foundation.layout.FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -745,13 +754,13 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                         }
                     }
                 }
-            } else if (item.resolved != null) {
+            } else if (!pending && action == null) {
                 Text(
-                    if (item.resolved == "closed") "No longer pending" else "Responded: ${item.resolved.uppercase()}",
+                    com.cindro.app.protocol.ApprovalCardEvent.outcomeLabel(item.resolved) ?: "Approval outcome unavailable",
                     color = JarvisPalette.TextSecondary,
                     style = MaterialTheme.typography.labelLarge,
                 )
-            } else {
+            } else if (pending) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     HapticOutlinedButton(onClick = { onApprove(item, "deny") }) { Text("Deny") }
                     HapticButton(

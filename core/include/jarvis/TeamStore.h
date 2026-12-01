@@ -53,13 +53,16 @@ struct InboxMessage {
     QString toSession;
     QString from;          // bot id | "user" | "system"
     QString thread;
-    QString kind = QStringLiteral("msg"); // msg | status | escalation | deferral | result
+    QString kind = QStringLiteral("msg");
     QString body;
     QString dedupeKey;
-    QString state = QStringLiteral("queued"); // queued | delivered | acked
+    QString state = QStringLiteral("queued"); // queued | dispatching | delivered | acked | held
     qint64 created = 0;
     qint64 deliveredAt = 0;
     qint64 ackedAt = 0;
+    QString taskId;
+    QString wake = QStringLiteral("normal"); // quiet | normal | urgent
+    int deliveryAttempts = 0;
     QJsonObject toJson() const;
 };
 
@@ -107,14 +110,23 @@ public:
     // ---- inbox -----------------------------------------------------------------------
     // Returns the new id, or 0 (and *duplicate = true when dedupe_key was seen).
     qint64 send(const InboxMessage &m, bool *duplicate = nullptr);
+    std::optional<InboxMessage> message(qint64 id);
+    std::optional<InboxMessage> messageWithKey(const QString &key);
     QVector<InboxMessage> messages(const QString &toAgent, const QString &state = QString(), int limit = 200);
     QVector<InboxMessage> messagesForSession(const QString &sessionId, const QString &state);
     QVector<InboxMessage> queued(int limit = 500);
     QVector<InboxMessage> thread(const QString &thread);
+    bool threadBetween(const QString &thread, const QString &a, const QString &b);
+    int messageCountSince(const QString &sender, qint64 since);
+    int threadMessageCount(const QString &thread);
     QJsonArray threads(const QString &agent);
     // queued -> delivered, atomically: false if someone else already did.
     bool markDelivered(qint64 id);
     bool ack(qint64 id, const QString &byAgent);
+    bool claimDelivery(qint64 id, const QString &botId);
+    QString finishDelivery(qint64 id, const QString &botId, bool succeeded);
+    void holdDelivery(qint64 id);
+    bool recoverDeliveries();
 
     // ---- links (messaging ACL) -------------------------------------------------------
     bool link(const QString &a, const QString &b);

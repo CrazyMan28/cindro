@@ -107,6 +107,7 @@ add_library(jarvis-core STATIC
     src/ToolLoopGuard.cpp
     src/KanbanStore.cpp
     src/ApprovalStore.cpp
+    src/ActionStore.cpp
     src/EventLog.cpp
     src/ClientOutbox.cpp
     src/TaskRouter.cpp
@@ -372,6 +373,10 @@ add_test(NAME schema_migrator_test COMMAND schema_migrator_test)
 add_executable(approval_store_test tests/approval_store_test.cpp)
 target_link_libraries(approval_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
 add_test(NAME approval_store_test COMMAND approval_store_test)
+
+add_executable(action_store_test tests/action_store_test.cpp)
+target_link_libraries(action_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME action_store_test COMMAND action_store_test)
 
 # E05.05 client outbox (held requests + since_seq cursor).
 add_executable(client_outbox_test tests/client_outbox_test.cpp)

@@ -265,6 +265,13 @@ bool SessionStore::migrate()
             && M::exec(db, QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_attachment"
                                           " ON events(session_id,attachment_id) WHERE attachment_id IS NOT NULL"), err);
     });
+    mig.addStep(5, QStringLiteral("idempotent teammate messages"), [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        return M::addColumnIfMissing(db, QStringLiteral("events"), QStringLiteral("inbox_message_id"),
+                                     QStringLiteral("INTEGER"), err)
+            && M::exec(db, QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_teammate_message"
+                                          " ON events(session_id,inbox_message_id) WHERE inbox_message_id IS NOT NULL"), err);
+    });
     const SchemaMigrator::Result mr = mig.run();
     if (!mr.ok) {
         m_lastError = mr.error;
@@ -603,7 +610,8 @@ int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEve
 
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
-        "INSERT INTO events (session_id,seq,json,ts,message_id,widget_id,widget_live,attachment_id) VALUES (?,?,?,?,?,?,?,?)"));
+        "INSERT INTO events (session_id,seq,json,ts,message_id,widget_id,widget_live,attachment_id,inbox_message_id)"
+        " VALUES (?,?,?,?,?,?,?,?,?)"));
     q.addBindValue(sessionId);
     q.addBindValue(seq);
     q.addBindValue(QString::fromUtf8(json));
@@ -620,6 +628,10 @@ int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEve
                                       .value(QStringLiteral("bindings")).toObject().isEmpty());
     q.addBindValue(ev.kind == NormalizedBrainEvent::Kind::Attachment
         ? ev.fields.value(QStringLiteral("file_id")).toString() : QString());
+    const qint64 inboxId = ev.kind == NormalizedBrainEvent::Kind::Message &&
+        ev.fields.value(QStringLiteral("role")) == QStringLiteral("teammate")
+        ? ev.fields.value(QStringLiteral("inbox_message_id")).toInteger() : 0;
+    q.addBindValue(inboxId > 0 ? QVariant(inboxId) : QVariant());
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return -1;
@@ -917,6 +929,17 @@ bool SessionStore::hasUserMessage(const QString &sessionId, const QString &messa
         return false;
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT 1 FROM events WHERE session_id=? AND message_id=?"));
+    q.addBindValue(sessionId);
+    q.addBindValue(messageId);
+    return q.exec() && q.next();
+}
+
+bool SessionStore::hasTeammateMessage(const QString &sessionId, qint64 messageId)
+{
+    if (messageId <= 0)
+        return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM events WHERE session_id=? AND inbox_message_id=?"));
     q.addBindValue(sessionId);
     q.addBindValue(messageId);
     return q.exec() && q.next();

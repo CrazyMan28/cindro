@@ -22,6 +22,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include "jarvis/CliResolve.h"
 #include <QTimer>
 #include <QRegularExpression>
 #include <QNetworkAccessManager>
@@ -675,6 +676,13 @@ void Bridge::pairWithServer(const QString &url, const QString &code)
         m_socket->abort();
     m_connected = false;
     m_chatAttachmentPreviews.clear();
+    m_actions.clear();
+    m_approvalOutcomes.clear();
+    emit approvalsChanged();
+    m_inspectedActions.clear();
+    m_actionInspections.clear();
+    m_actionHistoryError.clear();
+    emit actionHistoryChanged();
     emit connectedChanged();
     connectToDaemon();
 }
@@ -687,6 +695,13 @@ void Bridge::forgetServer()
     if (m_socket->state() != QAbstractSocket::UnconnectedState)
         m_socket->abort();
     m_remoteMode = false;
+    m_actions.clear();
+    m_approvalOutcomes.clear();
+    emit approvalsChanged();
+    m_inspectedActions.clear();
+    m_actionInspections.clear();
+    m_actionHistoryError.clear();
+    emit actionHistoryChanged();
     emit serverChanged();
     QTimer::singleShot(0, this, &Bridge::connectToDaemon);
 }
@@ -796,7 +811,8 @@ void Bridge::onSessionReady()
             m_syncTimer->start();
         }
     }
-    request(QStringLiteral("approval.list"), {}); // E18.02: seeds pendingApprovals
+    request(QStringLiteral("approval.list"), {});
+    refreshActionHistory();
     setStatus(QStringLiteral("connected"));
     // Liveness check per Contract A.
     request(QStringLiteral("ping"), {});
@@ -804,8 +820,6 @@ void Bridge::onSessionReady()
     // call_message frames push to the overlay instead of it polling.
     request(QStringLiteral("phone.event.subscribe"),
             QVariantMap{{QStringLiteral("on"), true}});
-    // E44.03: security asks raised while we were away (approval registry).
-    request(QStringLiteral("approval.list"), {});
     // Declare our (currently empty) session view so the daemon scopes event delivery
     // to us from the start — a foreign session's events are never sent here.
     // E05.05: after a drop, resume each viewed session from the last seq we
@@ -922,6 +936,11 @@ void Bridge::onDisconnected()
     const bool was = m_connected;
     m_connected = false;
     m_chatAttachmentPreviews.clear();
+    if (!m_daemonAsks.isEmpty()) {
+        m_daemonAsks.clear();
+        emit approvalsChanged();
+    }
+    m_actionInspections.clear();
     setCoworkerBrowserEndpoint(0, {});
     m_remoteAuthed = false;
     m_mirrorRelayWatch.clear();
@@ -2430,6 +2449,7 @@ void Bridge::policyCall(const QString &method, const QVariantMap &params)
         QStringLiteral("grants.revoke"), QStringLiteral("grants.set_agent"),
         // E09
         QStringLiteral("policy.decisions"), QStringLiteral("judge.status"), QStringLiteral("judge.profile.set"),
+        QStringLiteral("judge.profile.test"),
         QStringLiteral("judge.promote"), QStringLiteral("judge.demote"), QStringLiteral("constitution.list"),
         QStringLiteral("constitution.set"), QStringLiteral("constitution.remove"), QStringLiteral("constitution.rollback"),
         // E24.07 MCP Studio
@@ -2666,10 +2686,25 @@ void Bridge::notify(const QString &title, const QString &body)
     if (!hasExecutable(QStringLiteral("notify-send")))
         return;
     QStringList args;
-    args << QStringLiteral("-a") << QStringLiteral("Cindro")
+    args << QStringLiteral("-a") << QStringLiteral("Cindro") << QStringLiteral("--")
          << (title.isEmpty() ? QStringLiteral("Cindro") : title)
          << body;
     QProcess::startDetached(QStringLiteral("notify-send"), args);
+}
+
+void Bridge::acknowledgeReminder(qint64 id, const QString &occurrence)
+{
+    if (!occurrence.isEmpty()) {
+        QSettings settings;
+        auto delivered = settings.value(QStringLiteral("reminders/delivered")).toStringList();
+        delivered.removeAll(occurrence);
+        delivered.append(occurrence);
+        while (delivered.size() > 128)
+            delivered.removeFirst();
+        settings.setValue(QStringLiteral("reminders/delivered"), delivered);
+    }
+    if (id > 0)
+        request(QStringLiteral("notify.ack"), {{QStringLiteral("id"), id}});
 }
 
 // ---- Voice dictation (pw-record -> voice.stt; voice.tts -> playback) --------
@@ -4391,10 +4426,78 @@ QVariantList Bridge::pendingApprovals() const
     return out;
 }
 
+QVariantList Bridge::actionHistory() const
+{
+    QVariantList rows;
+    rows.reserve(m_actions.size());
+    for (const auto &action : m_actions)
+        rows.append(action);
+    std::sort(rows.begin(), rows.end(), [](const QVariant &left, const QVariant &right) {
+        const auto a = left.toMap(), b = right.toMap();
+        const bool waitingA = a.value(QStringLiteral("status")) == QStringLiteral("awaiting_approval");
+        const bool waitingB = b.value(QStringLiteral("status")) == QStringLiteral("awaiting_approval");
+        if (waitingA != waitingB)
+            return waitingA;
+        const auto timeA = a.value(QStringLiteral("created_at")).toLongLong();
+        const auto timeB = b.value(QStringLiteral("created_at")).toLongLong();
+        if (timeA != timeB)
+            return timeA > timeB;
+        return a.value(QStringLiteral("action_id")).toString() < b.value(QStringLiteral("action_id")).toString();
+    });
+    return rows;
+}
+
+void Bridge::refreshActionHistory()
+{
+    if (m_connected)
+        request(QStringLiteral("action.list"), {});
+}
+
+void Bridge::cancelAction(const QString &actionId)
+{
+    if (m_connected && m_actions.value(actionId).value(QStringLiteral("can_cancel")).toBool())
+        request(QStringLiteral("action.cancel"), {{QStringLiteral("action_id"), actionId}});
+}
+
+QVariantMap Bridge::cachedAction(const QString &actionId) const
+{
+    return m_actions.value(actionId, m_inspectedActions.value(actionId));
+}
+
+void Bridge::inspectAction(const QString &actionId)
+{
+    if (!m_connected || actionId.isEmpty() || !cachedAction(actionId).isEmpty() || m_actionInspections.contains(actionId))
+        return;
+    m_actionInspections.insert(actionId);
+    request(QStringLiteral("action.get"), {{QStringLiteral("action_id"), actionId}}, actionId);
+}
+
+bool Bridge::updateAction(const QVariantMap &action)
+{
+    const QString id = action.value(QStringLiteral("action_id")).toString();
+    if (id.isEmpty() || action.value(QStringLiteral("status")).toString().isEmpty())
+        return false;
+    auto it = m_actions.constFind(id);
+    if (it != m_actions.cend() &&
+        (it.value() == action || it->value(QStringLiteral("updated_at")).toLongLong() >
+         action.value(QStringLiteral("updated_at")).toLongLong()))
+        return false;
+    m_actions.insert(id, action);
+    if (m_inspectedActions.contains(id))
+        m_inspectedActions.insert(id, action);
+    constexpr qsizetype kHistorySize = 200;
+    if (m_actions.size() > kHistorySize) {
+        const auto rows = actionHistory();
+        for (qsizetype i = kHistorySize; i < rows.size(); ++i)
+            m_actions.remove(rows.at(i).toMap().value(QStringLiteral("action_id")).toString());
+    }
+    return true;
+}
+
 void Bridge::decideApproval(const QString &approvalId, const QString &choice, const QString &note)
 {
     const auto it = m_daemonAsks.find(approvalId);
-    if (it == m_daemonAsks.end())
+    if (!m_connected || it == m_daemonAsks.end())
         return;
     const bool allow = choice != QStringLiteral("deny");
     QVariantMap params{{QStringLiteral("session_id"), it->sessionId}, {QStringLiteral("approval_id"), approvalId},
@@ -4405,8 +4508,6 @@ void Bridge::decideApproval(const QString &approvalId, const QString &choice, co
         params.insert(QStringLiteral("note"), note);
     if (allow)
         it->waitingFinger = true;  // forwarded to the phone; resolved event removes it
-    else
-        m_daemonAsks.erase(it);
     emit approvalsChanged();
     request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + approvalId);
 }
@@ -5176,9 +5277,35 @@ void Bridge::onTextMessageReceived(const QString &message)
             emit teamChanged();
             return;
         }
+        if (evn == QStringLiteral("notify.event")) {
+            const auto notice = obj.value(QStringLiteral("data")).toObject();
+            if (notice.value(QStringLiteral("kind")) == QStringLiteral("reminder")) {
+                const qint64 id = notice.value(QStringLiteral("id")).toInteger();
+                const auto payload = notice.value(QStringLiteral("payload")).toObject();
+                const QString schedule = payload.value(QStringLiteral("schedule_id")).toString();
+                const QString occurrence = schedule.isEmpty() ? QString()
+                    : schedule + QLatin1Char(':') + QString::number(payload.value(QStringLiteral("scheduled_at")).toInteger());
+                const bool delivered = !occurrence.isEmpty() &&
+                    QSettings().value(QStringLiteral("reminders/delivered")).toStringList().contains(occurrence);
+                if (m_notify && !delivered) {
+                    const QString title = notice.value(QStringLiteral("title")).toString();
+                    const QString body = notice.value(QStringLiteral("body")).toString();
+#ifdef Q_OS_WIN
+                    emit reminderReady(id, title, body, occurrence);
+#else
+                    notify(title, body);
+                    acknowledgeReminder(id, occurrence);
+#endif
+                } else {
+                    acknowledgeReminder(id);
+                }
+            }
+            emit intelChanged();
+            return;
+        }
         if (evn == QStringLiteral("auth.health") || evn == QStringLiteral("profile.changed")
             || evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("mode.changed")
-            || evn == QStringLiteral("notify.event") || evn == QStringLiteral("auth.chatgpt.login")
+            || evn == QStringLiteral("auth.chatgpt.login")
             || evn == QStringLiteral("models.changed") || evn == QStringLiteral("usage.chatgpt.limits")) {
             if (evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("auth.chatgpt.login")
                 || evn == QStringLiteral("usage.chatgpt.limits"))
@@ -5191,50 +5318,96 @@ void Bridge::onTextMessageReceived(const QString &message)
         const QJsonObject d = obj.value(QStringLiteral("data")).toObject();
         const QString rid = d.value(QStringLiteral("request_id")).toString();
         auto *proc = new QProcess(this);
-        proc->setProgram(QStringLiteral("claude"));
+        QString program = QStringLiteral("claude");
         // Tool-less and context-free: no built-in tools (--tools ""), every tool
         // also explicitly disallowed (belt and braces for older CLIs), no MCP
         // servers, and an empty throw-away cwd so no project CLAUDE.md / files load.
-        proc->setArguments({QStringLiteral("-p"), QStringLiteral("--output-format"), QStringLiteral("text"),
-                            QStringLiteral("--tools"), QString(),
-                            QStringLiteral("--strict-mcp-config"), QStringLiteral("--disallowedTools"),
-                            QStringLiteral("Bash,Write,Edit,MultiEdit,NotebookEdit,Task,Agent,WebFetch,WebSearch,"
-                                           "Read,Glob,Grep,LS,TodoWrite")});
-        auto *cwd = new QTemporaryDir();
-        if (cwd->isValid())
-            proc->setWorkingDirectory(cwd->path());
-        connect(proc, &QObject::destroyed, proc, [cwd] { delete cwd; });
+        QStringList args{QStringLiteral("-p"), QStringLiteral("--output-format"), QStringLiteral("text"),
+                         QStringLiteral("--tools"), QString(), QStringLiteral("--no-session-persistence"),
+                         QStringLiteral("--strict-mcp-config"), QStringLiteral("--disallowedTools"),
+                         QStringLiteral("Bash,Write,Edit,MultiEdit,NotebookEdit,Task,Agent,WebFetch,WebSearch,"
+                                        "Read,Glob,Grep,LS,TodoWrite")};
+        const QString model = d.value(QStringLiteral("model")).toString();
+        const QString effort = d.value(QStringLiteral("effort")).toString();
+        if (!model.isEmpty() && model != QStringLiteral("claude"))
+            args << QStringLiteral("--model") << model;
+        if (QStringList{QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high")}.contains(effort))
+            args << QStringLiteral("--effort") << effort;
+        jarvis::resolveCliLaunch(program, args);
+        proc->setProgram(program);
+        proc->setArguments(args);
+        const auto cwd = std::make_shared<QTemporaryDir>();
+        if (!cwd->isValid()) {
+            proc->deleteLater();
+            request(QStringLiteral("judge.result"),
+                    {{QStringLiteral("request_id"), rid}, {QStringLiteral("failure"), QStringLiteral("startup")}});
+            return;
+        }
+        proc->setWorkingDirectory(cwd->path());
         auto *timer = new QTimer(proc);
         timer->setSingleShot(true);
-        connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
-        connect(proc, &QProcess::finished, this, [this, proc, rid](int code, QProcess::ExitStatus st) {
+        const auto timedOut = std::make_shared<bool>(false);
+        connect(timer, &QTimer::timeout, proc, [proc, timedOut] {
+            *timedOut = true;
+            proc->kill();
+        });
+        connect(proc, &QProcess::errorOccurred, this, [this, proc, timer, rid](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart)
+                return;
+            timer->stop();
+            proc->deleteLater();
+            request(QStringLiteral("judge.result"),
+                    {{QStringLiteral("request_id"), rid}, {QStringLiteral("failure"), QStringLiteral("startup")}});
+        });
+        connect(proc, &QProcess::finished, this, [this, proc, timer, rid, timedOut, cwd](int code, QProcess::ExitStatus st) {
+            timer->stop();
             const QString out = QString::fromUtf8(proc->readAllStandardOutput());
             proc->deleteLater();
             if (st == QProcess::NormalExit && code == 0 && !out.trimmed().isEmpty())
                 request(QStringLiteral("judge.result"),
                         QVariantMap{{QStringLiteral("request_id"), rid}, {QStringLiteral("text"), out.left(4000)}});
+            else
+                request(QStringLiteral("judge.result"),
+                        {{QStringLiteral("request_id"), rid}, {QStringLiteral("failure"), *timedOut
+                            ? QStringLiteral("timeout") : QStringLiteral("provider")}});
         });
+        connect(proc, &QProcess::started, proc, [proc, d] {
+            proc->write((d.value(QStringLiteral("system")).toString() + QStringLiteral("\n\n")
+                         + d.value(QStringLiteral("payload")).toString()).toUtf8());
+            proc->closeWriteChannel();
+        });
+        timer->start(23000);
         proc->start();
-        proc->write((d.value(QStringLiteral("system")).toString() + QStringLiteral("\n\n")
-                     + d.value(QStringLiteral("payload")).toString()).toUtf8());
-        proc->closeWriteChannel();
-        timer->start(40000);
         return;
     }
     if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("approval.requested")) {
         surfaceDaemonAsk(obj.value(QStringLiteral("data")).toObject());
         return;
     }
-    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("approval.withdrawn")) {
-        m_daemonAsks.remove(obj.value(QStringLiteral("data")).toObject().value(QStringLiteral("approval_id")).toString());
-        emit approvalsChanged();
+    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("action.updated")) {
+        const QVariantMap data = obj.value(QStringLiteral("data")).toObject().toVariantMap();
+        const auto action = data.value(QStringLiteral("action"), data).toMap();
+        if (updateAction(action))
+            emit actionHistoryChanged();
         return;
     }
-    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("approval.resolved")) {
+    const QString approvalEvent = obj.value(QStringLiteral("event")).toString();
+    if (approvalEvent == QStringLiteral("approval.resolved") || approvalEvent == QStringLiteral("approval.withdrawn")) {
         // Answered elsewhere (phone, another window) or withdrawn: forget it so
         // a late tap here is a no-op instead of an error toast.
-        m_daemonAsks.remove(obj.value(QStringLiteral("data")).toObject()
-                                .value(QStringLiteral("approval_id")).toString());
+        const auto data = obj.value(QStringLiteral("data")).toObject();
+        const auto approvalId = data.value(QStringLiteral("approval_id")).toString();
+        QString decision = data.value(QStringLiteral("decision")).toString();
+        if (!data.value(QStringLiteral("apply_error")).toString().isEmpty())
+            decision = QStringLiteral("failed");
+        if (decision.isEmpty() && approvalEvent == QStringLiteral("approval.withdrawn"))
+            decision = QStringLiteral("cancelled");
+        if (!approvalId.isEmpty() && !decision.isEmpty()) {
+            if (m_approvalOutcomes.size() >= 200 && !m_approvalOutcomes.contains(approvalId))
+                m_approvalOutcomes.erase(m_approvalOutcomes.begin());
+            m_approvalOutcomes.insert(approvalId, decision);
+        }
+        m_daemonAsks.remove(approvalId);
         emit approvalsChanged();
         return;
     }
@@ -5478,6 +5651,40 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             surfaceDaemonAsk(QJsonObject::fromVariantMap(v.toMap()), false);
         return;
     }
+    if (method == QStringLiteral("action.list") || method == QStringLiteral("action.cancel")) {
+        QString message;
+        if (ok) {
+            if (method == QStringLiteral("action.list")) {
+                // The snapshot is produced synchronously on the server and
+                // ordered with its pushed updates on this socket.
+                m_actions.clear();
+                for (const QVariant &item : result.value(QStringLiteral("actions")).toList())
+                    updateAction(item.toMap());
+            } else {
+                updateAction(result.value(QStringLiteral("action")).toMap());
+            }
+        } else {
+            message = error.value(QStringLiteral("code")) == QStringLiteral("unknown_method")
+                ? tr("Action history requires a newer version of Cindro Core.")
+                : error.value(QStringLiteral("message")).toString();
+            if (message.isEmpty())
+                message = tr("Cindro Core could not load or change this action.");
+        }
+        m_actionHistoryError = message;
+        emit actionHistoryChanged();
+        return;
+    }
+    if (method == QStringLiteral("action.get")) {
+        m_actionInspections.remove(ctx);
+        const auto action = result.value(QStringLiteral("action")).toMap();
+        if (ok && action.value(QStringLiteral("action_id")).toString() == ctx) {
+            if (m_inspectedActions.size() >= 200)
+                m_inspectedActions.erase(m_inspectedActions.begin());
+            m_inspectedActions.insert(ctx, action);
+            emit actionHistoryChanged();
+        }
+        return;
+    }
     if (method == QStringLiteral("ui.prefs.get") || method == QStringLiteral("ui.prefs.set")) {
         if (ok)
             applyUiPrefs(result);
@@ -5594,7 +5801,13 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         }
         // E10.06: Approve from the desktop goes to the phone — not an error toast.
         if (method == QStringLiteral("approval.respond") && ctx.startsWith(QStringLiteral("__approve__:"))) {
-            emit approvalForwarded(ctx.mid(12), code, msg);
+            const QString approvalId = ctx.mid(12);
+            auto ask = m_daemonAsks.find(approvalId);
+            if (ask != m_daemonAsks.end() && code != QStringLiteral("forwarded_to_phone") && ask->waitingFinger) {
+                ask->waitingFinger = false;
+                emit approvalsChanged();
+            }
+            emit approvalForwarded(approvalId, code, msg);
             return;
         }
         if (method == QStringLiteral("settings.set") && ctx == QStringLiteral("__pinsetup__")) {

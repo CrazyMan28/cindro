@@ -1,5 +1,6 @@
 #include "jarvis/PolicyEngine.h"
 #include "jarvis/ActionCanon.h"
+#include "jarvis/Redactor.h"
 #include "jarvis/TrustPolicyStore.h"
 
 #include <QJsonDocument>
@@ -29,7 +30,7 @@ const AskRule kAskRules[] = {
     {"service\\.restart|vm\\.(restart|stop|start|resize)", "R-ask-restart", "Restarting or stopping a service or VM asks you first"},
     {"mail\\.send|invoice|message\\.send|sms\\.send", "R-ask-external-send", "Sending something outside asks you first"},
     {"github\\.merge|deploy|release\\.publish", "R-ask-merge", "Merging, deploying or publishing asks you first"},
-    {"calendar\\.(create|update|delete|move)", "R-ask-calendar", "Calendar changes ask you first"},
+    {"calendar\\.(event\\.)?(create|update|delete|move)", "R-ask-calendar", "Calendar changes ask you first"},
     {"workspace\\.request_root", "R-ask-root", "A new shared folder asks you first"},
     {"desktop\\.real", "R-ask-realdesk", "Using your real screen asks you first"},
     // E20.02: the browser_* tools drive YOUR real Chrome through the extension
@@ -153,6 +154,52 @@ QJsonObject CanonicalAction::toJson() const
 }
 
 QString CanonicalAction::hash() const { return ActionCanon::hash(toJson()); }
+
+bool StandingGrant::matches(const CanonicalAction &action, qint64 nowMs) const
+{
+    const QString operation = normalizedTool(tool);
+    if (target.isEmpty() || operation != normalizedTool(action.tool) || target != action.target ||
+        (!actor.isEmpty() && actor != action.verifiedBotId) || (!task.isEmpty() && task != action.task) ||
+        nowMs < notBefore || (until != 0 && nowMs >= until))
+        return false;
+    if (!actor.isEmpty() && operation == QStringLiteral("calendar.event.create") &&
+        (arguments.value(QStringLiteral("account")).toString().isEmpty() ||
+         arguments.value(QStringLiteral("connection_since")).toInteger() <= 0))
+        return false;
+    for (auto it = arguments.constBegin(); it != arguments.constEnd(); ++it)
+        if (action.args.value(it.key()) != it.value())
+            return false;
+    return true;
+}
+
+QString StandingGrant::normalizedTool(const QString &operation)
+{
+    return operation == QStringLiteral("calendar.create") ? QStringLiteral("calendar.event.create") : operation;
+}
+
+QJsonObject StandingGrant::toJson() const
+{
+    QJsonObject o{{QStringLiteral("id"), id}, {QStringLiteral("tool"), normalizedTool(tool)}, {QStringLiteral("target"), target}};
+    if (!task.isEmpty())
+        o.insert(QStringLiteral("task"), task);
+    if (!actor.isEmpty())
+        o.insert(QStringLiteral("actor"), actor);
+    if (until > 0)
+        o.insert(QStringLiteral("until"), until);
+    if (notBefore > 0)
+        o.insert(QStringLiteral("not_before"), notBefore);
+    if (!arguments.isEmpty())
+        o.insert(QStringLiteral("arguments"), arguments);
+    return o;
+}
+
+StandingGrant StandingGrant::fromJson(const QJsonObject &o)
+{
+    return {o.value(QStringLiteral("id")).toString(), normalizedTool(o.value(QStringLiteral("tool")).toString()),
+            o.value(QStringLiteral("target")).toString(), o.value(QStringLiteral("task")).toString(),
+            o.value(QStringLiteral("until")).toInteger(), o.value(QStringLiteral("actor")).toString(),
+            o.value(QStringLiteral("not_before")).toInteger(), o.value(QStringLiteral("arguments")).toObject()};
+}
 
 CanonicalAction CanonicalAction::fromJson(const QJsonObject &o)
 {
@@ -314,6 +361,13 @@ bool PolicyEngine::isRoutine(const QString &t)
                t);
 }
 
+bool PolicyEngine::supportsNativeStandingGrant(const QString &t)
+{
+    return t == QStringLiteral("workspace.write") || StandingGrant::normalizedTool(t) == QStringLiteral("calendar.event.create") ||
+           t == QStringLiteral("checkin.create") || t == QStringLiteral("checkin.update") ||
+           t == QStringLiteral("checkin.remove");
+}
+
 bool PolicyEngine::globMatch(const QString &glob, const QString &s)
 {
     if (glob.isEmpty() || glob == QStringLiteral("*"))
@@ -329,8 +383,12 @@ bool PolicyEngine::ruleMatches(const PolicyRule &r, const CanonicalAction &a, qi
     if (r.scope == QStringLiteral("task") && !r.task.isEmpty() && r.task != a.task)
         return false;
     const QJsonObject &m = r.match;
-    if (m.contains(QStringLiteral("tool")) && !globMatch(m.value(QStringLiteral("tool")).toString(), a.tool))
-        return false;
+    if (m.contains(QStringLiteral("tool"))) {
+        const QString tool = m.value(QStringLiteral("tool")).toString();
+        if (!globMatch(tool, a.tool) &&
+            !(a.tool == QStringLiteral("calendar.event.create") && globMatch(tool, QStringLiteral("calendar.create"))))
+            return false;
+    }
     if (m.contains(QStringLiteral("agent")) && !globMatch(m.value(QStringLiteral("agent")).toString(), a.actor))
         return false;
     if (m.contains(QStringLiteral("actor_kind")) && m.value(QStringLiteral("actor_kind")).toString() != a.actorKind)
@@ -405,6 +463,12 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     const QString g = toolGroup(t);
     const bool mutation = isMutation(t);
     const bool isUser = a.actor == QStringLiteral("you") || a.actorKind == QStringLiteral("user");
+    const bool scopedTeam = a.scopedTeamOperation &&
+        (t == QStringLiteral("inbox.send") || t == QStringLiteral("inbox.ack"));
+    const bool scopedNative = a.verifiedNativeScope &&
+        (t == QStringLiteral("memory.add") || t == QStringLiteral("memory.edit") ||
+         t == QStringLiteral("workspace.write") || t == QStringLiteral("checkin.create") ||
+         t == QStringLiteral("reminder.create"));
 
     // ---- 1. platform -----------------------------------------------------
     if (ctx.policyDown)
@@ -415,7 +479,8 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         return make(a, ctx, "deny", "platform", QStringLiteral("Emergency stop is on"), QStringLiteral("KILL"));
     if (!a.actorDomain.isEmpty() && ctx.killedDomains.contains(a.actorDomain))
         return make(a, ctx, "deny", "platform", QStringLiteral("You stopped the %1 domain").arg(a.actorDomain), QStringLiteral("KILL-DOMAIN"));
-    if (ctx.killedTools.contains(t.section(QLatin1Char('.'), 0, 0)) || ctx.killedTools.contains(t))
+    if (ctx.killedTools.contains(t.section(QLatin1Char('.'), 0, 0)) || ctx.killedTools.contains(t) ||
+        (t == QStringLiteral("calendar.event.create") && ctx.killedTools.contains(QStringLiteral("calendar.create"))))
         return make(a, ctx, "deny", "platform", QStringLiteral("You stopped the %1 tool for everyone").arg(t.section(QLatin1Char('.'), 0, 0)), QStringLiteral("KILL-TOOL"));
     if (!a.channel.isEmpty() && a.channel != QStringLiteral("gateway"))
         return make(a, ctx, "deny", "platform", QStringLiteral("Direct %1 call bypassing the policy gateway").arg(a.channel), QStringLiteral("BYPASS"));
@@ -493,12 +558,22 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     for (const PolicyRule &r : ctx.rules)
         if (r.layer == QStringLiteral("ask") && ruleMatches(r, a, ctx.nowMs))
             return make(a, ctx, "ask", "mandatory_ask", r.note.isEmpty() ? QStringLiteral("You asked to approve this") : r.note, r.id);
+    // Only the deterministic native operations below can use a bot-scoped
+    // grant to move past the unattended and supervised checks.
+    const StandingGrant *scopedGrant = nullptr;
+    if (supportsNativeStandingGrant(t)) {
+        for (const StandingGrant &grant : ctx.standing)
+            if (!grant.actor.isEmpty() && grant.matches(a, ctx.nowMs)) {
+                scopedGrant = &grant;
+                break;
+            }
+    }
     // E13.12: a newly hired bot is supervised — every change asks.
-    if (!isRequest && mutation && !isUser && a.stage == QStringLiteral("supervised"))
+    if (!isRequest && mutation && !isUser && !scopedTeam && !scopedNative && !scopedGrant && a.stage == QStringLiteral("supervised"))
         return make(a, ctx, "ask", "mandatory_ask",
                     QStringLiteral("This bot is new (supervised): every change needs your OK"),
                     QStringLiteral("STAGE-SUPERVISED"));
-    if (ctx.unattended && !ctx.standingAuthorized && mutation && !isUser)
+    if (ctx.unattended && !ctx.standingAuthorized && !scopedTeam && !scopedNative && !scopedGrant && mutation && !isUser)
         return make(a, ctx, "ask", "mandatory_ask",
                     QStringLiteral("Unattended job without a standing authorization: changes need your OK"),
                     QStringLiteral("UNATTENDED"));
@@ -507,9 +582,11 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
             continue;
         for (const StandingGrant &sg : ctx.standing) {
             // A standing grant is always for one exact target; an empty target never matches.
-            if (!sg.target.isEmpty() && sg.tool == t && sg.target == a.target && (sg.task.isEmpty() || sg.task == a.task)
-                && (sg.until == 0 || ctx.nowMs <= sg.until))
-                return make(a, ctx, "allow", "mandatory_ask",
+            if (sg.matches(a, ctx.nowMs) && (sg.actor.isEmpty()
+                    ? StandingGrant::normalizedTool(t) != QStringLiteral("calendar.event.create")
+                    : supportsNativeStandingGrant(t) && ctx.mode == QStringLiteral("Auto") &&
+                      ctx.grants.value(a.actor).value(g) != QStringLiteral("a")))
+                return make(a, ctx, "allow", sg.actor.isEmpty() ? "mandatory_ask" : "standing_grant",
                             sg.task.isEmpty() ? QStringLiteral("Matches a standing grant you created")
                                               : QStringLiteral("Matches a task-scoped grant you created"),
                             sg.id);
@@ -526,10 +603,20 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     if (ctx.mode == QStringLiteral("Ask") && mutation)
         return make(a, ctx, "ask", "mode", QStringLiteral("Ask mode: you review every change"), QStringLiteral("MODE-ASK"));
 
+    if (scopedGrant)
+        return make(a, ctx, "allow", "standing_grant", QStringLiteral("Matches this bot's authorization for the operation and target"),
+                    scopedGrant->id);
+
     // ---- 5. narrow allow (never a broad shell allow) -----------------------------
     for (const PolicyRule &r : ctx.rules)
         if (r.layer == QStringLiteral("allow") && !isBroadShellAllow(r) && ruleMatches(r, a, ctx.nowMs))
             return make(a, ctx, "allow", "allow", r.note.isEmpty() ? QStringLiteral("You allowed this") : r.note, r.id);
+    if (scopedTeam)
+        return make(a, ctx, "allow", "routine", QStringLiteral("Inside this bot's existing teammate and inbox permissions"),
+                    QStringLiteral("ALLOW-scoped-inbox"));
+    if (scopedNative)
+        return make(a, ctx, "allow", "routine", QStringLiteral("Inside this native operation's existing permissions"),
+                    QStringLiteral("ALLOW-scoped-native"));
 
     // ---- 6. routine --------------------------------------------------------------
     if (mutation && a.args.value(QStringLiteral("dry_run")).toBool()) {
@@ -549,7 +636,9 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
 
     // ---- 7. classifier / 8. fail closed ----------------------------------------------
     if (!ctx.classifierAvailable || !ctx.classifier)
-        return make(a, ctx, "ask", "fail_closed", QStringLiteral("Security judge is offline, so I’m asking instead (fail closed)"),
+        return make(a, ctx, "ask", "fail_closed", ctx.classifierUnavailableReason.isEmpty()
+                        ? QStringLiteral("Security judge unavailable. Your approval is required.")
+                        : ctx.classifierUnavailableReason + QStringLiteral(" Your approval is required."),
                     QStringLiteral("FAIL-CLOSED"), "default");
     const Verdict v = ctx.classifier(a);
     QJsonObject vj{{QStringLiteral("verdict"), v.verdict}, {QStringLiteral("reason"), v.reason},
@@ -562,10 +651,15 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         d.shadowVerdict = vj;
         return d;
     }
-    // The judge cannot grant what a rule forbids (rules ran above) and its
-    // "deny" is softened to "ask": it never hard-denies on its own.
-    Decision d = make(a, ctx, v.verdict == QStringLiteral("allow") ? "allow" : "ask", "classifier",
-                      QStringLiteral("Judge: ") + v.reason.left(200), QStringLiteral("CLASSIFIER"), "classifier");
+    // The classifier is a decision layer over existing authority. Only the
+    // executor can attest that the operation already has resource access.
+    const bool denied = v.verdict == QStringLiteral("deny");
+    const bool allowed = v.verdict == QStringLiteral("allow") && a.classifierMayAllow;
+    const QString reason = v.verdict == QStringLiteral("allow") && !a.classifierMayAllow
+        ? QStringLiteral("Existing authorization for this resource could not be established.")
+        : QStringLiteral("Judge: ") + v.reason.left(200);
+    Decision d = make(a, ctx, denied ? "deny" : allowed ? "allow" : "ask", "classifier",
+                      reason, denied ? QStringLiteral("CLASSIFIER-DENY") : QStringLiteral("CLASSIFIER"), "classifier");
     d.shadowVerdict = vj;
     return d;
 }
@@ -575,7 +669,7 @@ QJsonObject PolicyEngine::approvalCard(const CanonicalAction &a, const Decision 
     const QString g = toolGroup(a.tool);
     const QString verb = a.tool.contains(QLatin1Char('.')) ? a.tool.section(QLatin1Char('.'), 1).replace(QLatin1Char('.'), QLatin1Char(' '))
                                                           : a.tool;
-    auto str = [&](const char *k) { return a.args.value(QLatin1String(k)).toString(); };
+    auto str = [&](const char *k) { return Redactor::redact(a.args.value(QLatin1String(k)).toString()); };
     QJsonObject detail;
     if (!str("diff").isEmpty() || !str("patch").isEmpty()) {
         detail = {{QStringLiteral("kind"), QStringLiteral("diff")},
@@ -585,19 +679,21 @@ QJsonObject PolicyEngine::approvalCard(const CanonicalAction &a, const Decision 
                   {QStringLiteral("text"), (str("command").isEmpty() ? str("cmd") : str("command")).left(4000)}};
     } else if (!a.args.isEmpty()) {
         detail = {{QStringLiteral("kind"), QStringLiteral("args")},
-                  {QStringLiteral("text"), QString::fromUtf8(QJsonDocument(a.args).toJson(QJsonDocument::Indented)).left(4000)}};
+                  {QStringLiteral("text"), Redactor::redact(QString::fromUtf8(QJsonDocument(a.args).toJson(QJsonDocument::Indented))).left(4000)}};
     }
     QJsonArray dest;
     for (const char *k : {"to", "url", "host", "recipient", "recipients", "channel", "repo", "domain"}) {
         const QJsonValue v = a.args.value(QLatin1String(k));
         if (v.isString() && !v.toString().isEmpty())
-            dest.append(v.toString().left(200));
+            dest.append(Redactor::redact(v.toString()).left(200));
         else if (v.isArray())
             for (const QJsonValue &x : v.toArray())
                 if (x.isString() && dest.size() < 20)
-                    dest.append(x.toString().left(200));
+                    dest.append(Redactor::redact(x.toString()).left(200));
     }
     QString risk = riskIn;
+    if (risk.isEmpty() && a.scopedTeamOperation)
+        risk = QStringLiteral("low");
     if (risk.isEmpty())
         risk = has("delete|destroy|drop|wipe|force|restart|merge|send|post|install|exec|shell|payment|transfer", a.tool)
                    ? QStringLiteral("high")
@@ -629,7 +725,7 @@ QJsonObject PolicyEngine::approvalCard(const CanonicalAction &a, const Decision 
     // Standing/task grants are never offered for a broad shell or for a
     // credential-class action (they could not be narrowed meaningfully).
     QJsonArray choices{QStringLiteral("once")};
-    const bool narrowable = !has("shell|exec|bash|terminal|vault|credential|token", a.tool);
+    const bool narrowable = supportsNativeStandingGrant(a.tool) && !a.verifiedBotId.isEmpty() && !a.target.isEmpty();
     if (narrowable && !a.task.isEmpty())
         choices.append(QStringLiteral("task"));
     if (narrowable)

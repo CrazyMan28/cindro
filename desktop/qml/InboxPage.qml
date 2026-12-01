@@ -12,6 +12,7 @@ Item {
     id: inbox
     signal openBot(string id)
     signal go(string key)
+    property string tab: "inbox"
     property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
     property var messages: demo ? [
         { id: 1, from_agent: "ledger", body: "Six spring invoices are ready to send. They’re in your approvals.", created: Date.now() / 1000 - 600, state: "delivered" },
@@ -67,15 +68,94 @@ Item {
         return s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + "m ago" : s < 86400 ? Math.floor(s / 3600) + "h ago" : Math.floor(s / 86400) + "d ago"
     }
 
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.topMargin: 16
+        spacing: 0
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 24
+            Layout.rightMargin: 24
+            Seg {
+                options: [["inbox", qsTr("Inbox")], ["actions", qsTr("Action history")]]
+                value: inbox.tab
+                onPicked: key => inbox.tab = key
+            }
+            Item { Layout.fillWidth: true }
+            Btn {
+                visible: inbox.tab === "actions"
+                text: qsTr("Refresh"); small: true
+                enabledBtn: bridge.connected
+                onClicked: bridge.refreshActionHistory()
+            }
+        }
+        Loader {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.margins: inbox.tab === "actions" ? 24 : 0
+            sourceComponent: inbox.tab === "actions" ? actionPage : inboxPage
+        }
+    }
+
+    Component {
+        id: actionPage
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+            Text {
+                Layout.fillWidth: true
+                visible: !!text
+                text: !bridge.connected ? qsTr("Cindro Core is offline. Showing the last received action states.")
+                    : bridge.actionHistoryError
+                textFormat: Text.PlainText
+                color: Tokens.amber; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
+            }
+            EmptyState {
+                visible: bridge.connected && !bridge.actionHistoryError && bridge.actionHistory.length === 0
+                icon: "check"
+                title: qsTr("No actions yet")
+                message: qsTr("Actions requested by your bots will appear here.")
+            }
+            ListView {
+                id: history
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 10
+                boundsBehavior: Flickable.StopAtBounds
+                model: bridge.actionHistory
+                ScrollBar.vertical: CindroScrollBar {}
+                delegate: ApprovalCard {
+                    id: actionCard
+                    required property var modelData
+                    width: history.width - 8
+                    compact: false
+                    record: modelData
+                    readonly property var pending: (bridge.pendingApprovals || []).find(a => a.id === record.approval_id)
+                    ask: pending || ({})
+                    bot: inbox.botOf(record.bot_id || "")
+                    actionable: !!pending
+                    readonly property string renderedState: record.status || ""
+                    onRenderedStateChanged: {
+                        if (renderedState && Qt.application.arguments.includes("--log-ui"))
+                            console.info("uistate: action-history " + renderedState)
+                    }
+                }
+            }
+        }
+    }
+
+    Component {
+    id: inboxPage
     Flickable {
         anchors.fill: parent
-        contentHeight: col.implicitHeight + 56
+        contentHeight: col.implicitHeight + 48
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         ColumnLayout {
             id: col
             x: Math.max(28, (parent.width - 900) / 2)
-            y: 28
+            y: 18
             width: Math.min(900, parent.width - 56)
             spacing: 16
 
@@ -140,10 +220,10 @@ Item {
                                         ColumnLayout {
                                             Layout.fillWidth: true; spacing: 2
                                             RowLayout { spacing: 6
-                                                Text { text: b.name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                                        Text { text: b.name; textFormat: Text.PlainText; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
                                                 Text { text: inbox.ago(modelData.created || modelData.created_at || 0); color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
                                             }
-                                            Text { Layout.fillWidth: true; text: modelData.body || modelData.text || ""; color: unread ? Tokens.fg : Tokens.mut
+                                            Text { Layout.fillWidth: true; text: modelData.body || modelData.text || ""; textFormat: Text.PlainText; color: unread ? Tokens.fg : Tokens.mut
                                                    wrapMode: Text.Wrap; font.family: Theme.fontSans; font.pixelSize: 13; lineHeight: 1.4 }
                                         }
                                         Rectangle { visible: unread; width: 8; height: 8; radius: 4; color: Tokens.amber; Layout.alignment: Qt.AlignTop; Layout.topMargin: 6 }
@@ -211,5 +291,6 @@ Item {
                 }
             }
         }
+    }
     }
 }

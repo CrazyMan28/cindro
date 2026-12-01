@@ -93,6 +93,14 @@ async def catalog(auth):
     return {t["name"] for t in result["tools"]}
 
 
+async def action_outcome(rpc, action_id):
+    final = {"completed", "denied", "expired", "canceled", "failed", "uncertain"}
+    return (await until(
+        lambda: rpc.call("action.get", {"action_id": action_id}),
+        lambda reply: reply.get("action", {}).get("status") in final,
+        timeout=30))["action"]
+
+
 async def run(daemon, server):
     adm = await control(daemon)
     eng = await control(daemon, daemon.engine_token())
@@ -121,11 +129,14 @@ async def run(daemon, server):
 
     async def consent(name, args):
         result = await call(auth, name, args)
-        if isinstance(result, dict) and result.get("state") == "needs_approval":
+        if isinstance(result, dict) and result.get("status") == "awaiting_approval":
             approved = await phone.approve(result["approval_id"], session_id=sid)
             if "__error__" in approved:
                 raise AssertionError(approved)
-            return await call(auth, name, args)
+            outcome = await action_outcome(adm, result["action_id"])
+            if outcome["status"] != "completed":
+                return outcome.get("error") or outcome["status"]
+            return outcome["result"]
         return result
 
     tools = await catalog(auth)
@@ -148,10 +159,7 @@ async def run(daemon, server):
     history = await call(auth, "conversation_search", {"q": "smoke-history"})
     ok(isinstance(history, dict) and any("smoke-history" in hit["text"] for hit in history["matches"]),
        "search is scoped to the current conversation")
-    saved = await call(auth, "memory_add", {"text": "I practise gently on a birch recorder.", "kind": "fact"})
-    if isinstance(saved, dict) and saved.get("approval_id"):
-        await phone.approve(saved["approval_id"], session_id=sid)
-        saved = await call(auth, "memory_add", {"text": "I practise gently on a birch recorder.", "kind": "fact"})
+    saved = await consent("memory_add", {"text": "I practise gently on a birch recorder.", "kind": "fact"})
     ok(isinstance(saved, dict) and "id" in saved, "memory stores a typed, private fact", saved)
     if isinstance(saved, dict) and saved.get("id"):
         memory_id = saved["id"]
@@ -160,10 +168,7 @@ async def run(daemon, server):
         detail = await call(auth, "memory_expand", {"id": memory_id})
         ok(detail.get("owner") == "exec", "memory creation used the authenticated bot", detail.get("owner"))
         correction = {"id": memory_id, "text": "I practise on a maple recorder.", "reason": "The user corrected the wood."}
-        corrected = await call(auth, "memory_correct", correction)
-        if isinstance(corrected, dict) and corrected.get("approval_id"):
-            await phone.approve(corrected["approval_id"], session_id=sid)
-            corrected = await call(auth, "memory_correct", correction)
+        corrected = await consent("memory_correct", correction)
         ok(isinstance(corrected, dict) and corrected.get("ok"), "a correction persists through the policy lane", corrected)
     ok(isinstance(await call(auth, "memory_add", {"text": "ghp_" + "x" * 36}), str),
        "credential-shaped fact is rejected")
@@ -194,39 +199,33 @@ async def run(daemon, server):
     ok(isinstance(await call(auth, "workspace_read", {"root_id": root, "path": "../notes.txt"}), str),
        "relative traversal is rejected")
     write_args = {"root_id": root, "path": "lesson.txt", "text": "Practice on Tuesday."}
-    write = await call(auth, "workspace_write", write_args)
-    if isinstance(write, dict) and write.get("approval_id"):
-        await phone.approve(write["approval_id"], session_id=sid)
-        write = await call(auth, "workspace_write", write_args)
+    write = await consent("workspace_write", write_args)
     ok(isinstance(write, dict) and len(write.get("revision", "")) == 67
        and (path / "lesson.txt").read_text() == write_args["text"], "broker writes the approved text exactly", write)
     if isinstance(write, dict) and write.get("revision"):
         revision = await call(auth, "workspace_read", {"root_id": root, "path": "lesson.txt"})
         ok(revision.get("revision") == write["revision"], "the native response preserves the broker's revision")
         update_args = {**write_args, "text": "Practice on Thursday.", "revision": revision["revision"]}
-        update = await call(auth, "workspace_write", update_args)
-        if isinstance(update, dict) and update.get("approval_id"):
-            await phone.approve(update["approval_id"], session_id=sid)
-            update = await call(auth, "workspace_write", update_args)
+        update = await consent("workspace_write", update_args)
         ok(isinstance(update, dict) and update.get("revision") != revision["revision"]
            and (path / "lesson.txt").read_text() == update_args["text"], "matching revision updates the file", update)
-        stale = await call(auth, "workspace_write", update_args)
-        if isinstance(stale, dict) and stale.get("approval_id"):
-            await phone.approve(stale["approval_id"], session_id=sid)
-            stale = await call(auth, "workspace_write", update_args)
-        ok(isinstance(stale, str), "a stale revision cannot overwrite the newer file", stale)
+        stale = await consent("workspace_write", {**update_args, "text": "Unreviewed overwrite."})
+        ok(isinstance(stale, str) and (path / "lesson.txt").read_text() == update_args["text"],
+           "a stale revision cannot overwrite the newer file", stale)
         write_args["text"] = update_args["text"]
     proposal = await call(auth, "workspace_request", {"name": "Music plans"})
-    ok(proposal.get("needs_approval") and "Music plans" not in json.dumps(await call(auth, "workspace_list")),
+    ok(proposal.get("status") == "awaiting_approval" and "Music plans" not in json.dumps(await call(auth, "workspace_list")),
        "a managed workspace request appears only after approval", proposal)
     if proposal.get("approval_id"):
         await phone.approve(proposal["approval_id"], session_id=sid)
-        ok("Music plans" in json.dumps(await call(auth, "workspace_list")), "native signed workspace request is applied")
+        completed = await action_outcome(adm, proposal["action_id"])
+        ok(completed["status"] == "completed" and "Music plans" in json.dumps(await call(auth, "workspace_list")),
+           "native signed workspace request is applied automatically")
     evening = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime("%H:%M")
     schedule_args = {"name": "Music reminder", "when": f"daily {evening}",
-                     "tz": "UTC", "prompt": "Remind me to practise."}
+                     "tz": "UTC", "prompt": "Remind me to practise.", "continuation": "silent"}
     pending = await call(auth, "schedule_create", schedule_args)
-    ok(pending.get("state") == "needs_approval" and "identical arguments" in pending.get("next_step", "")
+    ok(pending.get("status") == "awaiting_approval" and pending.get("approval_required")
        and not (await call(auth, "schedule_list"))["schedules"],
        "scheduling requires a bound approval and cannot run before it")
     if pending.get("approval_id"):
@@ -234,14 +233,17 @@ async def run(daemon, server):
            "engine cannot forge a schedule approval")
         response = await phone.approve(pending["approval_id"], session_id=sid)
         ok("__error__" not in response, "the user approves the exact schedule", response)
+        completed = await action_outcome(adm, pending["action_id"])
         changed = await call(auth, "schedule_create", {**schedule_args, "prompt": "Different purpose."})
-        ok(isinstance(changed, dict) and changed.get("state") == "needs_approval"
-           and not (await call(auth, "schedule_list"))["schedules"],
+        schedules = (await call(auth, "schedule_list"))["schedules"]
+        ok(isinstance(changed, dict) and changed.get("status") == "awaiting_approval"
+           and changed.get("action_id") != pending["action_id"]
+           and len(schedules) == 1 and schedules[0].get("prompt") == schedule_args["prompt"],
            "an approval for one schedule cannot be spent on changed text")
         if isinstance(changed, dict) and changed.get("approval_id"):
             await phone.approve(changed["approval_id"], session_id=sid, decision="deny")
-        scheduled = await call(auth, "schedule_create", schedule_args)
-        ok(isinstance(scheduled, dict) and scheduled.get("bot_id") == "exec",
+        scheduled = completed.get("result", {})
+        ok(completed["status"] == "completed" and scheduled.get("bot_id") == "exec",
            "the approved schedule is persisted and bound to the executive", scheduled)
         if isinstance(scheduled, dict) and scheduled.get("id"):
             paused = await consent("schedule_update", {"id": scheduled["id"], "enabled": False})
@@ -263,6 +265,9 @@ async def run(daemon, server):
     specialist = await adm.call("mcp.gateway.token", {"session_id": associated["session_id"]})
     ok("native__memory_list" in await catalog(specialist) and
        "native__core_resources" not in await catalog(specialist), "specialists have scoped tools without executive privileges")
+    if proposal.get("action_id"):
+        private = await call(specialist, "action_get", {"action_id": proposal["action_id"]})
+        ok(isinstance(private, str), "a second bot cannot read a foreign action record")
     if isinstance(saved, dict) and saved.get("id"):
         other_memory = await call(specialist, "memory_expand", {"id": saved["id"]})
         ok(isinstance(other_memory, str), "a valid second bot cannot expand a foreign private memory")
@@ -290,6 +295,14 @@ async def run(daemon, server):
         thread = await call(specialist, "inbox_thread", {"thread": sent["thread"]})
         ok(any(item["id"] == sent["id"] for item in thread.get("messages", [])),
            "the inbox thread is visible to its recipient")
+        ack = await call(specialist, "inbox_ack", {"id": sent["id"]})
+        ok(isinstance(ack, dict) and not ack.get("approval_id"), "teammate acknowledgements run within existing permissions")
+        response = await call(specialist, "inbox_send", {"to": "exec", "kind": "result",
+            "thread": sent["thread"], "wake": "quiet", "body": "The practice outline is ready."})
+        replies = await call(auth, "inbox_thread", {"thread": sent["thread"]})
+        ok(isinstance(response, dict) and response.get("id") and not response.get("approval_id")
+           and any(item["id"] == response["id"] for item in replies.get("messages", [])),
+           "the specialist's reply reaches the executive in the same thread", response)
 
     skill = await consent("skill_create", {"name": "Chords for practice", "description": "Organize a short chord rehearsal.",
                                            "body": "## Rehearsal\n\nPlay each chord slowly."})

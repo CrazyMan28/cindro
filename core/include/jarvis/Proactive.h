@@ -92,10 +92,12 @@ public:
     // dedupe_key returns the existing id. Low urgency is queued for the digest.
     qint64 route(Notification n, const DeliveryPolicy &policy, qint64 nowMs);
     QVector<Notification> due(qint64 nowMs, int limit = 100); // queued, deliver_after <= now, not low
-    QVector<Notification> unacked(int limit = 200);           // sent but not acked (replay on reconnect)
+    // Reminders replay independently to each paired device, even if another
+    // device already received and acknowledged the notification.
+    QVector<Notification> unacked(int limit = 200, const QString &deviceId = {});
     QVector<Notification> list(int limit = 100);
     bool markSent(qint64 id, qint64 nowMs);
-    bool ackNotification(qint64 id);
+    bool ackNotification(qint64 id, const QString &deviceId = {});
     // Folds pending low-urgency rows into ONE digest notification (returns it, id 0 if none).
     Notification buildDigest(qint64 nowMs);
     // E17.03: leaving a mode — every held (queued, not yet due) normal/low row

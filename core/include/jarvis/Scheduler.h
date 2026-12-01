@@ -15,12 +15,12 @@
 //   - "every Nm" / "every N minutes" / "every Nh" / "every Ns"  (interval)
 //   - "at HH:MM"                                                (daily clock time)
 //   - a 5-field cron "min hour dom mon dow"                     (with * , - / ranges)
+//   - "once YYYY-MM-DD HH:MM"                                  (one local time)
+//   - an ISO 8601 timestamp with UTC offset                     (one instant)
 //
-// A QTimer ticks ~every 15s; on each tick the scheduler fires every enabled job
-// whose next_run is due, by invoking a fire callback the daemon wires to
-// ControlServer (session.create + session.send), then recomputes next_run and
-// persists last_run/next_run. Jobs persist in the `schedules` SQLite table in
-// jarvis.db so they survive a daemon restart.
+// A QTimer arms for the nearest eligible occurrence and reevaluates at least
+// every 15 seconds to account for clock corrections. Jobs and retry state
+// persist in the `schedules` SQLite table in jarvis.db.
 
 #include <QDateTime>
 #include <QJsonObject>
@@ -65,7 +65,9 @@ struct CronSpec {
     // the spec is invalid. For Interval, this is from+interval. For DailyAt /
     // Cron it is the next matching wall-clock minute (local time).
     QDateTime nextAfter(const QDateTime &from) const;
-    QDateTime onceAt;       // Kind::Once: the one wall-clock time (in the row's tz when set)
+    QDateTime onceAt;       // Offset-bearing Once: the absolute instant.
+    QDate onceDate;         // Local Once: evaluated in the schedule's time zone.
+    QTime onceTime;
     // E15.03: evaluated in an IANA time zone ("" = the server's local time), so
     // a 07:00 briefing stays 07:00 across DST changes.
     QDateTime nextAfter(const QDateTime &from, const QString &tz) const;
@@ -93,6 +95,8 @@ struct ScheduleRow {
     QString catchup = QStringLiteral("once"); // skip | once | within:<minutes>
     QString botId;                           // the bot whose standing session it runs in
     QString kind = QStringLiteral("job");    // job | checkin | briefing | recap | prep
+    qint64 retryAt = 0;
+    int attempts = 0;
 
     QJsonObject toJson() const;
 };
@@ -104,6 +108,10 @@ public:
     // create a session + send the prompt, returning the new session id (or empty
     // on failure). Scheduler stays decoupled from ControlServer this way.
     using FireFn = std::function<QString(const ScheduleRow &)>;
+    // Enqueue an occurrence in a durable, idempotent destination using
+    // (row.id, row.nextRun). nullopt leaves the occurrence due for retry.
+    // An empty but present session ID marks a terminally unavailable target.
+    using DurableFireFn = std::function<std::optional<QString>(const ScheduleRow &)>;
 
     explicit Scheduler(QObject *parent = nullptr);
     ~Scheduler() override;
@@ -117,8 +125,9 @@ public:
     void close();
     QString lastError() const { return m_lastError; }
 
-    // Wire the fire callback and start the ~15s tick timer.
+    // Wire the fire callbacks and start the clock-change-aware timer.
     void setFireCallback(FireFn fn) { m_fire = std::move(fn); }
+    void setDurableFireCallback(DurableFireFn fn) { m_durableFire = std::move(fn); }
     void start(int tickMs = 15000);
     void stop();
 
@@ -131,6 +140,9 @@ public:
                    const QString &targetRef = QString(),
                    const QString &reportThread = QString(),
                    const QString &webhookToken = QString(), const QString &tz = QString());
+    // Insert an owned schedule and its options atomically. A supplied ID can
+    // bind schedule creation to a single already-authorized action.
+    QString create(ScheduleRow row);
     QVector<ScheduleRow> list();
     std::optional<ScheduleRow> get(const QString &id);
     bool setEnabled(const QString &id, bool enabled);
@@ -166,6 +178,7 @@ public:
                     const QString &kind);
     static bool validTz(const QString &tz);
     static bool validCatchup(const QString &c);
+    static bool isDurableKind(const QString &kind);
     int tick(const QDateTime &now = QDateTime::currentDateTime());
 
     // schedule.run_now: fire one job immediately regardless of enabled/next_run
@@ -194,16 +207,20 @@ private slots:
 private:
     bool exec(const QString &sql, QString *err = nullptr);
     bool migrate();
+    void armTimer();
     bool persistRunTimes(const QString &id, qint64 lastRun, qint64 nextRun);
-    // Fire-once ledger: false if (id, scheduledTs) already fired.
-    bool claimFire(const QString &id, qint64 scheduledTs);
+    QVector<ScheduleRow> due(qint64 nowMs);
+    bool advanceOccurrence(const ScheduleRow &row, qint64 lastRun, qint64 nextRun,
+                           bool disable, bool *claimed = nullptr);
     static QString genId();
 
     QSqlDatabase m_db;
     QString m_connectionName;
     QString m_lastError;
     QTimer *m_timer = nullptr;
+    int m_tickMs = 0;
     FireFn m_fire;
+    DurableFireFn m_durableFire;
     bool m_paused = false;
 };
 

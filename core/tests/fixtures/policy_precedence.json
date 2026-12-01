@@ -784,14 +784,12 @@
    "rule": "JUDGE-SHADOW"
   },
   {
-   "name": "promoted judge may allow a gray-area action",
+   "name": "promoted judge may allow an action with verified resource scope",
    "action": {
-    "tool": "shell.exec",
+    "tool": "outpost.vm.inspect",
     "actor": "rack",
     "target": "vm:voidcraft",
-    "args": {
-     "cmd": "ls"
-    }
+    "classifierMayAllow": true
    },
    "ctx": {
     "classifier": "allow",
@@ -801,7 +799,7 @@
    "rule": "CLASSIFIER"
   },
   {
-   "name": "promoted judge's deny is only an ask",
+   "name": "promoted judge denial blocks the action without escalating",
    "action": {
     "tool": "shell.exec",
     "actor": "rack",
@@ -812,6 +810,20 @@
    },
    "ctx": {
     "classifier": "deny",
+    "judgeShadow": false
+   },
+   "expect": "deny",
+   "rule": "CLASSIFIER-DENY"
+  },
+  {
+   "name": "promoted judge cannot create resource authority",
+   "action": {
+    "tool": "shell.exec",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "classifier": "allow",
     "judgeShadow": false
    },
    "expect": "ask",

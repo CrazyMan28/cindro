@@ -68,6 +68,14 @@ void ControlServer::initConnectors()
 void ControlServer::withToken(const QString &conn, std::function<void(const QString &token, const QString &err)> cb)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const auto identity = m_broker.connection(conn);
+    const auto current = [this, conn, identity] {
+        const auto live = m_broker.connection(conn);
+        return identity && live && live->status == QStringLiteral("connected") &&
+            live->account == identity->account && live->created == identity->created;
+    };
+    if (!current())
+        return cb({}, QStringLiteral("The connector is unavailable."));
     if (const QString t = m_broker.cachedToken(conn, now); !t.isEmpty())
         return cb(t, QString());
     if (conn == QStringLiteral("google")) {
@@ -83,7 +91,11 @@ void ControlServer::withToken(const QString &conn, std::function<void(const QStr
         rq.setTransferTimeout(30000);
         rq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
         QNetworkReply *r = m_brokerNet->post(rq, form.toString(QUrl::FullyEncoded).toUtf8());
-        connect(r, &QNetworkReply::finished, this, [this, r, cb] {
+        connect(r, &QNetworkReply::finished, this, [this, r, cb, current] {
+            if (!current()) {
+                r->deleteLater();
+                return cb({}, QStringLiteral("The Google connection changed during token refresh."));
+            }
             const QJsonObject o = QJsonDocument::fromJson(r->readAll()).object();
             r->deleteLater();
             const QString at = str(o, "access_token");
@@ -99,7 +111,8 @@ void ControlServer::withToken(const QString &conn, std::function<void(const QStr
     if (conn == QStringLiteral("github")) {
         const auto c = m_broker.connection(QStringLiteral("github"));
         const QString appId = c ? str(c->config, "app_id") : QString();
-        const QString inst = c ? c->config.value(QStringLiteral("installation_ids")).toArray().first().toVariant().toString() : QString();
+        const auto installations = c ? c->config.value(QStringLiteral("installation_ids")).toArray() : QJsonArray();
+        const QString inst = installations.isEmpty() ? QString() : installations.first().toVariant().toString();
         if (!appId.isEmpty() && !inst.isEmpty()) {
             // E45.10: Cindro acts as ITS OWN app — an installation token, never the user's.
             const QByteArray jwt = ConnectorBroker::githubAppJwt(
@@ -108,10 +121,15 @@ void ControlServer::withToken(const QString &conn, std::function<void(const QStr
             if (jwt.isEmpty())
                 return cb(QString(), QStringLiteral("the GitHub App key is unreadable"));
             QNetworkRequest rq{QUrl(githubApi() + QStringLiteral("/app/installations/%1/access_tokens").arg(inst))};
+            rq.setTransferTimeout(30000);
             rq.setRawHeader("Authorization", "Bearer " + jwt);
             rq.setRawHeader("Accept", "application/vnd.github+json");
             QNetworkReply *r = m_brokerNet->post(rq, QByteArray("{}"));
-            connect(r, &QNetworkReply::finished, this, [this, r, cb] {
+            connect(r, &QNetworkReply::finished, this, [this, r, cb, current] {
+                if (!current()) {
+                    r->deleteLater();
+                    return cb({}, QStringLiteral("The GitHub connection changed during token refresh."));
+                }
                 const QJsonObject o = QJsonDocument::fromJson(r->readAll()).object();
                 r->deleteLater();
                 const QString t = str(o, "token");
@@ -131,12 +149,17 @@ void ControlServer::withToken(const QString &conn, std::function<void(const QStr
 }
 
 void ControlServer::brokerHttp(const QString &conn, const QString &verb, const QUrl &url, const QByteArray &body,
-                               std::function<void(int status, const QByteArray &body, const QString &err)> cb)
+                               std::function<void(int status, const QByteArray &body, const QString &err)> cb,
+                               const std::function<bool()> &beforeSend)
 {
-    withToken(conn, [this, conn, verb, url, body, cb](const QString &token, const QString &err) {
+    withToken(conn, [this, conn, verb, url, body, cb, beforeSend](const QString &token, const QString &err) {
         if (!err.isEmpty())
-            return cb(0, QByteArray(), err);
+            return cb(beforeSend ? -1 : 0, QByteArray(), err);
+        if (beforeSend && !beforeSend())
+            return cb(-1, {}, QStringLiteral("The connector authorization changed before the request was sent."));
         QNetworkRequest rq(url);
+        if (beforeSend)
+            rq.setTransferTimeout(20000);
         rq.setRawHeader("Authorization", (conn == QStringLiteral("github") && !token.startsWith(QStringLiteral("ghs_"))
                                                   && !token.startsWith(QStringLiteral("gh"))
                                               ? QByteArray("token ")
@@ -145,7 +168,8 @@ void ControlServer::brokerHttp(const QString &conn, const QString &verb, const Q
         if (conn == QStringLiteral("github"))
             rq.setRawHeader("Accept", url.path().endsWith(QStringLiteral(".diff")) ? "application/vnd.github.diff" : "application/vnd.github+json");
         rq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-        rq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        rq.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                        beforeSend ? QNetworkRequest::ManualRedirectPolicy : QNetworkRequest::NoLessSafeRedirectPolicy);
         QNetworkReply *r = m_brokerNet->sendCustomRequest(rq, verb.toUtf8(), body);
         connect(r, &QNetworkReply::finished, this, [r, cb] {
             const int st = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -154,6 +178,88 @@ void ControlServer::brokerHttp(const QString &conn, const QString &verb, const Q
             cb(st, b, st >= 200 && st < 300 ? QString() : QStringLiteral("HTTP %1").arg(st));
         });
     });
+}
+
+Response ControlServer::executeNativeConnector(const ActionRow &a, const QString &scope, const QJsonObject &op,
+                                               const std::function<void(const Response &)> &complete)
+{
+    if (!complete)
+        return Response::failure(0, QStringLiteral("unavailable"), QStringLiteral("Connector result delivery is unavailable."));
+    const QString connectionId = ConnectorBroker::providerOfScope(scope);
+    const auto stillAuthorized = [this, a, scope, op, connectionId] {
+        const auto connection = m_broker.connection(connectionId);
+        const auto owner = m_team.bot(a.botId);
+        const auto row = m_store.get(a.sessionId);
+        if (!row || m_userStopped.contains(a.sessionId) || m_emergency.isEngaged() ||
+            QDateTime::currentMSecsSinceEpoch() > a.expiresAt || m_policy.rev() != a.policyRev)
+            return false;
+        auto canonical = nativeToolAction(*row, a.operation, a.arguments);
+        canonical.task = a.taskId;
+        canonical.source = a.details.value(QStringLiteral("origin")).toString();
+        canonical.target = scope == QStringLiteral("calendar.write") ? QStringLiteral("calendar:primary")
+            : QStringLiteral("repo:") + str(op, "repo");
+        canonical.args.insert(QStringLiteral("account"), op.value(QStringLiteral("account")));
+        canonical.args.insert(QStringLiteral("connection_since"), op.value(QStringLiteral("connection_since")));
+        const auto policy = decideAction(canonical, a.sessionId, true);
+        if (policy.decision == QStringLiteral("deny") ||
+            (a.approvalId.isEmpty() && policy.decision != QStringLiteral("allow")))
+            return false;
+        return connection && connection->account == str(op, "account") && connection->created == op.value(QStringLiteral("connection_since")).toInteger() &&
+            owner && !owner->archived && m_store.standingSession(a.botId) == a.sessionId &&
+            m_broker.refusal(a.botId, scope).isEmpty();
+    };
+    const bool calendar = a.operation == QStringLiteral("calendar.event.create");
+    const QString base = calendar ? googleApi() + QStringLiteral("/calendar/v3/calendars/primary/events")
+        : githubApi() + QStringLiteral("/repos/%1/pulls/%2/merge").arg(str(op, "repo")).arg(op.value(QStringLiteral("number")).toInt());
+    QString key = a.id.mid(4);
+    key.remove(QLatin1Char('-'));
+    QJsonObject body = op.value(QStringLiteral("event")).toObject();
+    if (calendar) {
+        body.insert(QStringLiteral("id"), key);
+        body.insert(QStringLiteral("extendedProperties"), QJsonObject{{QStringLiteral("private"),
+            QJsonObject{{QStringLiteral("cindroAction"), a.id}}}});
+    } else {
+        body = {{QStringLiteral("sha"), str(op, "head_sha")}, {QStringLiteral("merge_method"), QStringLiteral("squash")}};
+    }
+    brokerHttp(connectionId, calendar ? QStringLiteral("POST") : QStringLiteral("PUT"), QUrl(base),
+        QJsonDocument(body).toJson(QJsonDocument::Compact),
+        [this, calendar, base, key, a, complete, stillAuthorized](int status, const QByteArray &bytes, const QString &error) {
+            const auto uncertain = [complete] {
+                complete(Response::failure(0, QStringLiteral("uncertain"),
+                    QStringLiteral("The connector outcome could not be confirmed. Check the target before asking Core to run it again.")));
+            };
+            if (error.isEmpty()) {
+                const auto output = QJsonDocument::fromJson(bytes).object();
+                if (calendar && str(output, "id") == key)
+                    return complete(Response::success(0, {{QStringLiteral("calendar_event_created"), true},
+                                                         {QStringLiteral("provider_event_id"), key}}));
+                if (!calendar && output.value(QStringLiteral("merged")).toBool())
+                    return complete(Response::success(0, {{QStringLiteral("merged"), true},
+                                                         {QStringLiteral("merge_commit"), str(output, "sha")}}));
+                return uncertain();
+            }
+            if (calendar && (status == 409 || status == 0 || status >= 500) && stillAuthorized()) {
+                brokerHttp(QStringLiteral("google"), QStringLiteral("GET"), QUrl(base + QLatin1Char('/') + key), {},
+                    [key, a, complete, uncertain](int, const QByteArray &bytes, const QString &error) {
+                        const auto record = QJsonDocument::fromJson(bytes).object();
+                        const auto properties = record.value(QStringLiteral("extendedProperties")).toObject()
+                            .value(QStringLiteral("private")).toObject();
+                        if (error.isEmpty() && str(record, "id") == key && str(properties, "cindroAction") == a.id)
+                            complete(Response::success(0, {{QStringLiteral("calendar_event_created"), true},
+                                                           {QStringLiteral("provider_event_id"), key},
+                                                           {QStringLiteral("reconciled"), true}}));
+                        else
+                            uncertain();
+                    }, stillAuthorized);
+                return;
+            }
+            if (status == 0 || status >= 500)
+                return uncertain();
+            complete(Response::failure(0, QStringLiteral("connector_failed"),
+                status == 409 && !calendar ? QStringLiteral("The pull request head no longer matches the approved commit.")
+                                           : Redactor::redact(error).left(300)));
+        }, stillAuthorized);
+    return Response::deferredReply(0);
 }
 
 // ---- pollers (E15.09 / E15.10 / E45.09 / E45.11 polling fallback) --------------------
@@ -294,8 +400,10 @@ Response ControlServer::connectorQuery(const Request &req)
         url = QUrl(githubApi() + QStringLiteral("/repos/%1/pulls/%2").arg(repo).arg(number));
         shape = [json](const QByteArray &b) {
             const QJsonArray one = ConnectorBroker::normalizePulls(QJsonArray{json(b).object()});
+            const auto pull = json(b).object();
             return QJsonObject{{QStringLiteral("pull"), one.isEmpty() ? QJsonValue() : one.first()},
-                               {QStringLiteral("body"), json(b).object().value(QStringLiteral("body")).toString().left(4000)}};
+                               {QStringLiteral("head_sha"), pull.value(QStringLiteral("head")).toObject().value(QStringLiteral("sha"))},
+                               {QStringLiteral("body"), pull.value(QStringLiteral("body")).toString().left(4000)}};
         };
     } else if (source == QStringLiteral("github") && what == QStringLiteral("diff")) {
         url = QUrl(githubApi() + QStringLiteral("/repos/%1/pulls/%2.diff").arg(repo).arg(number));
@@ -608,6 +716,8 @@ Response ControlServer::dispatchConnectors(const Request &req)
         Connection c = m_broker.connection(QStringLiteral("github")).value_or(Connection{QStringLiteral("github"), QStringLiteral("github")});
         c.status = QStringLiteral("connected");
         c.account = str(p, "account");
+        c.config.remove(QStringLiteral("app_id"));
+        c.config.remove(QStringLiteral("installation_ids"));
         if (p.value(QStringLiteral("watch_repos")).isArray())
             c.config.insert(QStringLiteral("watch_repos"), p.value(QStringLiteral("watch_repos")).toArray());
         m_broker.upsert(c);

@@ -220,6 +220,7 @@ data class ApprovalCardEvent(
     val challenge: JsonObject? = null,
     val inTranscript: Boolean = false,
     val kind: String = "",
+    val actionId: String = "",
 ) {
     companion object {
         /** The button label for a choice — identical to the desktop's labels. */
@@ -228,6 +229,15 @@ data class ApprovalCardEvent(
             "task" -> "Allow for this task"
             "standing" -> "Always allow"
             else -> "Deny"
+        }
+
+        fun outcomeLabel(decision: String?): String? = when (decision) {
+            "allow", "once", "task", "standing", "always" -> "Approved"
+            "deny" -> "Denied"
+            "expired" -> "Expired"
+            "cancelled", "canceled" -> "Canceled"
+            "failed" -> "Failed"
+            else -> null
         }
 
         /** approval.pending {approvals:[...]} -> one card per pending approval. */
@@ -269,6 +279,7 @@ data class ApprovalCardEvent(
                 challenge = d.get("challenge")?.takeIf { it.isJsonObject }?.asJsonObject,
                 inTranscript = d.get("chat_transcript")?.takeIf { it.isJsonPrimitive }?.asBoolean == true,
                 kind = d.s("kind").orEmpty(),
+                actionId = c.s("action_id") ?: d.s("action_id").orEmpty(),
             )
         }
     }

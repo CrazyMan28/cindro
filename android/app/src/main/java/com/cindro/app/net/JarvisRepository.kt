@@ -14,6 +14,7 @@ import com.cindro.app.data.HostPort
 import com.cindro.app.data.PairingStore
 import com.cindro.app.data.SecretStore
 import com.cindro.app.protocol.Agent
+import com.cindro.app.protocol.ActionRecord
 import com.cindro.app.protocol.BrainEvent
 import com.cindro.app.protocol.CliMcp
 import com.cindro.app.protocol.FileOffer
@@ -85,6 +86,7 @@ class JarvisRepository(
         client.state.onEach { st ->
             if (st == DeviceClient.State.CONNECTED) {
                 scope.launch { resumeAndFlush() }
+                scope.launch { refreshActions() }
                 startHeartbeat()
             } else {
                 heartbeatJob?.cancel()
@@ -151,6 +153,36 @@ class JarvisRepository(
     /** E10: this phone's device id (set once authed). */
     val deviceId: String? get() = client.deviceId
     val approvalResolved: SharedFlow<String> get() = client.approvalResolved
+    val approvalOutcomes get() = client.approvalOutcomes
+    val pendingApprovals get() = client.pendingApprovals
+    val actions: StateFlow<List<ActionRecord>> get() = client.actions
+    private val _actionError = MutableStateFlow<String?>(null)
+    val actionError: StateFlow<String?> = _actionError.asStateFlow()
+
+    suspend fun refreshActions() {
+        try {
+            client.request("action.list").orThrow()
+            _actionError.value = null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: JarvisRpcException) {
+            _actionError.value = if (e.code == "unknown_method" || e.code == "forbidden")
+                "Action history requires a newer version of Cindro Core." else e.message
+        } catch (e: Exception) {
+            _actionError.value = "Cindro Core could not load action history."
+        }
+    }
+
+    suspend fun cancelAction(id: String) {
+        client.request("action.cancel", Params.of("action_id" to id)).orThrow()
+    }
+
+    suspend fun getAction(id: String): ActionRecord? =
+        ActionRecord.parse(client.request("action.get", Params.of("action_id" to id)).orThrow())
+
+    suspend fun testSecurityJudge() {
+        client.request("judge.profile.test", timeoutMs = 80_000).orThrow()
+    }
 
     /** E10.04: every pending approval with its challenge. */
     suspend fun approvalPending(): JsonObject = client.request("approval.pending").orThrow()

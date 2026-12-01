@@ -377,6 +377,27 @@ void WindowController::removeTray()
     m_trayWindowId = 0;
 }
 
+bool WindowController::showReminder(const QString &title, const QString &body)
+{
+    if (!m_trayWindowId)
+        return false;
+    NOTIFYICONDATAW notice{};
+    notice.cbSize = sizeof(notice);
+    notice.hWnd = reinterpret_cast<HWND>(m_trayWindowId);
+    notice.uID = kTrayIconId;
+    notice.uFlags = NIF_INFO;
+    notice.dwInfoFlags = NIIF_INFO;
+    const auto heading = title.toStdWString();
+    const auto contents = body.toStdWString();
+    wcsncpy_s(notice.szInfoTitle, heading.c_str(), _TRUNCATE);
+    wcsncpy_s(notice.szInfo, contents.c_str(), _TRUNCATE);
+    if (!::Shell_NotifyIconW(NIM_MODIFY, &notice))
+        return false;
+    if (QCoreApplication::arguments().contains(QStringLiteral("--log-ui")))
+        qInfo("uistate:reminder-delivered");
+    return true;
+}
+
 // ---- global hotkey (configurable, default Win+Space) -------------------------
 bool WindowController::parseHotkey(const QString &spec, unsigned *mods, unsigned *vk)
 {
@@ -494,7 +515,7 @@ bool WindowController::nativeEventFilter(const QByteArray &eventType, void *mess
         const UINT mouse = LOWORD(msg->lParam);
         if (mouse == WM_LBUTTONUP)
             toggleVisibility();
-        else if (mouse == WM_RBUTTONUP || mouse == WM_LBUTTONDBLCLK)
+        else if (mouse == WM_RBUTTONUP || mouse == WM_LBUTTONDBLCLK || mouse == NIN_BALLOONUSERCLICK)
             present();
         return true;
     }

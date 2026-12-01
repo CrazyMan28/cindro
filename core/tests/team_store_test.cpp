@@ -72,6 +72,15 @@ int main(int argc, char **argv)
         check(t.markDelivered(id) && !t.markDelivered(id), "delivered exactly once");
         check(t.ack(id, sc->id) && !t.ack(id, sc->id), "acked once");
         check(t.threads(sc->id).size() == 1, "thread listed");
+        check(t.threadBetween("T1", sc->id, "exec") && t.threadBetween("T1", "exec", sc->id) &&
+              !t.threadBetween("T1", sc->id, "other"), "the thread can only be used by its participants");
+        m.dedupeKey = "inflight";
+        const qint64 inFlight = t.send(m);
+        check(!t.claimDelivery(inFlight, "other") && t.claimDelivery(inFlight, sc->id) &&
+              !t.claimDelivery(inFlight, sc->id), "a queued delivery has at most one owner");
+        check(!t.ack(inFlight, "other") && t.ack(inFlight, sc->id), "only the recipient may acknowledge an in-flight message");
+        check(t.finishDelivery(inFlight, sc->id, false) == "acked" && t.message(inFlight)->deliveredAt > 0,
+              "an explicitly acknowledged message is not retried after a later provider failure");
 
         // links
         check(!t.linked("a", "b") && t.link("b", "a") && t.linked("a", "b"), "links are symmetric");
@@ -86,12 +95,14 @@ int main(int argc, char **argv)
         // queue a message that must survive a restart
         InboxMessage m2 = m;
         m2.dedupeKey = "k2";
-        t.send(m2);
+        const auto interrupted = t.send(m2);
+        check(t.claimDelivery(interrupted, sc->id), "claim a message before simulated restart");
     }
     {
         TeamStore t;
         check(t.open(db, "team-2"), "reopen");
         check(t.held("pending_turn").size() == 1, "held turns survive a restart");
+        check(t.recoverDeliveries(), "interrupted deliveries are recovered on restart");
         check(t.queued().size() == 1, "queued inbox message survives a restart");
         check(t.bot("scout")->voiceId == "en_paul_neutral" && t.ensureExecutive().voiceId.isEmpty(),
               "the specialist’s voice survives restart independently of the executive");

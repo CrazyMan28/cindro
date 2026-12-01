@@ -9,6 +9,7 @@ import com.cindro.app.data.VoiceSettings
 import com.cindro.app.net.DeviceClient
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.protocol.ApprovalCardEvent
+import com.cindro.app.protocol.ActionRecord
 import com.cindro.app.protocol.BrainEvent
 import com.cindro.app.ui.util.Haptics
 import com.cindro.app.voice.VoiceController
@@ -76,6 +77,8 @@ class ChatViewModel(
     private var sessionEcho = serverEcho
     private val pendingCards = mutableMapOf<String, ApprovalCardEvent>()
     private val closedCards = mutableSetOf<String>()
+    private val inspectedActions = mutableMapOf<String, ActionRecord>()
+    private val inspectingActions = mutableSetOf<String>()
 
     /** Push-to-talk / TTS phase, surfaced to the mic button. */
     val voicePhase = voice.phase.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), VoiceController.Phase.IDLE)
@@ -260,13 +263,25 @@ class ChatViewModel(
             repo.approvalCards.collect(::showPendingApproval)
         }
         viewModelScope.launch {
+            repo.actions.collect { actions ->
+                val byApproval = actions.filter { it.approvalId.isNotBlank() }.associateBy { it.approvalId }
+                liveState.update { state ->
+                    state.copy(items = state.items.map { item ->
+                        if (item is ChatItem.Approval) byApproval[item.approvalId]?.let { item.copy(action = it) } ?: item
+                        else item
+                    })
+                }
+            }
+        }
+        viewModelScope.launch {
             repo.approvalResolved.collect { id ->
                 closedCards += id
                 pendingCards.remove(id)
+                val decision = repo.approvalOutcomes.value[id]
                 liveState.update { state ->
                     state.copy(items = state.items.map {
-                        if (it is ChatItem.Approval && it.approvalId == id && it.resolved == null)
-                            it.copy(resolved = "closed")
+                        if (it is ChatItem.Approval && it.approvalId == id && (it.resolved == null || decision != null))
+                            it.copy(resolved = decision ?: "closed")
                         else it
                     })
                 }
@@ -275,6 +290,9 @@ class ChatViewModel(
         viewModelScope.launch {
             repo.connectionState.collect { connection ->
                 if (connection != DeviceClient.State.CONNECTED) return@collect
+                liveState.value.items.filterIsInstance<ChatItem.Approval>().forEach { item ->
+                    if (item.action == null) inspectApprovalAction(item.card)
+                }
                 val before = pendingCards.keys.toSet()
                 runCatching { repo.approvalPending() }.onSuccess { result ->
                     val active = result.getAsJsonArray("approvals")?.mapNotNull {
@@ -330,12 +348,44 @@ class ChatViewModel(
             .firstOrNull { it.approvalId == card.approvalId }
         if (existing?.card?.inTranscript == true) {
             upsertApproval(existing.copy(
-                card = existing.card.copy(challenge = card.challenge, choices = card.choices),
+                card = existing.card.copy(challenge = card.challenge, choices = card.choices,
+                    actionId = card.actionId.ifBlank { existing.card.actionId }),
                 resolved = null,
             ))
         } else if (!card.inTranscript) {
             upsertApproval(ChatItem.Approval("approval-${card.approvalId}", card.approvalId,
-                card.question.ifBlank { card.title }, card.risk, card = card))
+                card.question.ifBlank { card.title }, card.risk, card = card,
+                action = findApprovalAction(card.approvalId)))
+        }
+    }
+
+    private fun findApprovalAction(id: String): ActionRecord? =
+        repo.actions.value.firstOrNull { it.approvalId == id } ?: inspectedActions[id]
+
+    private fun inspectApprovalAction(card: ApprovalCardEvent?) {
+        if (card == null || card.actionId.isBlank() ||
+            repo.connectionState.value != DeviceClient.State.CONNECTED ||
+            findApprovalAction(card.approvalId) != null || !inspectingActions.add(card.actionId)) return
+        viewModelScope.launch {
+            try {
+                val action = repo.getAction(card.actionId)
+                if (action != null && action.approvalId == card.approvalId) {
+                    inspectedActions[card.approvalId] = action
+                    liveState.update { state ->
+                        state.copy(items = state.items.map { item ->
+                            if (item is ChatItem.Approval && item.approvalId == card.approvalId && item.action == null)
+                                item.copy(action = action)
+                            else item
+                        })
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // A missing legacy action leaves its display-only approval card intact.
+            } finally {
+                inspectingActions.remove(card.actionId)
+            }
         }
     }
 
@@ -471,6 +521,7 @@ class ChatViewModel(
      * [choice]: once | task | standing | allow | always | deny.
      */
     fun decideApproval(activity: androidx.fragment.app.FragmentActivity, approval: ChatItem.Approval, choice: String) {
+        if (repo.connectionState.value != DeviceClient.State.CONNECTED) return
         if (choice == "deny") {
             respondApproval(approval.approvalId, "deny")
             return
@@ -561,21 +612,22 @@ class ChatViewModel(
             "message" -> {
                 freezeThinking()
                 val role = ev.role ?: "assistant"
-                if (role != "user") lastAssistantText = ev.text
+                if (role == "assistant") lastAssistantText = ev.text
                 // Live assistant replies stream in with a typewriter reveal; the
                 // history replay (and user echoes) render fully at once.
-                val streaming = live && role != "user" && _uiState.value.partial.isEmpty()
+                val streaming = live && role == "assistant" && _uiState.value.partial.isEmpty()
                 val messageId = ev.str("message_id")?.takeIf { role == "user" && it.isNotBlank() }
                 val item = ChatItem.Message(
                     id = messageId?.let { "message-$it" } ?: nextId(),
                     role = role,
                     text = ev.text.orEmpty(),
                     streaming = streaming,
+                    senderName = ev.str("sender_name").orEmpty(),
                 )
                 _uiState.update { state ->
                     val index = if (messageId == null) -1 else state.items.indexOfFirst { it.id == item.id }
                     state.copy(
-                        partial = if (role == "user") state.partial else "",
+                        partial = if (role == "assistant") "" else state.partial,
                         items = if (index < 0) state.items + item else
                             state.items.toMutableList().apply { set(index, item) },
                     )
@@ -650,9 +702,12 @@ class ChatViewModel(
                         val display = ApprovalCardEvent.fromData(data) ?: return
                         val pending = pendingCards[id]
                         val card = display.copy(challenge = pending?.challenge,
-                            choices = pending?.choices ?: display.choices)
+                            choices = pending?.choices ?: display.choices,
+                            actionId = display.actionId.ifBlank { pending?.actionId.orEmpty() })
                         upsertApproval(ChatItem.Approval("approval-$id", id, card.why.ifBlank { card.title },
-                            card.risk, resolved = if (pending == null) "closed" else null, card = card))
+                            card.risk, resolved = if (pending == null) repo.approvalOutcomes.value[id] ?: "closed" else null, card = card,
+                            action = findApprovalAction(id)))
+                        inspectApprovalAction(card)
                     }
                 }
             }

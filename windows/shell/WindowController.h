@@ -57,6 +57,7 @@ public:
     Q_INVOKABLE void hideDock();
     void toggleVisibility();
     void openVoice();
+    bool showReminder(const QString &title, const QString &body);
 
     // E22.06: the global hotkey is configurable (QSettings "hotkey", or
     // cindro-sidebar.exe --hotkey "Ctrl+Alt+Space"); default Win+Space. Pressing

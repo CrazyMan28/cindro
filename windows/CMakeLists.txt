@@ -162,6 +162,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/Redactor.cpp
     ${CORE_DIR}/src/SdNotify.cpp
     ${CORE_DIR}/src/EmergencyStop.cpp
+    ${CORE_DIR}/src/ActionStore.cpp
     ${CORE_DIR}/src/ApprovalStore.cpp   # M1 E05 (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/EventLog.cpp   # M1 E05 (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/TaskRouter.cpp   # M1 E06 (must match core/CMakeLists.txt)
@@ -275,6 +276,7 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/DesktopRelay.cpp
     ${DAEMON_DIR}/src/ControlServerMemory.cpp
     ${DAEMON_DIR}/src/ControlServerNativeTools.cpp
+    ${DAEMON_DIR}/src/ControlServerActions.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
     ${DAEMON_DIR}/src/ControlServer.h
     ${DAEMON_DIR}/src/DeviceServer.h

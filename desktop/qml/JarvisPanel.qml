@@ -373,7 +373,8 @@ Item {
                 "kind": "message",
                 "role": msgRole,
                 "text": ev.text !== undefined ? ev.text : "",
-                "callId": "", "toolName": "", "approvalId": "", "risk": "", "ok": true,
+                "callId": "", "toolName": msgRole === "teammate" ? (ev.sender_name || "") : "",
+                "approvalId": "", "risk": "", "ok": true,
                 "streaming": false
             })
             break
@@ -565,7 +566,8 @@ Item {
             case "message":
                 closeThink(ts)
                 rows.push(mk("message", ev.role !== undefined ? "" + ev.role : "assistant",
-                             cut(ev, ev.text !== undefined ? "" + ev.text : "")))
+                             cut(ev, ev.text !== undefined ? "" + ev.text : ""),
+                             { toolName: ev.role === "teammate" ? (ev.sender_name || "") : "" }))
                 break
             case "tool_call": {
                 closeThink(ts)

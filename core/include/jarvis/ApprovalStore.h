@@ -87,6 +87,7 @@ public:
     int prune(qint64 cutoffMs);
 
 private:
+    friend class ActionStore;
     bool migrate();
     QSqlDatabase m_db;
     QString m_connectionName;

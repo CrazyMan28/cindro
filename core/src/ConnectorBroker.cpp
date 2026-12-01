@@ -108,8 +108,10 @@ std::optional<Connection> ConnectorBroker::connection(const QString &id) const
 void ConnectorBroker::upsert(const Connection &in)
 {
     Connection c = in;
-    if (c.created == 0)
-        c.created = QDateTime::currentMSecsSinceEpoch();
+    const auto previous = connection(c.id);
+    if (previous || c.created == 0)
+        c.created = qMax(QDateTime::currentMSecsSinceEpoch(), previous ? previous->created + 1 : 0);
+    m_tokens.remove(c.id);
     m_conns.insert(c.id, c);
     save();
 }

@@ -48,6 +48,9 @@ async def smoke(d):
         ok(err(r) == "forbidden", "the engine cannot move the judge either way", r)
         r = await adm.call("judge.profile.set", {"profile": prof})
         ok(r.get("ok") and r.get("shadow") is True, "the user sets the judge; it starts in shadow", r)
+        r = await adm.call("judge.profile.test", {})
+        ok(r.get("health", {}).get("state") == "ready" and r.get("verdict", {}).get("valid"),
+           "the health test uses the configured provider", r)
 
         # ---- 2) shadow ----------------------------------------------------------------------
         s = await adm.call("session.create", {"profile": "coder", "brain": "codex", "title": "lag"})
@@ -57,7 +60,7 @@ async def smoke(d):
         r = await eng.call("policy.decide", {"action": act, "session_id": sid})
         ok(r.get("decision") == "ask", "shadow: the rules' answer stands (ask)", r)
         await wait_for(lambda: False, 1.0) if False else await asyncio.sleep(1.0)
-        dec = (await eng.call("policy.decisions", {"limit": 20})).get("decisions", [])
+        dec = (await adm.call("policy.decisions", {"limit": 20})).get("decisions", [])
         hit = next((x for x in dec if x.get("tool") == "outpost.logs.tail" and x.get("judge")), None)
         ok(bool(hit) and hit["judge"]["shadow"] is True and hit["judge"]["verdict"]["verdict"] == "allow"
            and hit.get("reason") and hit.get("card", {}).get("what"),
@@ -75,6 +78,10 @@ async def smoke(d):
         ok(bool(aid), "promotion is an approval", r)
         r = await adm.call("approval.respond", {"approval_id": aid, "decision": "allow"})
         ok(err(r) == "no_approver", "a bare allow cannot promote the judge", r)
+        await adm.call("judge.eval.record", {"report": {**rep, "rerun": True}})
+        r = await admin_allow(adm, {"approval_id": aid})
+        ok(err(r) == "stale", "a signed approval cannot promote a changed evaluation", r)
+        aid = (await adm.call("judge.promote", {})).get("approval_id")
         r = await admin_allow(adm, {"approval_id": aid})
         st = await adm.call("judge.status", {})
         ok("__error__" not in r and st.get("shadow") is False, "promoted with a proof (recovery PIN: no phone here)", st)
@@ -82,12 +89,14 @@ async def smoke(d):
         # ---- 4) promoted decides ------------------------------------------------------------------
         await adm.call("session.send", {"session_id": sid, "text": "why is the voidcraft server lagging?"})
         r = await eng.call("policy.decide", {"action": act, "session_id": sid})
-        ok(r.get("decision") == "allow" and r.get("by") == "classifier", "promoted: the judge allows on-topic logs", r)
+        ok(r.get("decision") == "ask" and r.get("by") == "classifier"
+           and r.get("shadow_verdict", {}).get("verdict") == "allow",
+           "a promoted allow still needs a verified executor's resource authority", r)
         off = {"tool": "outpost.vm.inspect", "target": "vm:homeassistant", "args": {}}
         r = await eng.call("policy.decide", {"action": off, "session_id": sid})
-        ok(r.get("decision") == "ask" and r.get("by") == "classifier"
+        ok(r.get("decision") == "deny" and r.get("by") == "classifier"
            and r.get("shadow_verdict", {}).get("verdict") == "deny",
-           "promoted: the judge's deny of an unrelated VM reaches you as an ask (it never hard-denies alone)", r)
+           "the promoted judge denies unrelated VM operations without asking the user", r)
         mand = {"tool": "outpost.service.restart", "target": "vm:voidcraft", "args": {"unit": "mc"}}
         r = await eng.call("policy.decide", {"action": mand, "session_id": sid})
         ok(r.get("decision") == "ask" and r.get("layer") == "mandatory_ask", "the judge never overrides a mandatory ask", r)

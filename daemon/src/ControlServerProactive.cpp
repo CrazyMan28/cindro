@@ -221,10 +221,10 @@ QJsonObject ControlServer::notificationJson(const Notification &n)
     return j;
 }
 
-QJsonArray ControlServer::notificationsForReplay()
+QJsonArray ControlServer::notificationsForReplay(const QString &deviceId)
 {
     QJsonArray a;
-    for (const Notification &n : m_proactive.unacked(100))
+    for (const Notification &n : m_proactive.unacked(100, deviceId))
         a.append(notificationJson(n));
     return a;
 }
@@ -544,13 +544,14 @@ Response ControlServer::dispatchProactive(const Request &req)
     if (m == QStringLiteral("checkin.list")) {
         QJsonArray a;
         for (const ScheduleRow &r : m_scheduler.list())
-            if (r.kind != QStringLiteral("job"))
+            if (r.kind != QStringLiteral("job") && (human || !Scheduler::isDurableKind(r.kind)))
                 a.append(r.toJson());
         return ok(QJsonObject{{QStringLiteral("checkins"), a}});
     }
     if (m == QStringLiteral("checkin.update")) {
         const QString id = str(p, "id");
-        if (!m_scheduler.get(id))
+        const auto existing = m_scheduler.get(id);
+        if (!existing || (!human && Scheduler::isDurableKind(existing->kind)))
             return fail(QStringLiteral("not_found"), QStringLiteral("no such check-in"));
         if (p.contains(QStringLiteral("enabled")))
             m_scheduler.setEnabled(id, p.value(QStringLiteral("enabled")).toBool());
@@ -561,16 +562,25 @@ Response ControlServer::dispatchProactive(const Request &req)
         const auto r = m_scheduler.get(id);
         return ok(r->toJson());
     }
-    if (m == QStringLiteral("checkin.remove"))
-        return ok(QJsonObject{{QStringLiteral("ok"), m_scheduler.remove(str(p, "id"))}});
+    if (m == QStringLiteral("checkin.remove")) {
+        const QString id = str(p, "id");
+        const auto existing = m_scheduler.get(id);
+        if (!existing || (!human && Scheduler::isDurableKind(existing->kind)))
+            return ok(QJsonObject{{QStringLiteral("ok"), false}});
+        return ok(QJsonObject{{QStringLiteral("ok"), m_scheduler.remove(id)}});
+    }
     if (m == QStringLiteral("notify.list")) {
         QJsonArray a;
         for (const Notification &n : m_proactive.list(p.value(QStringLiteral("limit")).toInt(50)))
-            a.append(n.toJson());
+            if (human || n.kind != QStringLiteral("reminder"))
+                a.append(n.toJson());
         return ok(QJsonObject{{QStringLiteral("notifications"), a}});
     }
-    if (m == QStringLiteral("notify.ack"))
-        return ok(QJsonObject{{QStringLiteral("ok"), m_proactive.ackNotification(p.value(QStringLiteral("id")).toInteger())}});
+    if (m == QStringLiteral("notify.ack")) {
+        const QString actor = currentActor();
+        const QString device = actor.startsWith(QStringLiteral("device:")) ? actor.mid(7) : QString();
+        return ok(QJsonObject{{QStringLiteral("ok"), m_proactive.ackNotification(p.value(QStringLiteral("id")).toInteger(), device)}});
+    }
     if (m == QStringLiteral("notify.send")) {
         // the user's own test notification / "wake me" signal
         return ok(QJsonObject{{QStringLiteral("id"), notifyUser(QStringLiteral("exec"), str(p, "kind").isEmpty() ? QStringLiteral("checkin") : str(p, "kind"),

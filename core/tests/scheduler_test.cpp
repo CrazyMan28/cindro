@@ -1,6 +1,7 @@
 // ctest: Scheduler cron/at/interval next-run calc + a create+tick fire roundtrip.
 
 #include "jarvis/Scheduler.h"
+#include "jarvis/Proactive.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -511,6 +512,102 @@ int main(int argc, char **argv)
         fix.exec(QStringLiteral("UPDATE schedules SET next_run=%1 WHERE id='%2'").arg(lateSlot + 86400000LL).arg(late));
         sched.tick(QDateTime::fromMSecsSinceEpoch(lateSlot + 86400000LL + 8 * 3600000LL));
         check(fires == 1, "catch-up within:600 fires an 8 h late job once");
+    }
+
+    // Signed local moments can be normalized to one absolute instant.
+    {
+        const QString central = QStringLiteral("America/Chicago");
+        const QDateTime request(QDate(2026, 12, 1), QTime(19, 7), QTimeZone::UTC);
+        const auto relative = CronSpec::parse(request.addSecs(5 * 60).toString(Qt::ISODateWithMs));
+        check(relative.nextAfter(request, central) ==
+              QDateTime(QDate(2026, 12, 1), QTime(19, 12), QTimeZone::UTC),
+              "five minutes after 13:07 Central on December 1 is 19:12 UTC");
+        check(!relative.nextAfter(request.addSecs(5 * 60), central).isValid(),
+              "an elapsed request-relative instant has no later occurrence");
+        const QDateTime beforeSpring(QDate(2026, 3, 8), QTime(6, 0), QTimeZone::UTC);
+        check(!CronSpec::parse(QStringLiteral("once 2026-03-08 02:30")).nextAfter(beforeSpring, central).isValid(),
+              "a nonexistent one-shot local time is rejected");
+        const QDateTime firstValid(QDate(2026, 3, 8), QTime(8, 0), QTimeZone::UTC);
+        check(CronSpec::parse(QStringLiteral("daily 02:30")).nextAfter(beforeSpring, central) == firstValid &&
+              CronSpec::parse(QStringLiteral("30 2 * * *")).nextAfter(beforeSpring, central) == firstValid,
+              "daily and cron schedules gap-forward to the first valid minute");
+        const QDateTime beforeFall(QDate(2026, 11, 1), QTime(5, 0), QTimeZone::UTC);
+        check(!CronSpec::parse(QStringLiteral("once 2026-11-01 01:30")).nextAfter(beforeFall, central).isValid(),
+              "a repeated one-shot local time must specify its offset");
+        const QDateTime firstFold(QDate(2026, 11, 1), QTime(6, 30), QTimeZone::UTC);
+        const QDateTime secondFold = firstFold.addSecs(3600);
+        check(CronSpec::parse(QStringLiteral("2026-11-01T01:30:00-06:00")).nextAfter(beforeFall, central) == secondFold,
+              "explicit offset selects the second repeated instant");
+        const auto foldDaily = CronSpec::parse(QStringLiteral("daily 01:30"));
+        const auto foldCron = CronSpec::parse(QStringLiteral("30 1 * * *"));
+        check(foldDaily.nextAfter(beforeFall, central) == firstFold &&
+              foldCron.nextAfter(beforeFall, central) == firstFold &&
+              foldDaily.nextAfter(firstFold, central) > secondFold &&
+              foldCron.nextAfter(firstFold, central) > secondFold,
+              "recurring daily and cron slots fire once during the repeated hour");
+        const QDateTime afterLeap(QDate(2096, 3, 1), QTime(0, 0), QTimeZone::UTC);
+        const auto sparse = CronSpec::parse(QStringLiteral("0 0 29 2 *"));
+        check(sparse.nextAfter(afterLeap).date() == QDate(2104, 2, 29),
+              "sparse cron finds the next leap day across a skipped century");
+    }
+
+    // A real durable schedule and notification store survive failures between
+    // the enqueue and advance writes without losing or duplicating the reminder.
+    {
+        QTemporaryDir tmp;
+        const QString dbPath = tmp.filePath(QStringLiteral("scheduler.db"));
+        const QString conn = QStringLiteral("native-reminder");
+        Scheduler sched;
+        jarvis::ProactiveStore notifications;
+        check(sched.open(dbPath, conn) && notifications.open(tmp.filePath(QStringLiteral("notifications.db"))),
+              "durable reminder stores open");
+        ScheduleRow owned;
+        owned.id = QStringLiteral("sched_test_action");
+        owned.name = QStringLiteral("Reminder");
+        owned.prompt = QStringLiteral("Lunch");
+        owned.botId = QStringLiteral("exec");
+        owned.kind = QStringLiteral("native_reminder");
+        owned.catchup = QStringLiteral("once");
+        owned.tz = QStringLiteral("America/Chicago");
+        const QDateTime due = QDateTime::currentDateTimeUtc().addSecs(120);
+        owned.cron = due.toString(Qt::ISODateWithMs);
+        check(sched.create(owned) == owned.id && sched.get(owned.id)->nextRun == due.toMSecsSinceEpoch(),
+              "one write registers an owned reminder at the exact approved instant");
+        int enqueues = 0;
+        sched.setDurableFireCallback([&](const ScheduleRow &row) -> std::optional<QString> {
+            if (++enqueues == 1)
+                return std::nullopt;
+            jarvis::Notification notice;
+            notice.kind = QStringLiteral("reminder");
+            notice.title = row.name;
+            notice.body = row.prompt;
+            notice.dedupeKey = row.id + QLatin1Char(':') + QString::number(row.nextRun);
+            return notifications.route(notice, {}, due.toMSecsSinceEpoch()) > 0
+                ? std::optional<QString>(QStringLiteral("standing")) : std::nullopt;
+        });
+        check(sched.tick(due.addMSecs(-1)) == 0 && enqueues == 0, "no enqueue before the due instant");
+        check(sched.tick(due) == 0 && sched.get(owned.id)->attempts == 1, "transient enqueue failure persists a bounded retry");
+        sched.close();
+        check(sched.open(dbPath, conn) && sched.tick(due.addSecs(14)) == 0 && enqueues == 1,
+              "restart honors the persisted retry backoff");
+        {
+            QSqlQuery sql(QSqlDatabase::database(conn));
+            check(sql.exec(QStringLiteral("CREATE TRIGGER break_advance BEFORE UPDATE OF next_run ON schedules"
+                                          " BEGIN SELECT RAISE(FAIL, 'simulated interruption'); END")),
+                  "inject a failure after notification storage, before schedule advance");
+        }
+        check(sched.tick(due.addSecs(15)) == 0 && notifications.list().size() == 1 &&
+              sched.get(owned.id)->nextRun == due.toMSecsSinceEpoch(),
+              "failed schedule advance leaves the stored reminder and its original occurrence");
+        sched.close();
+        check(sched.open(dbPath, conn), "reopen after the interrupted advance");
+        {
+            QSqlQuery sql(QSqlDatabase::database(conn));
+            check(sql.exec(QStringLiteral("DROP TRIGGER break_advance")), "restore schedule writes");
+        }
+        check(sched.tick(due.addSecs(3600)) == 1 && sched.tick(due.addSecs(3601)) == 0 &&
+              enqueues == 3 && notifications.list().size() == 1 && !sched.get(owned.id)->enabled,
+              "catch-up after restart enqueues the same key, stores one notification and closes the reminder");
     }
 
     if (g_failures) {
