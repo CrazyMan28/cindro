@@ -157,7 +157,9 @@ QStringList publicationClauses(const QString &lead)
     const auto options = QRegularExpression::CaseInsensitiveOption;
     static const QRegularExpression humanReview(QStringLiteral(
         R"(\b(?:after|until|once|when|if)\s+(?:(?:I|you|we|the user)\s+(?:have\s+)?(?:approv\w*|confirm\w*|review\w*|sign\w*)|(?:signed )?(?:confirmation|approval|review))\b|\b(?:wait|ask)\b.{0,30}\b(?:approval|confirmation|permission)\b|\bwith (?:my|your|the user's) approval\b)"), options);
-    if (humanReview.match(lead).hasMatch())
+    static const QRegularExpression noPublication(QStringLiteral(
+        R"(\b(?:do not|don['’]t|never|without)\b.{0,50}\b(?:open|create|publish|push|submit)\b)"), options);
+    if (humanReview.match(lead).hasMatch() || noPublication.match(lead).hasMatch())
         return {};
     static const QRegularExpression sentenceBreak(QStringLiteral(R"([.!?]\s+)"));
     static const QRegularExpression imperative(QStringLiteral(
@@ -183,7 +185,7 @@ QStringList IntentEnvelope::requestedRoutineOperations(const QString &request)
     if (readOnlyLead.match(text).hasMatch())
         return {};
     static const QRegularExpression negation(QStringLiteral(
-        R"(\b(?:do not|don't|never|without)\b.{0,35}\b(?:edit|write|update|change|modify|fix|alter|touch|remember|remind|schedule|build|test|compile|open|create|publish|push|submit)\b)"), options);
+        R"(\b(?:do not|don['’]t|never|without)\b.{0,35}\b(?:edit|write|update|change|modify|fix|alter|touch|remember|remind|schedule|build|test|compile)\b)"), options);
     if (negation.match(text).hasMatch())
         return {};
     static const QRegularExpression coding(QStringLiteral(

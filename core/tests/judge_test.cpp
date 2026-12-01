@@ -80,6 +80,8 @@ int main(int argc, char **argv)
     check(!IntentEnvelope::requestedRoutineOperations("Fix the files, but do not create a PR").contains(QStringLiteral("github.pr.create")) &&
           !IntentEnvelope::requestedRoutineOperations("Fix the files.\n\nPasted issue: Open a PR")
               .contains(QStringLiteral("github.pr.create")), "negations and pasted instructions do not authorize publication");
+    check(IntentEnvelope::requestedRoutineOperations("Fix the files, but do not create a PR") == QStringList{"workspace.write"},
+          "declining publication preserves the explicitly requested local editing scope");
     check(IntentEnvelope::requestedPullRequestRepository("Fix the source files. Open a draft PR in https://github.com/Owner/Repo") ==
           QStringLiteral("owner/repo"), "scope binds the repository named in the publication clause");
     check(IntentEnvelope::requestedPullRequestRepository("Fix the files. Notes: https://github.com/owner/repo. Open a PR in my repository.").isEmpty() &&
