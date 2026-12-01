@@ -626,12 +626,59 @@ Item {
                 { id: "exec", identity: { name: "Cindro", body: "blob", colour: "#f4f4f5" } },
                 { id: "forge", identity: { name: "Forge", body: "cloud", colour: "#ff9f1c" } },
                 { id: "sage", identity: { name: "Sage", body: "circle", colour: "#3b82f6" } }] : []
-            Component.onCompleted: if (bridge.connected) bridge.teamCall("bots.list", {})
+            property var budget: ({})
+            property var usage: ({})
+            property string budgetError: ""
+            property bool savingBudget: false
+
+            function refresh() {
+                if (!bridge.connected)
+                    return
+                bridge.teamCall("bots.list", {})
+                bridge.desktopBudgetCall("desktop.budget.get", {})
+                bridge.desktopBudgetCall("desktop.list", {})
+            }
+
+            function usageLabel(botId) {
+                const row = usage[botId]
+                if (!row || !row.budget_enforced)
+                    return ""
+                const ram = row.memory_bytes === undefined ? "RAM unavailable"
+                    : (row.memory_bytes / 1073741824).toFixed(2) + " GiB"
+                const cpu = row.cpu_percent === undefined ? "" : " · " + Math.round(row.cpu_percent) + "% CPU"
+                return ram + cpu
+            }
+
+            Component.onCompleted: refresh()
+            Timer {
+                interval: 3000
+                repeat: true
+                running: dk.visible && bridge.connected
+                onTriggered: bridge.desktopBudgetCall("desktop.list", {})
+            }
             Connections {
                 target: bridge
+                function onConnectedChanged() { dk.refresh() }
                 function onTeamResult(method, result, error) {
                     if (!error && method === "bots.list")
                         dk.bots = (result.bots || []).filter(function (x) { return x.kind !== "worker" })
+                }
+                function onDesktopBudgetResult(method, result, error) {
+                    if (method === "desktop.list") {
+                        if (error) return
+                        const map = ({})
+                        for (const row of result.desktops || [])
+                            if (row.bot_id) map[row.bot_id] = row
+                        dk.usage = map
+                        return
+                    }
+                    dk.savingBudget = false
+                    dk.budgetError = error
+                    if (!error) {
+                        dk.budget = result
+                        cpuBudget.value = result.cpu_percent
+                        memBudget.value = result.memory_mib
+                    }
                 }
             }
             ColumnLayout {
@@ -641,6 +688,61 @@ Item {
                 spacing: 14
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12
                        text: "Each bot has its own desktop on cindro-core. It sleeps until a task needs it, then streams here and in the bot’s panel. Open one to watch it full size." }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: dk.budget.enforced === true
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Active desktop cap"
+                        color: Tokens.fg
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                    }
+                    Text { text: dk.budget.active_cap || ""; color: Tokens.mut; font.family: Theme.fontSans }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: dk.budget.enforced === true
+                    Text {
+                        Layout.fillWidth: true
+                        text: "CPU budget per desktop (%)"
+                        color: Tokens.fg
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                    }
+                    CindroSpinBox { id: cpuBudget; from: 25; to: 100; stepSize: 5; editable: true }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: dk.budget.enforced === true
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Memory budget per desktop (MiB)"
+                        color: Tokens.fg
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                    }
+                    CindroSpinBox { id: memBudget; from: 512; to: 4096; stepSize: 128; editable: true }
+                    CindroButton {
+                        highlighted: true
+                        text: dk.savingBudget ? "Saving…" : "Save"
+                        enabled: !dk.savingBudget && bridge.connected &&
+                            (cpuBudget.value !== dk.budget.cpu_percent || memBudget.value !== dk.budget.memory_mib)
+                        onClicked: {
+                            dk.savingBudget = true
+                            bridge.desktopBudgetCall("desktop.budget.set",
+                                { cpu_percent: cpuBudget.value, memory_mib: memBudget.value })
+                        }
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: dk.budgetError !== ""
+                    text: dk.budgetError
+                    wrapMode: Text.Wrap
+                    color: Tokens.faint
+                    font.family: Theme.fontSans
+                }
                 Text { visible: dk.bots.length === 0; text: bridge.connected ? "Loading your team…" : "cindro-core isn’t reachable, so no desktops can stream."
                        color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 13 }
                 GridLayout {
@@ -664,6 +766,14 @@ Item {
                                     Text { text: idn.name || modelData.id; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
                                     Item { Layout.fillWidth: true }
                                     Chip { text: th.live ? "streaming" : "asleep"; kind: th.live ? "ok" : "" }
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: text !== ""
+                                    text: dk.usageLabel(modelData.id)
+                                    color: Tokens.mut
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
                                 }
                             }
                             MouseArea { id: dkMa; anchors.fill: parent; hoverEnabled: true }

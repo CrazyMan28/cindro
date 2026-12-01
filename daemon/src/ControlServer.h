@@ -698,6 +698,7 @@ private:
 
     // Wave 5: nested agent desktop status + real-session take-over.
     Response handleAgentDesktopInfo(const Request &req);
+    Response handleDesktopBudget(const Request &req);
     Response handleTakeOverRequest(const Request &req);
     // Esc / "stop" on the take-over overlay: cancel WHATEVER session is currently
     // driving the real screen (not necessarily the caller's), so Esc always stops it.

@@ -34,6 +34,8 @@
 #include <QStringList>
 #ifdef Q_OS_LINUX
 #include "jarvis/DesktopPool.h"
+#include "jarvis/DesktopResources.h"
+#include <QJsonArray>
 #include <QSet>
 #endif
 #include <map>
@@ -102,6 +104,11 @@ public:
     AgentDesktopInfo ensureForBot(const QString &sessionId, const QString &botId,
                                   const QString &trustDomain, QString *err = nullptr);
     void setActiveLimit(int limit) { m_pool.setLimit(limit); }
+    void requireResourceControl() { m_requireResources = true; }
+    bool requiresResourceControl() const { return m_requireResources; }
+    bool changeResourceBudget(const DesktopBudget &budget, QString *error = nullptr);
+    DesktopBudget resourceBudget() const { return m_budget; }
+    QJsonArray resourceUsage() const;
     void setProtectedSessions(const QStringList &sessions, bool protectAll = false);
     bool suspendSession(const QString &sessionId);
     void touchSession(const QString &sessionId);
@@ -156,6 +163,7 @@ private:
         QString confPath;
         QString profileDir;
         QByteArray scope;
+        DesktopResources resources;
         bool suspended = false;
         bool freeze(bool on);
         QMap<int, QString> browserPairings;
@@ -192,6 +200,8 @@ private:
                                    const QString &trustDomain, QString *err);
     bool reserveActiveSlot(const QString &ownerKey);
     DesktopPool m_pool;
+    DesktopBudget m_budget;
+    bool m_requireResources = false;
     QSet<QString> m_protectedOwners;
 #endif
     // Poll GET <base>/health (bearer) until 200 or timeout.

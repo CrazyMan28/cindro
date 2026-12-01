@@ -881,6 +881,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("plugins.catalog") ||
         method == QStringLiteral("devices.list") ||
         method == QStringLiteral("agent_desktop.info") ||
+        method == QStringLiteral("desktop.list") || method == QStringLiteral("desktop.budget.get") ||
         method == QStringLiteral("file.get") || method == QStringLiteral("attachment.get") ||
         method == QStringLiteral("approval.pending") ||
         method == QStringLiteral("killswitch.list") || method == QStringLiteral("incidents.list") ||
@@ -891,6 +892,7 @@ QString DeviceServer::tierFor(const QString &method)
     // E10.01: proven by the keys' own signatures (+ pairing window / old key / PIN).
     if (method == QStringLiteral("device.approval_key.register") ||
         method == QStringLiteral("recovery_pin.set") || // E21.05 phone setup
+        method == QStringLiteral("desktop.budget.set") ||
         method == QStringLiteral("killswitch.clear") || method == QStringLiteral("domains.set") ||
         method == QStringLiteral("domains.clear") || method == QStringLiteral("snapshot.restore"))
         return QStringLiteral("biometric");
@@ -1160,6 +1162,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("plugins.set_enabled"), QStringLiteral("plugins.remove"),
         QStringLiteral("devices.pair_start"), QStringLiteral("devices.list"),
         QStringLiteral("devices.revoke"),  QStringLiteral("agent_desktop.info"),
+        QStringLiteral("desktop.list"), QStringLiteral("desktop.budget.get"), QStringLiteral("desktop.budget.set"),
         QStringLiteral("take_over.request"),
         // 2FA + fingerprint cross-device unlock: the phone approves/denies a
         // desktop sign-in after a fresh BiometricPrompt (biometric tier).

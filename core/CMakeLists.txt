@@ -638,6 +638,11 @@ add_executable(memory_bench tests/memory_bench.cpp)
 target_link_libraries(memory_bench PRIVATE jarvis-core Qt6::Core)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(jarvis-core PRIVATE src/DesktopResources.cpp)
+    add_executable(desktop_resources_test tests/desktop_resources_test.cpp)
+    target_link_libraries(desktop_resources_test PRIVATE jarvis-core)
+    add_test(NAME desktop_resources_test COMMAND desktop_resources_test)
+
     add_executable(agent_desktop_test tests/agent_desktop_test.cpp)
     target_link_libraries(agent_desktop_test PRIVATE jarvis-core)
     add_test(NAME agent_desktop_test COMMAND agent_desktop_test)
