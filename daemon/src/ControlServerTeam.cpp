@@ -17,6 +17,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QTimer>
 #include <QUuid>
 
@@ -166,10 +167,10 @@ QString ControlServer::ensureStanding(const QString &botId, QString *err)
 QString ControlServer::inboxRefusal(const QString &from, const QString &to)
 {
     const auto f = m_team.bot(from), t = m_team.bot(to);
-    if (t && t->archived)
-        return QStringLiteral("that bot is archived");
     if (from == QStringLiteral("user") || from == QStringLiteral("system"))
         return {};
+    if (t && t->archived)
+        return QStringLiteral("that bot is archived");
     if (!f || f->archived)
         return QStringLiteral("sender is not an active bot");
     if (to == QStringLiteral("user"))
@@ -216,9 +217,13 @@ void ControlServer::finishInboxWake(const QString &sessionId)
 
 void ControlServer::deliverInbox()
 {
-    if (!m_team.isOpen() || m_emergency.isEngaged())
+    if (!m_team.isOpen() || m_emergency.isEngaged() || m_deliveringInbox)
         return;
-    for (const InboxMessage &m : m_team.queued(100)) {
+    QScopedValueRollback guard(m_deliveringInbox, true);
+    constexpr int pageSize = 100;
+    const auto queued = m_team.queued(pageSize, m_inboxCursor);
+    m_inboxCursor = queued.size() == pageSize ? queued.back().id : 0;
+    for (const InboxMessage &m : queued) {
         if (m_inboxRetryAt.value(m.id) > QDateTime::currentMSecsSinceEpoch() || !inboxRefusal(m.from, m.toAgent).isEmpty())
             continue;
         if (m.toAgent == QStringLiteral("user")) {
@@ -230,6 +235,8 @@ void ControlServer::deliverInbox()
                             m.body.left(200));
             continue;
         }
+        if (const auto recipient = m_team.bot(m.toAgent); !recipient || recipient->archived)
+            continue;
         QString target = m.toSession;
         if (target.isEmpty()) {
             QString err;
@@ -1027,6 +1034,8 @@ Response ControlServer::dispatchTeam(const Request &req, bool nativeRouting)
         const QString who = human ? (str(p, "agent").isEmpty() ? QStringLiteral("user") : str(p, "agent")) : callerBot(p);
         QJsonArray arr;
         for (const InboxMessage &x : m_team.messages(who, str(p, "state"), p.value(QStringLiteral("limit")).toInt(100))) {
+            if (!human && x.state == QStringLiteral("queued") && !inboxRefusal(x.from, x.toAgent).isEmpty())
+                continue;
             QJsonObject message = x.toJson();
             if (human && who == QStringLiteral("user")) {
                 if (auto sender = m_team.bot(x.from)) {
@@ -1057,7 +1066,8 @@ Response ControlServer::dispatchTeam(const Request &req, bool nativeRouting)
         const QString who = human ? QString() : callerBot(p);
         QJsonArray arr;
         for (const InboxMessage &x : m_team.thread(str(p, "thread")))
-            if (who.isEmpty() || x.toAgent == who || x.from == who)
+            if (who.isEmpty() || ((x.toAgent == who || x.from == who) &&
+                (x.state != QStringLiteral("queued") || x.from == who || inboxRefusal(x.from, x.toAgent).isEmpty())))
                 arr.append(x.toJson());
         return ok(QJsonObject{{QStringLiteral("messages"), arr}});
     }

@@ -539,9 +539,10 @@ class ChatViewModel(
 
     private fun fold(ev: BrainEvent) {
         val live = historyReplayed && replayState == null
+        val standaloneMessage = ev.kind == "message" && (ev.role == "teammate" || ev.str("source") == "reminder")
         // Any live, non-terminal event means the model is working — don't rely on
         // turn_started alone (older daemons never sent one for Claude brains).
-        if (live && ev.kind != "final" && ev.kind != "error" && ev.kind !in listOf("usage", "chat_card", "widget_state", "attachment")
+        if (live && !standaloneMessage && ev.kind != "final" && ev.kind != "error" && ev.kind !in listOf("usage", "chat_card", "widget_state", "attachment")
             && !_uiState.value.busy) {
             _uiState.update { it.copy(busy = true) }
         }
@@ -559,12 +560,13 @@ class ChatViewModel(
             }
             "thinking" -> ev.text?.let { chunk -> appendOrAppendThinking(chunk) }
             "message" -> {
-                freezeThinking()
                 val role = ev.role ?: "assistant"
-                if (role == "assistant") lastAssistantText = ev.text
+                val turnReply = role == "assistant" && !standaloneMessage
+                if (!standaloneMessage) freezeThinking()
+                if (turnReply) lastAssistantText = ev.text
                 // Live assistant replies stream in with a typewriter reveal; the
                 // history replay (and user echoes) render fully at once.
-                val streaming = live && role == "assistant" && _uiState.value.partial.isEmpty()
+                val streaming = live && turnReply && _uiState.value.partial.isEmpty()
                 val messageId = ev.str("message_id")?.takeIf { it.isNotBlank() }
                 val item = ChatItem.Message(
                     id = messageId?.let { "message-$it" } ?: nextId(),
@@ -576,7 +578,7 @@ class ChatViewModel(
                 _uiState.update { state ->
                     val index = if (messageId == null) -1 else state.items.indexOfFirst { it.id == item.id }
                     state.copy(
-                        partial = if (role == "assistant") "" else state.partial,
+                        partial = if (turnReply) "" else state.partial,
                         items = if (index < 0) state.items + item else
                             state.items.toMutableList().apply { set(index, item) },
                     )

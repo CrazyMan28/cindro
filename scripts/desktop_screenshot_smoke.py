@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise real private desktop screenshots, chat attachments, and restart replay.
 
-Requires Sway, grim, and a packaged engine or a provisioned computer-use checkout.
+Requires Sway, grim, pgrep, and a packaged engine or a provisioned computer-use checkout.
 Pass --model to ask a running local Ollama model to choose the sharing tool.
 
 env -u PYTHONPATH uv run --with 'websockets,pynacl,pillow' python scripts/desktop_screenshot_smoke.py
@@ -62,11 +62,11 @@ async def run(lab, model):
                   if model else "Reply with Ready.")
         sent = await admin.call("session.send", {**params, "text": prompt}, timeout=90)
         assert sent.get("accepted"), sent
-        diagnostics = await admin.call("session.diagnostics", params)
-        assert diagnostics.get("desktop_state") == "running", diagnostics
         finished = await wait_for(lambda: any(e["ev"]["kind"] == "final" for e in admin.session_events(sid)),
                                   600 if model else 30)
         assert finished, "The executive turn did not finish"
+        diagnostics = await admin.call("session.diagnostics", params)
+        assert diagnostics.get("desktop_state") == "running", diagnostics
         if model:
             added = attachments(admin, sid)
             calls = [entry["ev"].get("name") for entry in admin.session_events(sid)

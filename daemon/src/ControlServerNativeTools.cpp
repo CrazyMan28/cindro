@@ -150,11 +150,12 @@ const QList<NativeTool> &registry()
 
 QString nameOf(const NativeTool &tool) { return QStringLiteral("native__") + QLatin1String(tool.name); }
 
-QJsonObject waitingForApproval(const QString &id)
+QJsonObject waitingForApproval(const QString &id, bool retainsReadResult)
 {
     return {{QStringLiteral("state"), QStringLiteral("needs_approval")}, {QStringLiteral("approval_id"), id},
-            {QStringLiteral("next_step"), QStringLiteral(
-                "Tell the user this is waiting for approval. Cindro will run the approved action automatically. Do not call it again.")}};
+            {QStringLiteral("next_step"), retainsReadResult ? QStringLiteral(
+                "Cindro will run this read automatically after approval. The same call in this turn can retrieve its saved result.") :
+                QStringLiteral("Tell the user this is waiting for approval. Cindro will run the approved action automatically. Do not call it again.")}};
 }
 
 QString category(Family family)
@@ -324,15 +325,9 @@ void ControlServer::finishApprovalExecution(const QString &id, const Response &r
     const auto approval = m_approvalStore.get(id);
     if (!approval)
         return;
-    const auto action = approval->payload.value(QStringLiteral("binding")).toObject().value(QStringLiteral("action")).toObject();
-    const bool hasResult = PolicyEngine::isMutation(action.value(QStringLiteral("tool")).toString()) ||
-        approval->payload.value(QStringLiteral("action_execution")).toObject().value(QStringLiteral("gateway")).toBool();
-    QJsonObject details;
-    if (ok)
-        details = hasResult ? redactNativeToolResult(result.result) : QJsonObject{{QStringLiteral("state"), QStringLiteral("completed")}};
-    else
-        details = {{QStringLiteral("error"), Redactor::redact(result.errorMessage).left(400)}};
-    if (QJsonDocument(details).toJson(QJsonDocument::Compact).size() > 32768)
+    QJsonObject details = ok ? redactNativeToolResult(result.result) : QJsonObject{
+        {QStringLiteral("error"), Redactor::redact(result.errorMessage).left(400)}};
+    if (QJsonDocument(details).toJson(QJsonDocument::Compact).size() > 256 * 1024)
         details = {{QStringLiteral("state"), QStringLiteral("completed")}};
     if (!m_approvalStore.finishExecution(id, ok, details))
         return;
@@ -664,14 +659,20 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     if (decision.decision == QStringLiteral("deny"))
         return fail("policy_denied", decision.reason);
     const QString requestHash = approvalRequestHash(row.id, name, inputArgs);
+    const bool retainsReadResult = !PolicyEngine::isMutation(method);
     if (!continuation) {
         if (const auto previous = recentApprovalExecution(row.id, requestHash, action.hash())) {
             if (previous->isPending())
-                return ok(waitingForApproval(previous->id));
+                return ok(waitingForApproval(previous->id, retainsReadResult));
             if (previous->state != QStringLiteral("allow"))
                 return fail("approval_refused", QStringLiteral("This request is %1.").arg(previous->state));
-            if (previous->execution == QStringLiteral("completed"))
+            if (previous->execution == QStringLiteral("completed")) {
+                const auto binding = previous->payload.value(QStringLiteral("binding")).toObject();
+                if (retainsReadResult && (binding.value(QStringLiteral("action_hash")).toString() != action.hash() ||
+                    binding.value(QStringLiteral("policy_rev")).toInteger() != decision.policyRev))
+                    return fail("approval_changed", QStringLiteral("Permissions changed after the approved action. Request a fresh read."));
                 return ok(previous->executionResult);
+            }
             if (previous->execution == QStringLiteral("failed"))
                 return fail("approval_execution_failed", previous->executionResult.value(QStringLiteral("error")).toString());
             return ok({{QStringLiteral("state"), previous->execution == QStringLiteral("ready")
@@ -753,7 +754,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             QJsonArray{QStringLiteral("Allow"), QStringLiteral("Deny")}, card.value(QStringLiteral("risk")).toString(), payload, 10 * 60 * 1000);
         if (approval.isEmpty())
             return fail("approval_unavailable", QStringLiteral("Cindro could not create the approval request."));
-        return ok(waitingForApproval(approval));
+        return ok(waitingForApproval(approval, retainsReadResult));
     }
 
     switch (tool.family) {

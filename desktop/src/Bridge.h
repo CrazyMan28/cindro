@@ -16,6 +16,7 @@ class QTcpServer;
 #include <QtQml/qqmlregistration.h>
 
 #include <functional>
+#include <utility>
 
 #include "jarvis/ClientOutbox.h"
 #include "RemoteServer.h"

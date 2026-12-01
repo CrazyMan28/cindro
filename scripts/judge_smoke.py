@@ -115,6 +115,10 @@ async def smoke(d):
         ok(st.get("state") == "ready" and st.get("shadow") is False, "operator check recovers without changing or repromoting the profile", st)
         r = await eng.call("policy.decide", retry)
         ok(r.get("decision") == "allow", "the exact action is retried after a transient judge failure", r)
+        srv.invalid_verdict = True
+        st = await adm.call("judge.check")
+        ok(st.get("state") == "offline" and "no valid verdict" in st.get("detail", "") and not st.get("cached_verdicts"),
+           "a successful HTTP request without a valid verdict still fails closed", st)
         await adm.call("judge.profile.set", {"profile": {"provider": "claude_cli", "model": "claude"}})
         st = await adm.call("judge.status", {})
         ok(st.get("state") == "unavailable" and "No paired desktop" in st.get("detail", "")

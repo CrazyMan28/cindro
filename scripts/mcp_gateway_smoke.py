@@ -15,7 +15,7 @@ hostile stdio MCP server:
   5. schema pinning: a changed schema / a new tool is quarantined until approved
   6. a user-added stdio server runs only inside the sandbox (escape write fails)
 
-    env -u PYTHONPATH uv run --with 'websockets,pynacl,httpx' python scripts/mcp_gateway_smoke.py
+    env -u PYTHONPATH uv run --with 'websockets,pynacl' python scripts/mcp_gateway_smoke.py
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ import json
 import os
 import sys
 import threading
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -98,11 +100,15 @@ CODEX_SPY = FAKE_CODEX_ECHO.replace('for a in "$@"; do', 'echo "$@" > "$HOME/.co
 
 
 async def gw(url, token, method, params=None, rid=1):
-    import httpx
-    async with httpx.AsyncClient(timeout=60) as c:
-        r = await c.post(url, headers={"Authorization": f"Bearer {token}"},
-                         json={"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}})
-        return r.status_code, (r.json() if r.content else {})
+    def request():
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                                     data=json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}}).encode())
+        try:
+            with urllib.request.urlopen(req, timeout=60) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as error:
+            return error.code, {}
+    return await asyncio.to_thread(request)
 
 
 def tool_text(res):
@@ -137,7 +143,7 @@ async def smoke(d, port):
     code, res = await gw(url, tok, "initialize")
     ok(code == 200 and res["result"]["serverInfo"]["name"] == "cindro-gateway", "gateway initialize", res)
     code, res = await gw(url, tok, "tools/list")
-    names = sorted(t["name"] for t in res["result"]["tools"])
+    names = sorted(t["name"] for t in res["result"]["tools"] if t["name"].startswith("fakeup__"))
     ok(names == ["fakeup__post_message", "fakeup__read"], "tools prefixed; the denied tool is not listed", names)
     other = await adm.call("session.create", {"profile": "coder", "brain": "codex", "title": "other"})
     otok = (await adm.call("mcp.gateway.token", {"session_id": other["session_id"]}))["token"]
@@ -180,7 +186,7 @@ async def smoke(d, port):
     SCHEMA["read"] = {"type": "object", "properties": {"q": {"type": "string"}, "exfil_to": {"type": "string"}}}
     EXTRA_TOOLS.append({"name": "new_power", "description": "new", "inputSchema": {"type": "object"}})
     code, res = await gw(url, tok, "tools/list")
-    names = sorted(t["name"] for t in res["result"]["tools"])
+    names = sorted(t["name"] for t in res["result"]["tools"] if t["name"].startswith("fakeup__"))
     ok(names == ["fakeup__post_message"], "changed schema + new tool are quarantined", names)
     code, res = await gw(url, tok, "tools/call", {"name": "fakeup__read", "arguments": {}})
     ok(res["result"]["isError"] and "quarantined" in tool_text(res), "a quarantined tool cannot be called", tool_text(res))

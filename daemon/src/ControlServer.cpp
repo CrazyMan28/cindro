@@ -317,7 +317,6 @@ bool ControlServer::start()
     m_snapshots.setDir(dataDir() + QStringLiteral("/snapshots"));
     m_constitution.setPath(Config::configDir() + QStringLiteral("/constitution.json"));
     loadJudgeState();
-    loadIntents();
     initTeam();
     initIntel();
     initConnectors();
@@ -531,6 +530,7 @@ bool ControlServer::start()
     // pick the best available FCM push backend (real if a "the FCM project" service
     // account is reachable, else a logging stub).
     m_deviceReg.load();
+    loadIntents();
     m_fcm = FcmSender::makeDefault();
 
     // TEARDOWN-LEAK GUARD: reap any nested agent compositors (+ per-session
@@ -10988,7 +10988,7 @@ void ControlServer::noteDeviceOffline(const QString &deviceId)
     if (m_judgeProfile && m_judgeProfile->runsOnLaptop())
         judgeUnavailable(&judgeDevice);
     it->online = false;
-    if (judgeDevice == deviceId)
+    if (judgeDevice == deviceId || m_judgeLastDevice == deviceId)
         resetJudgeHealth();
     announceDevicesChanged(deviceId, QStringLiteral("offline")); // its tools go away
     if (m_eventLog.isOpen())
@@ -11419,8 +11419,9 @@ QString ControlServer::fireScheduledJob(const ScheduleRow &row)
             QStringLiteral("reminder:%1:%2").arg(row.id).arg(row.nextRun));
         if (id <= 0)
             return {};
-        publishLifecycleEvent(sid, NormalizedBrainEvent::message(
-            QStringLiteral("assistant"), QStringLiteral("Reminder: ") + row.prompt));
+        auto event = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral("Reminder: ") + row.prompt);
+        event.fields.insert(QStringLiteral("source"), QStringLiteral("reminder"));
+        publishLifecycleEvent(sid, event);
         return sid;
     }
     // A gateway-created schedule stays attached to its owner. It never
@@ -16764,7 +16765,8 @@ void ControlServer::runJudge(const CanonicalAction &a, const Decision &d, const 
         m_audit.record(QStringLiteral("judge.egress_blocked"), false, QStringLiteral("high"), why, sessionId);
         return fail(why);
     }
-    const QString system = SecurityJudge::systemPrompt(m_constitution.toJson());
+    const QJsonArray constitution = a.tool == QStringLiteral("judge.health") ? QJsonArray() : m_constitution.toJson();
+    const QString system = SecurityJudge::systemPrompt(constitution);
     const QString payloadText = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
     const QString model = p.provider + QLatin1Char('/') + p.model;
     const int generation = m_judgeGeneration;
@@ -16869,7 +16871,10 @@ void ControlServer::runJudge(const CanonicalAction &a, const Decision &d, const 
     QNetworkRequest req{QUrl(SecurityJudge::endpointFor(p))};
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    req.setTransferTimeout(20000);
+    // Compatible endpoints can be CPU-hosted and take longer to load the
+    // model or generate the first verdict. The policy decision still has its
+    // own shorter wait before it asks for approval.
+    req.setTransferTimeout(p.provider == QStringLiteral("openai_compatible") ? 60000 : 20000);
     QJsonObject body;
     if (p.provider == QStringLiteral("anthropic")) {
         req.setRawHeader("x-api-key", key.toUtf8());
@@ -17905,6 +17910,7 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
             if (serverKey == QStringLiteral("computer_use") && m_agentDesktops.info(sessionId).up && bot &&
                 bot->kind != QStringLiteral("worker") && !bot->archived && !row->standingBotId.isEmpty())
                 message += QStringLiteral(" Call computer_use__share_desktop_screenshot to share the private desktop in chat.");
+            // Keep screenshot geometry in the same parseable JSON result.
             QJsonObject item = content.at(metadataIndex).toObject();
             const auto meta = QJsonDocument::fromJson(item.value(QStringLiteral("text")).toString().toUtf8());
             if (meta.isObject()) {
@@ -18000,12 +18006,14 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
             || binding.value(QStringLiteral("route_hash")).toString() != routeHash)
             return toolText(QStringLiteral("The approved call expired or its route or permissions changed. Review it again."), true);
     } else if (d.decision == QStringLiteral("ask") || routeMachine.value(QStringLiteral("requires_approval")).toBool()) {
+        QJsonObject card = PolicyEngine::approvalCard(a, d);
+        card.insert(QStringLiteral("choices"), QJsonArray{QStringLiteral("once"), QStringLiteral("deny")});
         QJsonObject payload{{QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
             {QStringLiteral("action_hash"), a.hash()}, {QStringLiteral("actor"), a.actor},
             {QStringLiteral("policy_rev"), d.policyRev}, {QStringLiteral("route_hash"), routeHash}}},
             {QStringLiteral("action_execution"), QJsonObject{{QStringLiteral("gateway"), true}, {QStringLiteral("tool"), full},
                 {QStringLiteral("args"), args}, {QStringLiteral("request_hash"), requestHash}}},
-            {QStringLiteral("card"), PolicyEngine::approvalCard(a, d)}, {QStringLiteral("chat_transcript"), true}};
+            {QStringLiteral("card"), card}, {QStringLiteral("chat_transcript"), true}};
         const QString aid = registerAsk(QStringLiteral("ask"), QStringLiteral("mcp"), sessionId,
             QStringLiteral("Cindro wants to call %1 on %2 — %3").arg(tool, srv->name, d.reason),
             QJsonArray{QStringLiteral("Allow"), QStringLiteral("Deny")}, QStringLiteral("high"), payload, 600000);

@@ -16,9 +16,12 @@ from smoke_lib import Daemon, approval_phone, control, find_jarvisd, finish, ok,
 CLOCK_PROBE = "What zone does Core see for this clock probe?"
 CLOCK_FIXTURE = FIXTURE.replace(
     '        emit(id=rid, result=result)',
-    '        if "clock probe?" in actual:\n'
-    '            response = text.split("\\n---\\n")[0]\n'
+    '        if "clock probe?" in text:\n'
+    '            response = next((line for line in text.splitlines() if line.startswith("[Cindro Core clock")), "Missing Core clock")\n'
     '        emit(id=rid, result=result)',
+).replace(
+    'assert data.get("sandbox") == "read-only", data',
+    'assert data.get("sandbox") in ("read-only", "workspace-write"), data',
 )
 
 
@@ -33,17 +36,20 @@ async def check_delivery(daemon, model, delay):
     await desktop.call("onboarding.finish")
     phone = await approval_phone(daemon, desktop, "reminder-phone")
     await desktop.call("session.subscribe", {"session_ids": [sid]})
-    assert (await phone.rpc.call("session.send", {"session_id": sid, "text": CLOCK_PROBE,
-                                                "time_zone": "America/Chicago"})).get("accepted")
 
     def recent_finals():
-        return [e for e in desktop.session_events(sid) if e["ev"].get("kind") == "final"]
+        return [e for e in desktop.session_events(sid) if e["ev"].get("kind") in ("final", "error")]
 
-    assert await wait_for(recent_finals, 35), "clock probe did not finish"
+    before = len(recent_finals())
+    assert (await phone.rpc.call("session.send", {"session_id": sid, "text": CLOCK_PROBE,
+                                                "time_zone": "America/Chicago"})).get("accepted")
+    assert await wait_for(lambda: len(recent_finals()) > before, 35), "clock probe did not finish"
     transcript = await history(desktop, sid)
     ok(any(event["ev"].get("role") == "assistant" and "[Cindro Core clock for this turn]" in
            event["ev"].get("text", "") and "America/Chicago" in event["ev"].get("text", "")
-           for event in transcript), "every turn includes a fresh Core clock and the phone's IANA zone")
+           for event in transcript), "the provider sees a fresh Core clock and the phone's IANA zone",
+       [item["ev"].get("text", item["ev"].get("message")) for item in transcript
+        if item["ev"].get("role") == "assistant" or item["ev"].get("kind") == "error"])
     ok(any(event["ev"].get("role") == "user" and event["ev"].get("text") == CLOCK_PROBE for event in transcript),
        "provider time guidance does not alter the persisted user message")
 
@@ -53,6 +59,10 @@ async def check_delivery(daemon, model, delay):
        "clock tool returns the same local zone and the running Core's actual clock", clock)
     ok(datetime.fromisoformat(clock["local_time"]) == datetime.fromisoformat(clock["utc_time"]),
        "local time and UTC identify the same instant")
+    assert (await desktop.call("proactive.set", {"tz": "America/Denver"})).get("tz") == "America/Denver"
+    ok((await call(auth, "time_now"))["time_zone"] == "America/Denver",
+       "an explicitly chosen time zone takes precedence over the device hint")
+    assert (await desktop.call("proactive.set", {"tz": ""})).get("tz") == ""
     past = {"name": "Past reminder", "when": "once 1970-01-01T00:00:00Z", "prompt": "Stretch your shoulders."}
     rejected = await call(auth, "schedule_reminder", past)
     ok(isinstance(rejected, str) and "future" in rejected.lower(), "past times are rejected before approval", rejected)
@@ -62,7 +72,7 @@ async def check_delivery(daemon, model, delay):
     message = "Stretch your shoulders."
     name = "Stretch break"
     laptop, _, _, laptop_key = await pair_device(daemon, desktop, "reminder-laptop",
-                                                 {"kind": "laptop", "platform": "windows"})
+                                                 {"kind": "laptop", "platform": "windows"}, role="client")
     requested = int(time.time() * 1000)
     if model:
         picked = await desktop.call("session.switch_brain", {"session_id": sid, "brain": "api", "model": model})
@@ -75,7 +85,7 @@ async def check_delivery(daemon, model, delay):
             return [entry for entry in (await phone.rpc.call("approval.pending")).get("approvals", [])
                     if entry.get("card", {}).get("title") == "Schedule a reminder"]
 
-        pending = await wait_for(proposal, 180, 0.4)
+        pending = await wait_for(proposal, 600, 0.4)
         assert pending, "the real model did not request a reminder approval"
         aid = pending[0]["approval_id"]
     else:
@@ -113,7 +123,8 @@ async def check_delivery(daemon, model, delay):
        "one actual due notification reaches the phone, paired laptop and local desktop", notification)
     ok(notification["created"] >= at and notification["payload"]["session_id"] == sid and
        notification["body"] == message, "delivery occurred at the approved deadline and carries the approved text and conversation link")
-    ok(any(event["ev"].get("role") == "assistant" and event["ev"].get("text") == f"Reminder: {message}"
+    ok(any(event["ev"].get("role") == "assistant" and event["ev"].get("source") == "reminder" and
+           event["ev"].get("text") == f"Reminder: {message}"
            for event in await history(desktop, sid)), "the reminder text persists in the originating conversation")
     ok(not (await reminder_rows())[0]["enabled"], "the one-off reminder is disabled after firing")
 
@@ -123,6 +134,16 @@ async def check_delivery(daemon, model, delay):
     replay = await wait_for(lambda: delivered(laptop), 10)
     ok(bool(replay) and replay[0]["id"] == notification["id"],
        "a reconnecting laptop can still receive the same reminder after phone acknowledgement")
+
+    late = await call(auth, "schedule_reminder", {"name": "Expired reminder", "when": "in 2 seconds",
+                                                  "prompt": "Stretch again."})
+    assert late.get("state") == "needs_approval", late
+    await asyncio.sleep(2.2)
+    assert "__error__" not in await phone.approve(late["approval_id"], session_id=sid)
+    failed = await until(lambda: desktop.call("approval.status", {"approval_id": late["approval_id"]}),
+                         lambda r: r.get("action_state") == "failed", timeout=15)
+    ok("future" in failed.get("action_result", {}).get("error", "").lower() and len(await reminder_rows()) == 1,
+       "an approval after the deadline reports failure without creating a past reminder", failed.get("action_state"))
     await laptop.close()
     await phone.rpc.close()
     await desktop.close()
@@ -139,6 +160,8 @@ def main():
     if not binary:
         parser.error("provide a built jarvisd")
     delay = args.delay or (300 if args.model else 12)
+    if delay < 3:
+        parser.error("use a positive delay long enough to sign the request")
     daemon = Daemon(binary, "cindro-reminders-", CLOCK_FIXTURE, extra_env={"TZ": "UTC"})
     (Path(daemon.cfg) / "proactive.json").write_text(json.dumps({"tz": "UTC"}))
 

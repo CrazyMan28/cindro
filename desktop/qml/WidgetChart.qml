@@ -287,7 +287,7 @@ ColumnLayout {
                                 context.lineTo(point.x, point.y)
                             } else if (start !== -1) {
                                 context.stroke()
-                                if (chart.chartType === "area") {
+                                if (chart.chartType === "area" && index - start > 1) {
                                     context.lineTo(coordinates[index - 1].x, base)
                                     context.lineTo(coordinates[start].x, base)
                                     context.closePath()

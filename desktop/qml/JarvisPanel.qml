@@ -376,11 +376,15 @@ Item {
             break
         }
         case "message":
-            panel.freezeThinkingRow()
-            panel.thinking = false
             var msgRole = ev.role !== undefined ? ev.role : "assistant"
-            var partialIndex = msgRole === "assistant" ? panel.rowWithId("message", "__partial__") : -1
-            if (msgRole === "assistant") panel.pendingPartial = ""
+            var standaloneMessage = msgRole === "teammate" || ev.source === "reminder"
+            if (!standaloneMessage) {
+                panel.freezeThinkingRow()
+                panel.thinking = false
+            }
+            var turnReply = msgRole === "assistant" && !standaloneMessage
+            var partialIndex = turnReply ? panel.rowWithId("message", "__partial__") : -1
+            if (turnReply) panel.pendingPartial = ""
             if (partialIndex >= 0) {
                 chatModel.setProperty(partialIndex, "text", ev.text || "")
                 panel.finishPartial()
@@ -587,7 +591,7 @@ Item {
                 break
             }
             case "message":
-                closeThink(ts)
+                if (ev.role !== "teammate" && ev.source !== "reminder") closeThink(ts)
                 rows.push(mk("message", ev.role !== undefined ? "" + ev.role : "assistant",
                              cut(ev, ev.text !== undefined ? "" + ev.text : ""),
                              {toolName: ev.role === "teammate" ? (ev.sender_name || "") : ""}))
@@ -1137,6 +1141,7 @@ Item {
             panel.followTail()
             // optional TTS read-back of the assistant's final message
             if (panel.ttsReadback && ev.kind === "message"
+                && ev.source !== "reminder"
                 && (ev.role === undefined || ev.role === "assistant")
                 && ev.text !== undefined && ("" + ev.text).trim().length > 0)
                 bridge.voiceSpeak(ev.text)

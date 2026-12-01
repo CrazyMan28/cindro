@@ -238,7 +238,7 @@ private fun DrawScope.drawCartesian(series: List<PlotSeries>, kind: String, sele
                         moveTo(first.x, first.y)
                         for (i in start + 1 until end) points[i]?.let { lineTo(it.x, it.y) }
                     }
-                    if (kind == "area") {
+                    if (kind == "area" && end - start > 1) {
                         val fill = Path().apply {
                             addPath(path)
                             lineTo(last.x, size.height - padding)

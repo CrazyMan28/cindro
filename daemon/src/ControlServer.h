@@ -1605,6 +1605,8 @@ private:
     struct InboxWake { InboxMessage message; bool failed = false; };
     QHash<QString, InboxWake> m_inboxWakes;
     QHash<qint64, qint64> m_inboxRetryAt;
+    qint64 m_inboxCursor = 0;
+    bool m_deliveringInbox = false;
     QHash<QString, QString> m_lastToolLabel;             // session -> current activity label
     QHash<QString, QList<QJsonObject>> m_recentDecisions; // session -> recent policy decisions (detail record)
     QHash<QString, QPair<qint64, QString>> m_toolCallStart; // session|call -> (start ms, tool)

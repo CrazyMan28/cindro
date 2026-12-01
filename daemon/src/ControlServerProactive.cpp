@@ -28,7 +28,11 @@ QString str(const QJsonObject &o, const char *k) { return o.value(QString::fromL
 QString videoResource(const QString &name)
 {
     QFile file(QStringLiteral(":/cindro/skills/video/") + name);
-    return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    // Git can check out the resource with CRLF on Windows. The former Python
+    // seed wrote LF, so normalize before comparing the persisted payload.
+    return QString::fromUtf8(file.readAll()).replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
 }
 
 QJsonObject legacyVideoSeed()

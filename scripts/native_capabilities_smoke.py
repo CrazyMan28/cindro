@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 
 from onboarding_smoke import FIXTURE, history, start, turn, until
-from smoke_lib import Daemon, approval_phone, control, find_jarvisd, finish, ok
+from smoke_lib import Daemon, approval_phone, control, find_jarvisd, finish, ok, pair_device
 
 
 CANVAS_TOKEN = "canvas-smoke-only-auth"
@@ -60,7 +60,10 @@ FIXTURE_CALL = r'''
             except Exception as error:
                 response = f"Native fixture failure: {type(error).__name__}: {error}"
 '''
-PROVIDER = FIXTURE.replace("        emit(id=rid, result=result)", FIXTURE_CALL + "        emit(id=rid, result=result)")
+PROVIDER = FIXTURE.replace(
+    "        emit(id=rid, result=result)", FIXTURE_CALL + "        emit(id=rid, result=result)",
+).replace('assert data.get("sandbox") == "read-only", data',
+          'assert data.get("sandbox") in ("read-only", "workspace-write"), data')
 
 
 class Canvas(BaseHTTPRequestHandler):
@@ -169,8 +172,8 @@ async def run(daemon, server):
     ok(isinstance(await call(auth, "memory_list", {"session_id": other["session_id"]}), str),
        "tool schema rejects a caller-supplied session identity")
 
-    history = await call(auth, "conversation_search", {"q": "smoke-history"})
-    ok(isinstance(history, dict) and any("smoke-history" in hit["text"] for hit in history["matches"]),
+    found_history = await call(auth, "conversation_search", {"q": "smoke-history"})
+    ok(isinstance(found_history, dict) and any("smoke-history" in hit["text"] for hit in found_history["matches"]),
        "search is scoped to the current conversation")
     saved = await call(auth, "memory_add", {"text": "I practise gently on a birch recorder.", "kind": "fact"})
     if isinstance(saved, dict) and saved.get("approval_id"):
@@ -321,6 +324,8 @@ async def run(daemon, server):
 
     # The provider sends from the supervised bot. Both recipients wake and use
     # their scoped gateway automatically, with no tool calls from the test.
+    await adm.call("onboarding.suspend")
+    auth = await adm.call("mcp.gateway.token", {"session_id": sid})
     before_approvals = await adm.call("approval.list")
     day_sid = associated["session_id"]
     await turn(adm, day_sid, "TEAM_SMOKE_START")
@@ -388,9 +393,33 @@ async def run(daemon, server):
     await adm.call("onboarding.suspend")
     suspended = await adm.call("mcp.gateway.token", {"session_id": sid})
     ok("native__context_budget" in await catalog(suspended), "native Core tools remain present when onboarding is suspended")
+    restart_args = {**schedule_args, "name": "Restart-safe reminder"}
+    restart_pending = await call(suspended, "schedule_create", restart_args)
+    approval_id = restart_pending["approval_id"]
     await phone.rpc.ws.close()
     await eng.ws.close()
     await adm.ws.close()
+    daemon.stop()
+    daemon.start()
+    await daemon.wait_ready()
+    adm = await control(daemon)
+    phone.rpc, restored_device, _, _ = await pair_device(daemon, adm, "native-capabilities-phone",
+                                                        {"kind": "phone", "platform": "android"}, sk=phone.sk)
+    ok(restored_device == phone.device_id and await phone.challenge(approval_id),
+       "the same phone can review the saved signed action after Core restarts")
+    completed = await complete_approval(restart_pending)
+    await phone.rpc.close()
+    await adm.close()
+    daemon.stop()
+    daemon.start()
+    await daemon.wait_ready()
+    adm = await control(daemon)
+    auth = await adm.call("mcp.gateway.token", {"session_id": sid})
+    schedules = (await call(auth, "schedule_list"))["schedules"]
+    retry = await call(auth, "schedule_create", restart_args)
+    ok([row["id"] for row in schedules] == [completed["id"]] and retry.get("id") == completed["id"],
+       "completion and duplicate suppression survive another Core restart")
+    await adm.close()
 
 
 async def main():

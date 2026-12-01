@@ -140,7 +140,8 @@ bool DeviceServer::start()
         // remote desktop CLIENTS — the local app gets them on the control channel.
         connect(m_control, &ControlServer::adminEvent, this,
                 [this](const QString &event, const QJsonObject &data) {
-            if (event == QStringLiteral("devices.changed") || event == QStringLiteral("approval.resolved"))
+            if (event == QStringLiteral("devices.changed") || event == QStringLiteral("approval.resolved") ||
+                event == QStringLiteral("notify.event"))
                 return; // already fanned out to every authed device
             QJsonObject frame;
             frame.insert(QStringLiteral("v"), 1);
@@ -191,6 +192,8 @@ bool DeviceServer::start()
                 msg.body = n.value(QStringLiteral("body")).toString().left(300);
                 msg.data.insert(QStringLiteral("kind"), QStringLiteral("notify"));
                 msg.data.insert(QStringLiteral("notification_id"), QString::number(n.value(QStringLiteral("id")).toInteger()));
+                if (n.value(QStringLiteral("kind")) == QStringLiteral("reminder"))
+                    msg.data.insert(QStringLiteral("notification_created"), QString::number(n.value(QStringLiteral("created")).toInteger()));
                 // E19.09: the phone picks the channel + face from these
                 msg.data.insert(QStringLiteral("urgency"), n.value(QStringLiteral("urgency")).toString());
                 msg.data.insert(QStringLiteral("agent"), n.value(QStringLiteral("agent")).toString());
