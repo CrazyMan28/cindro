@@ -1,6 +1,7 @@
 #include "Bridge.h"
 #include <algorithm>
 #include "FrameProvider.h"
+#include "jarvis/CliResolve.h"
 #include "jarvis/DataPaths.h"
 #include "jarvis/DesktopFrame.h"
 
@@ -840,16 +841,28 @@ void Bridge::probeLaptopClaude()
     connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus) {
         const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
         m_laptopClaudeVersion = code == 0 ? out.section(QLatin1Char(' '), 0, 0) : QString();
+        if (m_connected && m_remoteAuthed)
+            request(QStringLiteral("device.heartbeat"), laptopCaps(), QStringLiteral("__heartbeat__"));
         proc->deleteLater();
     });
-    connect(proc, &QProcess::errorOccurred, proc, [proc](QProcess::ProcessError) { proc->deleteLater(); });
-    proc->start(QStringLiteral("claude"), {QStringLiteral("--version")});
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart)
+            return;
+        m_laptopClaudeVersion.clear();
+        if (m_connected && m_remoteAuthed)
+            request(QStringLiteral("device.heartbeat"), laptopCaps(), QStringLiteral("__heartbeat__"));
+        proc->deleteLater();
+    });
+    QString program = QStringLiteral("claude");
+    QStringList args{QStringLiteral("--version")};
+    jarvis::resolveCliLaunch(program, args);
+    proc->start(program, args);
 }
 
 QVariantMap Bridge::laptopCaps() const
 {
     if (m_laptopClaudeVersion.isEmpty())
-        return {};
+        return {{QStringLiteral("caps"), QVariantMap{}}};
     const QString cfg = qEnvironmentVariable("CLAUDE_CONFIG_DIR", QDir::homePath() + QStringLiteral("/.claude"));
     const bool signedIn = QFileInfo::exists(cfg + QStringLiteral("/.credentials.json"))
                           || !qEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN").isEmpty()
@@ -1082,6 +1095,7 @@ void Bridge::queueMessageFor(const QString &sessionId, const QString &text, cons
     QVariantMap params;
     params.insert(QStringLiteral("session_id"), sessionId);
     params.insert(QStringLiteral("text"), text);
+    params.insert(QStringLiteral("time_zone"), QString::fromUtf8(QTimeZone::systemTimeZoneId()));
     if (!images.isEmpty()) {
         // Strip the QML-only preview thumbnails — the daemon wants {mime,b64}.
         QVariantList wire;
@@ -1585,7 +1599,8 @@ void Bridge::sendOnboarding(const QString &text)
     if (m_onboardingSession.isEmpty() || text.trimmed().isEmpty())
         return;
     m_outbox.enqueue(QStringLiteral("session.send"), QJsonObject{
-        {QStringLiteral("session_id"), m_onboardingSession}, {QStringLiteral("text"), text}});
+        {QStringLiteral("session_id"), m_onboardingSession}, {QStringLiteral("text"), text},
+        {QStringLiteral("time_zone"), QString::fromUtf8(QTimeZone::systemTimeZoneId())}});
     emit outboxChanged();
     flushOutbox();
 }
@@ -2430,6 +2445,7 @@ void Bridge::policyCall(const QString &method, const QVariantMap &params)
         QStringLiteral("grants.revoke"), QStringLiteral("grants.set_agent"),
         // E09
         QStringLiteral("policy.decisions"), QStringLiteral("judge.status"), QStringLiteral("judge.profile.set"),
+        QStringLiteral("judge.check"),
         QStringLiteral("judge.promote"), QStringLiteral("judge.demote"), QStringLiteral("constitution.list"),
         QStringLiteral("constitution.set"), QStringLiteral("constitution.remove"), QStringLiteral("constitution.rollback"),
         // E24.07 MCP Studio
@@ -2661,15 +2677,18 @@ void Bridge::setNotificationsEnabled(bool enabled)
 
 void Bridge::notify(const QString &title, const QString &body)
 {
-    if (!m_notify)
-        return;
-    if (!hasExecutable(QStringLiteral("notify-send")))
-        return;
+    postDesktopNotification(title, body);
+}
+
+bool Bridge::postDesktopNotification(const QString &title, const QString &body)
+{
+    if (!m_notify || !hasExecutable(QStringLiteral("notify-send")))
+        return false;
     QStringList args;
     args << QStringLiteral("-a") << QStringLiteral("Cindro")
          << (title.isEmpty() ? QStringLiteral("Cindro") : title)
          << body;
-    QProcess::startDetached(QStringLiteral("notify-send"), args);
+    return QProcess::startDetached(QStringLiteral("notify-send"), args);
 }
 
 // ---- Voice dictation (pw-record -> voice.stt; voice.tts -> playback) --------
@@ -5148,8 +5167,7 @@ void Bridge::onTextMessageReceived(const QString &message)
     // ask, phone permission, command scanner, TUI log path, present_plan,
     // install approval). Rendered with the same card as ask_user.
     // E09.07: cindro-core asks this laptop's Claude CLI to judge one action
-    // (tool-less, one shot). The answer goes back as judge.result; any failure
-    // simply never answers (the server times out and fails closed -> ask).
+    // (tool-less, one shot). Report a verdict or a bounded diagnostic to Core.
     {
         const QString evn = obj.value(QStringLiteral("event")).toString();
         if (evn == QStringLiteral("onboarding.changed")) {
@@ -5176,6 +5194,28 @@ void Bridge::onTextMessageReceived(const QString &message)
             emit teamChanged();
             return;
         }
+        if (evn == QStringLiteral("notify.event") && m_notify) {
+            const QJsonObject data = obj.value(QStringLiteral("data")).toObject();
+            const qint64 id = data.value(QStringLiteral("id")).toInteger();
+            if (id > 0 && data.value(QStringLiteral("kind")) == QStringLiteral("reminder")) {
+                QSettings settings;
+                const QString key = QStringLiteral("reminders/shown/") +
+                    (m_remoteMode ? m_remote.pinnedFingerprint() : QStringLiteral("local"));
+                QStringList shown = settings.value(key).toStringList();
+                const QString receipt = QStringLiteral("%1:%2").arg(id).arg(data.value(QStringLiteral("created")).toInteger());
+                if (!shown.contains(receipt)) {
+                    const QString title = data.value(QStringLiteral("title")).toString();
+                    const QString body = data.value(QStringLiteral("body")).toString();
+                    const bool accepted = m_reminderPresenter ? m_reminderPresenter(title, body) : postDesktopNotification(title, body);
+                    if (accepted) {
+                        shown.append(receipt);
+                        while (shown.size() > 100)
+                            shown.removeFirst();
+                        settings.setValue(key, shown);
+                    }
+                }
+            }
+        }
         if (evn == QStringLiteral("auth.health") || evn == QStringLiteral("profile.changed")
             || evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("mode.changed")
             || evn == QStringLiteral("notify.event") || evn == QStringLiteral("auth.chatgpt.login")
@@ -5190,35 +5230,61 @@ void Bridge::onTextMessageReceived(const QString &message)
     if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("judge.request")) {
         const QJsonObject d = obj.value(QStringLiteral("data")).toObject();
         const QString rid = d.value(QStringLiteral("request_id")).toString();
+        const auto report = [this, rid](const QString &text, const QString &error) {
+            request(QStringLiteral("judge.result"), {{QStringLiteral("request_id"), rid},
+                    {QStringLiteral("text"), text.left(4000)}, {QStringLiteral("error"), error}},
+                    QStringLiteral("__heartbeat__"));
+        };
+        const QString model = d.value(QStringLiteral("model")).toString();
+        static const QRegularExpression modelName(QRegularExpression::anchoredPattern(QStringLiteral("[a-zA-Z0-9_.:/-]{1,128}")));
+        if (!model.isEmpty() && !modelName.match(model).hasMatch()) {
+            report({}, QStringLiteral("provider_failed"));
+            return;
+        }
         auto *proc = new QProcess(this);
-        proc->setProgram(QStringLiteral("claude"));
         // Tool-less and context-free: no built-in tools (--tools ""), every tool
         // also explicitly disallowed (belt and braces for older CLIs), no MCP
         // servers, and an empty throw-away cwd so no project CLAUDE.md / files load.
-        proc->setArguments({QStringLiteral("-p"), QStringLiteral("--output-format"), QStringLiteral("text"),
-                            QStringLiteral("--tools"), QString(),
+        QString program = QStringLiteral("claude");
+        QStringList args{QStringLiteral("-p"), QStringLiteral("--output-format"), QStringLiteral("text"),
+                            QStringLiteral("--tools="), QStringLiteral("--setting-sources="),
                             QStringLiteral("--strict-mcp-config"), QStringLiteral("--disallowedTools"),
                             QStringLiteral("Bash,Write,Edit,MultiEdit,NotebookEdit,Task,Agent,WebFetch,WebSearch,"
-                                           "Read,Glob,Grep,LS,TodoWrite")});
+                                           "Read,Glob,Grep,LS,TodoWrite")};
+        if (!model.isEmpty())
+            args << QStringLiteral("--model=") + model;
+        jarvis::resolveCliLaunch(program, args);
         auto *cwd = new QTemporaryDir();
-        if (cwd->isValid())
-            proc->setWorkingDirectory(cwd->path());
+        if (!cwd->isValid()) {
+            delete cwd;
+            proc->deleteLater();
+            report({}, QStringLiteral("launch_failed"));
+            return;
+        }
+        proc->setWorkingDirectory(cwd->path());
         connect(proc, &QObject::destroyed, proc, [cwd] { delete cwd; });
         auto *timer = new QTimer(proc);
         timer->setSingleShot(true);
-        connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
-        connect(proc, &QProcess::finished, this, [this, proc, rid](int code, QProcess::ExitStatus st) {
+        connect(timer, &QTimer::timeout, proc, [proc] { jarvis::killProcessTree(proc); });
+        connect(proc, &QProcess::errorOccurred, this, [proc, report](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) {
+                proc->deleteLater();
+                report({}, QStringLiteral("launch_failed"));
+            }
+        });
+        connect(proc, &QProcess::finished, this, [proc, timer, report](int code, QProcess::ExitStatus st) {
             const QString out = QString::fromUtf8(proc->readAllStandardOutput());
             proc->deleteLater();
             if (st == QProcess::NormalExit && code == 0 && !out.trimmed().isEmpty())
-                request(QStringLiteral("judge.result"),
-                        QVariantMap{{QStringLiteral("request_id"), rid}, {QStringLiteral("text"), out.left(4000)}});
+                report(out, {});
+            else
+                report({}, timer->isActive() ? QStringLiteral("provider_failed") : QStringLiteral("timeout"));
         });
-        proc->start();
+        timer->start(40000);
+        proc->start(program, args);
         proc->write((d.value(QStringLiteral("system")).toString() + QStringLiteral("\n\n")
                      + d.value(QStringLiteral("payload")).toString()).toUtf8());
         proc->closeWriteChannel();
-        timer->start(40000);
         return;
     }
     if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("approval.requested")) {

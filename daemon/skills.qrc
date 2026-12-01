@@ -1,5 +1,8 @@
 <RCC>
     <qresource prefix="/cindro/skills">
         <file alias="executive-onboarding/SKILL.md">skills/executive-onboarding/SKILL.md</file>
+        <file alias="video/SKILL.md">skills/video/SKILL.md</file>
+        <file alias="video/watch-video.md">skills/video/watch-video.md</file>
+        <file alias="video/setup-video-vision.md">skills/video/setup-video-vision.md</file>
     </qresource>
 </RCC>

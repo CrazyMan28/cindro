@@ -561,21 +561,22 @@ class ChatViewModel(
             "message" -> {
                 freezeThinking()
                 val role = ev.role ?: "assistant"
-                if (role != "user") lastAssistantText = ev.text
+                if (role == "assistant") lastAssistantText = ev.text
                 // Live assistant replies stream in with a typewriter reveal; the
                 // history replay (and user echoes) render fully at once.
-                val streaming = live && role != "user" && _uiState.value.partial.isEmpty()
-                val messageId = ev.str("message_id")?.takeIf { role == "user" && it.isNotBlank() }
+                val streaming = live && role == "assistant" && _uiState.value.partial.isEmpty()
+                val messageId = ev.str("message_id")?.takeIf { it.isNotBlank() }
                 val item = ChatItem.Message(
                     id = messageId?.let { "message-$it" } ?: nextId(),
                     role = role,
                     text = ev.text.orEmpty(),
                     streaming = streaming,
+                    senderName = ev.str("sender_name"),
                 )
                 _uiState.update { state ->
                     val index = if (messageId == null) -1 else state.items.indexOfFirst { it.id == item.id }
                     state.copy(
-                        partial = if (role == "user") state.partial else "",
+                        partial = if (role == "assistant") "" else state.partial,
                         items = if (index < 0) state.items + item else
                             state.items.toMutableList().apply { set(index, item) },
                     )
@@ -652,7 +653,8 @@ class ChatViewModel(
                         val card = display.copy(challenge = pending?.challenge,
                             choices = pending?.choices ?: display.choices)
                         upsertApproval(ChatItem.Approval("approval-$id", id, card.why.ifBlank { card.title },
-                            card.risk, resolved = if (pending == null) "closed" else null, card = card))
+                            card.risk, resolved = if (pending == null) "closed" else null, card = card,
+                            actionState = ev.str("action_state"), actionError = ev.str("action_error")))
                     }
                 }
             }

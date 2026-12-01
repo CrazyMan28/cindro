@@ -67,6 +67,9 @@ def serve_fake(style: str) -> tuple[ThreadingHTTPServer, int]:
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            if status := getattr(self.server, "error_status", 0):
+                self.send_error(status)
+                return
             payload = json.loads(body["messages"][-1]["content"])
             out = json.dumps({"choices": [{"message": {"role": "assistant",
                                                         "content": json.dumps(fake_verdict(style, payload))}}]}).encode()

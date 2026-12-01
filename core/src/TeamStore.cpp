@@ -399,6 +399,16 @@ qint64 TeamStore::send(const InboxMessage &m, bool *duplicate)
     return q.lastInsertId().toLongLong();
 }
 
+std::optional<InboxMessage> TeamStore::message(qint64 id)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM agent_messages WHERE id=?").arg(QLatin1String(kMsgCols)));
+    q.addBindValue(id);
+    if (!q.exec() || !q.next())
+        return std::nullopt;
+    return msgFrom(q);
+}
+
 QVector<InboxMessage> TeamStore::messages(const QString &toAgent, const QString &state, int limit)
 {
     QVector<InboxMessage> out;
@@ -480,8 +490,15 @@ bool TeamStore::markDelivered(qint64 id)
     return q.exec() && q.numRowsAffected() == 1;
 }
 
-bool TeamStore::ack(qint64 id, const QString &byAgent)
+bool TeamStore::ack(qint64 id, const QString &byAgent, bool currentTurn)
 {
+    const auto record = message(id);
+    if (!record || (!byAgent.isEmpty() && record->toAgent != byAgent))
+        return false;
+    if (record->state == QStringLiteral("acked"))
+        return true;
+    if (!byAgent.isEmpty() && !currentTurn && record->state != QStringLiteral("delivered"))
+        return false;
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("UPDATE agent_messages SET state='acked', acked_at=? WHERE id=? AND state<>'acked'%1")
                   .arg(byAgent.isEmpty() ? QString() : QStringLiteral(" AND to_agent=?")));

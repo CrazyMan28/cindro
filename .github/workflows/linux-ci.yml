@@ -82,6 +82,8 @@ jobs:
           python3 scripts/onboarding_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/onboarding_pair_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/native_capabilities_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/reminder_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/video_review_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/chat_widgets_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/phone_setup_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/workspace_conflict_smoke.py --jarvisd build/daemon/jarvisd

@@ -321,7 +321,7 @@ public:
     bool sendToSession(const QString &sessionId, const QString &text,
                        const QStringList &images, QString *err,
                        const QString &turnSource = {}, const QString &scheduleId = {},
-                       bool setupRetry = false, const QString &messageId = {});
+                       bool setupRetry = false, const QString &messageId = {}, const QString &clientTimeZone = {});
     bool cancelSession(const QString &sessionId, QString *err);
     // Permanently delete a session: cancel/tear down its live brain + nested
     // desktop first, then drop the row + its event stream from the store.
@@ -400,7 +400,8 @@ signals:
     void notifyEvent(const QJsonObject &notification);
     void deviceKilled(const QString &deviceId); // E11.02: close its sockets (not a revoke)
     // E09.07: ask the laptop (a client device) to run the Claude CLI judge.
-    void judgeToLaptop(const QString &requestId, const QString &system, const QString &payload);
+    void judgeToLaptop(const QString &deviceId, const QString &requestId, const QString &model,
+                       const QString &system, const QString &payload);
     // E05.03: an approval was resolved (first-valid-wins) — the device channel
     // fans {approval_id, decision, session_id, by_device} to every authed device.
     void approvalResolved(const QJsonObject &ev);
@@ -1169,11 +1170,22 @@ private:
     std::optional<JudgeProfile> m_judgeProfile;
     QHash<QString, JudgeVerdict> m_judgeCache;          // hash:rev:intent -> verdict
     QSet<QString> m_judgeInflight;
+    int m_judgeGeneration = 0;
+    bool m_judgeChecking = false;
+    qint64 m_judgeLastCheckedAt = 0;
+    QString m_judgeLastDevice;
+    QString m_judgeLastError;
+    QString m_judgeConfigError;
+    bool m_judgeLegacyCredential = false;
     void saveIntents();
     void loadIntents();
     QHash<QString, IntentEnvelope> m_intents;           // session -> envelope
     QHash<QString, QString> m_sessionSchedule;          // session -> schedule id (unattended)
-    struct JudgeWait { std::function<void(const JudgeVerdict &)> done; QTimer *timer = nullptr; };
+    struct JudgeWait {
+        std::function<void(const JudgeVerdict &)> done;
+        QTimer *timer = nullptr;
+        QString deviceId;
+    };
     QHash<QString, JudgeWait> m_judgeLaptopWaits;       // request id -> waiter
     QJsonObject m_judgeEval;                            // last eval report
     // E24 gateway state.
@@ -1184,11 +1196,11 @@ private:
     QHash<QString, QJsonObject> m_sessionDiagnostics;
     Response handleSessionDiagnostics(const Request &req);
     QJsonObject m_toolPins;                             // "server/tool" -> {schema_hash, approved_at, state}
-    QHash<QString, QString> m_gatewayApprovals;         // session|action hash -> approval id
     void startGateway();
     void onGatewayConnection();
     QJsonObject gatewayHandle(const QString &sessionId, const QJsonObject &rpc,
-                              const std::function<void(const QJsonObject &)> &reply);
+                              const std::function<void(const QJsonObject &)> &reply,
+                              const ApprovalRow *continuation = nullptr);
     McpServerRow resolveMcpUpstream(McpServerRow server) const;
     std::optional<McpServerRow> gatewayDesktop(const QString &sessionId, const QString &key);
     bool gatewayTeamAllowed(const SessionRow &row);
@@ -1201,7 +1213,14 @@ private:
                                    bool executive, const QString &scope);
     CanonicalAction nativeToolAction(const SessionRow &row, const QString &name, const QJsonObject &args);
     Response callNativeTool(const SessionRow &row, const QString &name, const QJsonObject &args,
-                            const std::function<void(const Response &)> &complete);
+                            const std::function<void(const Response &)> &complete,
+                            const ApprovalRow *continuation = nullptr);
+    void runApprovalExecution(const QString &id);
+    void finishApprovalExecution(const QString &id, const Response &result);
+    void publishApprovalExecution(const ApprovalRow &row, const QString &state);
+    QString approvalRequestHash(const QString &sessionId, const QString &tool, const QJsonObject &args) const;
+    std::optional<ApprovalRow> recentApprovalExecution(const QString &sessionId, const QString &requestHash,
+                                                       const QString &actionHash);
     Response renderChatWidget(const SessionRow &row, const QJsonObject &args);
     Response shareDesktopScreenshot(const SessionRow &row, const QJsonObject &args);
     void updateChatWidgetViews();
@@ -1220,13 +1239,17 @@ private:
                         std::function<void(bool, const QString &)> done);
     QString sessionBot(const QString &sessionId);
     QString judgeKey(const QString &actionHash, int rev, const QString &sessionId) const;
+    QString judgeUnavailable(QString *laptopDevice = nullptr) const;
+    QJsonObject judgeStatus() const;
+    QString judgeCredentialSlot() const;
+    void resetJudgeHealth();
     void runJudge(const CanonicalAction &a, const Decision &d, const QString &sessionId,
                   std::function<void(const JudgeVerdict &)> done);
     void noteIntent(const QString &sessionId, const QString &text, const QString &trigger,
                     const QString &scheduleId = QString());
     Response dispatchJudge(const Request &req);
     void loadJudgeState();
-    void saveJudgeState();
+    bool saveJudgeState();
     std::unique_ptr<RecoveryPin> m_recoveryPin;
     QHash<QString, ApprovalChallenge> m_challenges;
     QSet<QString> m_usedApprovalNonces;
@@ -1316,6 +1339,7 @@ private:
         QString source;
         QString scheduleId;
         QString messageId;
+        QString clientTimeZone;
     };
     QHash<QString, HeldTurn> m_injectionHeld;
     // Turns the user sent while the brain was still busy; flushed on turnFinished
@@ -1578,6 +1602,9 @@ private:
 
     // ---- E13 the team (ControlServerTeam.cpp) ---------------------------------
     TeamStore m_team;
+    struct InboxWake { InboxMessage message; bool failed = false; };
+    QHash<QString, InboxWake> m_inboxWakes;
+    QHash<qint64, qint64> m_inboxRetryAt;
     QHash<QString, QString> m_lastToolLabel;             // session -> current activity label
     QHash<QString, QList<QJsonObject>> m_recentDecisions; // session -> recent policy decisions (detail record)
     QHash<QString, QPair<qint64, QString>> m_toolCallStart; // session|call -> (start ms, tool)
@@ -1587,7 +1614,7 @@ private:
     QHash<QString, QJsonObject> m_heldTurnData;
     QHash<QString, QStringList> m_hiddenSuggestions;     // bot -> hidden suggestion ids
     void initTeam();
-    Response dispatchTeam(const Request &req);
+    Response dispatchTeam(const Request &req, bool nativeRouting = false);
     void bindSessionBot(const QString &sid, const QString &agentName, const QString &parentSid,
                         const QString &standingBotId);
     QString botOf(const QString &sid);
@@ -1595,6 +1622,8 @@ private:
     QString ensureStanding(const QString &botId, QString *err = nullptr);
     void deliverInbox();
     QString inboxRefusal(const QString &from, const QString &to);
+    QString inboxDomain(const QString &id);
+    void finishInboxWake(const QString &sessionId);
     QJsonObject botPanel(const BotRow &b);
     QJsonObject botFaceJson(const BotRow &b);
     void syncHeldQueues();
@@ -1644,10 +1673,14 @@ public:
 private:
     ProactiveStore m_proactive;
     QJsonObject m_proactiveCfg;
+    QHash<QString, QString> m_clientTimeZones;
     qint64 m_lastDigestAt = 0;
     void initProactive();
     Response dispatchProactive(const Request &req);
     void saveProactiveCfg();
+    QString preferredTimeZone(const QString &sessionId = {}) const;
+    QJsonObject currentTimeContext(const QString &sessionId) const;
+    QString withCurrentTime(const QString &sessionId, const QString &text) const;
     DeliveryPolicy deliveryPolicy();
     void syncBriefingSchedules();
     qint64 modeHoldFor(const Notification &n, qint64 nowMs);
@@ -1715,6 +1748,7 @@ public:
     QString cachedSha(const QString &abs, const QFileInfo &fi);
     Response dispatchOnboarding(const Request &req, bool proofVerified = false);
     void seedOnboardingSkill();
+    void seedVideoSkill();
     QJsonObject onboardingState();
     bool saveOnboarding(const QJsonObject &next);
     void publishOnboarding();

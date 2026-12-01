@@ -65,6 +65,7 @@ struct CanonicalAction {
     QStringList intentTargets; // targets the user's request covers (empty = not checked)
     QString intentText;
     bool authValid = true;
+    bool authorizedInbox = false; // Set only by Core after validating the mailbox and recipient.
     QString batchKey;        // E08.06: actions of one batch share it
 
     QJsonObject toJson() const;   // the canonical action object (what gets hashed)
@@ -145,6 +146,7 @@ struct PolicyContext {
     bool unattended = false;
     bool standingAuthorized = false;
     bool classifierAvailable = false;
+    QString classifierUnavailableReason;
     bool judgeShadow = true;        // E09.08: shadow until promoted
     std::function<Verdict(const CanonicalAction &)> classifier;
 };

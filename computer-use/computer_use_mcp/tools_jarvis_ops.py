@@ -639,9 +639,10 @@ def register(mcp: FastMCP) -> None:
     def schedule_task(prompt: str, when: str = "", cron: str = "",
                       name: str = "", brain: str = "", model: str = "") -> str:
         """Schedule Cindro to run a task LATER / on a cadence (self-waking). `when`
-        accepts 'every 30m', 'every 2h', 'at 09:00', or a 5-field cron; `cron` is an
+        accepts 'in 5 minutes', 'every 30m', 'every 2h', 'at 09:00', or a 5-field cron; `cron` is an
         explicit 5-field cron. The task fires as a new Cindro session with `prompt`.
-        Use this to set reminders, recurring jobs, or follow-ups. Returns {id}."""
+        Use this for work or follow-ups. For a user notification, prefer
+        native__schedule_reminder when available. Returns {id}."""
         try:
             return json.dumps(daemon_client.call("schedule.create", {
                 "name": name or prompt[:40], "when": when, "cron": cron,

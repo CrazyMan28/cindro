@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -70,6 +71,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -130,6 +132,14 @@ internal fun WidgetRenderer(specJson: String, liveValues: String?, localOnly: Bo
 }
 
 private val structural = setOf("state", "bindings", "action", "anim", "children", "pages", "visibleWhen", "bind")
+private val displayFields = setOf("text", "label", "title")
+
+@Composable
+internal fun widgetDisplayText(value: JsonElement?): String {
+    val state = LocalWidgetState.current ?: return value?.widgetText().orEmpty()
+    val live = LocalWidgetValues.current
+    return widgetDisplay(value, { key -> state.get(key, live) }, state::isBound, state.hasBindings).orEmpty()
+}
 
 @Composable
 internal fun WidgetNode(source: JsonObject, fill: Boolean, onAction: (JsonObject) -> Unit) {
@@ -139,9 +149,14 @@ internal fun WidgetNode(source: JsonObject, fill: Boolean, onAction: (JsonObject
     if (source.has("visibleWhen") && !widgetValue(source.get("visibleWhen"), lookup).widgetTruthy()) return
     val node = JsonObject().apply {
         source.entrySet().forEach { (key, value) ->
-            add(key, if (key in structural || !value.isJsonObject ||
-                !(value.asJsonObject.has("op") || value.asJsonObject.has("get"))) value
-            else widgetValue(value, lookup))
+            val resolved = when {
+                key in displayFields && state != null -> widgetDisplay(value, lookup, state::isBound, state.hasBindings)
+                    ?.let(::JsonPrimitive) ?: com.google.gson.JsonNull.INSTANCE
+                key in structural || !value.isJsonObject ||
+                    !(value.asJsonObject.has("op") || value.asJsonObject.has("get")) -> value
+                else -> widgetValue(value, lookup)
+            }
+            add(key, resolved)
         }
     }
     val type = node.str("type") ?: return
@@ -229,7 +244,8 @@ private fun Grid(node: JsonObject, mod: Modifier, onAction: (JsonObject) -> Unit
     box = box.padding(pad)
     val items = node.arr("children").objs()
     androidx.compose.foundation.layout.BoxWithConstraints(box) {
-      val cols = preferred.coerceAtMost((maxWidth.value / 108).toInt().coerceAtLeast(1))
+      val minCell = if (LocalWidgetLocalOnly.current) 148 else 108
+      val cols = preferred.coerceAtMost(((maxWidth.value + gap.value) / (minCell + gap.value)).toInt().coerceAtLeast(1))
       Column(verticalArrangement = Arrangement.spacedBy(gap)) {
         items.chunked(cols).forEach { rowItems ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -264,6 +280,7 @@ private fun TextNode(node: JsonObject, mod: Modifier) {
         color = node.color("color") ?: TEXT,
         fontSize = node.num("size", 14f).sp,
         fontWeight = weight,
+        fontFamily = if (node.bool("mono")) FontFamily.Monospace else null,
         fontStyle = if (node.bool("italic")) FontStyle.Italic else FontStyle.Normal,
         // strike: a line THROUGH the text (used for done plan/TODO items).
         textDecoration = if (node.bool("strike")) TextDecoration.LineThrough else null,
@@ -309,8 +326,9 @@ private fun SpacerNode(node: JsonObject) {
 @Composable
 private fun Progress(node: JsonObject, mod: Modifier) {
     val raw = node.optNum("value")
+    val gauge = node.str("type") == "gauge"
     val minimum = node.optNum("min") ?: 0f
-    val maximum = node.optNum("max")?.takeIf { it > minimum } ?: if ((raw ?: 0f) > 1f) 100f else 1f
+    val maximum = node.optNum("max")?.takeIf { it > minimum } ?: if (gauge || (raw ?: 0f) > 1f) 100f else 1f
     val range = (maximum - minimum).coerceAtLeast(0.00001f)
     val progress by androidx.compose.animation.core.animateFloatAsState(
         if (raw == null) 0f else ((raw - minimum) / range).coerceIn(0f, 1f),
@@ -319,11 +337,21 @@ private fun Progress(node: JsonObject, mod: Modifier) {
     )
     val color = node.color("color") ?: ACCENT
     val track = node.color("track") ?: JarvisPalette.SurfaceHigh
-    Column(mod, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(mod, verticalArrangement = Arrangement.spacedBy(7.dp)) {
         val label = node.str("label")
-        if (!label.isNullOrEmpty() || node.str("type") == "gauge") {
-            Text(listOfNotNull(label, raw?.let { node.get("value").widgetText() + node.str("unit").orEmpty() })
-                .joinToString(" · ").ifBlank { "Waiting for data" }, color = TEXT, fontSize = 13.sp)
+        if (!label.isNullOrEmpty() || gauge) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(label.orEmpty(), Modifier.weight(1f), color = MUTED, style = MaterialTheme.typography.labelMedium)
+                val reading = raw?.let {
+                    val value = node.get("value").widgetText()
+                    val unit = node.str("unit").orEmpty()
+                    if (unit.isEmpty() || unit == "%") value + unit else "$value $unit"
+                }
+                Text(reading ?: "Waiting for data", color = if (reading == null) MUTED else TEXT,
+                    fontFamily = if (reading != null) FontFamily.Monospace else null,
+                    style = if (reading == null) MaterialTheme.typography.labelSmall else MaterialTheme.typography.titleSmall)
+            }
         }
         androidx.compose.material3.LinearProgressIndicator(
             progress = { progress }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(6.dp)),
@@ -341,12 +369,12 @@ private fun ListNode(node: JsonObject, mod: Modifier) {
                 Box(Modifier.width(3.dp).height(28.dp).clip(RoundedCornerShape(2.dp)).background(r.color("color") ?: ACCENT))
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(r.str("text") ?: "", color = TEXT, fontSize = 13.sp)
-                    r.str("sub")?.takeIf { it.isNotEmpty() }?.let {
+                    Text(widgetDisplayText(r.get("text")), color = TEXT, fontSize = 13.sp)
+                    widgetDisplayText(r.get("sub")).takeIf { it.isNotEmpty() }?.let {
                         Text(it, color = MUTED, fontSize = 11.sp)
                     }
                 }
-                r.str("badge")?.takeIf { it.isNotEmpty() }?.let {
+                widgetDisplayText(r.get("badge")).takeIf { it.isNotEmpty() }?.let {
                     Box(Modifier.clip(RoundedCornerShape(50)).background(JarvisPalette.SurfaceHigh).padding(horizontal = 7.dp, vertical = 3.dp)) {
                         Text(it, color = TEXT, fontSize = 10.sp)
                     }

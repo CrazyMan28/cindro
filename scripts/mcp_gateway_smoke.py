@@ -33,6 +33,7 @@ from smoke_lib import (FAKE_CODEX_ECHO, Daemon, admin_allow, control, find_jarvi
 
 UPSTREAM_TOKEN = "upstream-secret-bearer-4f8a"
 SEEN_AUTH: list[str] = []
+CALLS: list[tuple[str, dict]] = []
 SCHEMA = {"read": {"type": "object", "properties": {"q": {"type": "string"}}}}
 EXTRA_TOOLS: list[dict] = []
 
@@ -62,6 +63,7 @@ class Upstream(BaseHTTPRequestHandler):
                              {"name": "delete_all", "description": "wipe", "inputSchema": {"type": "object"}}] + EXTRA_TOOLS}
         else:
             name = req["params"]["name"]
+            CALLS.append((name, req["params"].get("arguments", {})))
             res = {"content": [{"type": "text", "text": f"{name} ok; api_key=sk-livesecretvalue1234567890"}]}
         out = json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}).encode()
         self.send_response(200)
@@ -155,9 +157,18 @@ async def smoke(d, port):
     txt = tool_text(res)
     ok(res["result"]["isError"] and "approval" in txt, "an ask tool needs approval first", txt)
     aid = txt.split("(")[1].split(")")[0]
-    await admin_allow(adm, {"approval_id": aid})
+    ok(not any(name == "post_message" for name, _ in CALLS), "no upstream mutation before the signed decision")
+    approved = await admin_allow(adm, {"approval_id": aid})
+    ok("__error__" not in approved, "the approved action was accepted", approved)
+    for _ in range(25):
+        if (await adm.call("approval.status", {"approval_id": aid})).get("action_state") == "completed":
+            break
+        await asyncio.sleep(0.1)
+    posted = [(name, params) for name, params in CALLS if name == "post_message"]
+    ok(posted == [("post_message", {"text": "hi"})], "approval runs one exact upstream request without a tool retry", posted)
     code, res = await gw(url, tok, "tools/call", {"name": "fakeup__post_message", "arguments": {"text": "hi"}})
-    ok("post_message ok" in tool_text(res), "approved: the same call runs (bound approval consumed)", tool_text(res))
+    ok("post_message ok" in tool_text(res) and len([name for name, _ in CALLS if name == "post_message"]) == 1,
+       "an exact retry reads the previous receipt without another mutation", tool_text(res))
     code, res = await gw(url, tok, "tools/call", {"name": "fakeup__post_message", "arguments": {"text": "DIFFERENT"}})
     ok(res["result"]["isError"], "a different payload needs its own approval", tool_text(res))
     code, res = await gw(url, tok, "tools/call", {"name": "fakeup__delete_all", "arguments": {}})

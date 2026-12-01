@@ -442,6 +442,34 @@ int main(int argc, char **argv)
 
     // ---- E15.02/E15.03: time zones + DST, one-off, fire-once, catch-up ----------
     {
+        const QString central = QStringLiteral("America/Chicago");
+        const QDateTime dec = QDateTime::fromString(QStringLiteral("2026-12-01T19:07:00Z"), Qt::ISODate);
+        const QString relative = CronSpec::resolveWhen(QStringLiteral("in 5 minutes"), dec, central);
+        check(relative == QStringLiteral("once 2026-12-01T19:12:00.000Z"),
+              "five minutes after 1:07 PM CST resolves to 19:12 UTC");
+        check(CronSpec::resolveWhen(relative, dec.addSecs(30), central) == relative,
+              "waiting for approval never shifts the resolved trigger");
+        check(CronSpec::resolveWhen(QStringLiteral("once 2026-12-01 13:12"), dec, central) == relative,
+              "a one-off local clock time resolves in the requested zone");
+        const QDateTime spring = QDateTime::fromString(QStringLiteral("2027-03-14T07:58:00Z"), Qt::ISODate);
+        check(CronSpec::resolveWhen(QStringLiteral("in 5 minutes"), spring, central) ==
+                  QStringLiteral("once 2027-03-14T08:03:00.000Z"),
+              "a relative delay uses elapsed time across the spring DST shift");
+        check(CronSpec::resolveWhen(QStringLiteral("once 2027-03-14 02:30"), spring, central).isEmpty(),
+              "a nonexistent local time is refused");
+        const QDateTime summer = QDateTime::fromString(QStringLiteral("2027-07-10T18:00:00Z"), Qt::ISODate);
+        check(CronSpec::resolveWhen(QStringLiteral("once 2027-07-10 13:12"), summer, central) ==
+                  QStringLiteral("once 2027-07-10T18:12:00.000Z"),
+              "Central wall-clock time uses its daylight-saving offset in summer");
+        const QDateTime fall = QDateTime::fromString(QStringLiteral("2027-11-07T06:59:59Z"), Qt::ISODate);
+        const auto step = CronSpec::parse(QStringLiteral("0 1 * * *")).nextAfter(fall, central);
+        check(step == QDateTime::fromString(QStringLiteral("2027-11-07T07:00:00Z"), Qt::ISODate),
+              "cron advances across a repeated local hour without jumping backwards");
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+        check(CronSpec::resolveWhen(QStringLiteral("once 2027-11-07 01:15"), fall.addSecs(-3600), central).isEmpty(),
+              "an ambiguous one-off time requires an offset");
+#endif
+
         // DST: a 07:00 Europe/Berlin daily stays 07:00 local across the change
         // (Berlin leaves summer time on 2026-10-25).
         const CronSpec daily = CronSpec::parse(QStringLiteral("07:00"));
@@ -477,16 +505,20 @@ int main(int argc, char **argv)
               "ordinary schedule rejects an invalid zone");
         check(sched.remove(zoned), "remove test schedule before catch-up probes");
         // one-off check-in fires exactly once
-        const QString oneoff = sched.create(QStringLiteral("check-in"), QStringLiteral("once 2026-12-01 09:30"), QStringLiteral("how is it going?"));
-        check(sched.setOptions(oneoff, QStringLiteral("Europe/Berlin"), QStringLiteral("once"), QStringLiteral("exec"), QStringLiteral("checkin")),
-              "e15: options set");
-        const QDateTime due(QDate(2026, 12, 1), QTime(9, 31), berlin);
-        // (create() computed next_run from 'now'; the test clock is fixed instead)
+        check(sched.create(QStringLiteral("past check-in"), QStringLiteral("once 1970-01-01T00:00:00Z"),
+                           QStringLiteral("how is it going?")).isEmpty(), "past one-off schedules are rejected");
+        const QString oneoff = sched.create(QStringLiteral("check-in"), QStringLiteral("in 5 minutes"),
+            QStringLiteral("how is it going?"), {}, {}, {}, true, {}, {}, {}, zoneId, QStringLiteral("once"),
+            QStringLiteral("exec"), QStringLiteral("checkin"));
+        const auto stored = sched.get(oneoff);
+        check(stored && stored->kind == QStringLiteral("checkin") && stored->tz == zoneId,
+              "relative one-off and its options are persisted together");
+        const QDateTime due = QDateTime::fromMSecsSinceEpoch(stored ? stored->nextRun : 0);
         QSqlQuery fix(QSqlDatabase::database(QStringLiteral("e15-conn")));
-        fix.exec(QStringLiteral("UPDATE schedules SET next_run=%1 WHERE id='%2'")
-                     .arg(QDateTime(QDate(2026, 12, 1), QTime(9, 30), berlin).toMSecsSinceEpoch()).arg(oneoff));
         check(sched.tick(due) == 1 && sched.tick(due.addSecs(60)) == 0 && fires == 1, "a one-off check-in fires once");
         check(sched.get(oneoff) && !sched.get(oneoff)->enabled, "…and is then off");
+        check(!sched.setEnabled(oneoff, true) || sched.tick(due.addSecs(60)) == 0,
+              "a manually repeated tick cannot cause a second one-off fire");
 
         // crash between persist and fire: the claimed key blocks a second fire
         const QString daily2 = sched.create(QStringLiteral("brief"), QStringLiteral("07:00"), QStringLiteral("brief"));

@@ -100,7 +100,7 @@ ColumnLayout {
     }
     Rectangle {
         Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(390, Math.max(156, Number(chart.node.h || 210)))
+        Layout.preferredHeight: Math.min(390, Math.max(148, Number(chart.node.h || 184)))
         color: Theme.surface
         radius: Theme.radiusSm
         border.width: 1
@@ -124,7 +124,7 @@ ColumnLayout {
             Accessible.name: chart.node.title || qsTr("Chart")
             Accessible.description: chart.readout(chart.focusIndex) || qsTr("Use arrow keys to inspect values.")
             readonly property real plotLeft: 45
-            readonly property real plotBottom: height - 20
+            readonly property real plotBottom: height - (chart.labels.length ? 20 : 8)
             readonly property real inner: Math.max(1, width - plotLeft - 10)
             readonly property real tau: 2 * Math.PI
             property var arcs: []
@@ -235,7 +235,7 @@ ColumnLayout {
                     context.beginPath()
                     context.moveTo(plotLeft, y)
                     context.lineTo(plotLeft + inner, y)
-                    context.strokeStyle = Theme.hairline
+                    context.strokeStyle = Theme.hairlineSoft
                     context.stroke()
                     context.fillStyle = Theme.textMuted
                     context.fillText(Number(value.toPrecision(3)).toLocaleString(Qt.locale(), "g", 3), plotLeft - 6, y)
@@ -257,7 +257,9 @@ ColumnLayout {
                     if (!coordinates.some(Boolean)) continue
                     context.strokeStyle = row.color
                     context.fillStyle = row.color
-                    context.lineWidth = 2
+                    context.lineWidth = 2.25
+                    context.lineCap = "round"
+                    context.lineJoin = "round"
                     if (chart.chartType === "bar") {
                         const bar = Math.max(1, Math.min(32, cell * 0.66 / active.length))
                         coordinates.filter(Boolean).forEach(point => context.fillRect(point.x + (s - active.length / 2) * bar,

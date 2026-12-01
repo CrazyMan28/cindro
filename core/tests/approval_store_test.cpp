@@ -83,6 +83,28 @@ int main(int argc, char **argv)
         st.insert(r3);
         check(st.expire(t0 + 200) == QStringList{QStringLiteral("ask-3")}, "expire() flips overdue rows");
         check(st.prune(t0 + 10'000'000) == 3, "prune drops old resolved rows");
+        ApprovalRow continuation;
+        continuation.id = QStringLiteral("ask-execution");
+        continuation.kind = QStringLiteral("ask");
+        continuation.sessionId = QStringLiteral("s1");
+        continuation.execution = QStringLiteral("ready");
+        continuation.createdAt = t0;
+        continuation.expiresAt = t0 + 60'000;
+        check(st.insert(continuation) && !st.claimExecution(continuation.id), "pending execution cannot be claimed");
+        check(st.resolve(continuation.id, QStringLiteral("allow"), QStringLiteral("device:phone"), {}, t0 + 50)
+                  == ApprovalStore::ResolveResult::Resolved, "signed decision is committed before execution");
+    }
+    {
+        ApprovalStore st;
+        const QString id = QStringLiteral("ask-execution");
+        check(st.open(db, QStringLiteral("a3")), "reopen after approval before execution");
+        check(st.executions(QStringLiteral("ready")).size() == 1 && !st.consume(id), "only Core can claim its continuation");
+        check(st.claimExecution(id) && !st.claimExecution(id), "a single claim wins across duplicate dispatches");
+        const QJsonObject result{{QStringLiteral("created"), true}};
+        check(st.finishExecution(id, true, result) && !st.finishExecution(id, false, {}), "the first result is durable");
+        const auto row = st.get(id);
+        check(row && row->execution == QStringLiteral("completed") && row->executionResult == result,
+              "completion is distinct from the approval decision");
     }
     {
         EventLog log;

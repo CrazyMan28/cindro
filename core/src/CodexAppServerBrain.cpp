@@ -59,7 +59,9 @@ QList<NormalizedBrainEvent> parseAppServerMessage(const QJsonObject &msg)
                 const QJsonValue res = it.value(QStringLiteral("result"));
                 const QString txt = res.isString() ? res.toString()
                                                    : QString::fromUtf8(QJsonDocument(res.toObject()).toJson(QJsonDocument::Compact));
-                const bool ok = it.value(QStringLiteral("error")).isNull() || it.value(QStringLiteral("error")).isUndefined();
+                const QJsonValue error = it.value(QStringLiteral("error"));
+                const bool ok = (error.isNull() || error.isUndefined()) &&
+                    !res.toObject().value(QStringLiteral("isError")).toBool();
                 out << NormalizedBrainEvent::toolResult(id, ok && s(it, "status") != QStringLiteral("failed"), txt);
             }
         } else if (type == QStringLiteral("fileChange") && done) {

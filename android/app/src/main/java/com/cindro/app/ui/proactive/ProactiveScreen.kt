@@ -155,24 +155,30 @@ fun ProactiveScreen(repo: JarvisRepository, onBack: () -> Unit, onConnectors: ()
                     }
                 }
             }
-            Section("Check-ins") {
+            Section("Check-ins and reminders") {
                 if (checkins.isEmpty()) Text("None yet.", style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
                 checkins.forEach { c ->
                     val id = c.s("id")
                     val schedule = simpleSchedule(c.s("cron"))
+                    val reminder = c.s("kind") == "reminder"
+                    val fired = c.b("one_off") && !c.b("enabled") && (c.get("last_run")?.asLong ?: 0) > 0
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(c.s("name"), style = MaterialTheme.typography.bodyMedium)
-                            val summary = if (schedule != null) {
+                            val summary = if (reminder) {
+                                c.s("next_run_display").ifBlank { if (fired) "Ran" else "Paused" }
+                            } else if (schedule != null) {
                                 val repeat = if (schedule.second == "1-5") "Weekdays" else "Every day"
                                 "$repeat · ${formatScheduleTime(schedule.first)}"
                             } else "Custom repeat"
                             Text(summary, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
                         }
                         Switch(checked = c.b("enabled"), onCheckedChange = { on ->
-                            call("checkin.update", Params.of("id" to id, "enabled" to on), confirm = "Change this check-in")
+                            call("checkin.update", Params.of("id" to id, "enabled" to on), confirm = "Change this schedule")
                         })
                     }
+                    if (reminder)
+                        TextButton(onClick = { call("checkin.remove", Params.of("id" to id)) }) { Text("Remove") }
                     if (c.s("kind") == "checkin") {
                         Row {
                             TextButton(onClick = { editing = if (editing == id) "" else id }) {

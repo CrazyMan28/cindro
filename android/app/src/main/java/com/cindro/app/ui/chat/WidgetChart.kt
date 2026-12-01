@@ -3,14 +3,18 @@ package com.cindro.app.ui.chat
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -20,17 +24,22 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.theme.LocalAppearance
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
@@ -38,14 +47,11 @@ import kotlin.math.atan2
 import kotlin.math.roundToInt
 
 private data class PlotSeries(val label: String, val values: List<Double?>, val x: List<Double?>, val color: Color)
-private val plotPalette = listOf(
-    Color(0xff6498de), Color(0xff62ad90), Color(0xffbb80cf),
-    Color(0xffd29845), Color(0xffd77d8c), Color(0xff6aa9bb),
-)
-
 @Composable
 internal fun WidgetChart(node: JsonObject, modifier: Modifier) {
     val palette = MaterialTheme.colorScheme
+    val plotPalette = listOf(JarvisPalette.Info, JarvisPalette.Success, JarvisPalette.Warning,
+        JarvisPalette.Error, JarvisPalette.Pink, JarvisPalette.TextSecondary)
     val motion = LocalAppearance.current
     val state = LocalWidgetState.current
     val live = LocalWidgetValues.current
@@ -72,16 +78,22 @@ internal fun WidgetChart(node: JsonObject, modifier: Modifier) {
     val length = data.maxOfOrNull { it.values.size } ?: 0
     var selection by remember(kind) { mutableIntStateOf(-1) }
     val selected = selection.takeIf { it in 0 until length }
-    val title = node.str("title") ?: "Chart"
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium)
+    val title = node.str("title").orEmpty()
+    val plotShape = RoundedCornerShape(8.dp)
+    val plotBounds = Modifier.fillMaxWidth().height(node.num("h", 172f).coerceIn(148f, 390f).dp)
+        .clip(plotShape).background(JarvisPalette.BackgroundElevated)
+        .border(1.dp, JarvisPalette.Outline, plotShape)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (title.isNotEmpty()) Text(title, style = MaterialTheme.typography.titleSmall)
         if (data.none { it.values.any { number -> number != null } }) {
-            Text("Waiting for data", color = palette.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Box(plotBounds, contentAlignment = Alignment.Center) {
+                Text("Waiting for data", color = palette.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
         } else {
             Crossfade(data, animationSpec = tween(motion.duration(240)), label = "chartData") { plot ->
                 Canvas(
-                    Modifier.fillMaxWidth().height(172.dp)
-                        .semantics { contentDescription = "$title · tap the chart to inspect values" }
+                    plotBounds
+                        .semantics { contentDescription = "${title.ifBlank { "Chart" }} · tap to inspect values" }
                         .pointerInput(plot, kind, length) {
                             detectTapGestures { tap ->
                                 if (length == 0) return@detectTapGestures
@@ -102,7 +114,7 @@ internal fun WidgetChart(node: JsonObject, modifier: Modifier) {
                             }
                         },
                 ) {
-                    if (radial) drawRadial(plot.first(), kind, selected)
+                    if (radial) drawRadial(plot.first(), kind, selected, plotPalette)
                     else drawCartesian(plot, kind, selected, palette.outlineVariant)
                 }
             }
@@ -154,7 +166,7 @@ private fun radialSelection(values: List<Double?>, angle: Double): Int {
     }
 }
 
-private fun DrawScope.drawRadial(series: PlotSeries, kind: String, selected: Int?) {
+private fun DrawScope.drawRadial(series: PlotSeries, kind: String, selected: Int?, plotPalette: List<Color>) {
     val weights = weights(series.values)
     val total = weights.sum()
     if (total <= 0.0 || !total.isFinite()) return
@@ -226,13 +238,16 @@ private fun DrawScope.drawCartesian(series: List<PlotSeries>, kind: String, sele
                         moveTo(first.x, first.y)
                         for (i in start + 1 until end) points[i]?.let { lineTo(it.x, it.y) }
                     }
-                    drawPath(path, item.color, style = Stroke(2.dp.toPx()))
                     if (kind == "area") {
-                        path.lineTo(last.x, size.height - padding)
-                        path.lineTo(first.x, size.height - padding)
-                        path.close()
-                        drawPath(path, item.color.copy(alpha = 0.22f))
+                        val fill = Path().apply {
+                            addPath(path)
+                            lineTo(last.x, size.height - padding)
+                            lineTo(first.x, size.height - padding)
+                            close()
+                        }
+                        drawPath(fill, item.color.copy(alpha = 0.16f))
                     }
+                    drawPath(path, item.color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                     start = end
                 }
                 points.forEachIndexed { index, point ->

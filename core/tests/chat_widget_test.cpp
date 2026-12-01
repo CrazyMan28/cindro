@@ -51,6 +51,19 @@ int main(int argc, char **argv)
     check(WidgetSpec::validate(calculator).isEmpty(), "local expression and form pass");
     const auto live = json(R"({"type":"gauge","state":{"cpu":null},"bindings":{"cpu":"core.cpu_percent"},"value":{"get":"cpu"}})");
     check(WidgetSpec::validate(live).isEmpty(), "read-only live binding passes");
+    check(WidgetSpec::validate(json(R"({"type":"text","state":{"uptime":null},"bindings":{"uptime":"core.uptime_hours"},"text":{"op":"format_duration","args":[{"get":"uptime"}]}})")).isEmpty(),
+          "formatted duration accepts a numeric uptime binding");
+    const auto templateError = WidgetSpec::validate(json(R"json({"type":"column","state":{"uptime":null},"bindings":{"uptime":"core.uptime_hours"},"children":[{"type":"text","text":"Uptime: {{round(uptime, 1)}} hours"}]})json"));
+    check(templateError.contains(u"spec.children[0].text uses template text"_s),
+          "raw live template is rejected with an exact repair location");
+    check(WidgetSpec::validate(json(R"({"type":"text","text":"Example: {{name}}"})")).isEmpty(),
+          "static cards can still display literal template examples");
+    check(WidgetSpec::validate(json(R"({"type":"text","state":{"uptime":null},"bindings":{"uptime":"core.uptime_hours"},"text":{"op":"format_duration","args":[{"get":"uptime_hours"}]}})")).contains(u"spec.text.args[0]"_s),
+          "a nested read names its unknown key location");
+    check(!WidgetSpec::validate(json(R"({"type":"gauge","state":{"status":null},"bindings":{"status":"bot.status"},"value":{"get":"status"}})")).isEmpty(),
+          "text live sources cannot be used as numeric gauges");
+    check(!WidgetSpec::validate(json(R"({"type":"text","state":{"trend":null},"bindings":{"trend":"core.cpu_samples"},"text":{"get":"trend"}})")).isEmpty(),
+          "sample history cannot be rendered as scalar text");
     check(!WidgetSpec::validate(json(R"({"type":"gauge","state":{"cpu":0},"bindings":{"cpu":"core.cpu_percent"}})")).isEmpty(),
           "model cannot fake initial live data");
     check(!WidgetSpec::validate(json(R"({"type":"gauge","state":{"cpu":null},"bindings":{"cpu":"command"}})")).isEmpty(),

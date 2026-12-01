@@ -88,9 +88,18 @@ int main(int argc, char **argv)
     check(ps.briefing(bid).has_value() && ps.briefings().size() == 1 && ps.lastBriefingAt("morning") > 0, "briefing history");
 
     // ---- proposals ----------------------------------------------------------
-    const qint64 pid = ps.propose(Proposal{0, "memory", "exec", "s", QJsonObject{{"text", "likes tea"}}});
+    const Proposal pending{0, "memory", "exec", "s", QJsonObject{{"text", "likes tea"}}};
+    const qint64 pid = ps.propose(pending);
+    check(pid > 0 && ps.propose(pending) == pid, "a repeated pending proposal keeps its original ID");
     check(ps.proposals().size() == 1 && ps.resolveProposal(pid, "approved") && !ps.resolveProposal(pid, "rejected"),
           "a proposal is resolved once");
+    check(ps.propose(pending) > pid, "a new proposal can be made after the first resolves");
+    const QJsonObject builtin{{"name", "video"}, {"body", "exact bundled body"}};
+    const qint64 obsolete = ps.propose(Proposal{0, "skill", "exec", QString(), builtin});
+    const qint64 intentional = ps.propose(Proposal{0, "skill", "exec", "s", builtin});
+    check(ps.retireSessionlessProposals("skill", builtin) && ps.proposal(obsolete)->state == "superseded"
+              && ps.proposal(intentional)->state == "pending",
+          "retiring a bundled seed leaves proposals with a real session pending");
 
     if (g_fail == 0)
         std::fprintf(stderr, "proactive_test: all checks passed\n");

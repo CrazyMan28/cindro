@@ -68,7 +68,7 @@ struct Proposal {
     QString by;       // bot id
     QString session;
     QJsonObject payload;
-    QString state = QStringLiteral("pending"); // pending | approved | rejected
+    QString state = QStringLiteral("pending"); // pending | approved | rejected | superseded
     qint64 created = 0;
     QJsonObject toJson() const;
 };
@@ -92,7 +92,7 @@ public:
     // dedupe_key returns the existing id. Low urgency is queued for the digest.
     qint64 route(Notification n, const DeliveryPolicy &policy, qint64 nowMs);
     QVector<Notification> due(qint64 nowMs, int limit = 100); // queued, deliver_after <= now, not low
-    QVector<Notification> unacked(int limit = 200);           // sent but not acked (replay on reconnect)
+    QVector<Notification> unacked(int limit = 200, qint64 includeRemindersSince = 0);
     QVector<Notification> list(int limit = 100);
     bool markSent(qint64 id, qint64 nowMs);
     bool ackNotification(qint64 id);
@@ -114,6 +114,7 @@ public:
     QVector<Proposal> proposals(const QString &state = QStringLiteral("pending"));
     std::optional<Proposal> proposal(qint64 id);
     bool resolveProposal(qint64 id, const QString &state);
+    bool retireSessionlessProposals(const QString &kind, const QJsonObject &payload);
 
 private:
     QSqlDatabase m_db;

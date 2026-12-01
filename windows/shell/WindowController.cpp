@@ -377,6 +377,27 @@ void WindowController::removeTray()
     m_trayWindowId = 0;
 }
 
+bool WindowController::showNotification(const QString &title, const QString &body)
+{
+    installTray();
+    if (!m_trayWindowId)
+        return false;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = reinterpret_cast<HWND>(m_trayWindowId);
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    wcsncpy_s(nid.szInfoTitle, qUtf16Printable(title), _TRUNCATE);
+    wcsncpy_s(nid.szInfo, qUtf16Printable(body), _TRUNCATE);
+    if (::Shell_NotifyIconW(NIM_MODIFY, &nid)) {
+        qInfo("WindowController: Windows shell accepted a reminder notification");
+        return true;
+    }
+    qWarning("WindowController: Windows shell rejected a reminder notification");
+    return false;
+}
+
 // ---- global hotkey (configurable, default Win+Space) -------------------------
 bool WindowController::parseHotkey(const QString &spec, unsigned *mods, unsigned *vk)
 {
@@ -494,7 +515,7 @@ bool WindowController::nativeEventFilter(const QByteArray &eventType, void *mess
         const UINT mouse = LOWORD(msg->lParam);
         if (mouse == WM_LBUTTONUP)
             toggleVisibility();
-        else if (mouse == WM_RBUTTONUP || mouse == WM_LBUTTONDBLCLK)
+        else if (mouse == WM_RBUTTONUP || mouse == WM_LBUTTONDBLCLK || mouse == NIN_BALLOONUSERCLICK)
             present();
         return true;
     }

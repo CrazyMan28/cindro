@@ -16,7 +16,9 @@ import com.cindro.app.protocol.SessionOpened
 import com.cindro.app.protocol.SessionOpenedEvent
 import com.cindro.app.protocol.WsResponse
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -125,8 +127,9 @@ class DeviceClient(
     val phoneEvents: SharedFlow<JsonObject> = _phoneEvents.asSharedFlow()
 
     // E19.09: routed notifications (briefings, check-ins, done…), live or replayed
-    // on reconnect ("replay": true). The service posts them and acks.
-    private val _notifyEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 64)
+    // on reconnect ("replay": true). Core can send 100 while the service is
+    // starting. Keep that batch until the collector is ready to post and ack.
+    private val _notifyEvents = MutableSharedFlow<JsonObject>(replay = 100, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val notifyEvents: SharedFlow<JsonObject> = _notifyEvents.asSharedFlow()
 
     private val _modelEvents = MutableSharedFlow<Pair<String, JsonObject>>(extraBufferCapacity = 24)
@@ -171,8 +174,10 @@ class DeviceClient(
     @Volatile private var authReady: CompletableDeferred<Boolean>? = null
 
     /** Start (or retarget) the connection. Safe to call repeatedly. */
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Synchronized
     fun connect(url: String, name: String) {
+        if (wsUrl != url) _notifyEvents.resetReplayCache()
         if (wsUrl != url && socket != null) {
             activeListener = null
             socket?.close(1000, "client retargeted")
@@ -187,6 +192,7 @@ class DeviceClient(
     }
 
     /** Permanently stop reconnecting and close the socket. */
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Synchronized
     fun shutdown() {
         shouldRun = false
@@ -196,6 +202,7 @@ class DeviceClient(
         socket = null
         authReady?.complete(false)
         failAllPending("client shutdown")
+        _notifyEvents.resetReplayCache()
         _state.value = State.DISCONNECTED
     }
 

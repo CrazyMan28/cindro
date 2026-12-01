@@ -137,8 +137,21 @@ Item {
         }
 
         Text {
+            Layout.fillWidth: true
             visible: !card.actionable
-            text: qsTr("No longer pending")
+            wrapMode: Text.WordWrap
+            text: {
+                switch (card.ask.actionState) {
+                case "approved": return qsTr("Approved")
+                case "executing": return qsTr("Running the approved action…")
+                case "completed": return qsTr("Completed")
+                case "denied": return qsTr("Denied")
+                case "expired": return qsTr("Expired")
+                case "cancelled": return qsTr("Cancelled")
+                case "failed": return card.ask.actionError ? qsTr("Failed — %1").arg(card.ask.actionError) : qsTr("Failed")
+                default: return qsTr("No longer pending")
+                }
+            }
             color: Tokens.mut
         }
         Btn {

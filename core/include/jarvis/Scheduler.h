@@ -61,11 +61,16 @@ struct CronSpec {
     // Parse "every Nm" / "at HH:MM" / a 5-field cron string.
     static CronSpec parse(const QString &expr);
 
+    // Turn relative delays and valid local one-offs into absolute one-offs.
+    // Keep that canonical expression when asking for approval or persisting it.
+    static QString resolveWhen(const QString &expr, const QDateTime &from, const QString &tz);
+
     // The next fire time strictly AFTER `from`. Returns an invalid QDateTime if
     // the spec is invalid. For Interval, this is from+interval. For DailyAt /
     // Cron it is the next matching wall-clock minute (local time).
     QDateTime nextAfter(const QDateTime &from) const;
     QDateTime onceAt;       // Kind::Once: the one wall-clock time (in the row's tz when set)
+    bool onceAbsolute = false;
     // E15.03: evaluated in an IANA time zone ("" = the server's local time), so
     // a 07:00 briefing stays 07:00 across DST changes.
     QDateTime nextAfter(const QDateTime &from, const QString &tz) const;
@@ -130,7 +135,9 @@ public:
                    const QString &profile = QString(), bool enabled = true,
                    const QString &targetRef = QString(),
                    const QString &reportThread = QString(),
-                   const QString &webhookToken = QString(), const QString &tz = QString());
+                   const QString &webhookToken = QString(), const QString &tz = QString(),
+                   const QString &catchup = QStringLiteral("once"), const QString &botId = QString(),
+                   const QString &kind = QStringLiteral("job"));
     QVector<ScheduleRow> list();
     std::optional<ScheduleRow> get(const QString &id);
     bool setEnabled(const QString &id, bool enabled);

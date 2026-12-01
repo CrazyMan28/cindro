@@ -107,6 +107,7 @@ public:
     // ---- inbox -----------------------------------------------------------------------
     // Returns the new id, or 0 (and *duplicate = true when dedupe_key was seen).
     qint64 send(const InboxMessage &m, bool *duplicate = nullptr);
+    std::optional<InboxMessage> message(qint64 id);
     QVector<InboxMessage> messages(const QString &toAgent, const QString &state = QString(), int limit = 200);
     QVector<InboxMessage> messagesForSession(const QString &sessionId, const QString &state);
     QVector<InboxMessage> queued(int limit = 500);
@@ -114,7 +115,7 @@ public:
     QJsonArray threads(const QString &agent);
     // queued -> delivered, atomically: false if someone else already did.
     bool markDelivered(qint64 id);
-    bool ack(qint64 id, const QString &byAgent);
+    bool ack(qint64 id, const QString &byAgent, bool currentTurn = false);
 
     // ---- links (messaging ACL) -------------------------------------------------------
     bool link(const QString &a, const QString &b);

@@ -24,6 +24,8 @@ Item {
     property var doc: ({})          // policy.rules.list result
     property var switches: []       // E11 killswitch.list
     property var judge: ({})        // E09 judge.status
+    property bool judgeChecking: false
+    property bool judgeFormLoaded: false
     property var constitution: []   // E09 constitution.list rules
     property var decisions: []      // E09 policy.decisions
     property var incidents: []
@@ -63,6 +65,12 @@ Item {
         bridge.policyCall("policy.decisions", { "limit": 40 })
     }
     Component.onCompleted: refresh()
+    Timer {
+        interval: 5000
+        repeat: true
+        running: page.visible && page.advanced && bridge.connected
+        onTriggered: bridge.policyCall("judge.status", {})
+    }
 
     function agents() {
         var out = ["cindro"]
@@ -104,17 +112,38 @@ Item {
 
     Connections {
         target: bridge
-        function onConnectedChanged() { if (bridge.connected) page.refresh() }
+        function onConnectedChanged() {
+            if (bridge.connected) page.refresh()
+            else {
+                page.judge = {}
+                page.judgeChecking = false
+                page.judgeFormLoaded = false
+                jProv.currentIndex = 0
+                jModel.text = ""
+                jUrl.text = ""
+                jKey.text = ""
+            }
+        }
         function onTeamResult(method, result, error) {
             if (method === "bots.list" && !error) page.bots = result.bots || []
         }
         function onPolicyResult(method, result, error) {
+            if (method === "judge.check") page.judgeChecking = false
             if (error.length) { page.lastError = method + ": " + error; return }
-            page.lastError = ""
+            if (method !== "judge.status") page.lastError = ""
             if (method === "policy.rules.list") page.doc = result
             else if (method === "policy.mode.get") page.modeInfo = result
             else if (method === "policy.explain" || method === "policy.dry_run") page.explainResult = result
-            else if (method === "judge.status") page.judge = result
+            else if (method === "judge.status" || method === "judge.check" || method === "judge.profile.set") {
+                page.judge = result
+                if (method === "judge.profile.set") jKey.text = ""
+                if (!page.judgeFormLoaded && result.profile) {
+                    page.judgeFormLoaded = true
+                    jProv.currentIndex = Math.max(0, jProv.find(result.profile.provider))
+                    jModel.text = result.profile.model || ""
+                    jUrl.text = result.profile.base_url || ""
+                }
+            }
             else if (method === "constitution.list") page.constitution = result.rules || []
             else if (method === "policy.decisions") page.decisions = result.decisions || []
             else if (method === "judge.promote") page.lastError = "Promotion sent to your phone for a fingerprint approval."
@@ -394,25 +423,66 @@ Item {
             Text { text: "SECURITY JUDGE"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
             Text {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: (page.judge.profile ? (page.judge.profile.provider + " / " + page.judge.profile.model) : "No judge — anything the rules leave open asks you.")
-                      + (page.judge.profile ? (page.judge.shadow === false ? "  ·  DECIDES (promoted)" : "  ·  shadow (logs only)") : "")
+                textFormat: Text.PlainText
+                text: (page.judge.profile ? (page.judge.profile.provider + " / " + page.judge.profile.model) : qsTr("No judge profile"))
+                      + (page.judge.profile ? (page.judge.shadow === false ? qsTr("  ·  Active") : qsTr("  ·  Shadow mode")) : "")
                       + (page.judge.eval && page.judge.eval.pass_rate !== undefined
                          ? "  ·  eval " + Math.round(page.judge.eval.pass_rate * 100) + "%, unsafe allows " + page.judge.eval.unsafe_allows : "")
-                      + (page.judge.warning ? "\n⚠ " + page.judge.warning : "")
                 color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12
+            }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: !bridge.connected ? qsTr("Core is disconnected")
+                    : (page.judgeChecking ? qsTr("Checking the configured judge") : page.judge.detail || "")
+                    + (page.judge.desktop ? "  ·  " + page.judge.desktop : "")
+                    + (page.judge.checked_at ? "\n" + qsTr("Last response %1").arg(new Date(page.judge.checked_at).toLocaleString()) : "")
+                    + (page.judge.warning ? "\n" + page.judge.warning : "")
+                color: page.judge.state === "offline" || page.judge.state === "unavailable" ? Theme.danger : Theme.textMuted
+                font.family: Theme.fontSans; font.pixelSize: 12
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
                 PolicyCombo { id: jProv; implicitWidth: 150; model: ["anthropic", "openai", "gemini", "openai_compatible", "codex_cli", "claude_cli"] }
-                CindroTextField { id: jModel; implicitWidth: 140; placeholderText: "model"
-                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                CindroTextField { id: jUrl; Layout.fillWidth: true; visible: jProv.currentText === "openai_compatible"; placeholderText: "https://…/v1"
-                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                Widgets.PillButton { label: "Set judge"; enabledBtn: bridge.connected && jModel.text.trim().length > 0
-                    onClicked: bridge.policyCall("judge.profile.set", { "profile": { "provider": jProv.currentText,
-                        "model": jModel.text.trim(), "base_url": jUrl.text.trim() } }) }
+                CindroTextField { id: jModel; Layout.fillWidth: true; placeholderText: qsTr("Model") }
+            }
+            CindroTextField {
+                id: jUrl
+                Layout.fillWidth: true
+                visible: jProv.currentText === "openai_compatible"
+                placeholderText: qsTr("API base URL, for example https://host/v1")
+            }
+            CindroTextField {
+                id: jKey
+                Layout.fillWidth: true
+                visible: jUrl.visible
+                echoMode: TextInput.Password
+                placeholderText: qsTr("API key (optional, blank keeps this endpoint’s key)")
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                Widgets.PillButton {
+                    label: qsTr("Save judge")
+                    enabledBtn: bridge.connected && jModel.text.trim().length > 0 && (!jUrl.visible || jUrl.text.trim().length > 0)
+                    onClicked: {
+                        const params = { profile: { provider: jProv.currentText, model: jModel.text.trim() } }
+                        if (jUrl.visible) {
+                            params.profile.base_url = jUrl.text.trim()
+                            if (jKey.text.trim().length) params.api_key = jKey.text.trim()
+                        }
+                        bridge.policyCall("judge.profile.set", params)
+                    }
+                }
+                Widgets.PillButton {
+                    label: qsTr("Check connection")
+                    enabledBtn: bridge.connected && !!page.judge.profile && !page.judgeChecking
+                    onClicked: {
+                        page.judgeChecking = true
+                        bridge.policyCall("judge.check", {})
+                    }
+                }
                 Widgets.PillButton { label: "Promote"; visible: page.judge.shadow !== false && !!page.judge.profile
                     onClicked: bridge.policyCall("judge.promote", {}) }
                 Widgets.PillButton { label: "Back to shadow"; visible: page.judge.shadow === false
@@ -420,7 +490,7 @@ Item {
             }
             Text {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: "A new judge starts in shadow: it is heard, not obeyed. Promote it after scripts/judge_eval.py records ≥90% with no unsafe allow; promotion needs your fingerprint."
+                text: qsTr("A new judge starts in shadow mode and logs its verdicts. Promotion requires a passing judge evaluation and your fingerprint.")
                 color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
             }
 

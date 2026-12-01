@@ -210,6 +210,15 @@ async def smoke(sidebar, capture, env=None, rpc=None, sessions=(), log=None):
             wait_for(lambda: user.GetForegroundWindow() != hwnd, "the minimized app to lose foreground")
             await check_active_bot(rpc, hwnd, log, sessions[0])
             print("PASS a real foreign session event left the background app minimized", flush=True)
+            reminder = await rpc.call("notify.send", {
+                "kind": "reminder", "urgency": "high", "title": "Stretch break",
+                "body": "Stretch your shoulders.",
+            })
+            assert reminder.get("id", 0) > 0, reminder
+            wait_for(lambda: "Windows shell accepted a reminder notification" in
+                     log.read_text(encoding="utf-8", errors="replace"), "Windows to accept the app's reminder notification")
+            assert user.IsIconic(hwnd) and user.GetForegroundWindow() != hwnd
+            print("PASS routed reminder reached the Windows shell while the app was minimized", flush=True)
         launch()
         wait_for(lambda: not user.IsIconic(hwnd) and dimensions(hwnd) == normal, "restore to the same placement")
 

@@ -1,5 +1,7 @@
 package com.cindro.app.net
 
+import java.util.TimeZone
+
 import com.cindro.app.files.MobileWorkspace
 import com.cindro.app.files.WorkspaceEntry
 import com.cindro.app.files.WorkspacePage
@@ -336,6 +338,7 @@ class JarvisRepository(
         val params = Params.of(
             "session_id" to sessionId, "text" to text,
             "request_id" to messageId, "client_message_id" to messageId,
+            "time_zone" to TimeZone.getDefault().id,
         )
         if (images.isNotEmpty()) {
             val arr = JsonArray()

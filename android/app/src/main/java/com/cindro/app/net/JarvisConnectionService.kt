@@ -151,12 +151,15 @@ class JarvisConnectionService : Service() {
                 fun str(k: String) = n.get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
                 val id = n.get("id")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
                 val face = n.getAsJsonObject("face")
-                // Notifications off: still ack, so the server doesn't replay a growing
-                // backlog on every reconnect (and dump it all when they're turned back on).
-                if (app.pairingStore.notificationsEnabled) JarvisNotifier.notifyRouted(applicationContext, id, str("urgency"), str("title"), str("body"),
-                    n.getAsJsonObject("payload")?.get("session_id")?.takeIf { it.isJsonPrimitive }?.asString,
-                    face?.get("body")?.asString, face?.get("colour")?.asString,
-                    str("bot_id").ifBlank { null })
+                if (app.pairingStore.notificationsEnabled) {
+                    JarvisNotifier.notifyRouted(applicationContext, id, str("urgency"), str("title"), str("body"),
+                        n.getAsJsonObject("payload")?.get("session_id")?.takeIf { it.isJsonPrimitive }?.asString,
+                        face?.get("body")?.asString, face?.get("colour")?.asString,
+                        str("bot_id").ifBlank { null })
+                } else if (id > 0) {
+                    // Acknowledged reminders can still replay for other devices.
+                    JarvisNotifier.markSeen(applicationContext, id)
+                }
                 if (id > 0) runCatching {
                     app.repository.rpc("notify.ack", com.google.gson.JsonObject().apply { addProperty("id", id) })
                 }

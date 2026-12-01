@@ -32,7 +32,7 @@ from computer_use_mcp import daemon_client
 from computer_use_mcp.video import analyzers
 from computer_use_mcp.video import config as vconfig
 from computer_use_mcp.video import frames as vframes
-from computer_use_mcp.video import platform_info, skill_seed, video_source
+from computer_use_mcp.video import platform_info, video_source
 from computer_use_mcp.video.backends import faster_whisper_backend
 from computer_use_mcp.video.backends import transcribe as vtranscribe
 from computer_use_mcp.video.session import manager as vsession
@@ -138,8 +138,7 @@ def _sweep_scratch() -> None:
 
 
 def _startup_maintenance() -> None:
-    """Expiry sweeps + skill seeding, once per engine start, off-thread so a
-    slow/down daemon can never block engine boot."""
+    """Run the video cache expiry sweeps once per engine start, off-thread."""
     try:
         cfg = vconfig.load_video_config()
         # Under the manifest lock so a sweep can never rmtree a session dir
@@ -150,10 +149,6 @@ def _startup_maintenance() -> None:
         _sweep_scratch()
         _LAST_FULL_SWEEP[0] = time.monotonic()
     except Exception:  # noqa: BLE001 — maintenance is best-effort
-        pass
-    try:
-        skill_seed.seed()
-    except Exception:  # noqa: BLE001
         pass
 
 

@@ -69,8 +69,10 @@ int main(int argc, char **argv)
         bool dup = false;
         check(id > 0 && t.send(m, &dup) == 0 && dup, "dedupe_key blocks a duplicate");
         check(t.queued().size() == 1, "one queued");
+        check(!t.ack(id, sc->id), "an unstarted inbox turn cannot be acknowledged by a bot");
         check(t.markDelivered(id) && !t.markDelivered(id), "delivered exactly once");
-        check(t.ack(id, sc->id) && !t.ack(id, sc->id), "acked once");
+        check(t.ack(id, sc->id) && t.ack(id, sc->id), "repeat acknowledgements are idempotent");
+        check(!t.ack(id, QStringLiteral("exec")), "another bot cannot acknowledge this receipt");
         check(t.threads(sc->id).size() == 1, "thread listed");
 
         // links
