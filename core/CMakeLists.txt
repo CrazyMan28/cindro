@@ -89,6 +89,7 @@ add_library(jarvis-core STATIC
     src/DesktopPool.cpp
     src/FileBroker.cpp
     src/WorkspaceProcess.cpp
+    src/SyncManager.cpp
     src/VoiceService.cpp
     src/VoiceProvider.cpp
     # Cross-platform self-update: runs packaging/update.sh (Linux) /

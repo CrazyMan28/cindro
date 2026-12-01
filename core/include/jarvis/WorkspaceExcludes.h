@@ -10,10 +10,7 @@
 
 namespace jarvis {
 
-// Applied both before hashing a manifest entry and before transferring it.
-// Compare case-insensitively so a case change between Windows and Linux cannot
-// turn a protected path into an ordinary file.
-inline bool workspaceSyncExcluded(QString path)
+inline const QSet<QString> &workspaceExcludedNames()
 {
     static const QSet<QString> protectedNames{
         QStringLiteral("vault"), QStringLiteral("vault.json"), QStringLiteral("vault.salt"),
@@ -33,11 +30,21 @@ inline bool workspaceSyncExcluded(QString path)
         QStringLiteral("cache"), QStringLiteral("caches"), QStringLiteral("node_modules"),
         QStringLiteral("__pycache__"), QStringLiteral("tmp"), QStringLiteral("temp"),
     };
+    return protectedNames;
+}
+
+inline const QStringList &workspaceExcludedPrefixes()
+{
     static const QStringList protectedFilePrefixes{
         QStringLiteral("secrets."), QStringLiteral("credentials."), QStringLiteral("client_secret"),
         QStringLiteral("service-account"), QStringLiteral("service_account"),
         QStringLiteral("id_rsa"), QStringLiteral("id_ecdsa"), QStringLiteral("id_ed25519"),
     };
+    return protectedFilePrefixes;
+}
+
+inline const QStringList &workspaceExcludedSuffixes()
+{
     static const QStringList protectedSuffixes{
         QStringLiteral(".key"), QStringLiteral(".pem"), QStringLiteral(".p12"), QStringLiteral(".pfx"),
         QStringLiteral(".jks"), QStringLiteral(".kdbx"), QStringLiteral(".sock"), QStringLiteral(".socket"),
@@ -48,6 +55,17 @@ inline bool workspaceSyncExcluded(QString path)
         QStringLiteral(".db3"), QStringLiteral(".dump"), QStringLiteral(".tmp"), QStringLiteral(".part"),
         QStringLiteral(".crdownload"), QStringLiteral(".tfstate"), QStringLiteral(".tfstate.backup"),
     };
+    return protectedSuffixes;
+}
+
+// Applied both before hashing a manifest entry and before transferring it.
+// Compare case-insensitively so a case change between Windows and Linux cannot
+// turn a protected path into an ordinary file.
+inline bool workspaceSyncExcluded(QString path)
+{
+    const auto &protectedNames = workspaceExcludedNames();
+    const auto &protectedFilePrefixes = workspaceExcludedPrefixes();
+    const auto &protectedSuffixes = workspaceExcludedSuffixes();
     path.replace(QLatin1Char('\\'), QLatin1Char('/'));
     QString previous;
     for (QString part : path.toCaseFolded().split(QLatin1Char('/'), Qt::SkipEmptyParts)) {

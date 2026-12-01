@@ -1,0 +1,23 @@
+[Unit]
+Description=Cindro workspace sync (Syncthing)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cindro
+Group=cindro
+UMask=0077
+Environment=HOME=/srv/cindro/state/home
+Environment=PYTHONPATH=
+ExecStartPre=/usr/bin/python3 /opt/cindro/bin/cindro-syncthing-init --home /srv/cindro/state/data/syncthing --registry /srv/cindro/state/data/workspace_sync.json --devices /srv/cindro/state/config/devices.json
+ExecStart=/usr/bin/syncthing serve --home=/srv/cindro/state/data/syncthing --no-browser --no-restart --no-default-folder
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

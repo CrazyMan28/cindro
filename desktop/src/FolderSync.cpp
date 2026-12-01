@@ -145,10 +145,13 @@ void FolderSync::sync(const QString &bot, const QString &localDir, Done done)
     r->cache = cache;
 
     m_rpc(QStringLiteral("workspace.manifest"), QVariantMap{{QStringLiteral("bot"), bot},
+                                                           {QStringLiteral("mapping_path"), r->dir},
                                                            {QStringLiteral("exclusion_policy"), 1}},
           [this, r](bool ok, const QVariantMap &res, const QString &err) {
               if (!ok)
                   return finish(r, false, err);
+              if (res.value(QStringLiteral("transport")).toString() == QStringLiteral("syncthing"))
+                  return finish(r, true, QStringLiteral("Syncthing manages this workspace"));
               r->truncated = res.value(QStringLiteral("truncated")).toBool();
               for (const QVariant &v : res.value(QStringLiteral("skipped")).toList())
                   r->skipped.insert(v.toString());
