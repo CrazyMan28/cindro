@@ -75,11 +75,13 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -595,6 +597,7 @@ private fun copyToClipboard(context: Context, text: String) {
 }
 
 @Composable
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 fun InputRow(
     draft: String,
     onDraftChange: (String) -> Unit,
@@ -712,7 +715,8 @@ fun InputRow(
             TextField(
                 value = draft,
                 onValueChange = onDraftChange,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { testTagsAsResourceId = true }
+                    .testTag("conversation-composer"),
                 placeholder = { Text("Message Cindro…") },
                 maxLines = 5,
                 shape = RoundedCornerShape(14.dp),

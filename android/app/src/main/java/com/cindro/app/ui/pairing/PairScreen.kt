@@ -36,7 +36,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -78,6 +81,7 @@ fun PairScreen(viewModel: PairingViewModel, onPaired: () -> Unit) {
 }
 
 @Composable
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun PairScreenContent(
     state: PairUiState,
     onHostPortChange: (String) -> Unit,
@@ -88,7 +92,7 @@ private fun PairScreenContent(
 ) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .fillMaxSize().semantics { testTagsAsResourceId = true }
             .padding(horizontal = 28.dp, vertical = 40.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -133,7 +137,7 @@ private fun PairScreenContent(
             placeholder = { Text("123456") },
             isError = state.status == PairStatus.ERROR,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().testTag("pairing-code"),
         )
 
         Spacer(Modifier.height(12.dp))

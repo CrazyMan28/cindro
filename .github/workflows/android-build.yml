@@ -184,8 +184,7 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: |
-            docker exec -e ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 cindro-android-test \
-              python3 -u /src/scripts/android_onboarding_ui_smoke.py \
-              --jarvisd /build/jarvisd --apk /src/ui-test-apk/app-debug.apk --adb /adb/adb
-            if [ "${{ job.status }}" = failure ]; then adb logcat -d -s AndroidRuntime; fi
+          script: >-
+            docker exec -e ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 cindro-android-test
+            python3 -u /src/scripts/android_onboarding_ui_smoke.py
+            --jarvisd /build/jarvisd --apk /src/ui-test-apk/app-debug.apk --adb /adb/adb

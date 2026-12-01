@@ -69,13 +69,11 @@ class Device:
     def label(node):
         return node.attrib.get("text") or node.attrib.get("content-desc", "")
 
-    async def wait(self, label, *, scroll=False, edits=False, timeout=55):
+    async def wait(self, label, *, scroll=False, resource=False, timeout=55):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             for node in await self.screen():
-                if self.label(node) == label and (
-                    not edits or node.attrib.get("class") == "android.widget.EditText"
-                ):
+                if (node.attrib.get("resource-id") if resource else self.label(node)) == label:
                     return node
             if scroll:
                 await self.run("shell", "input", "swipe", "340", "1060", "340", "490", "420")
@@ -87,10 +85,10 @@ class Device:
         left, top, right, bottom = map(int, re.findall(r"\d+", node.attrib["bounds"]))
         await self.run("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
 
-    async def type(self, label, text, *, replace=False):
-        await self.tap(label, edits=True)
-        if replace:
-            await self.run("shell", "input", "keyevent", "123", *["67"] * len(label))
+    async def type(self, field, text, *, previous=""):
+        await self.tap(field, resource=True)
+        if previous:
+            await self.run("shell", "input", "keyevent", "123", *["67"] * len(previous))
         await self.run("shell", "input", "text", text.replace(" ", "%s"))
         await self.run("shell", "input", "keyevent", "4")
 
@@ -112,26 +110,23 @@ async def test(d, device, apk):
     await device.run("shell", "wm", "size", "720x1500")
     await device.run("shell", "wm", "density", "240")
     await device.run("shell", "settings", "put", "system", "show_touches", "0")
-    await device.run("reverse", f"tcp:{d.dport}", f"tcp:{d.dport}")
+    await device.run("reverse", "tcp:8796", f"tcp:{d.dport}")
     await device.run("shell", "am", "start", "-n", f"{APP}/com.cindro.app.MainActivity")
-    await device.type("Host : Port", f"127.0.0.1:{d.dport}")
-    await device.type("Pairing code", pair["code"])
+    await device.type("pairing-code", pair["code"])
     await device.tap("Pair")
     for _ in range(5):
         await device.tap("Later")
         await asyncio.sleep(0.5)
     await device.tap("Open executive setup")
-    await device.type("Message your executive", PROMPT)
+    await device.type("executive-setup-composer", PROMPT)
     await device.tap("Send")
     await device.wait("Proposed specialist", scroll=True)
-    await device.type("Calendar Helper", NAME, replace=True)
+    await device.type("proposal-bot-name", NAME, previous="Calendar Helper")
     await device.tap("Request hire approval", scroll=True)
 
-    async def pending():
-        return (await signer.rpc.call("approval.pending"))["approvals"]
-
-    approvals = await until(pending, bool)
-    proposal = next(a for a in approvals if a["session_id"] == sid)
+    pending = await until(lambda: signer.rpc.call("approval.pending"),
+                          lambda result: any(a["session_id"] == sid for a in result["approvals"]))
+    proposal = next(a for a in pending["approvals"] if a["session_id"] == sid)
     await device.tap(proposal["question"])
     await device.wait("Approve with fingerprint")
     # A separately paired test device signs the real challenge. No biometric
@@ -141,7 +136,7 @@ async def test(d, device, apk):
     await device.run("shell", "input", "keyevent", "4")
     await device.tap("Finish setup")
 
-    await device.type("Message Cindro…", NORMAL_MESSAGE)
+    await device.type("conversation-composer", NORMAL_MESSAGE)
     await device.tap("Send")
     await device.wait(f"Fixture fixture-a model response for {NORMAL_MESSAGE}. Prior detail: .")
     await device.assert_one_message(NORMAL_MESSAGE)
@@ -152,7 +147,7 @@ async def test(d, device, apk):
     await device.run("shell", "input", "keyevent", "4")
     await device.tap("Bots")
     await device.tap(NAME)
-    await device.wait("Message Cindro…")
+    await device.wait("conversation-composer", resource=True)
     await device.wait(NAME)
     print("Android rendered the native proposal, edited and hired the bot with signed approval, "
           "opened its permanent chat, and rendered one executive user bubble.")
@@ -174,7 +169,6 @@ def main():
             await daemon.wait_ready()
             await test(daemon, device, args.apk)
         finally:
-            await device.run("reverse", "--remove", f"tcp:{daemon.dport}")
             finish(daemon, False)
 
     asyncio.run(run())

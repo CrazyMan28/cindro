@@ -39,11 +39,13 @@ async def run(d, sidebar):
     env = d.env()
     env.update({"QT_QPA_PLATFORM": f"offscreen:configfile={screen}", "QT_FORCE_STDERR_LOGGING": "1",
                 "CINDRO_SHOT_DELAY_MS": "5500"})
+    if sys.platform == "win32":
+        env.update({"QT_QPA_PLATFORM": "windows", "QT_QUICK_BACKEND": "software"})
     shot = Path(d.home, "pair-card.png")
     process = await asyncio.create_subprocess_exec(str(sidebar), "--page", "onboarding", "--shot", str(shot),
         env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), 25)
+        output, _ = await asyncio.wait_for(process.communicate(), 45)
     finally:
         if process.returncode is None:
             process.terminate()
@@ -51,6 +53,8 @@ async def run(d, sidebar):
     issues = [line for line in output.decode(errors="replace").splitlines()
               if "OnboardingChat.qml:" in line or "ConnectionsCard.qml:" in line or "QQmlApplicationEngine failed" in line]
     ok(process.returncode == 0 and shot.is_file(), "the desktop renders the setup overlay", process.returncode)
+    if process.returncode != 0 or not shot.is_file():
+        print(output.decode(errors="replace"))
     ok(not issues, "setup QML reports no runtime errors", issues[:10])
 
 

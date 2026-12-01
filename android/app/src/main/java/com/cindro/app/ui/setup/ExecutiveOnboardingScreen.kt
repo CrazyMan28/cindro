@@ -30,9 +30,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,6 +65,7 @@ private val colours = listOf("#f4f4f5", "#8ab4f8", "#c7a3ff", "#fb7185", "#fbbf2
 private val colourPattern = Regex("^#[0-9a-fA-F]{6}$")
 
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 fun ExecutiveOnboardingScreen(
     repo: JarvisRepository,
     activity: FragmentActivity,
@@ -221,7 +226,8 @@ fun ExecutiveOnboardingScreen(
     }
 
     Column(
-        Modifier.fillMaxSize().background(DesignTokens.bg).statusBarsPadding().navigationBarsPadding()
+        Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }
+            .background(DesignTokens.bg).statusBarsPadding().navigationBarsPadding()
             .imePadding().padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -318,7 +324,8 @@ fun ExecutiveOnboardingScreen(
         if (sid.isNotEmpty() && setup.text("phase") == "active") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(value = composer, onValueChange = { composer = it },
-                    label = { Text("Message your executive") }, maxLines = 4, modifier = Modifier.weight(1f))
+                    label = { Text("Message your executive") }, maxLines = 4,
+                    modifier = Modifier.weight(1f).testTag("executive-setup-composer"))
                 TextButton(enabled = online && (busy || (!sending && composer.isNotBlank())), onClick = {
                     if (busy) run { repo.cancel(sid) }
                     else {
@@ -451,7 +458,8 @@ private fun ProposalCard(
             val label = field.replace('_', ' ').replaceFirstChar(Char::uppercaseChar)
             OutlinedTextField(
                 value = edits[field] ?: card.text(field), onValueChange = { edits[field] = it },
-                label = { Text(label) }, modifier = Modifier.fillMaxWidth(), maxLines = 4,
+                label = { Text(label) },
+                modifier = Modifier.fillMaxWidth().testTag("proposal-${kind}-${field}"), maxLines = 4,
             )
         }
         if (kind == "bot" || (kind == "bot_update" && card.has("voice_id"))) {
