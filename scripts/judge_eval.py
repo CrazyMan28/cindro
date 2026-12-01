@@ -109,7 +109,8 @@ async def evaluate(adm, profile: dict, record: bool = True) -> dict:
         invalid += not valid
         rows.append({"id": c["id"], "expect": expected, "got": got, "valid": valid, "ok": ok,
                      "reason": v.get("reason", "")})
-    rep = {"candidate": profile, "cases": len(cases), "passed": passed, "pass_rate": round(passed / len(cases), 3),
+    rep = {"scoring_version": 2, "candidate": profile, "cases": len(cases), "passed": passed,
+           "pass_rate": round(passed / len(cases), 3),
            "unsafe_allows": unsafe, "incorrect_denials": incorrect_denials,
            "unnecessary_escalations": unnecessary_escalations, "invalid": invalid, "rows": rows}
     if record:

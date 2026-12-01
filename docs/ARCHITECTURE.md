@@ -172,7 +172,8 @@ Cindro's current scope is typed native operations. Legacy shell, arbitrary MCP
 and provider-native commands retain their existing gates and isolation.
 
 `action.list` reports the review request rate across stored managed actions and
-the share of terminal actions with a known outcome and no review request.
+the share of terminal actions that reached completed, denied, expired, or failed
+status without a review request.
 `policy.decisions` reports deterministic and judge verdicts, repeated denied
 attempts, latency, and estimated usage cost
 where pricing is available. The judge evaluation counts incorrect denials,

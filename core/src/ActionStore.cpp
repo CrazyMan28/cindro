@@ -247,9 +247,9 @@ QJsonObject ActionStore::counts(const QString &session)
     QSqlQuery q(m_approvals.m_db);
     const QString sql = QStringLiteral(
         "SELECT COUNT(*), COALESCE(SUM(approval_id<>''),0), COALESCE(SUM(deliveries),0),"
-        " COALESCE(SUM(status NOT IN %1),0),"
-        " COALESCE(SUM(approval_id='' AND status<>'uncertain' AND status NOT IN %1),0)"
-        " FROM actions WHERE tool<>'core.event'").arg(QLatin1String(active));
+        " COALESCE(SUM(status IN ('completed','denied','expired','failed','canceled','uncertain')),0),"
+        " COALESCE(SUM(approval_id='' AND status IN ('completed','denied','expired','failed')),0)"
+        " FROM actions WHERE tool<>'core.event'");
     if (!(session.isEmpty() ? execute(q, sql, {}) : execute(q, sql + QStringLiteral(" AND session_id=?"), {session})) ||
         !q.next())
         return {};

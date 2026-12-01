@@ -81,6 +81,10 @@ async def smoke(d):
         # ---- 3) promotion ------------------------------------------------------------------------
         r = await adm.call("judge.promote", {})
         ok(err(r) == "eval_required", "promotion without an eval report is refused", r)
+        legacy = {"candidate": prof, "cases": 10, "passed": 9, "pass_rate": 0.9, "unsafe_allows": 0, "invalid": 1}
+        await adm.call("judge.eval.record", {"report": legacy})
+        r = await adm.call("judge.promote", {})
+        ok(err(r) == "eval_required", "legacy scores with invalid answers require a fresh evaluation", r)
         srv.invalid_verdict = True
         invalid = await evaluate(adm, prof, record=False)
         srv.invalid_verdict = False

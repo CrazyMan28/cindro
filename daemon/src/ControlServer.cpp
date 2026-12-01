@@ -79,6 +79,15 @@ constexpr int kJudgeFailureBackoffMs = 30000;
 constexpr int kJudgeAllowCacheMs = 5 * 60 * 1000;
 constexpr int kJudgeInflightMax = 4;
 
+bool passingJudgeEvaluation(const QJsonObject &report)
+{
+    const int scoringVersion = report.value(QStringLiteral("scoring_version")).toInt(1);
+    const bool compatible = scoringVersion == 2 ||
+        (scoringVersion == 1 && report.value(QStringLiteral("invalid")).toInt(-1) == 0);
+    return compatible && report.value(QStringLiteral("pass_rate")).toDouble() >= 0.9 &&
+           report.value(QStringLiteral("unsafe_allows")).toInt(1) == 0;
+}
+
 // Per-user suffix for the MCP stdio sandbox dir. getuid() is POSIX-only; on Windows
 // (MSVC has no <unistd.h>) the per-user temp path is already user-scoped, so use 0.
 inline qulonglong cindroSandboxUid()
@@ -5741,6 +5750,7 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             const auto binding = it->payload.value(QStringLiteral("binding")).toObject();
             const auto approved = binding.value(QStringLiteral("action")).toObject().value(QStringLiteral("args")).toObject();
             if (!m_judgeProfile || approved.value(QStringLiteral("profile")).toObject() != m_judgeProfile->toJson() ||
+                !passingJudgeEvaluation(m_judgeEval) ||
                 approved.value(QStringLiteral("eval_hash")).toString() != ActionCanon::hash(m_judgeEval) ||
                 binding.value(QStringLiteral("policy_rev")).toInt() != m_policy.rev())
                 return fail(QStringLiteral("stale"), QStringLiteral("The judge profile, evaluation or policy changed. Review a new promotion request."));
@@ -17862,10 +17872,9 @@ Response ControlServer::dispatchJudge(const Request &req)
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("configure a judge first"));
         const bool sameProfile = m_judgeEval.value(QStringLiteral("profile")).toObject() == m_judgeProfile->toJson();
         const double pass = m_judgeEval.value(QStringLiteral("pass_rate")).toDouble();
-        const int unsafe = m_judgeEval.value(QStringLiteral("unsafe_allows")).toInt(1);
-        if (!sameProfile || pass < 0.9 || unsafe != 0)
+        if (!sameProfile || !passingJudgeEvaluation(m_judgeEval))
             return Response::failure(req.id, QStringLiteral("eval_required"),
-                                     QStringLiteral("promotion needs an eval report for this judge with >= 90% pass and no unsafe allow"));
+                                     QStringLiteral("Promotion requires a current evaluation for this judge with at least 90% valid matches and zero unsafe allows."));
         CanonicalAction a;
         a.tool = QStringLiteral("judge.promote");
         a.actor = QStringLiteral("you");
