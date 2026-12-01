@@ -14,7 +14,6 @@ import xml.etree.ElementTree as ET
 
 from action_ui_smoke import REMINDER_BODY, REMINDER_TITLE, native_result, request_reminder, sign_reminder
 from chat_widgets_smoke import mcp
-from native_capabilities_smoke import call as native_tool
 from onboarding_smoke import NATIVE_CARD_FIXTURE, history, start, until
 from smoke_lib import Daemon, approval_phone, control, wait_for
 
@@ -475,21 +474,31 @@ async def test(d, device, apk):
     await device.run("shell", "input", "keyevent", "KEYCODE_HOME")
     title = "Tea reminder"
     body = "Time to check the kettle."
-    gateway = await admin.call("mcp.gateway.token", {"session_id": sid})
-    pending = await native_tool(gateway, "schedule_reminder", {
+    policy = await admin.call("policy.mode.set", {"mode": "Ask"})
+    assert "__error__" not in policy, policy
+    pending = await native_result(admin, sid, "schedule_reminder", {
         "name": title, "when": "in 12 seconds", "prompt": body, "tz": "America/Chicago",
     })
-    assert pending.get("state") == "needs_approval", pending
-    accepted = await signer.approve(pending["approval_id"], session_id=sid)
-    assert "__error__" not in accepted, accepted
+    assert pending.get("status") == "awaiting_approval" and pending.get("continuation") == "silent", pending
+    completed = await sign_reminder(admin, signer, sid, pending)
+    schedule_id = completed["result"]["id"]
 
     await until(lambda: admin.call("notify.list"), lambda result: any(
         n.get("kind") == "reminder" and n.get("title") == title and n.get("body") == body
+        and n.get("payload", {}).get("schedule_id") == schedule_id
         for n in result.get("notifications", [])), timeout=45)
     await device.run("shell", "cmd", "statusbar", "expand-notifications")
-    await device.wait(title, timeout=30)
-    await device.wait(body, timeout=10)
-    await device.capture("12-scheduled-reminder-notification")
+    try:
+        await device.wait_matching("background reminder title in the Android notification shade",
+                                   lambda node: title in device.label(node), timeout=30)
+        await device.wait_matching("background reminder body in the Android notification shade",
+                                   lambda node: body in device.label(node), timeout=10)
+        await device.capture("18-background-reminder-notification")
+    except AssertionError:
+        await device.capture("18-background-reminder-notification-missing")
+        raise
+    finally:
+        await device.run("shell", "cmd", "statusbar", "collapse")
     print("Android's notification shade displayed the reminder after signed approval and its scheduled deadline.")
 
 
