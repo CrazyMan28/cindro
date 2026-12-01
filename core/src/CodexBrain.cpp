@@ -350,7 +350,8 @@ void CodexBrain::onReadyReadStderr()
         const QByteArray line = rawLine.trimmed();
         if (line.isEmpty())
             continue;
-        if (line.contains("Reading additional input from stdin"))
+        if (line.contains("Reading additional input from stdin") ||
+            line.startsWith("WARNING: proceeding, even though we could not update PATH:"))
             continue;
         if (line.contains("rmcp::transport") || line.contains("worker quit with fatal"))
             continue;
