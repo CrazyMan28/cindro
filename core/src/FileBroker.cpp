@@ -1,0 +1,268 @@
+#include "jarvis/FileBroker.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QScopeGuard>
+#include <QUuid>
+
+#ifdef Q_OS_UNIX
+
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace jarvis {
+namespace {
+using Status = FileBroker::Status;
+using Result = FileBroker::Result;
+
+QString digest(const QByteArray &contents)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(contents, QCryptographicHash::Sha256).toHex());
+}
+
+class Descriptor {
+public:
+    explicit Descriptor(int fd = -1) : m_fd(fd) {}
+    ~Descriptor() { reset(-1); }
+    Descriptor(const Descriptor &) = delete;
+    Descriptor &operator=(const Descriptor &) = delete;
+    int get() const { return m_fd; }
+    int take()
+    {
+        const int fd = m_fd;
+        m_fd = -1;
+        return fd;
+    }
+    void reset(int fd)
+    {
+        if (m_fd >= 0)
+            ::close(m_fd);
+        m_fd = fd;
+    }
+
+private:
+    int m_fd;
+};
+
+Status openFailure()
+{
+    if (errno == ENOENT)
+        return Status::Missing;
+    if (errno == ELOOP || errno == ENOTDIR)
+        return Status::InvalidPath;
+    return Status::IoError;
+}
+
+constexpr int directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+
+Status descend(Descriptor &parent, const QByteArray &name, bool create)
+{
+    int child = ::openat(parent.get(), name.constData(), directoryFlags);
+    if (child < 0 && errno == ENOENT && create) {
+        if (::mkdirat(parent.get(), name.constData(), 0700) != 0 && errno != EEXIST)
+            return openFailure();
+        child = ::openat(parent.get(), name.constData(), directoryFlags);
+    }
+    if (child < 0)
+        return openFailure();
+    parent.reset(child);
+    return Status::Ok;
+}
+
+Status openParent(const QString &root, const QString &path, bool create, Descriptor &parent, QByteArray &leaf)
+{
+    if (!FileBroker::validPath(path))
+        return Status::InvalidPath;
+    parent.reset(FileBroker::openDirectory(root));
+    if (parent.get() < 0)
+        return openFailure();
+    QStringList parts = path.split(QLatin1Char('/'));
+    leaf = QFile::encodeName(parts.takeLast());
+    for (const QString &part : parts) {
+        const auto status = descend(parent, QFile::encodeName(part), create);
+        if (status != Status::Ok)
+            return status;
+    }
+    return Status::Ok;
+}
+
+Result readAt(int parent, const QByteArray &leaf, qint64 byteLimit,
+              const QByteArray &knownVersion = {}, const QString &knownHash = {})
+{
+    Descriptor file(::openat(parent, leaf.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    if (file.get() < 0)
+        return {openFailure()};
+    struct stat statBuffer {};
+    if (::fstat(file.get(), &statBuffer) != 0)
+        return {Status::IoError};
+    // Refuse links to another inode path and special devices/FIFOs before read.
+    if (!S_ISREG(statBuffer.st_mode) || statBuffer.st_nlink != 1)
+        return {Status::InvalidPath};
+    if (statBuffer.st_size > byteLimit)
+        return {Status::TooLarge};
+#ifdef Q_OS_MACOS
+    const auto modified = statBuffer.st_mtimespec;
+    const auto changed = statBuffer.st_ctimespec;
+#else
+    const auto modified = statBuffer.st_mtim;
+    const auto changed = statBuffer.st_ctim;
+#endif
+    Result result{Status::Ok};
+    result.size = qint64(statBuffer.st_size);
+    result.modifiedMs = qint64(modified.tv_sec) * 1000 + modified.tv_nsec / 1000000;
+    result.permissions = statBuffer.st_mode & 0777;
+    result.version = QByteArray::number(qulonglong(statBuffer.st_dev)) + ':' +
+                     QByteArray::number(qulonglong(statBuffer.st_ino)) + ':' +
+                     QByteArray::number(result.size) + ':' +
+                     QByteArray::number(qlonglong(modified.tv_sec)) + ':' +
+                     QByteArray::number(qlonglong(modified.tv_nsec)) + ':' +
+                     QByteArray::number(qlonglong(changed.tv_sec)) + ':' +
+                     QByteArray::number(qlonglong(changed.tv_nsec));
+    if (knownVersion == result.version && !knownHash.isEmpty()) {
+        result.sha256 = knownHash;
+        return result;
+    }
+    QFile stream;
+    if (!stream.open(file.get(), QIODevice::ReadOnly))
+        return {Status::IoError};
+    result.contents = stream.read(byteLimit + 1);
+    if (stream.error() != QFileDevice::NoError)
+        return {Status::IoError};
+    if (result.contents.size() > byteLimit)
+        return {Status::TooLarge};
+    result.sha256 = digest(result.contents);
+    return result;
+}
+
+Status precondition(const Result &previous, const QString *baseSha)
+{
+    if (previous.status != Status::Ok && previous.status != Status::Missing)
+        return previous.status;
+    if (baseSha && *baseSha != previous.sha256)
+        return Status::Conflict;
+    return Status::Ok;
+}
+
+} // namespace
+
+FileBroker::FileBroker(QString root, qint64 byteLimit) : m_root(std::move(root)), m_byteLimit(byteLimit) {}
+
+bool FileBroker::validPath(const QString &path)
+{
+    if (path.isEmpty() || path.size() > 4096 || path.contains(QChar::Null) ||
+        path.contains(QLatin1Char('\\')) || path.contains(QLatin1Char(':')))
+        return false;
+    for (const QString &part : path.split(QLatin1Char('/'))) {
+        if (part.isEmpty() || part == QStringLiteral(".") || part == QStringLiteral(".."))
+            return false;
+    }
+    return true;
+}
+
+int FileBroker::openDirectory(const QString &absolutePath)
+{
+    if (!absolutePath.startsWith(QLatin1Char('/')) ||
+        QDir::cleanPath(absolutePath) != absolutePath || absolutePath == QStringLiteral("/")) {
+        errno = EINVAL;
+        return -1;
+    }
+    Descriptor directory(::open("/", directoryFlags));
+    if (directory.get() < 0)
+        return -1;
+    for (const QString &part : absolutePath.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        const auto status = descend(directory, QFile::encodeName(part), false);
+        if (status != Status::Ok)
+            return -1;
+    }
+    return directory.take();
+}
+
+FileBroker::Result FileBroker::read(const QString &path) const
+{
+    return inspect(path, {}, {});
+}
+
+FileBroker::Result FileBroker::inspect(const QString &path, const QByteArray &knownVersion, const QString &knownHash) const
+{
+    Descriptor parent;
+    QByteArray leaf;
+    const Status status = openParent(m_root, path, false, parent, leaf);
+    return status == Status::Ok ? readAt(parent.get(), leaf, m_byteLimit, knownVersion, knownHash)
+                                : Result{status};
+}
+
+FileBroker::Result FileBroker::write(const QString &path, const QByteArray &contents, const QString *baseSha) const
+{
+    if (contents.size() > m_byteLimit)
+        return {Status::TooLarge};
+    Descriptor parent;
+    QByteArray leaf;
+    Status status = openParent(m_root, path, false, parent, leaf);
+    if (status == Status::Missing && (!baseSha || baseSha->isEmpty()))
+        status = openParent(m_root, path, true, parent, leaf);
+    if (status == Status::Missing && baseSha && !baseSha->isEmpty())
+        return {Status::Conflict};
+    if (status != Status::Ok)
+        return {status};
+    const auto previous = readAt(parent.get(), leaf, m_byteLimit);
+    if (const auto verify = precondition(previous, baseSha); verify != Status::Ok)
+        return {verify};
+
+    const QByteArray temporary = ".cindro-write-" + QUuid::createUuid().toByteArray(QUuid::Id128);
+    Descriptor staging(::openat(parent.get(), temporary.constData(),
+                                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    if (staging.get() < 0)
+        return {Status::IoError};
+    const auto cleanup = qScopeGuard([&] { ::unlinkat(parent.get(), temporary.constData(), 0); });
+    if (previous.status == Status::Ok && ::fchmod(staging.get(), previous.permissions) != 0)
+        return {Status::IoError};
+    QFile stream;
+    if (!stream.open(staging.get(), QIODevice::WriteOnly) ||
+        stream.write(contents) != contents.size() || !stream.flush() || ::fsync(staging.get()) != 0)
+        return {Status::IoError};
+    if (baseSha && baseSha->isEmpty()) {
+        // linkat is an atomic publish-if-absent. The temp inode is unlinked
+        // by the guard before we expose success to the caller.
+        if (::linkat(parent.get(), temporary.constData(), parent.get(), leaf.constData(), 0) != 0)
+            return {errno == EEXIST ? Status::Conflict : Status::IoError};
+    } else {
+        if (const auto verify = precondition(readAt(parent.get(), leaf, m_byteLimit), baseSha);
+            verify != Status::Ok)
+            return {verify};
+        if (::renameat(parent.get(), temporary.constData(), parent.get(), leaf.constData()) != 0)
+            return {Status::IoError};
+    }
+    return {Status::Ok, {}, digest(contents)};
+}
+
+FileBroker::Result FileBroker::remove(const QString &path, const QString *baseSha) const
+{
+    Descriptor parent;
+    QByteArray leaf;
+    const Status status = openParent(m_root, path, false, parent, leaf);
+    if (status != Status::Ok)
+        return {status};
+    const auto previous = readAt(parent.get(), leaf, m_byteLimit);
+    if (previous.status == Status::Missing)
+        return {Status::Missing};
+    if (const auto verify = precondition(previous, baseSha); verify != Status::Ok)
+        return {verify};
+    if (::unlinkat(parent.get(), leaf.constData(), 0) != 0)
+        return {openFailure()};
+    QString folder = path.section(QLatin1Char('/'), 0, -2);
+    while (!folder.isEmpty()) {
+        if (openParent(m_root, folder, false, parent, leaf) != Status::Ok ||
+            ::unlinkat(parent.get(), leaf.constData(), AT_REMOVEDIR) != 0)
+            break;
+        folder = folder.section(QLatin1Char('/'), 0, -2);
+    }
+    return {Status::Ok, {}, {}, true};
+}
+
+} // namespace jarvis
+
+#endif // Q_OS_UNIX

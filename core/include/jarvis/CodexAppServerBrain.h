@@ -16,6 +16,7 @@
 // unit-tested against the protocol's own JSON schema shapes).
 
 #include "jarvis/Brain.h"
+#include "jarvis/WorkspaceProcess.h"
 #include "jarvis/Protocol.h"
 
 #include <QHash>
@@ -35,6 +36,7 @@ class CodexAppServerBrain : public Brain {
     Q_OBJECT
 public:
     struct Options {
+        WorkspaceProcess workspace;
         QString program = QStringLiteral("codex");
         QString cwd;
         QString model;

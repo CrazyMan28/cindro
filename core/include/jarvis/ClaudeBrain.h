@@ -12,6 +12,7 @@
 // `claude exec` is single-turn like codex, so a new turn re-spawns the process.
 
 #include "jarvis/Brain.h"
+#include "jarvis/WorkspaceProcess.h"
 #include "jarvis/Protocol.h"
 
 #include <QByteArray>
@@ -26,6 +27,7 @@ class ClaudeBrain : public Brain {
     Q_OBJECT
 public:
     struct Options {
+        WorkspaceProcess workspace;
         QString cwd;     // --add-dir <cwd> (and process working dir)
         QString model;   // --model <model>
         QString profile = QStringLiteral("coder"); // "coder" | "coworker"

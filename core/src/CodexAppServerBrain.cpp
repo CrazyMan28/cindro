@@ -1,9 +1,11 @@
 #include "jarvis/CodexAppServerBrain.h"
+#include "jarvis/DataPaths.h"
 #include "jarvis/CliResolve.h"
 #include "jarvis/CodexBrain.h"
 #include "jarvis/ControlTokens.h"
 
 #include <QJsonArray>
+#include <QDir>
 #include <QJsonDocument>
 #include <QProcessEnvironment>
 #include <utility>
@@ -142,7 +144,7 @@ void CodexAppServerBrain::ensureStarted()
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     ControlTokens::scrubChildEnvironment(env);
     if (!m_opts.codexHome.isEmpty()) {
-        env.insert(QStringLiteral("CODEX_HOME"), CodexBrain::prepareIsolatedHome(m_opts.codexHome, false));
+        env.insert(QStringLiteral("CODEX_HOME"), CodexBrain::prepareIsolatedHome(m_opts.codexHome, false, m_opts.workspace.enabled()));
         if (m_opts.forceChatGptLogin)
             env.remove(QStringLiteral("OPENAI_API_KEY"));
     }
@@ -166,6 +168,20 @@ void CodexAppServerBrain::ensureStarted()
     QString program = m_opts.program;
     QStringList args = buildArgs();
     resolveCliLaunch(program, args);
+    QStringList runtimeFiles;
+    if (m_opts.workspace.enabled()) {
+        const QString attachments = dataDir() + QStringLiteral("/attachments/") + m_sessionId;
+        if (!QDir().mkpath(attachments)) {
+            processStopped(QStringLiteral("could not prepare the worker attachment directory"));
+            return;
+        }
+        runtimeFiles << attachments;
+    }
+    QString scopeError;
+    if (!m_opts.workspace.wrap(*m_proc, program, args, runtimeFiles, &scopeError)) {
+        processStopped(scopeError);
+        return;
+    }
     m_proc->start(program, args);
     if (!m_proc)
         return;

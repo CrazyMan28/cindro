@@ -126,7 +126,8 @@ QString ClaudeBrain::writeSystemPromptFile(const QString &text)
 {
     clearSystemPromptFile(); // never leave the previous turn's file behind
 
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    const QString dir = m_opts.workspace.enabled() ? m_opts.workspace.privateState
+        : QStandardPaths::writableLocation(QStandardPaths::TempLocation);
     const QString path = dir + QStringLiteral("/jarvis-claude-sysprompt-") +
                          m_claudeSessionId + QStringLiteral(".txt");
     // This lands in a shared temp dir and spells out the user's tool grants and
@@ -281,7 +282,8 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
 
     // Write the MCP config (computer-use etc.) to a temp file claude reads.
     if (!m_opts.mcpConfigJson.isEmpty()) {
-        const QString dir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+        const QString dir = m_opts.workspace.enabled() ? m_opts.workspace.privateState
+            : QStandardPaths::writableLocation(QStandardPaths::TempLocation);
         m_mcpConfigPath = dir + QStringLiteral("/jarvis-claude-mcp-") +
                           m_sessionId + QStringLiteral(".json");
         QFile f(m_mcpConfigPath);
@@ -328,6 +330,17 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
     QString program = m_opts.program;
     QStringList args = buildArgs(promptText, images);
     jarvis::resolveCliLaunch(program, args);
+    QStringList files = m_opts.workspace.attachments(images, m_sessionId);
+    files << m_opts.settingsPath;
+    QString scopeError;
+    if (!m_opts.workspace.wrap(*m_proc, program, args, files, &scopeError)) {
+        m_proc->deleteLater();
+        m_proc = nullptr;
+        m_busy = false;
+        emitEvent(NormalizedBrainEvent::error(scopeError));
+        emit turnFinished(m_sessionId);
+        return;
+    }
     m_proc->setProgram(program);
     m_proc->setArguments(args);
     if (!m_opts.cwd.isEmpty())
@@ -340,6 +353,11 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
         // E44.01: a brain never inherits an admin control credential.
         ControlTokens::scrubChildEnvironment(env);
         env.insert(QStringLiteral("CLAUDE_CONFIG_DIR"), m_opts.configDir);
+        if (m_opts.workspace.enabled()) {
+            env.insert(QStringLiteral("CINDRO_GUARD_CLAUDE_DIR"), m_opts.configDir);
+            env.insert(QStringLiteral("CINDRO_GUARD_AUDIT_LOG"),
+                       m_opts.workspace.privateState + QStringLiteral("/claude-guard.jsonl"));
+        }
         for (auto it = m_opts.extraEnv.cbegin(); it != m_opts.extraEnv.cend(); ++it)
             env.insert(it.key(), it.value());
         m_proc->setProcessEnvironment(env);

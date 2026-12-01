@@ -44,7 +44,6 @@
 #include <QRandomGenerator>
 #include <QScopedValueRollback>
 #include <QElapsedTimer>
-#include <QSaveFile>
 #include <QCryptographicHash>
 
 #include <sodium.h>
@@ -53,6 +52,7 @@
 #endif
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QMessageAuthenticationCode>
 #include <QSharedPointer>
 #include <QSet>
 #include <QTcpServer>
@@ -3101,6 +3101,25 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
     else
         m_realScreenInjected.remove(row.id);
 
+    WorkspaceProcess workspace;
+    QString scopedCwd = cwdOverride;
+    if (serverWorkerNeedsWorkspace(row)) {
+        const auto requested = m_memSettings.value(QStringLiteral("worker_workspaces")).toObject()
+                                   .value(row.id).toObject();
+        QString error;
+        const auto current = workerWorkspace(row, requested.value(QStringLiteral("directory")).toString(),
+                                             requested.value(QStringLiteral("task_id")).toString(), &error);
+        if (!current) {
+            qWarning("jarvisd: worker workspace refused: %s", qPrintable(error));
+            return nullptr;
+        }
+        workspace = *current;
+        workspace.write = workspace.write && !planMode;
+        m_workerMounts.insert(row.id, workspace);
+        scopedCwd = workspace.directory;
+        m_sessionCwd.insert(row.id, scopedCwd);
+    }
+
     const auto profile = m_sessionProfile.constFind(row.id);
     const bool hasModelProfile = profile != m_sessionProfile.constEnd();
     const bool useGateway = (!hasModelProfile || !profile->chatOnly) && m_gatewayPort > 0;
@@ -3115,7 +3134,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
     });
     if (row.brain == QStringLiteral("codex")) {
         CodexBrain::Options opts;
-        opts.cwd = cwdOverride.isEmpty() ? m_config.effectiveCwd() : cwdOverride;
+        opts.workspace = workspace;
+        opts.cwd = scopedCwd.isEmpty() ? m_config.effectiveCwd() : scopedCwd;
         opts.model = hasModelProfile ? row.model : coerceModelForBrain(row.brain, row.model);
         opts.profile = row.profile;
         if (auto pit = m_sessionProfile.constFind(row.id); pit != m_sessionProfile.constEnd() && !pit->effort.isEmpty())
@@ -3139,7 +3159,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.extraEnv.insert(QStringLiteral("CINDRO_GATEWAY_TOKEN"), mcpToken);
             opts.driveMcp = true;
         }
-        opts.codexHome = dataDir() + QStringLiteral("/agent/") + row.id + QStringLiteral("/codex-home");
+        opts.codexHome = workspace.enabled() ? workspace.privateState + QStringLiteral("/codex")
+            : dataDir() + QStringLiteral("/agent/") + row.id + QStringLiteral("/codex-home");
         opts.nativeExec = !m_config.isServer() && !isExecutiveSetup(row) &&
                           qEnvironmentVariable("JARVIS_CODEX_NATIVE_EXEC") == QStringLiteral("1");
         // E14.14: a ChatGPT-subscription bot runs on ONE long-lived official
@@ -3149,6 +3170,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             (hasModelProfile && profile->provider == QStringLiteral("chatgpt"))) {
             CodexAppServerBrain::Options ao;
             ao.program = opts.program;
+            ao.workspace = workspace;
             ao.cwd = opts.cwd;
             ao.model = opts.model;
             ao.effort = hasModelProfile ? profile->effort : opts.effort;
@@ -3181,7 +3203,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         if (hasModelProfile && profile->provider == QStringLiteral("server_claude") && !m_config.isServer())
             return nullptr; // never substitute local Claude Code for the server guard
         ClaudeBrain::Options opts;
-        opts.cwd = cwdOverride.isEmpty() ? m_config.effectiveCwd() : cwdOverride;
+        opts.workspace = workspace;
+        opts.cwd = scopedCwd.isEmpty() ? m_config.effectiveCwd() : scopedCwd;
         opts.model = hasModelProfile ? row.model : coerceModelForBrain(row.brain, row.model);
         opts.profile = row.profile;
         if (auto pit = m_sessionProfile.constFind(row.id); pit != m_sessionProfile.constEnd() && !pit->effort.isEmpty())
@@ -3235,6 +3258,29 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.program = sc.program;
             if (!sc.configDir.isEmpty())
                 opts.configDir = sc.configDir;
+        }
+        if (workspace.enabled()) {
+            const QString source = opts.configDir;
+            opts.configDir = workspace.privateState + QStringLiteral("/claude");
+            if (!QDir().mkpath(opts.configDir) ||
+                !QFile::setPermissions(opts.configDir, QFileDevice::ReadOwner |
+                                   QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+                return nullptr;
+            const QString destination = QDir(opts.configDir).filePath(QStringLiteral("oauth_token"));
+            const QFileInfo login(QDir(source).filePath(QStringLiteral("oauth_token")));
+            QFile input(login.filePath());
+            QSaveFile output(destination);
+            constexpr auto privateToken = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+            constexpr auto otherAccess = QFileDevice::ReadGroup | QFileDevice::WriteGroup |
+                                         QFileDevice::ExeGroup | QFileDevice::ReadOther |
+                                         QFileDevice::WriteOther | QFileDevice::ExeOther;
+            if (QFileInfo(source).canonicalFilePath() != source || !login.isFile() || login.isSymLink() ||
+                (login.permissions() & otherAccess) || !input.open(QIODevice::ReadOnly) ||
+                !output.open(QIODevice::WriteOnly) || !output.setPermissions(privateToken))
+                return nullptr;
+            const QByteArray token = input.read(4097);
+            if (token.isEmpty() || token.size() > 4096 || output.write(token) != token.size() || !output.commit())
+                return nullptr;
         }
         auto *brain = new ClaudeBrain(opts, this);
         brain->setSessionId(row.id);
@@ -3722,7 +3768,8 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
                                      const QString &target, const QString &parentSessionId,
                                      const QString &agent, const QString &agentPromptOverride,
                                      const QString &scheduleTargetRef, bool inheritSelfPlanMode,
-                                     const QString &standingBotId, bool executiveSetup)
+                                     const QString &standingBotId, bool executiveSetup,
+                                     const QString &workerTaskId)
 {
     if (scheduleTargetRef == QStringLiteral("executive-onboarding") && !executiveSetup) {
         if (err)
@@ -3840,6 +3887,16 @@ QString ControlServer::createSession(const QString &profile, const QString &brai
     row.targetRef = scheduleTargetRef;
     row.created = QDateTime::currentMSecsSinceEpoch();
     row.updated = row.created;
+
+    if (serverWorkerNeedsWorkspace(row)) {
+        if (!workerWorkspace(row, cwd, workerTaskId, err))
+            return {};
+        QJsonObject scopes = m_memSettings.value(QStringLiteral("worker_workspaces")).toObject();
+        scopes.insert(row.id, QJsonObject{{QStringLiteral("directory"), cwd},
+                                          {QStringLiteral("task_id"), workerTaskId}});
+        m_memSettings.insert(QStringLiteral("worker_workspaces"), scopes);
+        saveMemorySettings();
+    }
 
     if (!m_store.create(row, standingBotId)) {
         if (err)
@@ -5298,6 +5355,13 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     m_sessionAgentPrompt.remove(sessionId);
     m_subagentPendingWake.remove(sessionId);   // as a child awaiting parent-wake
     m_sessionCwd.remove(sessionId);
+    m_workerMounts.remove(sessionId);
+    QJsonObject workerScopes = m_memSettings.value(QStringLiteral("worker_workspaces")).toObject();
+    if (workerScopes.contains(sessionId)) {
+        workerScopes.remove(sessionId);
+        m_memSettings.insert(QStringLiteral("worker_workspaces"), workerScopes);
+        saveMemorySettings();
+    }
     m_toolLoop.remove(sessionId);
     m_lastToolCall.remove(sessionId);
     m_toolLoopWarned.remove(sessionId);
@@ -5601,9 +5665,27 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
     return true;
 }
 
+bool ControlServer::mayCreateServerWorker(const Request &req, const QString &parent) const
+{
+    if (!m_config.isServer() || currentActor() != QStringLiteral("engine"))
+        return true;
+    const auto desk = m_agentDesktops.info(parent);
+    const QByteArray supplied = req.params.value(QStringLiteral("worker_session_proof")).toString().toLatin1();
+    if (parent.isEmpty() || !desk.up || desk.bearer.isEmpty() || supplied.size() != 64)
+        return false;
+    const QByteArray context = QByteArray("cindro-worker-v1:") + req.method.toUtf8() + ':' + parent.toUtf8();
+    const QByteArray expected = QMessageAuthenticationCode::hash(context, desk.bearer.toUtf8(),
+                                                                   QCryptographicHash::Sha256).toHex();
+    return sodium_memcmp(supplied.constData(), expected.constData(), size_t(expected.size())) == 0;
+}
+
 Response ControlServer::handleSessionCreate(const Request &req)
 {
     const QJsonObject p = req.params;
+    const QString parent = p.value(QStringLiteral("parent_session_id")).toString();
+    if (!mayCreateServerWorker(req, parent))
+        return Response::failure(req.id, QStringLiteral("forbidden"),
+                                 QStringLiteral("a server engine needs a proof bound to its parent session"));
     QString err;
     const QString sessionId = createSession(
         p.value(QStringLiteral("profile")).toString(),
@@ -9066,6 +9148,9 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
     const QString agent = p.value(QStringLiteral("agent")).toString().trimmed();
     const QString task = p.value(QStringLiteral("task")).toString();
     QString parent = p.value(QStringLiteral("parent_session_id")).toString();
+    if (!mayCreateServerWorker(req, parent))
+        return Response::failure(req.id, QStringLiteral("forbidden"),
+                                 QStringLiteral("a server engine needs a proof bound to its parent session"));
     // The caller's engine supplies its own session id via JARVIS_AGENT_SESSION,
     // but the SHARED real-screen engine (the global :8794 server, reused by every
     // session) has no per-session id — so when the model invokes agent_start
@@ -10725,6 +10810,14 @@ void ControlServer::startOrResumeTask(const WorkItem &item)
         QString cwd = item.worktree;
         const QString repo = item.spec.value(QStringLiteral("repo")).toString();
         if (cwd.isEmpty() && !repo.isEmpty()) {
+#ifdef Q_OS_LINUX
+            if (m_config.isServer() && !parent.isEmpty() &&
+                approvedWorkerPath(parent, QFileInfo(repo).canonicalFilePath()) != WorkspaceAccess::Write) {
+                m_kanban.updateStatus(item.id, QStringLiteral("blocked"), QString(),
+                                      QStringLiteral("repository is outside the parent's approved writable roots"));
+                return;
+            }
+#endif
             const auto wt = m_worktrees.acquire(
                 item.id, repo, item.spec.value(QStringLiteral("base")).toString(QStringLiteral("HEAD")));
             if (!wt) {
@@ -10744,7 +10837,8 @@ void ControlServer::startOrResumeTask(const WorkItem &item)
                                                                      : QStringLiteral("coder");
         sid = createSession(item.profile.isEmpty() ? defProfile : item.profile,
                             item.brain, item.model, cwd,
-                            QStringLiteral("Task: ") + item.title, &err, QString(), parent);
+                            QStringLiteral("Task: ") + item.title, &err, QString(), parent,
+                            {}, {}, {}, false, {}, false, repo.isEmpty() ? QString() : item.id);
         if (sid.isEmpty()) {
             m_kanban.updateStatus(item.id, QStringLiteral("error"), QString(),
                                   QStringLiteral("failed to start worker: ") + err);

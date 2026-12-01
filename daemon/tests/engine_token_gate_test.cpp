@@ -138,6 +138,7 @@ static QString slurp(const QString &p)
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    const bool scopedWorkers = app.arguments().contains(QStringLiteral("--scoped-workers"));
     QTemporaryDir home;
     if (!home.isValid())
         return 1;
@@ -165,6 +166,7 @@ int main(int argc, char **argv)
                           "XDG_DATA_HOME", "PYTHONPATH", "JARVIS_CONTROL_TOKEN"})
         env.remove(QString::fromLatin1(k));
     env.insert(QStringLiteral("HOME"), home.path());
+    env.insert(QStringLiteral("JARVIS_ROLE"), scopedWorkers ? QStringLiteral("server") : QStringLiteral("client"));
     env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
     QProcess d;
     d.setProcessEnvironment(env);
@@ -344,11 +346,13 @@ int main(int argc, char **argv)
                                        60000);
         const QJsonObject rs = r.value(QStringLiteral("result")).toObject()
                                    .value(QStringLiteral("real_screen")).toObject();
-        check(r.value(QStringLiteral("ok")).toBool() &&
-                  !rs.value(QStringLiteral("injected")).toBool() &&
-                  rs.value(QStringLiteral("awaiting_take_over")).toBool() &&
-                  rs.value(QStringLiteral("approval_id")).toString().startsWith(QStringLiteral("takeover-")),
-              "no global-engine injection without a take_over approval", r);
+        const bool gated = rs.value(QStringLiteral("awaiting_take_over")).toBool();
+        const bool hasApproval = rs.value(QStringLiteral("approval_id")).toString()
+                                     .startsWith(QStringLiteral("takeover-"));
+        check(r.value(QStringLiteral("ok")).toBool() && !rs.value(QStringLiteral("injected")).toBool() &&
+                  gated != scopedWorkers && hasApproval != scopedWorkers,
+              scopedWorkers ? "server cannot inject a global real-screen engine"
+                            : "no global-engine injection without a take_over approval", r);
     }
 
     std::fprintf(stderr, "[E44.06 install approval]\n");
@@ -477,6 +481,32 @@ int main(int argc, char **argv)
                   "the manifest contains the ordinary file only", manifest);
         }
     }
+#ifdef Q_OS_LINUX
+    if (scopedWorkers) {
+        std::fprintf(stderr, "[E26.02 worker workspace authorization]\n");
+        const QString method = QStringLiteral("session.create");
+        check(isForbidden(eng.call(method, {})), "a shared engine token cannot create an unscoped server session");
+        const QJsonObject forged{{QStringLiteral("parent_session_id"), QStringLiteral("sess_someone_else")},
+                                  {QStringLiteral("worker_session_proof"), QString(64, QLatin1Char('f'))}};
+        check(isForbidden(eng.call(method, forged)), "an engine cannot borrow another session's scope");
+        check(isForbidden(eng.call(QStringLiteral("agents.dispatch"), forged)),
+              "worker dispatch requires the same authenticated parent binding");
+        const QJsonObject workspace{{QStringLiteral("bot"), QStringLiteral("exec")}};
+        const QString root = adm.call(QStringLiteral("workspace.manifest"), workspace)
+                                     .value(QStringLiteral("result")).toObject().value(QStringLiteral("root")).toString();
+        QFile outside(home.filePath(QStringLiteral("outside-fixture")));
+        check(!root.isEmpty() && outside.open(QIODevice::WriteOnly) && outside.write("outside") == 7,
+              "seed a file outside the workspace");
+        outside.close();
+        check(QFile::link(outside.fileName(), QDir(root).filePath(QStringLiteral("symlink"))),
+              "seed the daemon workspace symlink");
+        QJsonObject path = workspace;
+        path.insert(QStringLiteral("path"), QStringLiteral("symlink"));
+        const auto rejected = adm.call(QStringLiteral("workspace.read"), path);
+        check(rejected.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString()
+                  == QStringLiteral("bad_path"), "daemon file transfer cannot follow the symlink", rejected);
+    }
+#endif
 
     d.terminate();
     if (!d.waitForFinished(8000))

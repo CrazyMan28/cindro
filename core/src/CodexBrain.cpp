@@ -21,7 +21,7 @@
 
 namespace jarvis {
 
-QString CodexBrain::prepareIsolatedHome(const QString &home, bool copyConfig)
+QString CodexBrain::prepareIsolatedHome(const QString &home, bool copyConfig, bool copyAuth)
 {
     if (home.isEmpty())
         return QString();
@@ -58,8 +58,20 @@ QString CodexBrain::prepareIsolatedHome(const QString &home, bool copyConfig)
             }
         }
 #else
-        if (QFile::exists(src) && !QFileInfo::exists(dst))
+        if (copyAuth) {
+            // The worker cannot see the host login directory. Give its CLI
+            // process a private provider snapshot; refresh cannot edit host auth.
+            QFile input(src);
+            QSaveFile output(dst);
+            if (input.open(QIODevice::ReadOnly) && output.open(QIODevice::WriteOnly) &&
+                output.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
+                const QByteArray bytes = input.readAll();
+                if (output.write(bytes) == bytes.size())
+                    output.commit();
+            }
+        } else if (QFile::exists(src) && !QFileInfo::exists(dst)) {
             QFile::link(src, dst);
+        }
 #endif
     }
 
@@ -253,7 +265,7 @@ void CodexBrain::send(const QString &text, const QStringList &images)
         m_proc = nullptr;
     }
 
-    const QString isoHome = prepareIsolatedHome(m_opts.codexHome, false);
+    const QString isoHome = prepareIsolatedHome(m_opts.codexHome, false, m_opts.workspace.enabled());
     if (!isoHome.isEmpty() && (!m_botInstructions.isEmpty() || !m_systemGuidance.isEmpty())) {
         QSaveFile file(QDir(isoHome).filePath(QStringLiteral("cindro-instructions.md")));
         const QByteArray instructions = (m_botInstructions + QStringLiteral("\n\n") + m_systemGuidance).trimmed().toUtf8();
@@ -273,6 +285,15 @@ void CodexBrain::send(const QString &text, const QStringList &images)
     QString program = m_opts.program;
     QStringList args = buildArgs(text, images);
     jarvis::resolveCliLaunch(program, args);
+    QString scopeError;
+    if (!m_opts.workspace.wrap(*m_proc, program, args, m_opts.workspace.attachments(images, m_sessionId), &scopeError)) {
+        m_proc->deleteLater();
+        m_proc = nullptr;
+        m_busy = false;
+        emitEvent(NormalizedBrainEvent::error(scopeError));
+        emit turnFinished(m_sessionId);
+        return;
+    }
     m_proc->setProgram(program);
     m_proc->setArguments(args);
     m_proc->setProcessChannelMode(QProcess::SeparateChannels);

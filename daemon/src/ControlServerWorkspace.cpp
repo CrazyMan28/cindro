@@ -16,6 +16,7 @@
 
 #include "ControlServer.h"
 #include "jarvis/DataPaths.h"
+#include "jarvis/FileBroker.h"
 #include "jarvis/ActionCanon.h"
 #include "jarvis/PolicyEngine.h"
 #include "jarvis/WorkspaceExcludes.h"
@@ -27,6 +28,8 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QSaveFile>
 #include <QUuid>
 
@@ -135,6 +138,135 @@ std::optional<WorkspaceRoot> ControlServer::primaryWorkspace(const QString &botI
     return m_workspaces.addRoot(root, error) ? m_workspaces.root(id) : std::nullopt;
 }
 
+bool ControlServer::serverWorkerNeedsWorkspace(const SessionRow &row) const
+{
+#ifdef Q_OS_LINUX
+    return m_config.isServer() && !row.parentSessionId.isEmpty() &&
+           (row.brain == QStringLiteral("codex") || row.brain == QStringLiteral("claude"));
+#else
+    Q_UNUSED(row)
+    return false;
+#endif
+}
+
+WorkspaceAccess ControlServer::approvedWorkerPath(const QString &parentSession, const QString &path)
+{
+    const auto parent = botRowOf(parentSession);
+    if (!parent || parent->archived || !m_workspaces.open())
+        return WorkspaceAccess::None;
+    // Include the conventionally managed root even before its first sync.
+    primaryWorkspace(parent->id);
+    WorkspaceAccess access = WorkspaceAccess::None;
+    for (const auto &registered : m_workspaces.rootsFor(parent->id)) {
+        const QString root = registered.serverPath;
+        if (QFileInfo(root).canonicalFilePath() != root ||
+            (path != root && !path.startsWith(root + QLatin1Char('/'))))
+            continue;
+        if (m_workspaces.canAccess(registered.id, parent->id, WorkspaceAccess::Write))
+            return WorkspaceAccess::Write;
+        if (m_workspaces.canAccess(registered.id, parent->id, WorkspaceAccess::Read))
+            access = WorkspaceAccess::Read;
+    }
+    return access;
+}
+
+std::optional<WorkspaceProcess> ControlServer::workerWorkspace(const SessionRow &row,
+                                                               const QString &requested,
+                                                               const QString &taskId, QString *error)
+{
+    auto fail = [error](const QString &reason) -> std::optional<WorkspaceProcess> {
+        if (error)
+            *error = reason;
+        return std::nullopt;
+    };
+    const QString privateRoot = dataDir() + QStringLiteral("/worker-sandboxes/") + row.id;
+    auto privateDirectory = [](const QString &directory) {
+        return QDir().mkpath(directory) && QFileInfo(directory).canonicalFilePath() == directory &&
+               QFile::setPermissions(directory, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                                QFileDevice::ExeOwner);
+    };
+    const QString processState = privateRoot + QStringLiteral("/state");
+    if (!privateDirectory(privateRoot) || !privateDirectory(processState))
+        return fail(QStringLiteral("cannot prepare the private worker state directory"));
+
+    QString cwd = requested;
+    QString workItemId = taskId;
+    if (cwd.isEmpty()) {
+        // Older durable tasks already record their checkout and session, even
+        // though they predate worker scope records.
+        if (const auto item = m_kanban.findBySession(row.id); item && !item->worktree.isEmpty()) {
+            cwd = item->worktree;
+            workItemId = item->id;
+        }
+    }
+    if (cwd.isEmpty()) {
+        const QString scratch = privateRoot + QStringLiteral("/scratch");
+        if (!privateDirectory(scratch))
+            return fail(QStringLiteral("cannot prepare the private worker scratch directory"));
+        return WorkspaceProcess{scratch, processState, true};
+    }
+
+    const QFileInfo requestedDir(cwd);
+    const QString canonical = requestedDir.canonicalFilePath();
+    if (!requestedDir.isAbsolute() || !requestedDir.isDir() || canonical.isEmpty() ||
+        QDir::cleanPath(cwd) != canonical || QDir(canonical).isRoot())
+        return fail(QStringLiteral("worker workspace must be an existing canonical directory"));
+
+    WorkspaceProcess scope{canonical, processState, false};
+    WorkspaceAccess access = approvedWorkerPath(row.parentSessionId, canonical);
+    if (!workItemId.isEmpty()) {
+        const auto lock = m_worktrees.lockFor(workItemId);
+        if (!lock || lock->path != canonical ||
+            approvedWorkerPath(row.parentSessionId, QFileInfo(lock->repo).canonicalFilePath()) != WorkspaceAccess::Write)
+            return fail(QStringLiteral("task worktree is outside the parent's approved writable workspace"));
+        access = WorkspaceAccess::Write;
+        const QString repoRoot = QFileInfo(lock->repo).canonicalFilePath();
+        const QString allowedGit = repoRoot + QStringLiteral("/.git");
+        QProcess git;
+        git.start(QStringLiteral("git"), {QStringLiteral("-C"), canonical, QStringLiteral("rev-parse"),
+                                           QStringLiteral("--path-format=absolute"), QStringLiteral("--git-common-dir"),
+                                           QStringLiteral("--absolute-git-dir")});
+        if (!git.waitForFinished(2500) || git.exitCode() != 0)
+            return fail(QStringLiteral("could not inspect the approved worktree metadata"));
+        const auto locations = QString::fromUtf8(git.readAllStandardOutput()).trimmed().split(QLatin1Char('\n'));
+        if (locations.size() != 2 ||
+            QFileInfo(locations.at(0)).canonicalFilePath() != allowedGit ||
+            !locations.at(1).startsWith(allowedGit + QStringLiteral("/worktrees/")) ||
+            QFileInfo(locations.at(1)).canonicalFilePath() != locations.at(1))
+            return fail(QStringLiteral("the task worktree metadata is outside its approved repository"));
+        scope.gitCommonDir = allowedGit;
+        scope.gitWorktreeDir = locations.at(1);
+    }
+    if (access == WorkspaceAccess::None)
+        return fail(QStringLiteral("worker workspace is outside the parent's approved roots"));
+    scope.write = access == WorkspaceAccess::Write;
+    return scope;
+}
+
+void ControlServer::revalidateWorkerWorkspaces()
+{
+    const QStringList sessions = m_workerMounts.keys();
+    for (const QString &session : sessions) {
+        const auto row = m_store.get(session);
+        if (!row)
+            continue;
+        const auto persisted = m_memSettings.value(QStringLiteral("worker_workspaces")).toObject()
+                                   .value(session).toObject();
+        const auto current = workerWorkspace(*row, persisted.value(QStringLiteral("directory")).toString(),
+                                             persisted.value(QStringLiteral("task_id")).toString(), nullptr);
+        const auto previous = m_workerMounts.value(session);
+        if (current && current->directory == previous.directory && (current->write || !previous.write))
+            continue;
+        // A standing CLI can keep a mount even while no turn is busy.
+        // Destroy the launcher so bubblewrap releases it before returning.
+        if (Brain *brain = m_brains.value(session))
+            brain->disconnect(this);
+        cancelSession(session, nullptr);
+        delete m_brains.take(session);
+        m_workerMounts.remove(session);
+    }
+}
+
 QString ControlServer::botWorkspaceRoot(const QString &botId)
 {
     const auto root = primaryWorkspace(botId);
@@ -202,6 +334,8 @@ bool ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QStr
         *failure = error;
     }
     broadcastAdminEvent(QStringLiteral("workspace.roots.changed"), event);
+    if (applied && action.value(QStringLiteral("op")).toString() == QStringLiteral("grant"))
+        revalidateWorkerWorkspaces();
     return applied;
 }
 
@@ -356,6 +490,9 @@ Response ControlServer::dispatchWorkspace(const Request &req)
                                           {QStringLiteral("root"), root}});
     }
 
+#ifdef Q_OS_UNIX
+    const FileBroker broker(root, kMaxFile);
+#endif
     if (req.method == QStringLiteral("workspace.manifest")) {
         QJsonArray files, skipped;
         WorkspaceSyncEntries entries(root);
@@ -382,9 +519,24 @@ Response ControlServer::dispatchWorkspace(const Request &req)
                 break;
             }
             const QString abs = fi.absoluteFilePath();
+#ifdef Q_OS_UNIX
+            if (m_wsShaCache.size() > 50000)
+                m_wsShaCache.clear();
+            const auto previous = m_wsShaCache.value(abs);
+            const auto entry = broker.inspect(rel, previous.version, previous.sha);
+            if (entry.status != FileBroker::Status::Ok) {
+                skipped.append(rel);
+                continue;
+            }
+            m_wsShaCache.insert(abs, WsSha{entry.size, entry.modifiedMs, entry.sha256, entry.version});
+            files.append(QJsonObject{{QStringLiteral("path"), rel}, {QStringLiteral("size"), double(entry.size)},
+                                     {QStringLiteral("mtime"), double(entry.modifiedMs)},
+                                     {QStringLiteral("sha256"), entry.sha256}});
+#else
             files.append(QJsonObject{{QStringLiteral("path"), rel}, {QStringLiteral("size"), double(fi.size())},
                                      {QStringLiteral("mtime"), double(fi.lastModified().toMSecsSinceEpoch())},
                                      {QStringLiteral("sha256"), cachedSha(abs, fi)}});
+#endif
         }
         return Response::success(req.id, QJsonObject{{QStringLiteral("root"), root}, {QStringLiteral("files"), files},
                                                      {QStringLiteral("truncated"), truncated},
@@ -394,6 +546,56 @@ Response ControlServer::dispatchWorkspace(const Request &req)
     QString rel;
     if (!safeRel(p.value(QStringLiteral("path")).toString(), &rel))
         return fail(QStringLiteral("bad_path"), QStringLiteral("path must be relative and inside the workspace"));
+#ifdef Q_OS_UNIX
+    // Reject traversal syntax before using the normalized compatibility path.
+    QString input = p.value(QStringLiteral("path")).toString();
+    input.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    if (!FileBroker::validPath(input))
+        return fail(QStringLiteral("bad_path"), QStringLiteral("file paths cannot traverse directories"));
+    const QString base = p.value(QStringLiteral("base_sha")).toString();
+    const QString *expected = p.contains(QStringLiteral("base_sha")) ? &base : nullptr;
+    FileBroker::Result operation;
+    if (method == QStringLiteral("workspace.read"))
+        operation = broker.read(rel);
+    else if (method == QStringLiteral("workspace.write"))
+        operation = broker.write(rel, QByteArray::fromBase64(p.value(QStringLiteral("data_b64")).toString().toLatin1()),
+                                 expected);
+    else if (method == QStringLiteral("workspace.remove"))
+        operation = broker.remove(rel, expected);
+    else
+        return fail(QStringLiteral("unknown_method"), method);
+
+    QJsonObject result{{QStringLiteral("path"), rel}};
+    using Status = FileBroker::Status;
+    switch (operation.status) {
+    case Status::Missing:
+        if (method == QStringLiteral("workspace.remove")) {
+            result.insert(QStringLiteral("removed"), false);
+            return Response::success(req.id, result);
+        }
+        return fail(QStringLiteral("not_found"), rel);
+    case Status::InvalidPath:
+        return fail(QStringLiteral("bad_path"), QStringLiteral("links and special files cannot sync"));
+    case Status::TooLarge:
+        return fail(QStringLiteral("too_large"), QStringLiteral("files sync up to 16 MB"));
+    case Status::Conflict:
+        return fail(QStringLiteral("conflict"), QStringLiteral("changed on the server since your last sync"));
+    case Status::IoError:
+        return fail(QStringLiteral("io_error"), rel);
+    case Status::Ok:
+        break;
+    }
+    if (method == QStringLiteral("workspace.read"))
+        result.insert(QStringLiteral("data_b64"), QString::fromLatin1(operation.contents.toBase64()));
+    if (method == QStringLiteral("workspace.remove"))
+        result.insert(QStringLiteral("removed"), operation.removed);
+    else
+        result.insert(QStringLiteral("sha256"), operation.sha256);
+    if (method != QStringLiteral("workspace.read"))
+        broadcastAdminEvent(QStringLiteral("workspace.changed"), {{QStringLiteral("bot"), bot},
+                                                                 {QStringLiteral("path"), rel}});
+    return Response::success(req.id, result);
+#else
     const QString abs = root + QLatin1Char('/') + rel;
     // No escaping through a symlink anywhere on the way: every component that
     // exists must be a real file/dir inside the root (a missing parent used to
@@ -460,4 +662,5 @@ Response ControlServer::dispatchWorkspace(const Request &req)
         return Response::success(req.id, QJsonObject{{QStringLiteral("path"), rel}, {QStringLiteral("removed"), true}});
     }
     return fail(QStringLiteral("unknown_method"), req.method);
+#endif
 }
