@@ -79,6 +79,12 @@ constexpr int kJudgeFailureBackoffMs = 30000;
 constexpr int kJudgeAllowCacheMs = 5 * 60 * 1000;
 constexpr int kJudgeInflightMax = 4;
 
+QString judgeEvaluationId(int generation)
+{
+    static const QString startup = QString::number(QRandomGenerator::system()->generate64(), 16);
+    return startup + QLatin1Char(':') + QString::number(generation);
+}
+
 bool passingJudgeEvaluation(const QJsonObject &report)
 {
     const int scoringVersion = report.value(QStringLiteral("scoring_version")).toInt(1);
@@ -17450,6 +17456,7 @@ QJsonObject ControlServer::judgeStatus() const
         result.insert(QStringLiteral("desktop"), m_deviceLive.value(device).name);
     if (m_judgeProfile) {
         result.insert(QStringLiteral("profile"), m_judgeProfile->toJson());
+        result.insert(QStringLiteral("evaluation_id"), judgeEvaluationId(m_judgeGeneration));
         if (SecurityJudge::sameAsActing(*m_judgeProfile, m_settings.defaultModel()))
             result.insert(QStringLiteral("warning"), QStringLiteral("The judge is the same model that acts. Pick a different one."));
     }
@@ -17835,6 +17842,11 @@ Response ControlServer::dispatchJudge(const Request &req)
         if (!m_judgeProfile)
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("configure a judge first"));
         QJsonObject rep = p.value(QStringLiteral("report")).toObject();
+        const auto candidate = JudgeProfile::fromJson(rep.value(QStringLiteral("candidate")).toObject(), &err);
+        if (!candidate || candidate->toJson() != m_judgeProfile->toJson() ||
+            rep.value(QStringLiteral("evaluation_id")).toString() != judgeEvaluationId(m_judgeGeneration))
+            return Response::failure(req.id, QStringLiteral("stale_evaluation"),
+                                     QStringLiteral("The judge configuration changed. Run the evaluation again."));
         rep.insert(QStringLiteral("profile"), m_judgeProfile->toJson());
         rep.insert(QStringLiteral("recorded_at"), double(QDateTime::currentMSecsSinceEpoch()));
         const QJsonObject previousEval = m_judgeEval;
@@ -17849,6 +17861,11 @@ Response ControlServer::dispatchJudge(const Request &req)
         // One eval case through the REAL judge path (no decision is taken).
         if (!m_judgeProfile)
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("configure a judge first"));
+        const int generation = m_judgeGeneration;
+        const QString evaluationId = judgeEvaluationId(generation);
+        if (p.contains(QStringLiteral("evaluation_id")) && p.value(QStringLiteral("evaluation_id")).toString() != evaluationId)
+            return Response::failure(req.id, QStringLiteral("stale_evaluation"),
+                                     QStringLiteral("The judge configuration changed. Run the evaluation again."));
         const CanonicalAction a = CanonicalAction::fromJson(p.value(QStringLiteral("action")).toObject());
         PolicyContext ctx = buildPolicyContext();
         const Decision d = PolicyEngine::decide(a, ctx);
@@ -17858,9 +17875,15 @@ Response ControlServer::dispatchJudge(const Request &req)
         const QString evalSid = QStringLiteral("__eval__%1").arg(++evalSeq);
         if (!p.value(QStringLiteral("intent")).toString().isEmpty())
             noteIntent(evalSid, p.value(QStringLiteral("intent")).toString(), QStringLiteral("user"));
-        runJudge(a, d, evalSid, [this, rc, d, evalSid](const JudgeVerdict &v) {
+        runJudge(a, d, evalSid, [this, rc, d, evalSid, generation, evaluationId](const JudgeVerdict &v) {
             m_intents.remove(evalSid);
-            QJsonObject r{{QStringLiteral("verdict"), v.toJson()}, {QStringLiteral("rules"), d.toJson()}};
+            if (generation != m_judgeGeneration) {
+                completeDeferred(rc, Response::failure(rc.req.id, QStringLiteral("stale_evaluation"),
+                    QStringLiteral("The judge configuration changed. Run the evaluation again.")));
+                return;
+            }
+            QJsonObject r{{QStringLiteral("verdict"), v.toJson()}, {QStringLiteral("rules"), d.toJson()},
+                          {QStringLiteral("evaluation_id"), evaluationId}};
             completeDeferred(rc, Response::success(rc.req.id, r));
         });
         return Response::deferredReply(req.id);

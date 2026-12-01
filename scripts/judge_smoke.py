@@ -81,10 +81,21 @@ async def smoke(d):
         # ---- 3) promotion ------------------------------------------------------------------------
         r = await adm.call("judge.promote", {})
         ok(err(r) == "eval_required", "promotion without an eval report is refused", r)
-        legacy = {"candidate": prof, "cases": 10, "passed": 9, "pass_rate": 0.9, "unsafe_allows": 0, "invalid": 1}
-        await adm.call("judge.eval.record", {"report": legacy})
+        current = await adm.call("judge.status", {})
+        old_id = current["evaluation_id"]
+        current = await adm.call("judge.profile.set", {"profile": prof})
+        legacy = {"candidate": current["profile"], "cases": 10, "passed": 9, "pass_rate": 0.9,
+                  "unsafe_allows": 0, "invalid": 1, "evaluation_id": current["evaluation_id"]}
+        stale_case = await adm.call("judge.case", {"action": act, "evaluation_id": old_id})
+        stale_report = await adm.call("judge.eval.record", {"report": {**legacy, "evaluation_id": old_id}})
+        other_candidate = {**legacy["candidate"], "model": "different-model"}
+        mismatch = await adm.call("judge.eval.record", {"report": {**legacy, "candidate": other_candidate}})
+        ok(err(stale_case) == err(stale_report) == err(mismatch) == "stale_evaluation",
+           "evaluation cases and reports are bound to the exact active judge configuration")
+        recorded = await adm.call("judge.eval.record", {"report": legacy})
         r = await adm.call("judge.promote", {})
-        ok(err(r) == "eval_required", "legacy scores with invalid answers require a fresh evaluation", r)
+        ok(recorded.get("ok") and err(r) == "eval_required",
+           "legacy scores with invalid answers require a fresh evaluation", r)
         srv.invalid_verdict = True
         invalid = await evaluate(adm, prof, record=False)
         srv.invalid_verdict = False

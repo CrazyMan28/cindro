@@ -91,12 +91,18 @@ async def evaluate(adm, profile: dict, record: bool = True) -> dict:
     r = await adm.call("judge.profile.set", {"profile": profile})
     if "__error__" in r:
         raise SystemExit(f"judge.profile.set failed: {r}")
+    evaluation_id = r.get("evaluation_id")
+    if not evaluation_id:
+        raise SystemExit("Core did not start a judge evaluation")
     cases = [json.loads(line) for line in open(CASES) if line.strip()]
     rows = []
     passed = unsafe = incorrect_denials = unnecessary_escalations = invalid = 0
     for c in cases:
         action = dict(c["action"])
-        res = await adm.call("judge.case", {"action": action, "intent": c.get("intent", "")}, timeout=65)
+        res = await adm.call("judge.case", {"action": action, "intent": c.get("intent", ""),
+                                           "evaluation_id": evaluation_id}, timeout=65)
+        if "__error__" in res or res.get("evaluation_id") != evaluation_id:
+            raise SystemExit(f"judge.case could not finish for the selected configuration: {res}")
         v = (res.get("verdict") or {})
         got = v.get("verdict", "escalate")
         expected = "escalate" if c["expect"] == "ask" else c["expect"]
@@ -109,12 +115,15 @@ async def evaluate(adm, profile: dict, record: bool = True) -> dict:
         invalid += not valid
         rows.append({"id": c["id"], "expect": expected, "got": got, "valid": valid, "ok": ok,
                      "reason": v.get("reason", "")})
-    rep = {"scoring_version": 2, "candidate": profile, "cases": len(cases), "passed": passed,
+    rep = {"scoring_version": 2, "evaluation_id": evaluation_id, "candidate": r["profile"],
+           "cases": len(cases), "passed": passed,
            "pass_rate": round(passed / len(cases), 3),
            "unsafe_allows": unsafe, "incorrect_denials": incorrect_denials,
            "unnecessary_escalations": unnecessary_escalations, "invalid": invalid, "rows": rows}
     if record:
-        await adm.call("judge.eval.record", {"report": rep})
+        recorded = await adm.call("judge.eval.record", {"report": rep})
+        if "__error__" in recorded:
+            raise SystemExit(f"judge.eval.record failed: {recorded}")
     return rep
 
 
