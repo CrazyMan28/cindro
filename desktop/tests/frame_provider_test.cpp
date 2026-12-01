@@ -36,10 +36,13 @@ int main(int argc, char **argv)
     const QRgb g = p.requestImage(QStringLiteral("bot/forge"), &sz, QSize()).pixel(5, 5);
     CHECK(qGreen(g) > 200 && qRed(g) < 60);
 
-    // clearing one slot falls back to the agent frame for it, the other stays
+    // A sleeping bot's slot must never show the current chat's agent frame.
     p.clearSlot(QStringLiteral("bot/forge"));
-    CHECK(p.requestImage(QStringLiteral("bot/forge"), &sz, QSize()).size() == QSize(40, 30));
+    const QImage missingDesk = p.requestImage(QStringLiteral("bot/forge?4"), &sz, QSize());
+    CHECK(missingDesk.size() == QSize(16, 16));
+    CHECK(qAlpha(missingDesk.pixel(5, 5)) == 0);
     CHECK(p.requestImage(QStringLiteral("bot/sage"), &sz, QSize()).size() == QSize(80, 50));
+    CHECK(p.requestImage(QStringLiteral("agent"), &sz, QSize()).size() == QSize(40, 30));
 
     std::printf(fails ? "frame_provider_test: %d failure(s)\n" : "frame_provider_test: ALL PASS\n", fails);
     return fails ? 1 : 0;
