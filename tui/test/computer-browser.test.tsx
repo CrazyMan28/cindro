@@ -125,9 +125,9 @@ async function boot(which: "computer" | "browser", active: () => boolean = () =>
 test("computer: 'a' starts a co-worker on the AGENT desktop with the GUI's params", async () => {
   const setup = await boot("computer")
   expect(setup.captureCharFrame()).toContain("no active co-work session")
+  await setup.waitForFrame((f) => f.includes("gpt-5.5"))
 
   await setup.mockInput.pressKey("a")
-  await sleep(250)
   const frame = await setup.waitForFrame((f) => f.includes("sess_cw"))
   expect(frame).toContain("agent desktop")
   // Bridge.cpp startCoworker parity: profile+target plus the picked brain/model.
