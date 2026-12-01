@@ -323,10 +323,12 @@ Item {
                 order: 3
                 Layout.fillWidth: true
                 implicitHeight: row3.implicitHeight
-                RowLayout {
+                GridLayout {
                     id: row3
                     width: parent.width
-                    spacing: 14
+                    columns: width < 650 ? 1 : 2
+                    columnSpacing: 14
+                    rowSpacing: 14
                     DevicesCard { Layout.fillWidth: true; Layout.preferredWidth: 125; Layout.alignment: Qt.AlignTop; demo: home.demo }
                     Card {
                         Layout.fillWidth: true
@@ -351,7 +353,7 @@ Item {
                                     ColumnLayout {
                                         Layout.fillWidth: true; spacing: 0
                                         Text { text: modelData[2]; color: Tokens.fg; font.pixelSize: 13; font.family: Theme.fontSans }
-                                        Text { text: modelData[3]; color: Tokens.faint; font.pixelSize: 12; font.family: Theme.fontSans }
+                                        Text { Layout.fillWidth: true; text: modelData[3]; color: Tokens.faint; font.pixelSize: 12; font.family: Theme.fontSans; elide: Text.ElideRight }
                                     }
                                     Icon { name: "right"; size: 14; color: Tokens.faint }
                                 }

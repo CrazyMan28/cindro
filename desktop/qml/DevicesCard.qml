@@ -64,16 +64,13 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 16
         spacing: 4
-        RowLayout {
-            Layout.fillWidth: true
-            Text { text: "DEVICES"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium; font.letterSpacing: 0.84 }
-            Item { Layout.fillWidth: true }
-            Text { text: "Bots run on cindro-core · devices only connect"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
-        }
+        Text { text: qsTr("DEVICES"); color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium; font.letterSpacing: 0.84 }
         Text {
+            Layout.fillWidth: true
             visible: card.rows().length === 0
-            text: bridge.connected ? "No devices paired yet." : "cindro-core unreachable."
+            text: bridge.connected ? qsTr("No devices paired yet.") : qsTr("Connect to Cindro Core to see your devices.")
             color: Tokens.mut; font.pixelSize: 13; font.family: Theme.fontSans
+            wrapMode: Text.WordWrap
         }
         Repeater {
             model: card.rows()
@@ -101,11 +98,11 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 0
                         RowLayout {
+                            Layout.fillWidth: true
                             spacing: 6
-                            Text { text: drow.modelData.name; color: Tokens.fg; font.pixelSize: 13; font.weight: Font.DemiBold; font.family: Theme.fontSans }
+                            Text { Layout.fillWidth: true; text: drow.modelData.name; color: Tokens.fg; font.pixelSize: 13; font.weight: Font.DemiBold; font.family: Theme.fontSans; elide: Text.ElideRight }
                             Rectangle { width: 7; height: 7; radius: 3.5; color: drow.modelData.online ? Tokens.green : Tokens.red }
-                            Text { text: drow.modelData.online ? "online" : "down"; color: Tokens.faint; font.pixelSize: 12; font.family: Theme.fontSans }
-                            Item { Layout.fillWidth: true }
+                            Text { text: drow.modelData.online ? qsTr("Online") : qsTr("Offline"); color: Tokens.faint; font.pixelSize: 12; font.family: Theme.fontSans }
                             Btn { visible: drow.modelData.lend !== null; small: true; variant: "ghost"
                                   text: card.expanded === drow.modelData.id ? "Done" : "Lend…"
                                   onClicked: card.expanded = card.expanded === drow.modelData.id ? "" : drow.modelData.id }
