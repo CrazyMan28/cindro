@@ -64,6 +64,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.cindro.app.net.DeviceClient
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.face.BotFace
 import com.cindro.app.ui.util.Biometric
 import com.google.gson.JsonObject
@@ -87,25 +88,33 @@ private val modelRoles = listOf(
     Triple("Fallback behavior", "Fallbacks run only when explicitly added to a profile.", listOf("fallback.default")),
 )
 
-private data class ProviderStatus(val label: String, val detail: String, val color: Color)
+private enum class ProviderHealth { Connected, NeedsSignIn, Unavailable }
+
+private data class ProviderStatus(val label: String, val detail: String, val health: ProviderHealth) {
+    val color @Composable get() = when (health) {
+        ProviderHealth.Connected -> JarvisPalette.Success
+        ProviderHealth.NeedsSignIn -> JarvisPalette.Warning
+        ProviderHealth.Unavailable -> JarvisPalette.TextSecondary
+    }
+}
 
 private fun health(id: String, overview: ModelOverview, account: JsonObject?, accountError: String?): ProviderStatus {
     if (id == "chatgpt") return when {
-        accountError != null -> ProviderStatus("Unavailable", accountError, DesignTokens.mut)
+        accountError != null -> ProviderStatus("Unavailable", accountError, ProviderHealth.Unavailable)
         account?.flag("signed_in") == true -> ProviderStatus(
-            "Connected", listOf(account.s("email"), account.s("plan")).filter { it.isNotBlank() }.joinToString(" · "), DesignTokens.green,
+            "Connected", listOf(account.s("email"), account.s("plan")).filter { it.isNotBlank() }.joinToString(" · "), ProviderHealth.Connected,
         )
-        account?.flag("signed_in") == false -> ProviderStatus("Sign-in required", "Sign in with your ChatGPT account.", DesignTokens.amber)
-        else -> ProviderStatus("Checking sign-in", "", DesignTokens.mut)
+        account?.flag("signed_in") == false -> ProviderStatus("Sign-in required", "Sign in with your ChatGPT account.", ProviderHealth.NeedsSignIn)
+        else -> ProviderStatus("Checking sign-in", "", ProviderHealth.Unavailable)
     }
     val status = overview.auth.obj(id)
     val detail = status.s("detail").ifBlank { "Health information unavailable" }
     return when {
-        status.flag("ok") == null || status.flag("unknown") == true -> ProviderStatus("Unverified", detail, DesignTokens.mut)
-        status.flag("ok") == true && id.startsWith("api:") -> ProviderStatus("Key configured", "Account access is checked when a request runs.", DesignTokens.green)
-        status.flag("ok") == true -> ProviderStatus("Credentials detected", detail, DesignTokens.green)
-        listOf("not installed", "cannot dispatch", "Requires", "guard_").any { it in detail } -> ProviderStatus("Unavailable", detail, DesignTokens.mut)
-        else -> ProviderStatus("Sign-in required", detail, DesignTokens.amber)
+        status.flag("ok") == null || status.flag("unknown") == true -> ProviderStatus("Unverified", detail, ProviderHealth.Unavailable)
+        status.flag("ok") == true && id.startsWith("api:") -> ProviderStatus("Key configured", "Account access is checked when a request runs.", ProviderHealth.Connected)
+        status.flag("ok") == true -> ProviderStatus("Credentials detected", detail, ProviderHealth.Connected)
+        listOf("not installed", "cannot dispatch", "Requires", "guard_").any { it in detail } -> ProviderStatus("Unavailable", detail, ProviderHealth.Unavailable)
+        else -> ProviderStatus("Sign-in required", detail, ProviderHealth.NeedsSignIn)
     }
 }
 
@@ -160,18 +169,18 @@ fun BrainsScreen(repo: JarvisRepository, onBack: () -> Unit) {
     }
 
     Scaffold(
-        containerColor = DesignTokens.bg,
+        containerColor = JarvisPalette.Background,
         topBar = {
             TopAppBar(
                 title = { Text("Models") },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
                 actions = {
                     TextButton(onClick = { vm.refresh(true); reloadAccount++ }, enabled = connection == DeviceClient.State.CONNECTED) {
-                        Text("Refresh", color = DesignTokens.mut)
+                        Text("Refresh", color = JarvisPalette.TextSecondary)
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = DesignTokens.bg, titleContentColor = DesignTokens.fg,
-                    navigationIconContentColor = DesignTokens.fg),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = JarvisPalette.Background, titleContentColor = JarvisPalette.TextPrimary,
+                    navigationIconContentColor = JarvisPalette.TextPrimary),
             )
         },
     ) { padding ->
@@ -201,20 +210,20 @@ fun BrainsScreen(repo: JarvisRepository, onBack: () -> Unit) {
                             val bot = item.bot
                             ModelCard(onClick = { selectedProfile = "agent:${bot.id}" to bot.name }) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Box(Modifier.size(54.dp).background(DesignTokens.s3, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                                    Box(Modifier.size(54.dp).background(JarvisPalette.SurfaceVariant, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
                                         BotFace(body = bot.body, color = bot.colour, state = bot.faceState, size = 44.dp)
                                     }
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Text(bot.name, color = DesignTokens.fg, fontWeight = FontWeight.SemiBold)
+                                        Text(bot.name, color = JarvisPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
                                         ModelCopy((if (bot.kind == "executive") "Executive" else "Specialist") +
                                             " · " + (modelStates[bot.faceState] ?: "State unavailable"))
                                         Text("${providerName(item.settings.s("provider"))} · ${modelName(item.settings.s("model"))}",
-                                            color = if (item.settings.s("unsupported").isBlank()) DesignTokens.fg else DesignTokens.amber,
+                                            color = if (item.settings.s("unsupported").isBlank()) JarvisPalette.TextPrimary else DesignTokens.amber,
                                             style = MaterialTheme.typography.bodySmall)
                                         ModelCopy(if (item.settings.s("key") == item.settings.s("source")) "Bot override"
                                             else "Inherits ${overview.roleName(item.settings.s("source"))}")
                                     }
-                                    Text("›", color = DesignTokens.mut)
+                                    Text("›", color = JarvisPalette.TextSecondary)
                                 }
                             }
                         }
@@ -232,18 +241,18 @@ fun BrainsScreen(repo: JarvisRepository, onBack: () -> Unit) {
                                     ModelCard(Modifier.weight(1f), onClick = { selectedProvider = item }) {
                                         val statusColor by animateColorAsState(status.color, tween(if (reduced) 0 else 250), label = "provider status")
                                         Row(horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Box(Modifier.size(40.dp).background(DesignTokens.s3, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                                            Box(Modifier.size(40.dp).background(JarvisPalette.SurfaceVariant, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
                                                 Text(item.initials, color = providerColor(item.id), fontWeight = FontWeight.Bold)
                                             }
                                             Column(Modifier.weight(1f)) {
-                                                Text(item.name, color = DesignTokens.fg, fontWeight = FontWeight.SemiBold)
+                                                Text(item.name, color = JarvisPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
                                                 ModelCopy(item.location(overview.host))
                                             }
-                                            Text("›", color = DesignTokens.mut)
+                                            Text("›", color = JarvisPalette.TextSecondary)
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Box(Modifier.size(7.dp).background(statusColor, CircleShape))
-                                            Text(status.label, color = DesignTokens.fg, style = MaterialTheme.typography.bodySmall)
+                                            Text(status.label, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodySmall)
                                         }
                                         val count = overview.catalog(item.id).size
                                         val usage = overview.usageFor(item.id)
@@ -252,7 +261,7 @@ fun BrainsScreen(repo: JarvisRepository, onBack: () -> Unit) {
                                         ModelCopy(used?.let { "${formatNumber((it.n("in_tokens") ?: 0) + (it.n("out_tokens") ?: 0))} tokens in 24h" }
                                             ?: if (item.id == "chatgpt" && limits.obj("primary").n("usedPercent") != null)
                                                 "${limits.obj("primary").n("usedPercent")}% of usage window used" else "No usage data")
-                                        Text(if (status.color == DesignTokens.amber) "Connect" else "Manage", color = DesignTokens.fg,
+                                        Text(if (status.health == ProviderHealth.NeedsSignIn) "Connect" else "Manage", color = JarvisPalette.TextPrimary,
                                             fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
@@ -265,7 +274,7 @@ fun BrainsScreen(repo: JarvisRepository, onBack: () -> Unit) {
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ModelSection("Usage and capacity", "Live execution capacity and usage over the last 24 hours.")
-                        val open = overview.caps.entrySet().filter { health(it.key, overview, account, accountError).color == DesignTokens.green }
+                        val open = overview.caps.entrySet().filter { health(it.key, overview, account, accountError).health == ProviderHealth.Connected }
                         val active = overview.running.entrySet().sumOf { it.value.asLong }
                         val values = listOf(
                             "Active requests" to active.takeIf { overview.admission.has("running") },
@@ -277,7 +286,7 @@ fun BrainsScreen(repo: JarvisRepository, onBack: () -> Unit) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 row.forEach { (label, value) ->
                                     ModelCard(Modifier.weight(1f)) {
-                                        Text(value?.let(::formatNumber) ?: "—", color = DesignTokens.fg, style = MaterialTheme.typography.headlineSmall)
+                                        Text(value?.let(::formatNumber) ?: "—", color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.headlineSmall)
                                         ModelCopy(label)
                                     }
                                 }
@@ -291,9 +300,9 @@ fun BrainsScreen(repo: JarvisRepository, onBack: () -> Unit) {
                         listOf(limits.obj("primary"), limits.obj("secondary")).forEach { window ->
                             window.n("usedPercent")?.let { used ->
                                 ModelCard {
-                                    Text("ChatGPT · ${windowLabel(window.n("windowDurationMins"))}", color = DesignTokens.fg)
+                                    Text("ChatGPT · ${windowLabel(window.n("windowDurationMins"))}", color = JarvisPalette.TextPrimary)
                                     LinearProgressIndicator(progress = { (used / 100f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(),
-                                        color = if (used >= 90) DesignTokens.amber else DesignTokens.green, trackColor = DesignTokens.line2)
+                                        color = if (used >= 90) DesignTokens.amber else DesignTokens.green, trackColor = JarvisPalette.Outline2)
                                     ModelCopy("$used% used" + (window.n("resetsAt")?.let { " · resets ${formatTime(it * 1000)}" } ?: ""))
                                 }
                             }
@@ -344,7 +353,7 @@ private fun AdvancedModels(
             roles.forEach { key ->
                 val profile = overview.profile(key)
                 ModelCard(onClick = { onSelect(key) }) {
-                    Text(overview.roleName(key), color = DesignTokens.fg)
+                    Text(overview.roleName(key), color = JarvisPalette.TextPrimary)
                     ModelCopy(profile?.let { "${providerName(it.s("provider"))} · ${modelName(it.s("model"))}" } ?: "App defaults")
                 }
             }
@@ -376,11 +385,11 @@ private fun AdvancedModels(
     }
     AdvancedGroup("Provider diagnostics", "Inspect provider usage and recent work held by capacity.", reduced) {
         modelProviders.forEach { item -> ModelAction(item.name) { onProvider(item) } }
-        Text("Usage by bot", color = DesignTokens.fg, fontWeight = FontWeight.SemiBold)
+        Text("Usage by bot", color = JarvisPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
         overview.data.rows("by_bot").forEach { row ->
             ModelCopy("${overview.roleName("agent:" + row.s("agent"))} · ${formatNumber((row.n("in_tokens") ?: 0) + (row.n("out_tokens") ?: 0))} tokens")
         }
-        Text("Recent deferrals", color = DesignTokens.fg, fontWeight = FontWeight.SemiBold)
+        Text("Recent deferrals", color = JarvisPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
         val deferred = overview.admission.rows("deferred")
         if (deferred.isEmpty()) ModelCopy("No recent deferrals.")
         deferred.take(8).forEach { ModelCopy("${it.s("title").ifBlank { "Work" }} · ${it.s("reason")}") }
@@ -423,17 +432,17 @@ private fun ProviderSheet(
             busy = false
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = DesignTokens.s1) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = JarvisPalette.BackgroundElevated) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(provider.name, style = MaterialTheme.typography.headlineSmall, color = DesignTokens.fg)
+            Text(provider.name, style = MaterialTheme.typography.headlineSmall, color = JarvisPalette.TextPrimary)
             ModelCopy("${status.label} · ${provider.location(overview.host)}")
             if (status.detail.isNotBlank()) ModelCopy(status.detail)
             overview.auth.obj(id).s("device_detail").takeIf { it.isNotBlank() }?.let { ModelCopy(it) }
             overview.caps.n(id)?.let { ModelCopy("${overview.running.n(id) ?: 0} of $it concurrent slots in use") }
-            Text("Models", color = DesignTokens.fg, fontWeight = FontWeight.SemiBold)
+            Text("Models", color = JarvisPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
             ModelCopy(overview.catalog(id).joinToString(" · ") { it.s("id") }.ifBlank { "No model catalog available." })
             overview.usageFor(id)?.let {
                 val recorded = (it.n("reported") ?: 0) + (it.n("estimated") ?: 0) > 0
@@ -448,7 +457,7 @@ private fun ProviderSheet(
                 else {
                     ModelCopy("Enable device-code sign-in in ChatGPT → Settings → Security.")
                     if (login.s("loginId").isNotBlank()) {
-                        Text("Enter ${login.s("userCode")} in your browser", color = DesignTokens.fg, fontWeight = FontWeight.SemiBold)
+                        Text("Enter ${login.s("userCode")} in your browser", color = JarvisPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
                         login.s("verificationUrl").takeIf { it.startsWith("https://") }?.let { url ->
                             ModelAction("Open sign-in", primary = true) { uri.openUri(url) }
                         }
@@ -492,12 +501,12 @@ private fun formatTime(ms: Long) = DateFormat.getDateTimeInstance(DateFormat.SHO
 
 @Composable
 internal fun ModelCopy(text: String) {
-    Text(text, color = DesignTokens.mut, style = MaterialTheme.typography.bodySmall)
+    Text(text, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
 private fun ModelSection(title: String, subtitle: String) {
-    Text(title, color = DesignTokens.fg, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+    Text(title, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
     ModelCopy(subtitle)
 }
 
@@ -506,9 +515,9 @@ internal fun ModelAction(label: String, enabled: Boolean = true, primary: Boolea
     TextButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.background(if (primary && enabled) DesignTokens.fg else DesignTokens.s2, RoundedCornerShape(30.dp)),
+        modifier = Modifier.background(if (primary && enabled) JarvisPalette.TextPrimary else JarvisPalette.Surface, RoundedCornerShape(30.dp)),
     ) {
-        Text(label, color = if (!enabled) DesignTokens.mut else if (primary) DesignTokens.bg else DesignTokens.fg)
+        Text(label, color = if (!enabled) JarvisPalette.TextSecondary else if (primary) JarvisPalette.Background else JarvisPalette.TextPrimary)
     }
 }
 
@@ -516,7 +525,7 @@ internal fun ModelAction(label: String, enabled: Boolean = true, primary: Boolea
 private fun ModelCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(14.dp)
     Column(
-        modifier.fillMaxWidth().background(DesignTokens.s1, shape).border(1.dp, DesignTokens.line, shape)
+        modifier.fillMaxWidth().background(JarvisPalette.BackgroundElevated, shape).border(1.dp, JarvisPalette.Outline, shape)
             .then(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
             .padding(13.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -531,10 +540,10 @@ private fun AdvancedGroup(title: String, summary: String, reduced: Boolean, cont
         ModelCard(onClick = { open = !open }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(title, color = DesignTokens.fg, fontWeight = FontWeight.SemiBold)
+                    Text(title, color = JarvisPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
                     ModelCopy(summary)
                 }
-                Text(if (open) "⌃" else "⌄", color = DesignTokens.mut)
+                Text(if (open) "⌃" else "⌄", color = JarvisPalette.TextSecondary)
             }
         }
         if (open) Column(Modifier.fillMaxWidth().padding(start = 10.dp, top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
@@ -551,6 +560,6 @@ private fun LoadingModels(reduced: Boolean) {
     }
     repeat(3) {
         Box(Modifier.fillMaxWidth().height(74.dp).graphicsLayer { this.alpha = alpha }
-            .background(DesignTokens.s2, RoundedCornerShape(12.dp)))
+            .background(JarvisPalette.Surface, RoundedCornerShape(12.dp)))
     }
 }

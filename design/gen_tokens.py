@@ -42,8 +42,18 @@ def argb_hex(c: str) -> str:
 def gen_qml(t) -> str:
     c = t["color"]
     lines = [f"// {HEADER}", "pragma Singleton", "import QtQuick", "", "QtObject {"]
+    lines.extend([
+        '    property var preview: ({})',
+        '    readonly property var preferences: typeof bridge !== "undefined" && bridge ? (bridge.uiPrefs || {}) : ({})',
+        '    readonly property string scheme: preview.theme ?? preferences.theme ?? "dark"',
+        '    readonly property bool light: scheme === "light" || (scheme === "system" && Qt.styleHints.colorScheme === Qt.Light)',
+        '    readonly property color accent: (preview.accent ?? preferences.accent ?? "") || fg',
+    ])
     for k, v in c.items():
-        lines.append(f'    readonly property color {k}: "{v}"')
+        if k in t["light"]:
+            lines.append(f'    readonly property color {k}: light ? "{t["light"][k]}" : "{v}"')
+        else:
+            lines.append(f'    readonly property color {k}: "{v}"')
     lines.append(f'    readonly property var botPalette: {json.dumps(t["botPalette"])}')
     lines.append(f'    readonly property string fontSans: "{t["font"]["sans"][0]}"')
     lines.append(f'    readonly property string fontMono: "{t["font"]["mono"][0]}"')
@@ -74,6 +84,14 @@ def gen_kotlin(t) -> str:
            "object DesignTokens {"]
     for k, v in c.items():
         out.append(f"    val {k} = Color({argb_hex(v)})")
+    out.append("    val light = Palette(")
+    for k, v in t["light"].items():
+        out.append(f"        {k} = Color({argb_hex(v)}),")
+    out.append("    )")
+    out.append("    data class Palette(")
+    for k in t["light"]:
+        out.append(f"        val {k}: Color,")
+    out.append("    )")
     out.append("    val botPalette = listOf(" + ", ".join(f"Color({argb_hex(x)})" for x in t["botPalette"]) + ")")
     out.append(f'    const val fontSans = "{t["font"]["sans"][0]}"')
     out.append(f'    const val fontMono = "{t["font"]["mono"][0]}"')

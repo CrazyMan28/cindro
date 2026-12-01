@@ -34,7 +34,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.cindro.app.net.JarvisRepository
-import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.theme.JarvisPalette
+import com.cindro.app.ui.theme.ChoiceField
+import com.cindro.app.ui.theme.effortTitle
+import com.cindro.app.ui.theme.effortDescription
+import androidx.compose.material3.Switch
 import com.cindro.app.ui.face.BotFace
 import com.cindro.app.ui.util.Biometric
 import com.google.gson.JsonArray
@@ -59,8 +63,8 @@ fun BotModelSheet(repo: JarvisRepository, botId: String, title: String, onDismis
     if (overview != null) {
         ModelProfileSheet(repo, overview, "agent:$botId", title, onDismiss = onDismiss)
     } else {
-        ModalBottomSheet(onDismissRequest = onDismiss, containerColor = DesignTokens.s1) {
-            Text(error ?: "Loading model settings…", Modifier.padding(22.dp), color = DesignTokens.fg)
+        ModalBottomSheet(onDismissRequest = onDismiss, containerColor = JarvisPalette.BackgroundElevated) {
+            Text(error ?: "Loading model settings…", Modifier.padding(22.dp), color = JarvisPalette.TextPrimary)
         }
     }
 }
@@ -139,7 +143,7 @@ internal fun ModelProfileSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = DesignTokens.s1) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = JarvisPalette.BackgroundElevated) {
         Column(
             Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
@@ -148,7 +152,7 @@ internal fun ModelProfileSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (bot != null) BotFace(body = bot.bot.body, color = bot.bot.colour, state = bot.bot.faceState, size = 44.dp)
                 Column {
-                    Text(title, style = MaterialTheme.typography.headlineSmall, color = DesignTokens.fg)
+                    Text(title, style = MaterialTheme.typography.headlineSmall, color = JarvisPalette.TextPrimary)
                     ModelCopy(when {
                         security -> "Changes require fingerprint approval"
                         technical -> "Role profile"
@@ -162,8 +166,9 @@ internal fun ModelProfileSheet(
                 if (provider != it) { provider = it; model = ""; effort = ""; chatOnly = false }
             }
             if (provider.isNotBlank()) {
-                val modelOptions = listOf("" to "Provider default") + catalog.map { it.s("id") to it.s("id") } +
-                    if (model.isNotBlank() && selected == null) listOf(model to "$model · outside catalog") else emptyList()
+                val modelOptions = listOf("" to "Provider default") + catalog.map {
+                    it.s("id") to it.s("label").ifBlank { modelName(it.s("id")) }
+                } + if (model.isNotBlank() && selected == null) listOf(model to "Current custom model") else emptyList()
                 ModelPicker("Model", model, modelOptions, "Provider default") {
                     model = it
                     val nextEfforts = catalog.find { row -> row.s("id") == it }?.strings("efforts")
@@ -173,11 +178,12 @@ internal fun ModelProfileSheet(
                 if ((technical || executionLimits) && provider.startsWith("api:"))
                     OutlinedTextField(model, { model = it }, label = { Text("Custom model ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (efforts.isNotEmpty())
-                    ModelPicker("Reasoning effort", effort, listOf("" to "Provider default") + efforts.map { it to it }, "Provider default") { effort = it }
+                    ChoiceField("Reasoning depth", (listOf("") + efforts).distinct().map { it to effortTitle(it) },
+                        effort, description = ::effortDescription) { effort = it }
                 if (chatRequired || chatOnly)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(chatOnly, { chatOnly = it })
-                        ModelCopy("Allow chat-only mode without Cindro tools")
+                        ModelCopy("Allow conversation without tool access")
+                        Switch(chatOnly, { chatOnly = it })
                     }
                 else if (selected != null)
                     ModelCopy(if (selected.flag("vision") == true) "Tools and image input supported" else "Tools supported")
@@ -188,7 +194,7 @@ internal fun ModelProfileSheet(
                             Text(
                                 "${index + 1}. " + (entry?.let { "${providerName(it.s("provider"))} · ${modelName(it.s("model"))}" }
                                     ?: "${overview.roleName(item)} · missing profile"),
-                                color = DesignTokens.fg, modifier = Modifier.weight(1f),
+                                color = JarvisPalette.TextPrimary, modifier = Modifier.weight(1f),
                             )
                             TextButton(onClick = { fallback = fallback.filterIndexed { i, _ -> i != index } }) { Text("Remove") }
                         }
@@ -209,7 +215,7 @@ internal fun ModelProfileSheet(
 
             val message = feedback.ifBlank { saved?.s("unsupported") ?: bot?.settings?.s("unsupported").orEmpty() }
             if (message.isNotBlank())
-                Text(message, color = if (failed || feedback.isBlank()) DesignTokens.amber else DesignTokens.green)
+                Text(message, color = if (failed || feedback.isBlank()) JarvisPalette.Warning else JarvisPalette.Success)
             ModelAction(if (busy) "Saving…" else "Save model", enabled = valid && !busy, primary = true) { apply(false) }
             ModelAction("Test connection", enabled = valid && !busy && testTarget == null) {
                 scope.launch {
@@ -233,22 +239,7 @@ internal fun ModelPicker(
     placeholder: String,
     onPick: (String) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        ModelCopy(label)
-        Box(Modifier.fillMaxWidth()) {
-            OutlinedButton(onClick = { expanded = true }, enabled = options.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
-                Text(options.find { it.first == value }?.second ?: placeholder, color = DesignTokens.fg,
-                    modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("⌄", color = DesignTokens.mut)
-            }
-            DropdownMenu(expanded, { expanded = false }, modifier = Modifier.heightIn(max = 380.dp)) {
-                options.forEach { (id, title) ->
-                    DropdownMenuItem(text = { Text(title) }, onClick = { onPick(id); expanded = false })
-                }
-            }
-        }
-    }
+    ChoiceField(label, options, value, searchable = label == "Model" || options.size > 8, placeholder = placeholder, onSelect = onPick)
 }
 
 @Composable

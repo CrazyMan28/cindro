@@ -55,7 +55,12 @@ Item {
         return spec.bodies[b] !== undefined ? b : "blob"
     }
     readonly property var bodyDef: spec.bodies[bodyKey]
-    readonly property var vibe: spec.personalities[personality] || spec.personalities.calm
+    readonly property var vibe: {
+        const value = personality.trim().toLowerCase()
+        return spec.personalities[value]
+            || Object.values(spec.personalities).find(entry => entry.label.toLowerCase() === value)
+            || spec.personalities.calm
+    }
     readonly property real tempo: vibe.tempo
     readonly property string st: spec.states.indexOf(state) >= 0 ? state : "idle"
     readonly property string stateLabel: spec.stateLabels[st] || st

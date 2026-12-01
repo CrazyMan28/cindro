@@ -1,4 +1,5 @@
 #include "ControlServer.h"
+#include "jarvis/WidgetSpec.h"
 
 #include "jarvis/ActionCanon.h"
 #include "jarvis/Redactor.h"
@@ -949,6 +950,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handleFilePush(req);
     else if (m == QStringLiteral("file.get"))
         resp = handleFileGet(req);
+    else if (m == QStringLiteral("attachment.get"))
+        resp = handleAttachmentGet(req);
     else if (m == QStringLiteral("update.check"))
         resp = handleUpdateCheck(req);
     else if (m == QStringLiteral("update.apply"))
@@ -5173,6 +5176,13 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             if (const auto def = m_agents.get(bot->slug))
                 m_sessionAgentPrompt.insert(sessionId, def->systemPrompt);
     }
+    if (canonical)
+        instructions += QStringLiteral("\nWhen a chart, comparison, interactive checklist, quiz, calculator or form would help "
+            "the user, call the native render_widget tool to create it inline in this conversation. Use its listed "
+            "schema and safe live-data bindings. Use ordinary messages for ordinary conversation. "
+            "If asked to show your private desktop, discover and call computer_use__share_desktop_screenshot. "
+            "Desktop observation alone is visible only to you. Report a widget or image as shared only if the "
+            "native tool confirms publication.");
     if (!m_settings.userName().trimmed().isEmpty())
         instructions += QStringLiteral("\nAddress the user as %1.").arg(m_settings.userName());
     if (!m_sessionAgentPrompt.value(sessionId).trimmed().isEmpty())
@@ -5383,6 +5393,10 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
             *err = m_store.lastError();
         return false;
     }
+    m_chatWidgetViews.remove(sessionId);
+    static const QRegularExpression mediaSessionId(QStringLiteral("\\Asess_[A-Za-z0-9_-]+\\z"));
+    if (mediaSessionId.match(sessionId).hasMatch())
+        QDir(dataDir() + QStringLiteral("/chat-media/") + sessionId).removeRecursively();
     return true;
 }
 
@@ -5480,13 +5494,16 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         if (allow && pa.payload.contains(QStringLiteral("onboarding_card")) && pa.askKind == QStringLiteral("onboarding")) {
             const QJsonObject binding = pa.payload.value(QStringLiteral("binding")).toObject();
             const auto setup = m_store.get(pa.sessionId);
-            if (!setup || !isExecutiveSetup(*setup))
-                onboardingApplied = Response::failure(0, QStringLiteral("stale"), QStringLiteral("Executive setup has finished."));
+            const auto card = pa.payload.value(QStringLiteral("onboarding_card")).toObject();
+            const bool standingReview = card.value(QStringLiteral("review_session")).toString() == pa.sessionId;
+            if (!setup || (standingReview
+                    ? !gatewayTeamAllowed(*setup) || m_store.standingSession(QStringLiteral("exec")) != pa.sessionId
+                    : !isExecutiveSetup(*setup)))
+                onboardingApplied = Response::failure(0, QStringLiteral("stale"), QStringLiteral("This executive review is no longer active."));
             else if (binding.value(QStringLiteral("policy_rev")).toInteger() != m_policy.rev())
                 onboardingApplied = Response::failure(0, QStringLiteral("policy_changed"), QStringLiteral("Review the card again after the policy change."));
             else
-                onboardingApplied = dispatchOnboarding({0, QStringLiteral("onboarding.card"),
-                    pa.payload.value(QStringLiteral("onboarding_card")).toObject()}, true);
+                onboardingApplied = dispatchOnboarding({0, QStringLiteral("onboarding.card"), card}, true);
         }
         const bool workspaceApplied = !allow || !pa.payload.contains(QStringLiteral("workspace_action")) ||
             applyWorkspaceApproval(pa.payload.value(QStringLiteral("workspace_action")).toObject(), approvalId,
@@ -6260,6 +6277,13 @@ Response ControlServer::handleWidgetViewing(QWebSocket *client, const Request &r
         m_widgetLeases.touch(scope, kind, source);
         if (human && kind == QStringLiteral("mirror"))
             wakeDesktopForViewer(scope);
+        if (human && kind == QStringLiteral("chat"))
+            observeChatWidgets(scope);
+        if (human && kind == QStringLiteral("popout") && scope.startsWith(QStringLiteral("widget:widget_"))) {
+            const QString session = m_store.chatWidgetSession(scope.mid(7));
+            if (!session.isEmpty())
+                observeChatWidgets(session);
+        }
     } else {
         m_widgetLeases.clear(scope, source);
     }
@@ -9952,6 +9976,13 @@ QString genFileId()
     return QStringLiteral("file_") + QString::fromLatin1(bytes.toHex());
 }
 
+constexpr qsizetype kMaxScreenshotBytes = 6 * 1024 * 1024;
+
+QString chatMediaDir(const QString &sessionId)
+{
+    return dataDir() + QStringLiteral("/chat-media/") + sessionId;
+}
+
 QString guessMime(const QString &name)
 {
     const QString n = name.toLower();
@@ -10064,6 +10095,28 @@ Response ControlServer::handleFileGet(const Request &req)
     return Response::success(req.id, result);
 }
 
+Response ControlServer::handleAttachmentGet(const Request &req)
+{
+    const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
+    const QString fileId = req.params.value(QStringLiteral("file_id")).toString();
+    static const QRegularExpression idPattern(QStringLiteral("\\Ashot_[0-9a-f]{32}\\z"));
+    if (sessionId.isEmpty() || safeSessionSegment(sessionId) != sessionId || !m_store.get(sessionId) ||
+        !idPattern.match(fileId).hasMatch() || !m_store.hasAttachment(sessionId, fileId))
+        return Response::failure(req.id, QStringLiteral("no_attachment"), QStringLiteral("Attachment unavailable in this conversation."));
+    const QString path = chatMediaDir(sessionId) + QLatin1Char('/') + fileId + QStringLiteral(".png");
+    const QFileInfo info(path);
+    QFile file(path);
+    if (!info.isFile() || info.isSymLink() || !file.open(QIODevice::ReadOnly) || file.size() > kMaxScreenshotBytes)
+        return Response::failure(req.id, QStringLiteral("no_attachment"), QStringLiteral("Attachment unavailable in this conversation."));
+    const QByteArray png = file.read(kMaxScreenshotBytes + 1);
+    if (png.size() > kMaxScreenshotBytes || !WidgetSpec::isBoundedPng(png, 4096, 8 * 1024 * 1024))
+        return Response::failure(req.id, QStringLiteral("read_error"), QStringLiteral("Cannot read this screenshot."));
+    return Response::success(req.id, {{QStringLiteral("file_id"), fileId},
+        {QStringLiteral("name"), QStringLiteral("Desktop screenshot.png")},
+        {QStringLiteral("mime"), QStringLiteral("image/png")},
+        {QStringLiteral("b64"), QString::fromLatin1(png.toBase64())}});
+}
+
 // --- full Contract-C config-surface dispatch --------------------------------
 
 bool ControlServer::isConfigMethod(const QString &method)
@@ -10088,7 +10141,7 @@ bool ControlServer::isConfigMethod(const QString &method)
         QStringLiteral("policy.update"),     QStringLiteral("policy.remove"),
         QStringLiteral("policy.set_default"), QStringLiteral("policy.test"),
         QStringLiteral("take_over.request"), QStringLiteral("file.push"),
-        QStringLiteral("file.get"),
+        QStringLiteral("file.get"),          QStringLiteral("attachment.get"),
         QStringLiteral("devices.pair_start"), QStringLiteral("devices.list"),
         QStringLiteral("devices.revoke"),
         QStringLiteral("agent_desktop.info"),
@@ -10163,6 +10216,7 @@ Response ControlServer::dispatchConfigMethod(const Request &req, bool remote)
         return handleFilePush(req);
     }
     if (m == QStringLiteral("file.get"))        return handleFileGet(req);
+    if (m == QStringLiteral("attachment.get"))  return handleAttachmentGet(req);
     if (m == QStringLiteral("devices.pair_start")) return handleDevicesPairStart(req);
     if (m == QStringLiteral("devices.list"))    return handleDevicesList(req);
     if (m == QStringLiteral("devices.revoke"))  return handleDevicesRevoke(req);
@@ -11025,6 +11079,21 @@ QString ControlServer::fireScheduledJob(const ScheduleRow &row)
         const QJsonObject b = runBriefing(row.kind);
         return b.value(QStringLiteral("session_id")).toString();
     }
+    // A gateway-created schedule stays attached to its owner. It never
+    // falls through to the generic queue or creates an unscoped conversation.
+    if (row.kind == QStringLiteral("native_checkin")) {
+        const auto bot = m_team.bot(row.botId);
+        if (!bot || bot->archived || bot->kind == QStringLiteral("worker"))
+            return {};
+        const AdmissionDecision admission = admitWork(QStringLiteral("background"), bot->id, row.name);
+        if (!admission.admit)
+            return {};
+        const QString sid = m_store.standingSession(bot->id);
+        if (sid.isEmpty())
+            return {};
+        QString error;
+        return sendToSession(sid, row.prompt, {}, &error, QStringLiteral("schedule"), row.id) ? sid : QString();
+    }
     // E14.04: a schedule that can't be admitted now (rate limit, expired auth,
     // no free non-interactive slot) is QUEUED instead of dropped; the queue
     // admits it later.
@@ -11115,7 +11184,8 @@ Response ControlServer::handleScheduleCreate(const Request &req)
         p.value(QStringLiteral("enabled")).toBool(true),
         p.value(QStringLiteral("target")).toString(),
         p.value(QStringLiteral("report_thread")).toString(),
-        p.value(QStringLiteral("token")).toString());
+        p.value(QStringLiteral("token")).toString(),
+        p.value(QStringLiteral("tz")).toString());
     if (id.isEmpty())
         return Response::failure(req.id, QStringLiteral("schedule_error"),
                                  m_scheduler.lastError());
@@ -11678,13 +11748,15 @@ QJsonObject ControlServer::outpostHttp(const QString &httpMethod, const QString 
 
 void ControlServer::setReplyCtx(QWebSocket *socket, const Request &req, const QString &actor)
 {
-    m_replyCtx.socket = socket;
-    m_replyCtx.req = req;
-    m_replyCtx.actor = actor;
+    m_replyCtx = {socket, req, actor, {}};
 }
 
 void ControlServer::completeDeferred(const ReplyCtx &ctx, const Response &respIn)
 {
+    if (ctx.nativeReply) {
+        ctx.nativeReply(respIn);
+        return;
+    }
     Response resp = respIn;
     resp.id = ctx.req.id;
     if (isAuthorityMutation(ctx.req.method))
@@ -14276,7 +14348,7 @@ int ControlServer::publishLifecycleEvent(const QString &sessionId,
     NormalizedBrainEvent ev = evIn;
     noteFaceEvent(sessionId, ev);
     ev.seq = m_store.appendEvent(sessionId, ev, &ev.ts); // E05.01: live seq == stored seq
-    if (ev.seq < 0 && (ev.kind == NormalizedBrainEvent::Kind::ChatCard ||
+    if (ev.seq < 0 && (ev.kind == NormalizedBrainEvent::Kind::ChatCard || ev.kind == NormalizedBrainEvent::Kind::Attachment ||
         ev.fields.contains(QStringLiteral("message_id"))))
         return ev.seq;
     noteGlobalEvent(sessionId, ev);
@@ -14639,7 +14711,8 @@ void ControlServer::broadcastSessionEvent(const QString &sessionId, const Normal
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
     const bool setup = sessionId == m_onboarding.value(QStringLiteral("session_id")).toString();
     for (QWebSocket *client : std::as_const(m_clients)) {
-        if (setup && !m_adminClients.contains(client))
+        if ((setup || ev.kind == NormalizedBrainEvent::Kind::WidgetState ||
+             ev.kind == NormalizedBrainEvent::Kind::Attachment) && !m_adminClients.contains(client))
             continue;
         // Scoped clients (those that sent session.subscribe) only receive events for
         // the session ids they are viewing; everything else is filtered out HERE, at
@@ -16475,7 +16548,7 @@ Response ControlServer::dispatchJudge(const Request &req)
 bool ControlServer::isGatewayMethod(const QString &m)
 {
     return m.startsWith(QStringLiteral("mcp.gateway.")) || m.startsWith(QStringLiteral("mcp.pins."))
-           || m == QStringLiteral("mcp.studio.matrix");
+           || m == QStringLiteral("mcp.studio.matrix") || m == QStringLiteral("mcp.studio.native");
 }
 
 QString ControlServer::gatewayUrl(const QString &sessionId) const
@@ -16597,8 +16670,12 @@ void ControlServer::onGatewayConnection()
             const QJsonObject rpc = QJsonDocument::fromJson(body).object();
             if (!rpc.contains(QStringLiteral("id")))
                 return reply(202, "{}"); // notification
-            const QJsonObject out = gatewayHandle(sid, rpc);
-            reply(200, QJsonDocument(out).toJson(QJsonDocument::Compact));
+            const auto send = [reply](const QJsonObject &out) {
+                reply(200, QJsonDocument(out).toJson(QJsonDocument::Compact));
+            };
+            const QJsonObject out = gatewayHandle(sid, rpc, send);
+            if (!out.isEmpty())
+                send(out);
         });
     }
 }
@@ -16661,6 +16738,170 @@ static QJsonObject gatewayTool(const QString &name, const QString &description,
             {QStringLiteral("additionalProperties"), false}}}};
 }
 
+Response ControlServer::renderChatWidget(const SessionRow &row, const QJsonObject &args)
+{
+    const auto bad = [](const QString &message) {
+        return Response::failure(0, QStringLiteral("invalid_widget"), message);
+    };
+    const auto owner = m_team.bot(row.standingBotId);
+    if (!owner || owner->archived || owner->kind == QStringLiteral("worker") || m_userStopped.contains(row.id))
+        return bad(QStringLiteral("Inline widgets are available in a bot's permanent conversation."));
+    for (auto it = args.constBegin(); it != args.constEnd(); ++it)
+        if (it.key() != QStringLiteral("id") && it.key() != QStringLiteral("title") && it.key() != QStringLiteral("spec"))
+            return bad(QStringLiteral("Widget arguments are spec, title and id."));
+
+    const auto titleArg = args.value(QStringLiteral("title"));
+    QString title = titleArg.toString().trimmed();
+    if ((!titleArg.isUndefined() && !titleArg.isString()) || title.size() > 100 || title.contains(QChar::Null) ||
+        Redactor::redact(title) != title || MemoryStore::looksLikeCredential(title))
+        return bad(QStringLiteral("Use a short title without private credentials."));
+    const auto aliasArg = args.value(QStringLiteral("id"));
+    const QString alias = aliasArg.isUndefined()
+        ? QUuid::createUuid().toString(QUuid::Id128) : aliasArg.toString();
+    if (!WidgetSpec::validId(alias) || Redactor::redact(alias) != alias || MemoryStore::looksLikeCredential(alias))
+        return bad(QStringLiteral("A widget id must be 1 to 64 letters, digits, dashes or underscores."));
+    const auto spec = args.value(QStringLiteral("spec")).toObject();
+    if (const QString error = WidgetSpec::validate(spec); !error.isEmpty())
+        return bad(error);
+
+    // Model handles are only meaningful in their own conversation. The public
+    // card ID cannot collide with another conversation or a trusted setup card.
+    const QString id = QStringLiteral("widget_") + QString::fromLatin1(QCryptographicHash::hash(
+        row.id.toUtf8() + ':' + alias.toUtf8(), QCryptographicHash::Sha256).toHex());
+    const auto revisions = m_store.widgetHistory(row.id, id);
+    if (!revisions)
+        return bad(QStringLiteral("Cindro could not open this conversation's widgets."));
+    if (titleArg.isUndefined())
+        title = revisions->latest.value(QStringLiteral("title")).toString();
+
+    CanonicalAction presentation;
+    presentation.tool = QStringLiteral("widget.render");
+    presentation.actor = owner->id;
+    const Decision permission = decideAction(presentation, row.id);
+    if (permission.decision != QStringLiteral("allow"))
+        return bad(QStringLiteral("Cindro's current permissions block publishing this widget."));
+
+    const QJsonObject ack{{QStringLiteral("published"), true}, {QStringLiteral("id"), alias},
+                          {QStringLiteral("card_id"), id}};
+    if (revisions->latest.value(QStringLiteral("spec")) == spec &&
+        revisions->latest.value(QStringLiteral("title")).toString() == title)
+        return Response::success(0, ack); // the retry describes an already-durable widget
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const int count = m_store.recentWidgetEventCount(row.id, now - 60000);
+    if (count < 0)
+        return bad(QStringLiteral("Cindro could not open this conversation's widgets."));
+    if (count >= 24)
+        return bad(QStringLiteral("Wait a moment before publishing more widgets in this conversation."));
+    const qint64 elapsed = now - revisions->updated;
+    if (revisions->updated > 0 && elapsed >= 0 && elapsed < 500)
+        return bad(QStringLiteral("Wait briefly before updating a widget again."));
+    if (spec.contains(QStringLiteral("bindings"))) {
+        const auto existing = m_store.liveWidgetBindings(row.id);
+        if (existing.size() >= 16 && !existing.contains(id))
+            return bad(QStringLiteral("A conversation can contain up to 16 live widgets."));
+    }
+    QJsonObject fields{{QStringLiteral("card_id"), id}, {QStringLiteral("card_type"), QStringLiteral("widget")},
+                       {QStringLiteral("title"), title}, {QStringLiteral("spec"), spec}};
+    if (revisions->originSeq >= 0)
+        fields.insert(QStringLiteral("origin_seq"), revisions->originSeq);
+    const int seq = publishLifecycleEvent(row.id, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard, fields));
+    if (seq < 0)
+        return bad(QStringLiteral("Cindro could not save the widget."));
+    if (m_chatWidgetViews.contains(row.id) ||
+        (spec.contains(QStringLiteral("bindings")) && desktopViewerScopes().contains(row.id)))
+        observeChatWidgets(row.id, true);
+    m_cardPresentedThisTurn.insert(row.id);
+    return Response::success(0, ack);
+}
+
+Response ControlServer::shareDesktopScreenshot(const SessionRow &row, const QJsonObject &args)
+{
+    const auto failed = [](const QString &message) {
+        return Response::failure(0, QStringLiteral("screenshot_unavailable"), message);
+    };
+    const QJsonValue captionArg = args.value(QStringLiteral("caption"));
+    const QString caption = captionArg.toString().trimmed();
+    if (args.size() > (captionArg.isUndefined() ? 0 : 1) ||
+        (!captionArg.isUndefined() && !captionArg.isString()) || caption.size() > 160 ||
+        caption.contains(QChar::Null) || Redactor::redact(caption) != caption || MemoryStore::looksLikeCredential(caption))
+        return failed(QStringLiteral("Use a short screenshot caption without private credentials."));
+    const auto owner = m_team.bot(row.standingBotId);
+    if (!owner || owner->archived || owner->kind == QStringLiteral("worker") || m_userStopped.contains(row.id) ||
+        row.id.isEmpty() || safeSessionSegment(row.id) != row.id)
+        return failed(QStringLiteral("Screenshot sharing is available in the bot's permanent conversation."));
+
+    const auto privateDesk = [this, &row]() -> std::optional<McpServerRow> {
+        if (!m_agentDesktops.info(row.id).up)
+            return std::nullopt;
+        return gatewayDesktop(row.id, QStringLiteral("computer_use"));
+    };
+    const auto desktop = privateDesk();
+    if (!desktop)
+        return failed(QStringLiteral("The bot's private desktop is unavailable."));
+    CanonicalAction screenshot;
+    screenshot.tool = QStringLiteral("desktop.screenshot");
+    screenshot.target = QStringLiteral("desktop:agent");
+    screenshot.actor = owner->id;
+    screenshot.dataDomain = agentDesktopDomain(row.id);
+    if (decideAction(screenshot, row.id).decision != QStringLiteral("allow"))
+        return failed(QStringLiteral("Cindro's current permissions block this screen capture."));
+    const McpCallResult capture = McpRegistry::callTool(*desktop, QStringLiteral("desktop_screenshot"),
+        {{QStringLiteral("session_name"), QStringLiteral("agent")}, {QStringLiteral("max_width"), 1536}}, 15000);
+    const auto currentDesk = privateDesk();
+    const auto currentRow = m_store.get(row.id);
+    const auto bot = currentRow ? botRowOf(row.id) : std::nullopt;
+    if (!capture.ok || !currentDesk || currentDesk->token != desktop->token || !currentRow ||
+        currentRow->standingBotId != row.standingBotId || m_emergency.isEngaged() || !bot || bot->archived ||
+        m_userStopped.contains(row.id) || m_sessionProfile.value(row.id).chatOnly ||
+        decideAction(screenshot, row.id, /*dryRun=*/true).decision != QStringLiteral("allow"))
+        return failed(QStringLiteral("The bot's private desktop screenshot could not be shared."));
+
+    QByteArray png;
+    for (const auto &entry : capture.items) {
+        const QJsonObject image = entry.toObject();
+        const QString encoded = image.value(QStringLiteral("data")).toString();
+        if (image.value(QStringLiteral("type")) != QStringLiteral("image") ||
+            image.value(QStringLiteral("mimeType")) != QStringLiteral("image/png") ||
+            encoded.size() > ((kMaxScreenshotBytes + 2) / 3) * 4)
+            continue;
+        const auto decoded = QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+        if (decoded && WidgetSpec::isBoundedPng(decoded.decoded, 4096, 8 * 1024 * 1024)) {
+            png = decoded.decoded;
+            break;
+        }
+    }
+    if (png.isEmpty())
+        return failed(QStringLiteral("The private desktop did not return a viewable screenshot."));
+
+    const QString dir = chatMediaDir(row.id);
+    qsizetype storedBytes = 0;
+    const auto existing = QDir(dir).entryInfoList({QStringLiteral("shot_*.png")}, QDir::Files);
+    for (const QFileInfo &file : existing)
+        storedBytes += file.size();
+    if (existing.size() >= 128 || storedBytes + png.size() > 96 * 1024 * 1024)
+        return failed(QStringLiteral("This conversation has reached its screenshot storage limit."));
+    if (!QDir().mkpath(dir))
+        return failed(QStringLiteral("Cindro could not create this conversation's attachment store."));
+    const QString id = QStringLiteral("shot_") + QUuid::createUuid().toString(QUuid::Id128);
+    const QString path = dir + QLatin1Char('/') + id + QStringLiteral(".png");
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
+        file.write(png) != png.size() || !file.commit())
+        return failed(QStringLiteral("Cindro could not save the screenshot."));
+    const QJsonObject descriptor{{QStringLiteral("file_id"), id}, {QStringLiteral("mime"), QStringLiteral("image/png")},
+        {QStringLiteral("size"), png.size()}, {QStringLiteral("name"), QStringLiteral("Desktop screenshot.png")},
+        {QStringLiteral("caption"), caption}};
+    const int seq = publishLifecycleEvent(row.id, NormalizedBrainEvent(NormalizedBrainEvent::Kind::Attachment, descriptor));
+    if (seq < 0) {
+        QFile::remove(path);
+        return failed(QStringLiteral("Cindro could not publish the screenshot in this conversation."));
+    }
+    m_audit.record(QStringLiteral("desktop.screenshot.share"), true, QStringLiteral("low"),
+                   QStringLiteral("Shared a screenshot from the bot's private desktop"), row.id);
+    return Response::success(0, {{QStringLiteral("published"), true}, {QStringLiteral("file_id"), id}});
+}
+
 QJsonArray ControlServer::gatewayTools(const QString &sessionId)
 {
     // Every enabled user server's tools, as "<server>__<tool>"; a tool whose
@@ -16671,19 +16912,24 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
     if (!row || (isExecutiveConversation(*row) && row->standingBotId != QStringLiteral("exec")) ||
         m_emergency.isEngaged())
         return out;
+    const auto standingBot = m_team.bot(row->standingBotId);
+    const bool standing = standingBot && !standingBot->archived && standingBot->kind != QStringLiteral("worker");
+    if (standing)
+        out.append(WidgetSpec::renderTool());
     if (gatewayTeamAllowed(*row)) {
         const bool setup = isExecutiveSetup(*row);
         out.append(gatewayTool(QStringLiteral("team__configure_connectors"),
-            QStringLiteral("Place a connector settings card for the user. Takes no credentials and grants no access.")));
+            QStringLiteral("Place a trusted account connection card. Use service calendar, gmail, drive, github or canvas "
+                           "to focus it, bot_id for the intended standing bot, and purpose to explain the request."),
+            {QStringLiteral("service"), QStringLiteral("bot_id"), QStringLiteral("purpose")}));
         out.append(gatewayTool(QStringLiteral("team__list_bots"), QStringLiteral("List Cindro's standing bots and their configuration.")));
-        QStringList specialistFields{QStringLiteral("name"), QStringLiteral("personality"), QStringLiteral("responsibilities")};
-        if (setup)
-            specialistFields << QStringLiteral("provider") << QStringLiteral("model") << QStringLiteral("effort")
-                             << QStringLiteral("voice_id") << QStringLiteral("reason");
+        const QStringList specialistFields{QStringLiteral("name"), QStringLiteral("personality"),
+            QStringLiteral("responsibilities"), QStringLiteral("provider"), QStringLiteral("model"),
+            QStringLiteral("effort"), QStringLiteral("voice_id"), QStringLiteral("reason"), QStringLiteral("body"),
+            QStringLiteral("colour"), QStringLiteral("replace_card_id")};
         out.append(gatewayTool(QStringLiteral("team__propose_specialist"),
-            setup ? QStringLiteral("Present an editable specialist proposal for the user to review and approve. "
-                "Name and responsibilities are enough. Other fields can be edited on the card.")
-                  : QStringLiteral("Propose a specialist with these responsibilities. The user approves the exact proposal with Cindro's signed approval."),
+            QStringLiteral("Present an editable specialist proposal for signed user review. Name and responsibilities "
+                "are enough. Send replace_card_id with the full updated proposal to revise an open card."),
             specialistFields, {QStringLiteral("name"), QStringLiteral("responsibilities")}));
         out.append(gatewayTool(QStringLiteral("team__set_specialist_model"),
             QStringLiteral("Propose a model profile for a specialist. It takes effect after a signed user approval."),
@@ -16695,7 +16941,8 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
         if (setup) {
             QJsonObject tool = gatewayTool(QStringLiteral("team__setup_card"),
                 QStringLiteral("Present a structured setup card. Supply a card object with kind and its supported fields "
-                               "from the onboarding instructions. Changes require the user's review."),
+                               "from the onboarding instructions. To revise an open card, include its replace_card_id "
+                               "inside the full revised proposal. Changes require the user's review."),
                 {QStringLiteral("card")}, {QStringLiteral("card")});
             QJsonObject schema = tool.value(QStringLiteral("inputSchema")).toObject();
             schema.insert(QStringLiteral("properties"), QJsonObject{{QStringLiteral("card"), QJsonObject{
@@ -16708,6 +16955,15 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             out.append(tool);
         }
     }
+    if (standing && m_agentDesktops.info(sessionId).up &&
+        gatewayDesktop(sessionId, QStringLiteral("computer_use"))) {
+        out.append(gatewayTool(QStringLiteral("computer_use__share_desktop_screenshot"),
+            QStringLiteral("Capture the bot's private desktop and publish a durable image in the current conversation. "
+                           "Call when the user asks to see your desktop or its current work. "
+                           "The result confirms whether the image was actually published."), {QStringLiteral("caption")}));
+    }
+    for (const auto &entry : nativeToolsForSession(*row))
+        out.append(entry);
     const bool phoneOnline = m_phoneAuthenticated && !readPhoneEnv().agentToken.isEmpty();
     for (const QString &key : {QStringLiteral("computer_use"), QStringLiteral("real_screen")}) {
         if (const auto desktop = gatewayDesktop(sessionId, key)) {
@@ -16736,7 +16992,7 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
         // is detected and quarantined (a cache would let a rug-pull through).
         const McpTestResult t = McpRegistry::test(resolveMcpUpstream(srv), 8000);
         const QString key = McpRegistry::codexKey(srv);
-        if (key == QStringLiteral("team") ||
+        if (key == QStringLiteral("team") || key == QStringLiteral("native") ||
             key == QStringLiteral("computer_use") || key == QStringLiteral("real_screen"))
             continue;
         const bool firstListing = !m_toolPins.contains(srv.id + QStringLiteral("/*"));
@@ -16794,20 +17050,23 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
     return out;
 }
 
-QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonObject &rpc)
+QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonObject &rpc,
+                                          const std::function<void(const QJsonObject &)> &reply)
 {
     const QString method = rpc.value(QStringLiteral("method")).toString();
     const QJsonValue id = rpc.value(QStringLiteral("id"));
-    auto ok = [&](const QJsonObject &result) {
+    auto ok = [id](const QJsonObject &result) {
         return QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id}, {QStringLiteral("result"), result}};
     };
-    auto toolText = [&](const QString &text, bool isError) {
+    auto toolText = [ok](const QString &text, bool isError) {
         return ok(QJsonObject{{QStringLiteral("content"), QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
                                                                                {QStringLiteral("text"), text}}}},
                               {QStringLiteral("isError"), isError}});
     };
     ActorScope scope(this, QStringLiteral("engine"));
     const auto row = m_store.get(sessionId);
+    if (row)
+        loadSessionProfile(*row);
     const auto bot = row ? botRowOf(sessionId) : std::nullopt;
     if (!row || (isExecutiveConversation(*row) && row->standingBotId != QStringLiteral("exec")) ||
         m_emergency.isEngaged() || (bot && bot->archived) || m_sessionProfile.value(sessionId).chatOnly)
@@ -16824,8 +17083,8 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         QJsonArray native;
         for (const auto &tool : tools) {
             const QString name = tool.toObject().value(QStringLiteral("name")).toString();
-            if (name.startsWith(QStringLiteral("team__")) || name.startsWith(QStringLiteral("computer_use__")) ||
-                name.startsWith(QStringLiteral("real_screen__")))
+            if (name == QStringLiteral("render_widget") || name.startsWith(QStringLiteral("team__")) || name.startsWith(QStringLiteral("computer_use__")) ||
+                name.startsWith(QStringLiteral("real_screen__")) || name.startsWith(QStringLiteral("native__")))
                 native.append(name);
         }
         auto &diagnostics = m_sessionDiagnostics[sessionId];
@@ -16840,31 +17099,76 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     const QJsonObject params = rpc.value(QStringLiteral("params")).toObject();
     const QString full = params.value(QStringLiteral("name")).toString();
     const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
+    if (full == QStringLiteral("render_widget") || full == QStringLiteral("computer_use__share_desktop_screenshot")) {
+        if (params.contains(QStringLiteral("arguments")) && !params.value(QStringLiteral("arguments")).isObject())
+            return toolText(QStringLiteral("Tool arguments must be an object."), true);
+        const Response result = full == QStringLiteral("render_widget")
+            ? renderChatWidget(*row, args) : shareDesktopScreenshot(*row, args);
+        return toolText(result.ok ? QString::fromUtf8(QJsonDocument(result.result).toJson(QJsonDocument::Compact))
+                                  : result.errorMessage, !result.ok);
+    }
+    if (full.startsWith(QStringLiteral("native__"))) {
+        if (params.contains(QStringLiteral("arguments")) && !params.value(QStringLiteral("arguments")).isObject())
+            return toolText(QStringLiteral("Tool arguments must be an object."), true);
+        const auto encode = [toolText](const Response &result) {
+            const QString output = result.ok ? QString::fromUtf8(QJsonDocument(result.result).toJson(QJsonDocument::Compact))
+                                             : result.errorMessage;
+            const QString text = Redactor::redact(output);
+            if (text.size() > 240000)
+                return toolText(QStringLiteral("The result is too large. Request fewer or more focused results."), true);
+            return toolText(text, !result.ok);
+        };
+        const Response result = callNativeTool(*row, full, args, [reply, encode](const Response &result) {
+            reply(encode(result));
+        });
+        return result.deferred ? QJsonObject{} : encode(result);
+    }
     const QString serverKey = full.section(QStringLiteral("__"), 0, 0);
     const QString tool = full.section(QStringLiteral("__"), 1);
     if (serverKey == QStringLiteral("team")) {
         if (!gatewayTeamAllowed(*row))
             return toolText(QStringLiteral("Only the standing executive can manage the team."), true);
-        if (tool == QStringLiteral("configure_connectors") && !isExecutiveSetup(*row) && args.isEmpty()) {
+        if (tool == QStringLiteral("configure_connectors")) {
+            static const QSet<QString> fields{QStringLiteral("service"), QStringLiteral("bot_id"), QStringLiteral("purpose")};
+            for (auto it = args.constBegin(); it != args.constEnd(); ++it) {
+                const QString value = it.value().toString();
+                if (!fields.contains(it.key()) || !it.value().isString() || value.size() > 300 ||
+                    Redactor::redact(value) != value || MemoryStore::looksLikeCredential(value))
+                    return toolText(QStringLiteral("Use a supported service, standing bot and a short explanation."), true);
+            }
+            const QString service = args.value(QStringLiteral("service")).toString();
+            const QString botId = args.value(QStringLiteral("bot_id")).toString();
+            const auto requestedBot = m_team.bot(botId);
+            if ((!service.isEmpty() && !QStringList{QStringLiteral("calendar"), QStringLiteral("gmail"),
+                    QStringLiteral("drive"), QStringLiteral("github"), QStringLiteral("canvas")}.contains(service)) ||
+                (!botId.isEmpty() && (!requestedBot || requestedBot->archived || requestedBot->kind == QStringLiteral("worker"))))
+                return toolText(QStringLiteral("Choose a supported service and a standing companion."), true);
+            if (isExecutiveSetup(*row)) {
+                QJsonObject proposal = args;
+                proposal.insert(QStringLiteral("kind"), QStringLiteral("connections"));
+                const QJsonObject result = presentOnboardingCard(sessionId, proposal);
+                return toolText(QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)),
+                                !result.value(QStringLiteral("published")).toBool());
+            }
             const QString cardId = QUuid::createUuid().toString(QUuid::WithoutBraces);
             const int seq = publishLifecycleEvent(sessionId, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard,
-                {{QStringLiteral("card_id"), cardId}, {QStringLiteral("card_type"), QStringLiteral("connectors")}}));
+                {{QStringLiteral("card_id"), cardId}, {QStringLiteral("card_type"), QStringLiteral("connectors")},
+                 {QStringLiteral("card"), args}}));
             if (seq < 0)
                 return toolText(QStringLiteral("Cindro could not save the connector settings card."), true);
             m_cardPresentedThisTurn.insert(sessionId);
             return toolText(QStringLiteral("Connector settings card published in this chat."), false);
         }
-        if (isExecutiveSetup(*row) && (tool == QStringLiteral("setup_card") ||
-            tool == QStringLiteral("propose_specialist") || tool == QStringLiteral("configure_connectors"))) {
+        if (tool == QStringLiteral("propose_specialist") ||
+            (isExecutiveSetup(*row) && tool == QStringLiteral("setup_card"))) {
             QJsonObject proposal;
             if (tool == QStringLiteral("setup_card") && args.size() == 1)
                 proposal = args.value(QStringLiteral("card")).toObject();
             else if (tool == QStringLiteral("propose_specialist")) {
                 proposal = args;
                 proposal.insert(QStringLiteral("kind"), QStringLiteral("bot"));
-            } else if (tool == QStringLiteral("configure_connectors") && args.isEmpty())
-                proposal.insert(QStringLiteral("kind"), QStringLiteral("connections"));
-            const QJsonObject result = presentOnboardingCard(sessionId, proposal);
+            }
+            const QJsonObject result = presentOnboardingCard(sessionId, proposal, !isExecutiveSetup(*row));
             return toolText(QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)),
                             !result.value(QStringLiteral("published")).toBool());
         }
@@ -16986,6 +17290,8 @@ Response ControlServer::dispatchGateway(const Request &req)
         m_audit.record(QStringLiteral("mcp.pins.approve"), true, QStringLiteral("high"), key + QStringLiteral(" approved by ") + actor);
         return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
     }
+    if (m == QStringLiteral("mcp.studio.native"))
+        return Response::success(req.id, {{QStringLiteral("native_tools"), nativeToolMatrix()}});
     if (m == QStringLiteral("mcp.studio.matrix")) {
         // E24.07: per server -> tools with pin state, schema, and the decision the
         // policy would make for the executive right now (permission preview).
@@ -17022,6 +17328,7 @@ Response ControlServer::dispatchGateway(const Request &req)
                                        {QStringLiteral("tools"), tools}});
         }
         return Response::success(req.id, QJsonObject{{QStringLiteral("servers"), servers},
+                                                     {QStringLiteral("native_tools"), nativeToolMatrix()},
                                                      {QStringLiteral("gateway_port"), m_gatewayPort}});
     }
     return Response::failure(req.id, QStringLiteral("unknown_method"), m);

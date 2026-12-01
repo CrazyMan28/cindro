@@ -18,6 +18,13 @@ rem ============================================================================
 setlocal
 cd /d "%~dp0"
 
+rem Present an existing window before starting any local services.
+if exist "cindro-sidebar.exe" (
+  start "" /wait "cindro-sidebar.exe" --present-if-running
+  if errorlevel 2 exit /b 2
+  if not errorlevel 1 exit /b 0
+)
+
 rem E22.01: THIN CLIENT. Paired with cindro-core (remote_server.json) or installed
 rem as a client (client-mode.ini mode=client): start ONLY the app, which connects
 rem to the remote core. No local engine / outpost / phone server / daemon.

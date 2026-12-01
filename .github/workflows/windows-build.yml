@@ -179,6 +179,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/onboarding_pair_smoke.py --jarvisd windows/dist/payload/jarvisd.exe --sidebar windows/dist/payload/cindro-sidebar.exe
 
+      - name: Exercise native Windows window management
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          python -m pip install pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python windows/testlab/native_window_smoke.py --sidebar windows/dist/payload/cindro-sidebar.exe --capture windows/dist/verify/native-window.png
+
+      - name: Upload native Windows screenshot
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: cindro-native-window
+          path: windows/dist/verify/native-window.png
+          retention-days: 7
+
       - name: Upload installer artifact
         # Installer is already built above; a transient GitHub artifact-storage
         # quota hit must not red the PR. Short retention stops re-accumulation.

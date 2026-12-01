@@ -866,10 +866,11 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("settings.get") ||
         method == QStringLiteral("model.list") ||
         method == QStringLiteral("mcp.list") ||
+        method == QStringLiteral("mcp.studio.native") ||
         method == QStringLiteral("plugins.catalog") ||
         method == QStringLiteral("devices.list") ||
         method == QStringLiteral("agent_desktop.info") ||
-        method == QStringLiteral("file.get") ||
+        method == QStringLiteral("file.get") || method == QStringLiteral("attachment.get") ||
         method == QStringLiteral("approval.pending") ||
         method == QStringLiteral("killswitch.list") || method == QStringLiteral("incidents.list") ||
         method == QStringLiteral("domains.list") || method == QStringLiteral("snapshot.list") ||
@@ -1141,6 +1142,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("settings.get"),    QStringLiteral("settings.set"),
         QStringLiteral("model.list"),
         QStringLiteral("mcp.list"),        QStringLiteral("mcp.add"),
+        QStringLiteral("mcp.studio.native"),
         QStringLiteral("mcp.remove"),      QStringLiteral("mcp.set_enabled"),
         QStringLiteral("mcp.test"),
         QStringLiteral("plugins.catalog"), QStringLiteral("plugins.install"),
@@ -1166,7 +1168,7 @@ QJsonObject DeviceServer::capabilityMap()
         // biometric-tier per tierFor(); list/test are read tier.
         QStringLiteral("phone.policy.list"),  QStringLiteral("phone.policy.set"),
         QStringLiteral("phone.policy.reset"), QStringLiteral("phone.policy.test"),
-        QStringLiteral("file.push"),       QStringLiteral("file.get"),
+        QStringLiteral("file.push"),       QStringLiteral("file.get"), QStringLiteral("attachment.get"),
         // Live-widget viewer leases + home-screen widget pin/unpin.
         QStringLiteral("widget.viewing"),  QStringLiteral("widget.pin"),
         QStringLiteral("widget.unpin"),
@@ -1227,6 +1229,12 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         QStringLiteral("device.approval_key.challenge"), QStringLiteral("device.approval_key.register"),
     };
     const auto selfRow = m_control->devices().get(c.deviceId);
+    if (m == QStringLiteral("attachment.get") &&
+        (!selfRow || (selfRow->role != QStringLiteral("client") && selfRow->role != QStringLiteral("phone")))) {
+        sendResponse(clientGuard, Response::failure(req.id, QStringLiteral("forbidden"),
+                                                    QStringLiteral("Chat attachments are available on your paired apps.")));
+        return;
+    }
     if (selfRow && selfRow->role == QStringLiteral("client")
         && (m == QStringLiteral("auth.approve") || m == QStringLiteral("auth.deny")
             || m == QStringLiteral("emergency.resume"))) {
@@ -1872,6 +1880,8 @@ Response DeviceServer::devWidgetViewing(Conn &c, const Request &req)
         m_control->widgetLeases().touch(scope, kind, source);
         if (scope != QStringLiteral("all") && !scope.startsWith(QStringLiteral("widget:")))
             c.subscribedSessions.insert(scope); // a session scope == a session id
+        if (kind == QStringLiteral("chat"))
+            m_control->observeChatWidgets(scope);
     } else {
         m_control->widgetLeases().clear(scope, source);
     }
@@ -2062,8 +2072,14 @@ void DeviceServer::onSessionEvent(const QString &sessionId, const NormalizedBrai
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
     for (auto it = m_conns.begin(); it != m_conns.end(); ++it) {
         Conn &c = it.value();
-        if (c.authed && c.subscribedSessions.contains(sessionId))
-            it.key()->sendTextMessage(payload);
+        if (!c.authed || !c.subscribedSessions.contains(sessionId))
+            continue;
+        if (ev.kind == NormalizedBrainEvent::Kind::Attachment || ev.kind == NormalizedBrainEvent::Kind::WidgetState) {
+            const auto device = m_control->devices().get(c.deviceId);
+            if (!device || (device->role != QStringLiteral("client") && device->role != QStringLiteral("phone")))
+                continue;
+        }
+        it.key()->sendTextMessage(payload);
     }
 
     // Push on attention-needing events: an approval is required, a turn

@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import com.cindro.app.ui.theme.LocalAppearance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -67,12 +68,12 @@ fun BotFace(
     val pers = spec.resolvePersonality(personality)
     val bodyName = spec.resolveBody(body)
     val tint = remember(color) { Color(parseFaceColor(color) ?: parseFaceColor(ExecutiveFace.COLOR)!!) }
-    val reduced = reducedMotion ?: remember { FaceSpecLoader.reducedMotion(context) }
+    val reduced = reducedMotion ?: (LocalAppearance.current.reducedMotion || remember { FaceSpecLoader.reducedMotion(context) })
     val live = !still && size.value >= spec.timers.minLiveSizePx && !reduced
     val tempo = spec.personality(pers).tempo
 
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    val running = !reduced && lifecycle.isAtLeast(Lifecycle.State.STARTED)
+    val running = !still && !reduced && lifecycle.isAtLeast(Lifecycle.State.STARTED)
 
     // One monotonic frame clock; every timestamp below is on it.
     val now = remember { mutableLongStateOf(0L) }

@@ -11,13 +11,19 @@ Rectangle {
     property bool small: false
     property bool enabledBtn: true
     signal clicked()
+    activeFocusOnTab: enabled && enabledBtn
+    Accessible.role: Accessible.Button
+    Accessible.name: text
+    Accessible.onPressAction: if (enabled && enabledBtn) clicked()
+    Keys.onReturnPressed: if (enabledBtn) clicked()
+    Keys.onSpacePressed: if (enabledBtn) clicked()
 
-    readonly property color fillC: variant === "pri" ? Tokens.fg
+    readonly property color fillC: variant === "pri" ? Tokens.accent
                                  : variant === "amber" ? Tokens.amber
                                  : variant === "danger" ? Tokens.redDim
                                  : variant === "ghost" ? (ma.containsMouse ? Tokens.s3 : "transparent")
                                  : (ma.containsMouse ? Tokens.s4 : Tokens.s3)
-    readonly property color inkC: variant === "pri" ? "#000000"
+    readonly property color inkC: variant === "pri" ? Theme.inkOnAccent
                                 : variant === "amber" ? "#1a1000"
                                 : variant === "danger" ? "#ffb3b5"
                                 : variant === "ghost" ? (ma.containsMouse ? Tokens.fg : Tokens.mut)
@@ -28,13 +34,13 @@ Rectangle {
     radius: height / 2
     color: fillC
     border.width: 1
-    border.color: variant === "pri" ? Tokens.fg : variant === "amber" ? Tokens.amber
+    border.color: activeFocus ? Tokens.blue : variant === "pri" ? (Theme.lowContrastAccent ? Tokens.mut : Tokens.accent) : variant === "amber" ? Tokens.amber
                 : variant === "danger" ? Qt.rgba(1, 0.353, 0.373, 0.35)
                 : variant === "ghost" ? "transparent" : Tokens.line2
-    opacity: enabledBtn ? 1 : 0.4
+    opacity: enabled && enabledBtn ? 1 : 0.4
     scale: ma.pressed ? 0.95 : 1
-    Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutBack; easing.overshoot: 2.2 } }
-    Behavior on color { ColorAnimation { duration: 200 } }
+    Behavior on scale { NumberAnimation { duration: Theme.animatedDuration(150); easing.type: Easing.OutBack; easing.overshoot: 2.2 } }
+    Behavior on color { ColorAnimation { duration: Theme.animatedDuration(150) } }
 
     // the prototype's hover halo on pri / amber
     Rectangle {
@@ -64,6 +70,7 @@ Rectangle {
     MouseArea {
         id: ma
         anchors.fill: parent
+        enabled: b.enabledBtn
         hoverEnabled: true
         cursorShape: b.enabledBtn ? Qt.PointingHandCursor : Qt.ArrowCursor
         onClicked: if (b.enabledBtn) b.clicked()

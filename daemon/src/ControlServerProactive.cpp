@@ -253,8 +253,12 @@ void ControlServer::noteTurnDone(const QString &sid, const NormalizedBrainEvent 
 }
 
 // ---- briefings -----------------------------------------------------------------
-QJsonObject ControlServer::runBriefing(const QString &kind)
+QJsonObject ControlServer::runBriefing(const QString &kind, const QString &nativeSession)
 {
+    const bool native = !nativeSession.isEmpty();
+    const QString nativeBot = native ? botOf(nativeSession) : QString();
+    if (native && nativeBot.isEmpty())
+        return {};
     BriefingInputs in;
     in.kind = kind == QStringLiteral("briefing") ? QStringLiteral("morning") : kind;
     in.userName = m_settings.userName();
@@ -263,13 +267,13 @@ QJsonObject ControlServer::runBriefing(const QString &kind)
     const qint64 since = qMax(m_proactive.lastBriefingAt(in.kind), in.nowMs - 24LL * 3600 * 1000);
     // calendar (the broker's last poll; the server reads it — the laptop can be off)
     const qint64 horizon = in.nowMs + ((in.kind == QStringLiteral("recap") || in.kind == QStringLiteral("prep")) ? 36LL : 18LL) * 3600 * 1000;
-    for (const QJsonValue &v : m_calendarCache) {
+    for (const QJsonValue &v : native ? QJsonArray() : m_calendarCache) {
         const qint64 st = qint64(v.toObject().value(QStringLiteral("start")).toDouble());
         if (st >= in.nowMs - 3600000 && st <= horizon)
             in.calendar.append(v);
     }
     // CI + newly assigned issues since the last briefing (the event bus)
-    for (const BusEvent &e : m_proactive.since(0, 500, QStringLiteral("github"))) {
+    for (const BusEvent &e : native ? QVector<BusEvent>() : m_proactive.since(0, 500, QStringLiteral("github"))) {
         if (e.ts < since)
             continue;
         if (e.kind == QStringLiteral("github.check.failed"))
@@ -282,28 +286,34 @@ QJsonObject ControlServer::runBriefing(const QString &kind)
     }
     // overnight / today outcomes (the task fabric)
     for (const WorkItem &w : m_kanban.list(QString(), 300))
-        if (w.ended >= since && (w.status == QStringLiteral("done") || w.status == QStringLiteral("error")))
+        if ((!native || w.ownerAgent == nativeBot) && w.ended >= since &&
+            (w.status == QStringLiteral("done") || w.status == QStringLiteral("error")))
             in.outcomes.append(QJsonObject{{QStringLiteral("title"), w.title}, {QStringLiteral("status"), w.status}});
     // what needs the user
     for (auto it = m_pendingApprovals.cbegin(); it != m_pendingApprovals.cend(); ++it)
-        if (it->expiresAt > in.nowMs)
+        if ((!native || it->sessionId == nativeSession) && it->expiresAt > in.nowMs)
             in.approvals.append(QJsonObject{{QStringLiteral("question"), it->question}, {QStringLiteral("risk"), it->risk}});
     // goals: open objective tasks
     for (const WorkItem &w : m_kanban.list(QString(), 300))
-        if (w.type == QStringLiteral("objective") && w.status != QStringLiteral("done"))
+        if ((!native || w.ownerAgent == nativeBot) && w.type == QStringLiteral("objective") && w.status != QStringLiteral("done"))
             in.objectives.append(QJsonObject{{QStringLiteral("title"), w.title}, {QStringLiteral("status"), w.status}});
     // capacity: expired sign-ins, reported limits
-    const QJsonObject problems = authProblems();
+    const QJsonObject problems = native ? QJsonObject() : authProblems();
     for (auto it = problems.begin(); it != problems.end(); ++it)
         in.capacity.append(QJsonObject{{QStringLiteral("provider"), it.key()},
                                        {QStringLiteral("note"), it.value().toObject().value(QStringLiteral("detail"))}});
-    if (m_usage.isOpen()) {
+    if (!native && m_usage.isOpen()) {
         const QJsonObject rl = m_usage.rateLimits(in.nowMs);
         for (auto it = rl.begin(); it != rl.end(); ++it)
             in.capacity.append(QJsonObject{{QStringLiteral("provider"), it.key()}, {QStringLiteral("note"), QStringLiteral("rate-limited")}});
     }
     QJsonObject b = BriefingBuilder::build(in);
-    const qint64 id = m_proactive.saveBriefing(in.kind, b);
+    if (native)
+        b.insert(QStringLiteral("native_session"), nativeSession);
+    const qint64 id = m_proactive.saveBriefing(native ? QStringLiteral("native") : in.kind, b);
+    if (!id)
+        return {};
+
     b.insert(QStringLiteral("id"), id);
     // Into the executive's ONE chat (no brain needed), and to the phone.
     QString err;

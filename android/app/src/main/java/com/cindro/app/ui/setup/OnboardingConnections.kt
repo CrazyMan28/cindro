@@ -3,9 +3,21 @@ package com.cindro.app.ui.setup
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
@@ -24,7 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.fragment.app.FragmentActivity
 import com.cindro.app.net.JarvisRepository
-import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.util.Biometric
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -39,13 +51,28 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private val googleServices = mapOf("calendar" to "Google Calendar", "gmail" to "Gmail", "drive" to "Google Drive")
+
 @Composable
-internal fun OnboardingConnections(repo: JarvisRepository, activity: FragmentActivity, enabled: Boolean) {
+internal fun OnboardingConnections(
+    repo: JarvisRepository,
+    activity: FragmentActivity,
+    enabled: Boolean,
+    card: JsonObject? = null,
+) {
     val context = LocalContext.current
     val browser = LocalUriHandler.current
     val scope = rememberCoroutineScope()
+    val requested = card?.get("service")?.asString.orEmpty()
+    val botId = card?.get("bot_id")?.asString.orEmpty()
+    val purpose = card?.get("purpose")?.asString.orEmpty()
+    var botName by remember(botId) { mutableStateOf("") }
     var connections by remember { mutableStateOf(emptyList<JsonObject>()) }
-    var services by remember { mutableStateOf(setOf("calendar")) }
+    var services by remember(requested) { mutableStateOf(setOf(requested.takeIf { it in googleServices } ?: "calendar")) }
+    var googleConfigured by remember { mutableStateOf<Boolean?>(null) }
+    var googleAdvanced by remember { mutableStateOf(false) }
+    var oauthId by remember { mutableStateOf("") }
+    var oauthSecret by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var appConfigOpen by remember { mutableStateOf(false) }
@@ -56,8 +83,10 @@ internal fun OnboardingConnections(repo: JarvisRepository, activity: FragmentAct
     val keyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { privateKeyUri = it }
 
     suspend fun refresh() {
-        connections = repo.rpc("connector.list").getAsJsonArray("connections")
-            ?.filter { it.isJsonObject }?.map { it.asJsonObject }.orEmpty()
+        val response = repo.rpc("connector.list")
+        connections = response.getAsJsonArray("connections")?.filter { it.isJsonObject }?.map { it.asJsonObject }.orEmpty()
+        googleConfigured = response.get("google_oauth_configured")?.takeIf { it.isJsonPrimitive }?.asBoolean
+        if (botId.isNotBlank()) botName = repo.listBots(false).firstOrNull { it.id == botId }?.name.orEmpty()
     }
     fun configure(block: suspend () -> Unit) {
         scope.launch {
@@ -77,30 +106,75 @@ internal fun OnboardingConnections(repo: JarvisRepository, activity: FragmentAct
         catch (e: Exception) { message = e.message.orEmpty() }
     }
 
-    Column {
-        for (connection in connections) {
-            val status = listOf("provider", "status").mapNotNull { connection.get(it)?.takeIf { e -> e.isJsonPrimitive }?.asString }
-            val scopes = connection.getAsJsonArray("scopes")?.map { it.asString }.orEmpty()
-            Text((status + scopes).joinToString(" · "), color = DesignTokens.mut)
-        }
-        for ((id, title) in listOf("calendar" to "Google Calendar", "gmail" to "Gmail", "drive" to "Google Drive")) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    val google = connections.firstOrNull { it.get("provider")?.asString == "google" }
+    val github = connections.firstOrNull { it.get("provider")?.asString == "github" }
+    val connectedServices = google?.takeIf { it.get("status")?.asString == "connected" }
+        ?.getAsJsonArray("scopes")?.mapNotNull { it.takeIf { scope -> scope.isJsonPrimitive }?.asString }.orEmpty()
+    val contextualServices = if (requested in googleServices) googleServices.filterKeys { it == requested } else googleServices
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      if (botName.isNotBlank()) Text("Requested for $botName", style = MaterialTheme.typography.labelLarge)
+      if (purpose.isNotBlank()) Text(purpose, style = MaterialTheme.typography.bodyMedium, color = JarvisPalette.TextSecondary)
+      if (requested.isEmpty() || requested in googleServices) ConnectionPanel("Google", "G", Color(0xff4285f4), google) {
+        Text("Choose the services Cindro can use. Google will show you what to approve.", style = MaterialTheme.typography.bodySmall)
+        for ((id, title) in contextualServices) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = id in services, onCheckedChange = { checked ->
                     services = if (checked) services + id else services - id
-                }, enabled = enabled && !busy)
-                Text(title, color = DesignTokens.fg)
+                }, enabled = enabled && !busy && requested.isEmpty())
+                Column(Modifier.weight(1f)) {
+                    Text(title, color = JarvisPalette.TextPrimary)
+                    Text(if (id == "calendar") "View events and make approved changes" else "Read only",
+                        color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+                if (id in connectedServices) Text("Connected", color = JarvisPalette.Success, style = MaterialTheme.typography.labelSmall)
             }
         }
-        Button(enabled = enabled && !busy && services.isNotEmpty(), onClick = {
+        if (googleConfigured == false) {
+            TextButton(onClick = { googleAdvanced = !googleAdvanced }) {
+                Text(if (googleAdvanced) "Hide Google app setup" else "Set up Google sign-in")
+            }
+            if (googleAdvanced) {
+                Text("Enter the credentials for your Google desktop app to enable consent.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(oauthId, { oauthId = it }, label = { Text("Google app client ID") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(oauthSecret, { oauthSecret = it }, label = { Text("Google app client secret") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(), visualTransformation = PasswordVisualTransformation())
+            }
+        }
+        Button(enabled = enabled && !busy && services.isNotEmpty() &&
+            (googleConfigured != false || (oauthId.isNotBlank() && googleAdvanced)), onClick = {
             configure {
-                if (Biometric.authenticate(activity, "Connect Google", "Open Google’s service-specific consent screen")) {
-                    connectGoogle(repo, services) { browser.openUri(it) }
+                if (Biometric.authenticate(activity, "Connect Google", "Open Google’s service consent screen")) {
+                    val appId = oauthId.trim().takeIf { googleConfigured == false && googleAdvanced }.orEmpty()
+                    val secret = oauthSecret.trim().takeIf { appId.isNotEmpty() }.orEmpty()
+                    oauthId = ""
+                    oauthSecret = ""
+                    connectGoogle(repo, services + connectedServices, appId, secret) { browser.openUri(it) }
                     message = "Google connected."
+                    googleAdvanced = false
                 }
             }
-        }) { Text("Connect Google") }
-
-        TextButton(onClick = { appConfigOpen = !appConfigOpen }) { Text("Cindro GitHub App") }
+        }) { Text(if (connectedServices.isEmpty()) "Continue to Google" else "Review Google access") }
+        if (requested.isEmpty() && google?.get("status")?.asString == "connected") {
+            TextButton(enabled = enabled && !busy, onClick = {
+                configure {
+                    if (Biometric.authenticate(activity, "Disconnect Google", "Confirm that Cindro should lose access to this account")) {
+                        repo.rpc("connector.revoke", JsonObject().apply { addProperty("id", "google") })
+                        message = "Google disconnected."
+                    }
+                }
+            }) { Text("Disconnect Google") }
+        }
+      }
+      if (requested == "canvas") ConnectionPanel("Canvas", "C", Color(0xffa53336),
+          connections.firstOrNull { it.get("provider")?.asString == "canvas" }) {
+          Text("Use the connector settings on your computer to connect a Canvas account.", style = MaterialTheme.typography.bodyMedium)
+      }
+      if (requested.isEmpty() || requested == "github") ConnectionPanel("GitHub", "GH", Color(0xff7b71c0), github) {
+        Text("Choose the repositories available to your bots through a GitHub App.", style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { appConfigOpen = !appConfigOpen }) {
+            Text(if (appConfigOpen) "Hide GitHub App settings" else "Set up GitHub App")
+        }
         if (appConfigOpen) {
             TextButton(onClick = { browser.openUri("https://github.com/settings/apps/new") }) { Text("Create a GitHub App") }
             OutlinedTextField(appId, { appId = it }, label = { Text("App ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -136,7 +210,53 @@ internal fun OnboardingConnections(repo: JarvisRepository, activity: FragmentAct
                 }
             }) { Text("Save GitHub App") }
         }
-        if (message.isNotEmpty()) Text(message, color = DesignTokens.mut)
+        if (requested.isEmpty() && github?.get("status")?.asString == "connected") {
+            TextButton(enabled = enabled && !busy, onClick = {
+                configure {
+                    if (Biometric.authenticate(activity, "Disconnect GitHub", "Confirm that Cindro should lose access to this account")) {
+                        repo.rpc("connector.revoke", JsonObject().apply { addProperty("id", "github") })
+                        message = "GitHub disconnected."
+                    }
+                }
+            }) { Text("Disconnect GitHub") }
+        }
+      }
+      if (busy) Text("Waiting for account confirmation…", color = JarvisPalette.TextSecondary)
+      if (message.isNotEmpty()) Text(message, color = JarvisPalette.TextSecondary)
+    }
+}
+
+@Composable
+private fun ConnectionPanel(
+    title: String,
+    monogram: String,
+    brand: Color,
+    connection: JsonObject?,
+    content: @Composable () -> Unit,
+) {
+    val account = connection?.get("account")?.asString.orEmpty()
+    val state = connection?.get("status")?.asString
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(shape = RoundedCornerShape(10.dp), color = brand.copy(alpha = 0.2f)) {
+                    Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                        Text(monogram, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    if (account.isNotBlank() && state == "connected") Text(account, style = MaterialTheme.typography.bodySmall)
+                }
+                Text(when (state) {
+                    "connected" -> "Connected"
+                    "error" -> "Needs attention"
+                    else -> "Disconnected"
+                }, color = if (state == "connected") JarvisPalette.Success else JarvisPalette.TextSecondary,
+                    style = MaterialTheme.typography.labelSmall)
+            }
+            content()
+        }
     }
 }
 
@@ -153,7 +273,9 @@ private fun InputStream.readBounded(limit: Int): ByteArray {
 
 // The browser returns only a one-time code to the phone. cindro-core owns PKCE,
 // verifies the state and handles token exchange and credential persistence.
-private suspend fun connectGoogle(repo: JarvisRepository, services: Set<String>, open: (String) -> Unit) {
+private suspend fun connectGoogle(
+    repo: JarvisRepository, services: Set<String>, clientId: String, clientSecret: String, open: (String) -> Unit,
+) {
     ServerSocket().use { server ->
         withContext(Dispatchers.IO) {
             server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0))
@@ -161,6 +283,10 @@ private suspend fun connectGoogle(repo: JarvisRepository, services: Set<String>,
         }
         val begin = repo.rpc("connector.google.oauth.begin", JsonObject().apply {
             add("services", JsonArray().apply { services.forEach { add(it) } })
+            if (clientId.isNotEmpty()) {
+                addProperty("client_id", clientId)
+                addProperty("client_secret", clientSecret)
+            }
             addProperty("redirect_uri", "http://127.0.0.1:${server.localPort}/cindro/google")
         })
         val state = begin.get("state")?.asString ?: error("Google consent state is unavailable.")

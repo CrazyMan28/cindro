@@ -18,7 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cindro.app.net.JarvisRepository
-import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.voice.TtsPlayer
 import com.google.gson.JsonObject
 import kotlinx.coroutines.CancellationException
@@ -69,7 +69,7 @@ internal fun BotVoicePicker(repo: JarvisRepository, botId: String, onSaved: susp
         }
     }
     picked?.let { choice ->
-        Text(choice.second, color = DesignTokens.mut, fontSize = 12.sp)
+        Text(choice.second, color = JarvisPalette.TextSecondary, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (choice.first.isNotBlank()) {
                 TextButton(enabled = !busy, onClick = {
@@ -110,5 +110,5 @@ internal fun BotVoicePicker(repo: JarvisRepository, botId: String, onSaved: susp
             }) { Text("Save voice") }
         }
     }
-    if (error.isNotBlank()) Text(error, color = DesignTokens.faint, fontSize = 12.sp)
+    if (error.isNotBlank()) Text(error, color = JarvisPalette.TextFaint, fontSize = 12.sp)
 }

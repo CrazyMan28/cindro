@@ -22,6 +22,7 @@ import com.agentphone.state.AgentPhonePreferences
 import com.cindro.app.fcm.JarvisNotifier
 import com.cindro.app.net.JarvisConnectionService
 import com.cindro.app.ui.AppNav
+import com.cindro.app.ui.theme.InterfaceAppearance
 import com.cindro.app.ui.theme.JarvisTheme
 import com.cindro.app.ui.util.HapticController
 import com.cindro.app.ui.util.Haptics
@@ -116,7 +117,8 @@ class MainActivity : FragmentActivity() {
 
         bootShown.value = savedInstanceState?.getBoolean("boot_shown") == true
         setContent {
-            JarvisTheme {
+            val prefs by app.repository.uiPrefs.collectAsState()
+            JarvisTheme(InterfaceAppearance.from(prefs)) {
                 val activity = this
                 CompositionLocalProvider(LocalHaptics provides hapticController) {
                     Surface(modifier = Modifier.fillMaxSize()) {
@@ -136,7 +138,6 @@ class MainActivity : FragmentActivity() {
                             },
                         )
                         // M4 / E19.11: the boot sequence, once per launch (off in ui.prefs)
-                        val prefs by app.repository.uiPrefs.collectAsState()
                         val bootOff = prefs?.get("boot")?.takeIf { it.isJsonPrimitive }?.asBoolean == false
                         if (!bootShown.value && !bootOff) {
                             com.cindro.app.ui.boot.BootSequence(repo = app.repository) { bootShown.value = true }

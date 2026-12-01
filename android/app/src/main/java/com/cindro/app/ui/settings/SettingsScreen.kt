@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cindro.app.ui.ConnectionPill
 import com.cindro.app.ui.theme.GlowCard
 import com.cindro.app.ui.theme.JarvisPalette
+import com.cindro.app.ui.theme.ChoiceField
 import com.cindro.app.ui.util.Biometric
 import com.cindro.app.voice.WakeService
 import kotlinx.coroutines.launch
@@ -462,7 +463,7 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(10.dp))
 
-                    fun actionColor(a: String) = when (a) {
+                    @Composable fun actionColor(a: String) = when (a) {
                         "deny" -> JarvisPalette.Error
                         "ask" -> JarvisPalette.Warning
                         else -> JarvisPalette.Success
@@ -696,7 +697,7 @@ fun SettingsScreen(
             // --- Voice ---
             GlowCard(modifier = Modifier.fillMaxWidth()) {
                 Column {
-                    Text("Voice (Mistral Voxtral)", style = MaterialTheme.typography.titleMedium, color = JarvisPalette.TextPrimary)
+                    Text("Voice", style = MaterialTheme.typography.titleMedium, color = JarvisPalette.TextPrimary)
                     Spacer(Modifier.height(10.dp))
                     ToggleRow(
                         title = "\"Hey Cindro\" wake",
@@ -714,21 +715,24 @@ fun SettingsScreen(
                     Spacer(Modifier.height(10.dp))
                     ToggleRow(
                         title = "Speak replies",
-                        subtitle = "Read assistant answers aloud via voice.tts",
+                        subtitle = "Read assistant answers aloud",
                         checked = state.readBackEnabled,
                         onChange = viewModel::setReadBack,
                     )
                     Spacer(Modifier.height(10.dp))
                     var voice by remember(state.ttsVoice) { mutableStateOf(state.ttsVoice) }
-                    OutlinedTextField(
-                        value = voice,
-                        onValueChange = { voice = it },
-                        label = { Text("TTS voice id (blank = default)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    TextButton(onClick = { viewModel.setTtsVoice(voice) }) { Text("Save voice") }
+                    val voices = listOf("" to "Use the default voice") + state.voiceLibrary.map { it.id to it.label }
+                    ChoiceField(
+                        "Voice for spoken replies", voices, voice, searchable = true,
+                        placeholder = "Current voice",
+                    ) { voice = it }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val sample = voice.ifBlank { state.defaultVoice.orEmpty() }
+                        TextButton(onClick = { viewModel.previewVoice(sample) }, enabled = sample.isNotBlank() && !state.voiceBusy) {
+                            Text("Play voice sample")
+                        }
+                        TextButton(onClick = { viewModel.setTtsVoice(voice) }, enabled = voice != state.ttsVoice) { Text("Save voice") }
+                    }
 
                     Spacer(Modifier.height(14.dp))
                     Text("Default voice", style = MaterialTheme.typography.titleSmall, color = JarvisPalette.TextPrimary)
@@ -766,7 +770,7 @@ fun SettingsScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                     )
                                 }
-                                TextButton(onClick = { viewModel.previewVoice(v.id) }) { Text("Preview") }
+                                TextButton(onClick = { viewModel.previewVoice(v.id) }) { Text("Play sample") }
                                 if (!v.isDefault) {
                                     TextButton(onClick = { viewModel.setDefaultVoice(v.id) }) { Text("Set default") }
                                 }

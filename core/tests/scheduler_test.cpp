@@ -465,6 +465,17 @@ int main(int argc, char **argv)
         check(sched.open(tmp.filePath("s.db"), QStringLiteral("e15-conn")), "e15: open");
         int fires = 0;
         sched.setFireCallback([&](const ScheduleRow &) { ++fires; return QStringLiteral("sess"); });
+        const QString zoneId = QStringLiteral("Europe/Berlin");
+        const QString zoned = sched.create(QStringLiteral("daily summary"), QStringLiteral("0 7 * * *"),
+            QStringLiteral("summarize today"), {}, {}, {}, true, {}, {}, {}, zoneId);
+        const auto zonedRow = sched.get(zoned);
+        check(zonedRow && zonedRow->tz == zoneId &&
+              QDateTime::fromMSecsSinceEpoch(zonedRow->nextRun, berlin).time() == QTime(7, 0),
+              "ordinary schedule saves its zone and calculates local wall time");
+        check(sched.create(QStringLiteral("invalid zone"), QStringLiteral("0 7 * * *"),
+            QStringLiteral("summarize today"), {}, {}, {}, true, {}, {}, {}, QStringLiteral("Mars/Olympus")).isEmpty(),
+              "ordinary schedule rejects an invalid zone");
+        check(sched.remove(zoned), "remove test schedule before catch-up probes");
         // one-off check-in fires exactly once
         const QString oneoff = sched.create(QStringLiteral("check-in"), QStringLiteral("once 2026-12-01 09:30"), QStringLiteral("how is it going?"));
         check(sched.setOptions(oneoff, QStringLiteral("Europe/Berlin"), QStringLiteral("once"), QStringLiteral("exec"), QStringLiteral("checkin")),

@@ -138,6 +138,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/OsvAdvisory.cpp
     ${CORE_DIR}/src/NotifyService.cpp
     ${CORE_DIR}/src/WidgetLeaseRegistry.cpp
+    ${CORE_DIR}/src/WidgetSpec.cpp
     # File-backed CRUD for the TUI's custom (non-builtin) page layout — Jarvis
     # can add/edit/remove/reorder terminal pages via MCP without touching code
     # (must match core/CMakeLists.txt).
@@ -266,10 +267,12 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/ControlServerModes.cpp
     ${DAEMON_DIR}/src/ControlServerUi.cpp
     ${DAEMON_DIR}/src/ControlServerOnboarding.cpp
+    ${DAEMON_DIR}/src/ControlServerWidgets.cpp
     ${DAEMON_DIR}/skills.qrc
     ${DAEMON_DIR}/src/ControlServerPhoneIdentity.cpp
     ${DAEMON_DIR}/src/ControlServerWorkspace.cpp
     ${DAEMON_DIR}/src/ControlServerMemory.cpp
+    ${DAEMON_DIR}/src/ControlServerNativeTools.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
     ${DAEMON_DIR}/src/ControlServer.h
     ${DAEMON_DIR}/src/DeviceServer.h
@@ -313,6 +316,10 @@ qt_add_executable(cindro-sidebar
     ${DESKTOP_DIR}/src/RemoteServer.cpp   # E43.03 remote client (device key)
     ${DESKTOP_DIR}/src/Bridge.h
     ${DESKTOP_DIR}/src/FrameProvider.h
+)
+qt_add_resources(cindro-sidebar "cindro_windows_brand"
+    PREFIX "/"
+    FILES jarvis.ico
 )
 
 # ── shared QML, AOT-compiled by qmlcachegen (the fix for the Qt6Qml.dll crash) ──

@@ -21,13 +21,18 @@ Item {
     required property string approvalId
     required property string risk
     required property bool ok
-    // True ONLY for live assistant messages — drives the typewriter reveal below.
+    // True only while real response deltas are being received.
     required property bool streaming
 
     // M4: who is talking in this chat (set by the panel from the open bot)
     property string botName: "Cindro"
     property string botBody: "blob"
     property string botColour: "#f4f4f5"
+    property string sessionId: ""
+    property var widgetDraft: ({})
+    property var widgetState: ({})
+    property bool presentationActive: visible
+    signal widgetDraftEdited(var values)
 
     signal allow(string approvalId)
     signal deny(string approvalId)
@@ -37,83 +42,17 @@ Item {
     // Emitted as the typewriter reveal grows the bubble, so the panel can keep the
     // transcript pinned to the bottom while text streams in.
     signal grew()
-    // Emitted ONCE, when the typewriter has revealed the whole message. The panel
-    // latches the row's `streaming` model flag to false in response — otherwise a
-    // recycled delegate (reuseItems + finite cacheBuffer) re-derives `shown` from a
-    // still-true `streaming` flag and replays the word-by-word reveal every time the
-    // completed message scrolls back into view.
-    signal revealed()
-
     implicitHeight: loader.item ? loader.item.implicitHeight : 0
 
-    // Longest message text handed to layout (see msgText).
     readonly property int maxMessageChars: 12000
-
     readonly property bool isUser: kind === "message" && role === "user"
     readonly property bool isAssistant: kind === "message" && role === "assistant"
 
-    // ---- Typewriter reveal (live assistant messages only) ------------------
-    // `shown` is the number of characters currently revealed. For a streaming
-    // assistant message it animates 0 -> text.length; otherwise it's the full
-    // length immediately (history, user messages, tool rows).
-    property int shown: (streaming && isAssistant) ? 0 : text.length
-    // Local latch: once the reveal has BEGUN on this delegate we keep animating even
-    // after the model's `streaming` flag is cleared. We clear that flag on the FIRST
-    // tick (not on completion), so if the row is scrolled off-screen and its delegate
-    // recycled/recreated mid-reveal, it re-renders as complete instead of restarting
-    // the typewriter from zero (Cursor review: "mid-stream scroll restarts reveal").
-    property bool revealing: false
-    readonly property string displayText:
-        ((streaming || revealing) && isAssistant) ? text.substring(0, shown) : text
-
-    Timer {
-        id: typer
-        // ~3 chars per tick at 12ms ≈ 250 chars/s — smooth but not sluggish.
-        interval: 12
-        repeat: true
-        running: (del.streaming || del.revealing) && del.isAssistant && del.shown < del.text.length
-        onTriggered: {
-            // First tick of a fresh reveal → latch locally and clear the MODEL's
-            // streaming flag now, so any later recycle of this row shows the full
-            // text rather than replaying (completed OR interrupted mid-reveal).
-            if (!del.revealing) {
-                // Break the `shown` binding (it depends on `streaming`) BEFORE
-                // clearing the model flag. Otherwise `revealed()` flips `streaming`
-                // to false, the binding re-evaluates to text.length, and the
-                // reveal snaps to full on its first tick -- no animation at all.
-                del.shown = del.shown
-                del.revealing = true
-                del.revealed()
-            }
-            del.shown = Math.min(del.text.length, del.shown + 3)
-            del.grew()
-        }
-    }
-
-    // reuseItems: a pooled delegate keeps the PREVIOUS row's transient reveal state
-    // (the Timer breaks the `shown` binding by assigning it; `revealing` latches). Re-
-    // derive both from the NEW row's model data on reuse: a row whose `streaming` flag
-    // is still set starts its reveal; any row whose flag was already cleared renders in
-    // full — so scrolling a completed or mid-reveal message back never replays it.
     ListView.onReused: {
-        del.revealing = false
-        del.shown = (del.streaming && del.isAssistant) ? 0 : del.text.length
-        del.latchIfNothingToReveal()
-        // A pooled delegate may carry a finished/half-run entrance state.
         appear.stop()
         del.opacity = 1
         slide.y = 0
-        if (del.animateIn) appear.start()
-    }
-
-    // A streaming assistant row with nothing to reveal (e.g. empty text) never ticks
-    // the Timer above — `shown` already equals `text.length` — so its model `streaming`
-    // flag would otherwise stay set forever and the row keep being treated as streaming
-    // across reuse (Cursor review: "streaming flag never clears empty"). Latch it done
-    // up front instead.
-    function latchIfNothingToReveal() {
-        if (del.streaming && del.isAssistant && del.shown >= del.text.length)
-            del.revealed()
+        if (del.animateIn && del.presentationActive) appear.start()
     }
 
     // Entrance animation -- ONLY for a row that was just appended live. A delegate
@@ -124,14 +63,13 @@ Item {
     property bool animateIn: true
     transform: Translate { id: slide; y: 0 }
     Component.onCompleted: {
-        if (del.animateIn) appear.start()
-        del.latchIfNothingToReveal()
+        if (del.animateIn && del.presentationActive) appear.start()
     }
     ParallelAnimation {
         id: appear
         // the prototype msgIn: .45s on the spring curve
-        NumberAnimation { target: del; property: "opacity"; from: 0; to: 1; duration: Theme.reducedMotion ? 0 : 300; easing.type: Easing.OutCubic }
-        NumberAnimation { target: slide; property: "y"; from: 12; to: 0; duration: Theme.reducedMotion ? 0 : 450
+        NumberAnimation { target: del; property: "opacity"; from: 0; to: 1; duration: Theme.animatedDuration(165); easing.type: Easing.OutCubic }
+        NumberAnimation { target: slide; property: "y"; from: 12; to: 0; duration: Theme.animatedDuration(230)
                           easing.type: Easing.BezierSpline; easing.bezierCurve: [0.34, 1.56, 0.64, 1, 1, 1] }
     }
 
@@ -142,6 +80,8 @@ Item {
             switch (del.kind) {
             case "message":      return messageComp
             case "widget":       return widgetComp
+            case "generated_widget": return widgetComp
+            case "attachment":   return attachmentComp
             case "thinking":     return thinkingComp
             // E18.09: Simple = the activity pill with the server's label;
             // Detailed = the .tool card (label + real tool, args, result, record).
@@ -158,137 +98,37 @@ Item {
         }
     }
 
-    // ===== Inline widget (render_widget) ====================================
-    // The model's render_widget output, drawn INLINE in the transcript via the
-    // safe WidgetRenderer JSON-DSL — not floated on top of the chat. del.text is
-    // the spec as a JSON STRING (a ListModel var role mangles nested children/ops
-    // arrays, so we parse it back into a clean tree here); del.toolName is the
-    // title; del.callId is the widget id (used for "pop out").
     Component {
         id: widgetComp
-        Rectangle {
-            id: wCard
+        ChatWidget {
             anchors.left: parent.left
             anchors.right: parent.right
-            radius: Theme.radiusSm
-            property bool saved: false   // ★ -> saved into the Widgets library
-            readonly property var specTree: {
-                try { return JSON.parse(del.text) } catch (e) { return ({}) }
+            title: del.toolName
+            widgetId: del.callId
+            sessionId: del.sessionId
+            published: del.kind === "generated_widget"
+            presentationActive: del.presentationActive
+            draft: del.widgetDraft
+            liveValues: del.widgetState
+            spec: {
+                try { return JSON.parse(del.text) } catch (error) { return ({}) }
             }
-            implicitHeight: wCol.implicitHeight + 20
-            color: Theme.surfaceDeep
-            border.width: 1
-            border.color: Theme.accentDim
-            clip: true
-
-            // Reveal the save / pop-out actions on hover (HoverHandler doesn't
-            // swallow clicks meant for the widget itself).
-            HoverHandler { id: wHover }
-
-            // left accent seam — reads as a Jarvis-produced module
-            Rectangle {
-                anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                anchors.margins: 1
-                width: 3; radius: 1
-                color: Theme.accent
-                opacity: 0.7
+            onActionRequested: function(action) { del.widgetAction(action) }
+            onDraftChangedByUser: function(values) { del.widgetDraftEdited(values) }
+            onImplicitHeightChanged: del.grew()
+        }
+    }
+    Component {
+        id: attachmentComp
+        ChatAttachment {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            sessionId: del.sessionId
+            loadPreview: del.presentationActive
+            attachment: {
+                try { return JSON.parse(del.text) } catch (error) { return ({}) }
             }
-
-            ColumnLayout {
-                id: wCol
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.leftMargin: 14
-                anchors.rightMargin: 12
-                anchors.topMargin: 10
-                spacing: 8
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 7
-                    Text {
-                        // An ad-hoc model render is a CANVAS (the reusable, saved
-                        // kind live on the Widgets tab). Save ★ promotes it to one.
-                        text: "◆ CANVAS"
-                        color: Theme.accent
-                        opacity: 0.75
-                        font.family: Theme.fontDisplay
-                        font.pixelSize: 8
-                        font.letterSpacing: Theme.trackMid
-                    }
-                    Text {
-                        visible: del.toolName.length > 0
-                        Layout.maximumWidth: del.width * 0.6
-                        text: del.toolName
-                        color: Theme.accentBright
-                        font.family: Theme.fontDisplay
-                        font.pixelSize: 11
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: Theme.trackTight
-                        elide: Text.ElideRight
-                    }
-                    Item { Layout.fillWidth: true }
-                    // save ★ -> persist this canvas into the reusable Widgets tab.
-                    // Revealed on hover; turns into a ✓ once saved.
-                    Rectangle {
-                        Layout.preferredWidth: 20; Layout.preferredHeight: 20
-                        radius: Theme.radiusXs
-                        visible: wHover.hovered || wCard.saved
-                        color: saveMa.containsMouse ? Theme.surface : "transparent"
-                        border.width: 1
-                        border.color: saveMa.containsMouse ? Theme.hairline : "transparent"
-                        Text {
-                            anchors.centerIn: parent
-                            text: wCard.saved ? "✓" : "★"
-                            color: wCard.saved ? Theme.success
-                                   : (saveMa.containsMouse ? Theme.amber : Theme.textMuted)
-                            font.pixelSize: 12
-                        }
-                        MouseArea {
-                            id: saveMa
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                bridge.saveWidget(
-                                    del.toolName.length > 0 ? del.toolName : "Canvas widget",
-                                    wCard.specTree)
-                                wCard.saved = true
-                            }
-                        }
-                    }
-                    // pop out -> standalone always-on-top window hosting this widget
-                    Rectangle {
-                        visible: wHover.hovered
-                        Layout.preferredWidth: 20; Layout.preferredHeight: 20
-                        radius: Theme.radiusXs
-                        color: popMa.containsMouse ? Theme.surface : "transparent"
-                        border.width: 1
-                        border.color: popMa.containsMouse ? Theme.hairline : "transparent"
-                        Text {
-                            anchors.centerIn: parent
-                            text: "⧉"
-                            color: popMa.containsMouse ? Theme.accentBright : Theme.textMuted
-                            font.pixelSize: 12
-                        }
-                        MouseArea {
-                            id: popMa
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: bridge.popOutWidget(del.callId, del.toolName, wCard.specTree)
-                        }
-                    }
-                }
-
-                // the safe DSL interpreter renders the spec tree inline
-                WidgetRenderer {
-                    Layout.fillWidth: true
-                    node: wCard.specTree
-                    onActionRequested: function(action) { del.widgetAction(action) }
-                }
-            }
+            onImplicitHeightChanged: del.grew()
         }
     }
 
@@ -326,7 +166,7 @@ Item {
                         GradientStop { position: 0.5; color: Tokens.s3 }
                         GradientStop { position: 1; color: "transparent" }
                     }
-                    NumberAnimation on x { from: -pill.width * 0.6; to: pill.width; duration: 1600; loops: Animation.Infinite; running: !pill.parent.done }
+                    NumberAnimation on x { from: -pill.width * 0.6; to: pill.width; duration: 1600; loops: Animation.Infinite; running: del.presentationActive && !Theme.reducedMotion && !pill.parent.done }
                 }
                 RowLayout {
                     id: pillRow
@@ -341,7 +181,7 @@ Item {
                         border.width: 1.6
                         border.color: Tokens.faint
                         Rectangle { width: 5; height: 2; color: Tokens.fg; x: 5; y: 0; radius: 1 }
-                        RotationAnimation on rotation { from: 0; to: 360; duration: 800; loops: Animation.Infinite; running: !pill.parent.done }
+                        RotationAnimation on rotation { from: 0; to: 360; duration: 800; loops: Animation.Infinite; running: del.presentationActive && !Theme.reducedMotion && !pill.parent.done }
                     }
                     Icon {
                         visible: pill.parent.done
@@ -351,7 +191,7 @@ Item {
                     }
                     Text {
                         Layout.maximumWidth: pill.parent.width - 70
-                        text: (pill.parent.td.l || "").length ? pill.parent.td.l : del.toolName
+                        text: (pill.parent.td.l || "").length ? pill.parent.td.l : qsTr("Using a tool")
                         color: pill.parent.failed ? Tokens.red : Tokens.mut
                         elide: Text.ElideRight
                         font.family: Theme.fontSans
@@ -391,6 +231,12 @@ Item {
             readonly property string server: td.s || ""
             property bool expanded: false
             implicitHeight: toolCol.implicitHeight + 16
+            Behavior on implicitHeight {
+                NumberAnimation {
+                    duration: del.presentationActive ? Theme.animatedDuration(180) : 0
+                    easing.type: Easing.OutCubic
+                }
+            }
             // the prototype .tool card
             color: Tokens.s1
             border.width: 1
@@ -600,6 +446,12 @@ Item {
                 : bodyText
             property bool expanded: false
             implicitHeight: thinkCol.implicitHeight + 16
+            Behavior on implicitHeight {
+                NumberAnimation {
+                    duration: del.presentationActive ? Theme.animatedDuration(180) : 0
+                    easing.type: Easing.OutCubic
+                }
+            }
             color: Theme.surfaceDeep
             border.width: 1
             border.color: thinkCard.active ? Theme.accentDim : Theme.hairlineSoft
@@ -612,7 +464,7 @@ Item {
             Timer {
                 interval: 1000
                 repeat: true
-                running: thinkCard.active
+                running: del.presentationActive && thinkCard.active
                 onTriggered: thinkCard.nowMs = Date.now()
             }
             readonly property int elapsedSecs: Math.max(0, Math.round(
@@ -698,10 +550,10 @@ Item {
             implicitHeight: del.isUser ? userBubble.implicitHeight : Math.max(botCol.implicitHeight, 30)
             anchors.left: parent.left
             anchors.right: parent.right
-            readonly property string body: del.displayText.length > del.maxMessageChars
-                  ? del.displayText.substring(0, del.maxMessageChars)
-                    + "\n… (" + del.displayText.length + " chars — truncated for display)"
-                  : del.displayText
+            readonly property string body: del.text.length > del.maxMessageChars
+                  ? del.text.substring(0, del.maxMessageChars)
+                    + "\n… (" + del.text.length + " chars — truncated for display)"
+                  : del.text
 
             // ---- you ----
             Rectangle {
@@ -722,7 +574,7 @@ Item {
                     color: Tokens.fg
                     wrapMode: Text.Wrap
                     font.family: Theme.fontSans
-                    font.pixelSize: 14
+                    font.pixelSize: Math.round(14 * Theme.chatScale)
                     lineHeight: 1.45
                     textFormat: Text.PlainText
                 }
@@ -739,7 +591,7 @@ Item {
                     size: 30
                     bodyName: del.botBody
                     color: del.botColour
-                    state: del.streaming || del.revealing ? (del.shown > 0 ? "talking" : "thinking") : "idle"
+                    state: del.streaming && del.presentationActive ? "working" : "idle"
                 }
                 ColumnLayout {
                     id: botCol
@@ -752,28 +604,10 @@ Item {
                         font.family: Theme.fontSans
                         font.pixelSize: 12
                     }
-                    Text {
+                    ChatMarkdown {
                         Layout.fillWidth: true
-                        text: del.isUser ? "" : msgRow.body
-                        color: Tokens.fg
-                        wrapMode: Text.Wrap
-                        font.family: Theme.fontSans
-                        font.pixelSize: 14
-                        lineHeight: 1.5
-                        textFormat: Text.PlainText
-                        // the streaming caret
-                        Rectangle {
-                            visible: del.streaming || (del.revealing && del.shown < del.text.length)
-                            width: 7; height: 15; radius: 1
-                            color: Tokens.fg
-                            x: Math.min(parent.width - width, parent.contentWidth + 3)
-                            y: parent.contentHeight - height - 2
-                            SequentialAnimation on opacity {
-                                loops: Animation.Infinite; running: parent.visible
-                                NumberAnimation { to: 0; duration: 500 }
-                                NumberAnimation { to: 1; duration: 500 }
-                            }
-                        }
+                        markdown: del.isUser ? "" : msgRow.body
+
                     }
                 }
             }
@@ -967,6 +801,12 @@ Item {
                 onClicked: Theme.onboardingReviewRequested()
             }
             Btn {
+                visible: transcriptCard.event.card_type === "specialist_review"
+                text: transcriptCard.event.card?.name
+                    ? qsTr("Review %1’s proposal").arg(transcriptCard.event.card.name) : qsTr("Review specialist proposal")
+                onClicked: Theme.specialistReviewRequested(transcriptCard.event.card_id)
+            }
+            Btn {
                 visible: transcriptCard.event.card_type === "connectors"
                 text: transcriptCard.connectionsOpen ? qsTr("Close connector settings") : qsTr("Open connector settings")
                 onClicked: transcriptCard.connectionsOpen = !transcriptCard.connectionsOpen
@@ -974,7 +814,7 @@ Item {
             Loader {
                 Layout.fillWidth: true
                 active: transcriptCard.connectionsOpen
-                sourceComponent: ConnectionsCard {}
+                sourceComponent: ConnectionsCard { requestContext: transcriptCard.event.card || {} }
             }
         }
     }

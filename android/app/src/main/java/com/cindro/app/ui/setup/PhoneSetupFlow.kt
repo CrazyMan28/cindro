@@ -80,7 +80,7 @@ import com.cindro.app.data.PairingStore
 import com.cindro.app.net.DeviceClient
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.security.ApprovalKeys
-import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.face.BotFace
 import com.cindro.app.ui.face.FaceStates
 import com.cindro.app.ui.util.Biometric
@@ -156,7 +156,7 @@ fun PhoneSetupFlow(
     }
 
     Column(
-        Modifier.fillMaxSize().background(DesignTokens.bg).statusBarsPadding().navigationBarsPadding()
+        Modifier.fillMaxSize().background(JarvisPalette.Background).statusBarsPadding().navigationBarsPadding()
             .padding(horizontal = 22.dp, vertical = 14.dp),
     ) {
         Progress(step)
@@ -194,8 +194,8 @@ private fun Progress(step: Int) {
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         SetupStep.entries.forEachIndexed { i, _ ->
             val a by animateFloatAsState(if (i <= step) 1f else 0f, tween(400, easing = Ease), label = "p$i")
-            Box(Modifier.weight(1f).height(3.dp).background(DesignTokens.s3, RoundedCornerShape(2.dp))) {
-                Box(Modifier.fillMaxWidth(a).height(3.dp).background(DesignTokens.fg, RoundedCornerShape(2.dp)))
+            Box(Modifier.weight(1f).height(3.dp).background(JarvisPalette.SurfaceVariant, RoundedCornerShape(2.dp))) {
+                Box(Modifier.fillMaxWidth(a).height(3.dp).background(JarvisPalette.TextPrimary, RoundedCornerShape(2.dp)))
             }
         }
     }
@@ -222,14 +222,14 @@ private fun StepScaffold(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         top()
-        Text(title, color = DesignTokens.fg, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-        Text(body, color = DesignTokens.mut, fontSize = 14.5.sp, textAlign = TextAlign.Center, lineHeight = 20.sp,
+        Text(title, color = JarvisPalette.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Text(body, color = JarvisPalette.TextSecondary, fontSize = 14.5.sp, textAlign = TextAlign.Center, lineHeight = 20.sp,
             modifier = Modifier.padding(horizontal = 8.dp))
         extra?.invoke()
-        if (error != null) Text(error, color = DesignTokens.red, fontSize = 13.sp, textAlign = TextAlign.Center)
+        if (error != null) Text(error, color = JarvisPalette.Error, fontSize = 13.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(4.dp))
         Btn(if (done) "Continue" else primary, primary = true, busy = busy, onClick = onPrimary)
-        if (later != null && !done) Text("Later", color = DesignTokens.faint, fontSize = 14.sp,
+        if (later != null && !done) Text("Later", color = JarvisPalette.TextFaint, fontSize = 14.sp,
             modifier = Modifier.clickable(onClick = later).padding(8.dp))
     }
 }
@@ -238,11 +238,11 @@ private fun StepScaffold(
 private fun Btn(text: String, primary: Boolean, busy: Boolean = false, onClick: () -> Unit) {
     Box(
         Modifier.fillMaxWidth().height(50.dp)
-            .background(if (primary) DesignTokens.fg else DesignTokens.s3, RoundedCornerShape(99.dp))
+            .background(if (primary) JarvisPalette.TextPrimary else JarvisPalette.SurfaceVariant, RoundedCornerShape(99.dp))
             .clickable(enabled = !busy, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(if (busy) "…" else text, color = if (primary) Color.Black else DesignTokens.fg,
+        Text(if (busy) "…" else text, color = if (primary) Color.Black else JarvisPalette.TextPrimary,
             fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     }
 }
@@ -259,11 +259,11 @@ private fun Face(name: String, body: String?, colour: String?, state: String, si
 private fun Glyph(done: Boolean, content: @Composable () -> Unit) {
     val ring by animateFloatAsState(if (done) 1f else 0f, tween(420, easing = Ease), label = "ring")
     Box(
-        Modifier.size(88.dp).background(DesignTokens.s2, CircleShape)
-            .border(1.5.dp, if (done) DesignTokens.green.copy(alpha = 0.4f + 0.6f * ring) else DesignTokens.line2, CircleShape),
+        Modifier.size(88.dp).background(JarvisPalette.Surface, CircleShape)
+            .border(1.5.dp, if (done) JarvisPalette.Success.copy(alpha = 0.4f + 0.6f * ring) else JarvisPalette.Outline2, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        if (done) Icon(Icons.Filled.Check, null, tint = DesignTokens.green,
+        if (done) Icon(Icons.Filled.Check, null, tint = JarvisPalette.Success,
             modifier = Modifier.size(38.dp).graphicsLayer { scaleX = 0.6f + 0.4f * ring; scaleY = 0.6f + 0.4f * ring })
         else content()
     }
@@ -276,8 +276,8 @@ private fun PairedStep(name: String, body: String?, colour: String?, server: Str
     LaunchedEffect(Unit) { delay(2200); next() }
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Face(name, body, colour, FaceStates.HAPPY, 110)
-        Text("Paired with $server", color = DesignTokens.fg, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-        Text("over Tailscale", color = DesignTokens.faint, fontSize = 14.sp)
+        Text("Paired with $server", color = JarvisPalette.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        Text("over Tailscale", color = JarvisPalette.TextFaint, fontSize = 14.sp)
     }
 }
 
@@ -301,7 +301,7 @@ private fun NotifyStep(c: Context, server: String, resumeTick: Int, next: () -> 
         title = "Allow notifications",
         body = "So $server can send briefings and approval requests, even when the laptop is off.",
         extra = if (notif && !full) ({
-            Text("One more: let approval requests show over the lock screen.", color = DesignTokens.mut,
+            Text("One more: let approval requests show over the lock screen.", color = JarvisPalette.TextSecondary,
                 fontSize = 13.sp, textAlign = TextAlign.Center)
         }) else null,
         primary = if (!notif) "Allow" else "Allow full-screen alerts",
@@ -349,7 +349,7 @@ private fun KeysStep(repo: JarvisRepository, activity: FragmentActivity, next: (
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
     StepScaffold(
-        top = { Glyph(ok) { Icon(Icons.Filled.Fingerprint, null, tint = DesignTokens.fg, modifier = Modifier.size(40.dp)) } },
+        top = { Glyph(ok) { Icon(Icons.Filled.Fingerprint, null, tint = JarvisPalette.TextPrimary, modifier = Modifier.size(40.dp)) } },
         title = "Approve with your fingerprint",
         body = "Every approval is confirmed here. The phone’s keystore signs each exact action, so nobody else can say yes for you.",
         primary = "Set up fingerprint approvals",
@@ -423,15 +423,15 @@ private fun PinStep(repo: JarvisRepository, activity: FragmentActivity, next: ()
 @Composable
 private fun PinField(value: String, hint: String, onChange: (String) -> Unit) {
     Box(
-        Modifier.fillMaxWidth().height(50.dp).background(DesignTokens.s2, RoundedCornerShape(14.dp))
-            .border(1.dp, DesignTokens.line2, RoundedCornerShape(14.dp)).padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().height(50.dp).background(JarvisPalette.Surface, RoundedCornerShape(14.dp))
+            .border(1.dp, JarvisPalette.Outline2, RoundedCornerShape(14.dp)).padding(horizontal = 16.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (value.isEmpty()) Text(hint, color = DesignTokens.faint, fontSize = 16.sp)
+        if (value.isEmpty()) Text(hint, color = JarvisPalette.TextFaint, fontSize = 16.sp)
         BasicTextField(
             value = value, onValueChange = onChange, singleLine = true,
-            textStyle = TextStyle(color = DesignTokens.fg, fontSize = 18.sp, letterSpacing = 4.sp),
-            cursorBrush = SolidColor(DesignTokens.fg),
+            textStyle = TextStyle(color = JarvisPalette.TextPrimary, fontSize = 18.sp, letterSpacing = 4.sp),
+            cursorBrush = SolidColor(JarvisPalette.TextPrimary),
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
             modifier = Modifier.fillMaxWidth(),
@@ -459,14 +459,14 @@ private fun LendsStep(repo: JarvisRepository, activity: FragmentActivity, next: 
         body = "Your phone lends these while it’s on. “Ask” sends you an approval first. Change it any time in Settings › Devices.",
         extra = {
             Column(
-                Modifier.fillMaxWidth().background(DesignTokens.s1, RoundedCornerShape(18.dp))
-                    .border(1.dp, DesignTokens.line, RoundedCornerShape(18.dp)).padding(vertical = 4.dp),
+                Modifier.fillMaxWidth().background(JarvisPalette.BackgroundElevated, RoundedCornerShape(18.dp))
+                    .border(1.dp, JarvisPalette.Outline, RoundedCornerShape(18.dp)).padding(vertical = 4.dp),
             ) {
                 PHONE_LENDS.forEach { (key, label, hint) ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(label, color = DesignTokens.fg, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
-                            Text(hint, color = DesignTokens.faint, fontSize = 12.sp)
+                            Text(label, color = JarvisPalette.TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                            Text(hint, color = JarvisPalette.TextFaint, fontSize = 12.sp)
                         }
                         Spacer(Modifier.width(8.dp))
                         Seg(modes[key] ?: "ask") { modes[key] = it }
@@ -504,11 +504,11 @@ private fun LendsStep(repo: JarvisRepository, activity: FragmentActivity, next: 
 
 @Composable
 private fun Seg(value: String, onPick: (String) -> Unit) {
-    Row(Modifier.background(DesignTokens.s3, RoundedCornerShape(99.dp)).padding(3.dp)) {
+    Row(Modifier.background(JarvisPalette.SurfaceVariant, RoundedCornerShape(99.dp)).padding(3.dp)) {
         listOf("off" to "Off", "ask" to "Ask", "on" to "On").forEach { (k, l) ->
             val sel = k == value
-            Text(l, color = if (sel) Color.Black else DesignTokens.mut, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
-                modifier = Modifier.background(if (sel) DesignTokens.fg else Color.Transparent, RoundedCornerShape(99.dp))
+            Text(l, color = if (sel) Color.Black else JarvisPalette.TextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.background(if (sel) JarvisPalette.TextPrimary else Color.Transparent, RoundedCornerShape(99.dp))
                     .clickable { onPick(k) }.padding(horizontal = 11.dp, vertical = 5.dp))
         }
     }

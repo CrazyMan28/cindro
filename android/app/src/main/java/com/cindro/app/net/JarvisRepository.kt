@@ -11,6 +11,7 @@ import com.cindro.app.protocol.BrainEvent
 import com.cindro.app.protocol.CliMcp
 import com.cindro.app.protocol.FileOffer
 import com.cindro.app.protocol.McpServer
+import com.cindro.app.protocol.NativeTool
 import com.cindro.app.protocol.MemoryEntry
 import com.cindro.app.protocol.MirrorFrame
 import com.cindro.app.protocol.ModelInfo
@@ -509,6 +510,11 @@ class JarvisRepository(
     }
 
     // --- MCP servers -------------------------------------------------------
+
+    suspend fun listNativeTools(): List<NativeTool> {
+        val result = client.request("mcp.studio.native").orThrow()
+        return result.getAsJsonArray("native_tools")?.toObjects()?.map(NativeTool::from).orEmpty()
+    }
 
     suspend fun listMcp(): List<McpServer> {
         val r = client.request("mcp.list").orThrow()

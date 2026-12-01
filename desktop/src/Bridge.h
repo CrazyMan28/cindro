@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QCache>
 #include <QNetworkReply>
 #include <QTimer>
 #include <QUrl>
@@ -10,6 +11,7 @@ class QTcpServer;
 #include <QJsonObject>
 #include <QSet>
 #include <QString>
+#include <QColor>
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
 
@@ -433,6 +435,7 @@ public:
     // `when` is an optional natural cadence ("every day 09:00"); if `cron` is set it
     // wins. On success the list is refreshed.
     Q_INVOKABLE void scheduleCreate(const QVariantMap &spec);
+    Q_INVOKABLE QStringList availableTimeZones() const;
     // schedule.set_enabled{id,enabled}; refreshes the list on success.
     Q_INVOKABLE void scheduleSetEnabled(const QString &id, bool enabled);
     // schedule.remove{id}; refreshes the list on success.
@@ -543,6 +546,8 @@ public:
     Q_INVOKABLE void onboarding(const QString &method, const QVariantMap &params = {});
     Q_INVOKABLE void watchOnboarding(const QString &sessionId);
     Q_INVOKABLE void onboardingHistory(int sinceSeq);
+    Q_INVOKABLE QString formatChatMarkdown(const QString &markdown, const QColor &linkColor) const;
+    Q_INVOKABLE void loadChatAttachment(const QString &sessionId, const QString &fileId);
     Q_INVOKABLE void sendOnboarding(const QString &text);
     Q_INVOKABLE void stopOnboarding();
     // E21.09: each bot's folder on THIS laptop (per OS: the settings live in this
@@ -808,7 +813,9 @@ public:
     // mirroring the driving-overlay Instantiator). Routing through Bridge keeps a
     // single owner and lets a future engine-driven "pop out" reuse the same path.
     Q_INVOKABLE void popOutWidget(const QString &id, const QString &title,
-                                  const QVariant &spec);
+                                  const QVariant &spec, const QString &sessionId = {},
+                                  const QVariantMap &liveValues = {}, const QVariantMap &draft = {});
+    Q_INVOKABLE void watchPoppedWidget(const QString &widgetId, const QString &sessionId, bool watching);
 
     // Canvas management (writes the append-only bus the desktop + engine share).
     // canvasDelete appends {op:"remove",id}; canvasClear appends {op:"clear"}.
@@ -846,7 +853,7 @@ public:
     Q_INVOKABLE void removeWidgetViewer(const QString &scope);
 
     Q_INVOKABLE void refreshSavedWidgets();
-    Q_INVOKABLE void saveWidget(const QString &name, const QVariant &spec);
+    Q_INVOKABLE bool saveWidget(const QString &name, const QVariant &spec);
     Q_INVOKABLE void deleteSavedWidget(const QString &id);
     Q_INVOKABLE void renderSavedWidget(const QString &id, const QString &target);
 
@@ -936,6 +943,8 @@ signals:
     void sessionHistory(const QString &sessionId, const QVariantList &events);
     // An older page for the open chat, ascending; the panel PREPENDS it.
     void sessionHistoryOlder(const QString &sessionId, const QVariantList &events);
+    void chatAttachmentLoaded(const QString &fileId, const QString &preview,
+                              const QString &error);
     void historyPagingChanged();
     void sessionMetaChanged();
     // Mission Control Replay: {session metadata map} + [{seq,ts,kind,...}].
@@ -1198,6 +1207,7 @@ signals:
     // for it (frameless, always-on-top), which also live-updates when a later
     // widgetRendered() arrives with the same id.
     void spawnStandaloneWidget(const QVariantMap &widget);
+    void poppedWidgetEvent(const QString &sessionId, const QVariantMap &event);
 
     // Surfaced protocol/transport errors for the UI.
     void errorOccurred(const QString &message);
@@ -1470,6 +1480,9 @@ private:
     // m_pageScope is the single visible page's lease (swapped on navigation);
     // popped-out widget windows add their own "widget:<id>" entries.
     QHash<QString, QString> m_widgetViewers;
+    QHash<QString, QString> m_poppedWidgetSessions;
+    QCache<QString, QString> m_chatAttachmentPreviews{8 * 1024 * 1024};
+    QSet<QString> m_chatAttachmentRequests;
     QString m_pageScope;
     QTimer *m_viewerHeartbeat = nullptr;
     void sendWidgetViewing(const QString &scope, bool active, const QString &kind);

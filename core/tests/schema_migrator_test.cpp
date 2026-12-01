@@ -118,7 +118,7 @@ void expectCurrentSchema(Probe &p, const char *label)
         std::snprintf(buf, sizeof buf, "%s: %s", label, what);
         check(cond, buf);
     };
-    c(p.version("sessions") == 3, "sessions at v3 (stable user message IDs)");
+    c(p.version("sessions") == 4, "sessions at v4 (indexed chat widgets and attachments)");
     c(p.version("memory") == 2, "memory at v2");
     c(p.version("scheduler") == 2, "scheduler at v2");
     c(p.version("work_queue") == 2, "work_queue at v2 (E06.02 task fabric)");

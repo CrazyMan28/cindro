@@ -42,7 +42,7 @@ import com.cindro.app.protocol.Bot
 import com.cindro.app.ui.brains.BotModelSheet
 import com.cindro.app.ui.brains.modelName
 import com.cindro.app.ui.brains.providerName
-import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.face.BotFace
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -71,7 +71,7 @@ fun BotSwitcher(repo: JarvisRepository, selected: String, onSelect: (String) -> 
         bots.sortedWith(compareBy<Bot> { it.id !in pins }.thenBy { it.kind != "executive" }).forEach { bot ->
             val selectedBot = selected == bot.id
             Box(
-                Modifier.border(1.dp, if (selectedBot) DesignTokens.mut else DesignTokens.line, RoundedCornerShape(24.dp))
+                Modifier.border(1.dp, if (selectedBot) JarvisPalette.TextSecondary else JarvisPalette.Outline, RoundedCornerShape(24.dp))
                     .clickable(onClickLabel = "Talk to ${bot.name}") { onSelect(bot.id) }
                     .padding(5.dp),
             ) {
@@ -120,23 +120,23 @@ fun BotsTab(
     val pinned = pins.distinct().mapNotNull { id -> bots.firstOrNull { it.id == id } }
     val rest = bots.filter { it.id !in pins }.sortedBy { it.kind != "executive" }
 
-    Column(Modifier.fillMaxSize().background(DesignTokens.bg)) {
+    Column(Modifier.fillMaxSize().background(JarvisPalette.Background)) {
         PhoneHead("Bots")
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            error?.let { Text(it, color = DesignTokens.faint, fontSize = 13.sp) }
+            error?.let { Text(it, color = JarvisPalette.TextFaint, fontSize = 13.sp) }
             if (pinned.isNotEmpty()) {
                 SectionLabel("Pinned")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     pinned.forEach { b ->
                         Column(
-                            Modifier.width(76.dp).background(DesignTokens.s1, RoundedCornerShape(16.dp))
+                            Modifier.width(76.dp).background(JarvisPalette.BackgroundElevated, RoundedCornerShape(16.dp))
                                 .clickable { onOpenChat(b.id) }.padding(vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             BotFace(body = b.body, color = b.colour, state = b.faceState, size = 44.dp)
-                            Text(b.name, color = DesignTokens.mut, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(b.name, color = JarvisPalette.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             SmallPill("Panel") { sheetFor = b }
                         }
                     }
@@ -145,17 +145,17 @@ fun BotsTab(
             if (rest.isNotEmpty()) SectionLabel("Your bots")
             rest.forEach { b ->
                 Row(
-                    Modifier.fillMaxWidth().background(DesignTokens.s1, RoundedCornerShape(16.dp))
-                        .border(1.dp, DesignTokens.line, RoundedCornerShape(16.dp))
+                    Modifier.fillMaxWidth().background(JarvisPalette.BackgroundElevated, RoundedCornerShape(16.dp))
+                        .border(1.dp, JarvisPalette.Outline, RoundedCornerShape(16.dp))
                         .clickable { onOpenChat(b.id) }.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     BotFace(body = b.body, color = b.colour, state = b.faceState, size = 30.dp)
                     Column(Modifier.weight(1f)) {
-                        Text(b.name, color = DesignTokens.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(b.name, color = JarvisPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                         Text(b.personality.ifBlank { if (b.kind == "executive") "Executive" else "Specialist" },
-                            color = DesignTokens.faint, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            color = JarvisPalette.TextFaint, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     SmallPill("Panel") { sheetFor = b }
                     SmallPill("Pin") { togglePin(b.id) }
@@ -192,7 +192,7 @@ fun BotPanelDialog(
         BotModelSheet(repo, bot.id, bot.name, onDismiss = onDismiss)
     } else {
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = DesignTokens.s1) {
+        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = JarvisPalette.BackgroundElevated) {
             BotPanelSheet(
                 repo = repo,
                 b = bot,
@@ -229,20 +229,20 @@ private fun BotPanelSheet(
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             BotFace(body = face?.s("body")?.ifBlank { null } ?: b.body, color = face?.s("colour")?.ifBlank { null } ?: b.colour,
                 state = face?.s("state")?.ifBlank { null } ?: b.faceState, size = 84.dp)
-            Text(b.name, color = DesignTokens.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text(b.name, color = JarvisPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             Text((if (b.kind == "executive") "Executive" else "Specialist") + " · " + (face?.s("state")?.ifBlank { null } ?: b.faceState),
-                color = DesignTokens.faint, fontSize = 12.sp)
+                color = JarvisPalette.TextFaint, fontSize = 12.sp)
             onUnpin?.let { SmallPill("Unpin", it) }
-            Row(Modifier.background(DesignTokens.s2, RoundedCornerShape(99.dp)).padding(3.dp)) {
+            Row(Modifier.background(JarvisPalette.Surface, RoundedCornerShape(99.dp)).padding(3.dp)) {
                 listOf("activity" to "Activity", "tasks" to "Tasks", "library" to "Library").forEach { (k, l) ->
-                    val bg by animateColorAsState(if (tab == k) DesignTokens.fg else Color.Transparent, label = "seg")
-                    Text(l, color = if (tab == k) Color.Black else DesignTokens.mut, fontSize = 12.sp,
+                    val bg by animateColorAsState(if (tab == k) JarvisPalette.TextPrimary else Color.Transparent, label = "seg")
+                    Text(l, color = if (tab == k) Color.Black else JarvisPalette.TextSecondary, fontSize = 12.sp,
                         modifier = Modifier.background(bg, RoundedCornerShape(99.dp)).clickable { tab = k }.padding(horizontal = 12.dp, vertical = 6.dp))
                 }
             }
         }
         val pp = p
-        if (pp == null) { Text(if (error) "Couldn’t load the bot panel." else "Loading…", color = DesignTokens.faint, fontSize = 13.sp); return@Column }
+        if (pp == null) { Text(if (error) "Couldn’t load the bot panel." else "Loading…", color = JarvisPalette.TextFaint, fontSize = 13.sp); return@Column }
         when (tab) {
             "activity" -> {
                 val sugg = pp.a("suggestions").mapNotNull { it.takeIf { it.isJsonObject }?.asJsonObject }
@@ -294,28 +294,28 @@ private fun BotPanelSheet(
 }
 
 @Composable
-private fun SectionLabel(t: String) = Text(t.uppercase(), color = DesignTokens.faint, fontSize = 11.sp,
+private fun SectionLabel(t: String) = Text(t.uppercase(), color = JarvisPalette.TextFaint, fontSize = 11.sp,
     fontWeight = FontWeight.Medium, letterSpacing = 0.8.sp, modifier = Modifier.padding(top = 4.dp))
 
 @Composable
 private fun PanelRow(text: String, sub: String = "", chevron: Boolean = false, onClick: (() -> Unit)? = null) {
     Row(
-        Modifier.fillMaxWidth().background(DesignTokens.s2, RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().background(JarvisPalette.Surface, RoundedCornerShape(12.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(text, color = DesignTokens.fg, fontSize = 13.sp)
-            if (sub.isNotBlank()) Text(sub, color = DesignTokens.faint, fontSize = 12.sp)
+            Text(text, color = JarvisPalette.TextPrimary, fontSize = 13.sp)
+            if (sub.isNotBlank()) Text(sub, color = JarvisPalette.TextFaint, fontSize = 12.sp)
         }
-        if (chevron) Text("›", color = DesignTokens.faint)
+        if (chevron) Text("›", color = JarvisPalette.TextFaint)
     }
 }
 
 @Composable
 private fun SmallPill(text: String, onClick: () -> Unit) {
-    Box(Modifier.background(DesignTokens.s3, RoundedCornerShape(99.dp)).clickable { onClick() }.padding(horizontal = 10.dp, vertical = 5.dp)) {
-        Text(text, color = DesignTokens.mut, fontSize = 11.sp)
+    Box(Modifier.background(JarvisPalette.SurfaceVariant, RoundedCornerShape(99.dp)).clickable { onClick() }.padding(horizontal = 10.dp, vertical = 5.dp)) {
+        Text(text, color = JarvisPalette.TextSecondary, fontSize = 11.sp)
     }
 }

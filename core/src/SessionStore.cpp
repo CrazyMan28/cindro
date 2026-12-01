@@ -249,6 +249,22 @@ bool SessionStore::migrate()
             && M::exec(db, QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_user_message"
                                           " ON events(session_id,message_id) WHERE message_id IS NOT NULL"), err);
     });
+    mig.addStep(4, QStringLiteral("indexed chat widgets and attachments"), [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        return M::addColumnIfMissing(db, QStringLiteral("events"), QStringLiteral("widget_id"), QStringLiteral("TEXT"), err)
+            && M::addColumnIfMissing(db, QStringLiteral("events"), QStringLiteral("widget_live"), QStringLiteral("INTEGER DEFAULT 0"), err)
+            && M::addColumnIfMissing(db, QStringLiteral("events"), QStringLiteral("attachment_id"), QStringLiteral("TEXT"), err)
+            && M::exec(db, QStringLiteral("CREATE INDEX IF NOT EXISTS idx_events_widget"
+                                          " ON events(session_id,widget_id,seq) WHERE widget_id IS NOT NULL"), err)
+            && M::exec(db, QStringLiteral("CREATE INDEX IF NOT EXISTS idx_events_live_widgets"
+                                          " ON events(session_id,widget_id,seq) WHERE widget_live=1"), err)
+            && M::exec(db, QStringLiteral("CREATE INDEX IF NOT EXISTS idx_events_widget_public"
+                                          " ON events(widget_id,session_id) WHERE widget_id IS NOT NULL"), err)
+            && M::exec(db, QStringLiteral("CREATE INDEX IF NOT EXISTS idx_events_widget_time"
+                                          " ON events(session_id,ts) WHERE widget_id IS NOT NULL"), err)
+            && M::exec(db, QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_attachment"
+                                          " ON events(session_id,attachment_id) WHERE attachment_id IS NOT NULL"), err);
+    });
     const SchemaMigrator::Result mr = mig.run();
     if (!mr.ok) {
         m_lastError = mr.error;
@@ -587,7 +603,7 @@ int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEve
 
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
-        "INSERT INTO events (session_id,seq,json,ts,message_id) VALUES (?,?,?,?,?)"));
+        "INSERT INTO events (session_id,seq,json,ts,message_id,widget_id,widget_live,attachment_id) VALUES (?,?,?,?,?,?,?,?)"));
     q.addBindValue(sessionId);
     q.addBindValue(seq);
     q.addBindValue(QString::fromUtf8(json));
@@ -597,6 +613,13 @@ int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEve
         ev.fields.value(QStringLiteral("role")).toString() == QStringLiteral("user");
     const QString messageId = userMessage ? ev.fields.value(QStringLiteral("message_id")).toString() : QString();
     q.addBindValue(messageId.isEmpty() ? QString() : messageId);
+    const bool widget = ev.kind == NormalizedBrainEvent::Kind::ChatCard &&
+        ev.fields.value(QStringLiteral("card_type")) == QStringLiteral("widget");
+    q.addBindValue(widget ? ev.fields.value(QStringLiteral("card_id")).toString() : QString());
+    q.addBindValue(widget && !ev.fields.value(QStringLiteral("spec")).toObject()
+                                      .value(QStringLiteral("bindings")).toObject().isEmpty());
+    q.addBindValue(ev.kind == NormalizedBrainEvent::Kind::Attachment
+        ? ev.fields.value(QStringLiteral("file_id")).toString() : QString());
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return -1;
@@ -618,6 +641,72 @@ int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEve
         ins.exec(); // soft: base row already written; search just won't see it
     }
     return seq;
+}
+
+std::optional<SessionStore::WidgetHistory> SessionStore::widgetHistory(const QString &sessionId, const QString &widgetId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT (SELECT MIN(seq) FROM events WHERE session_id=:session AND widget_id=:widget),ts,json "
+                             "FROM events WHERE session_id=:session AND widget_id=:widget ORDER BY seq DESC LIMIT 1"));
+    q.bindValue(QStringLiteral(":session"), sessionId);
+    q.bindValue(QStringLiteral(":widget"), widgetId);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return std::nullopt;
+    }
+    if (!q.next())
+        return WidgetHistory{};
+    return WidgetHistory{q.value(0).toInt(), q.value(1).toLongLong(),
+        QJsonDocument::fromJson(q.value(2).toString().toUtf8()).object()};
+}
+
+int SessionStore::recentWidgetEventCount(const QString &sessionId, qint64 since)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT COUNT(*) FROM events WHERE session_id=? AND ts>=? AND widget_id IS NOT NULL"));
+    q.addBindValue(sessionId);
+    q.addBindValue(since);
+    if (!q.exec() || !q.next()) {
+        m_lastError = q.lastError().text();
+        return -1;
+    }
+    return q.value(0).toInt();
+}
+
+QHash<QString, QJsonObject> SessionStore::liveWidgetBindings(const QString &sessionId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT e.widget_id,e.json FROM events e WHERE e.session_id=? AND e.widget_live=1 "
+                             "AND e.seq=(SELECT MAX(r.seq) FROM events r WHERE r.session_id=e.session_id AND r.widget_id=e.widget_id)"));
+    q.addBindValue(sessionId);
+    QHash<QString, QJsonObject> result;
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return result;
+    }
+    while (q.next()) {
+        const auto event = QJsonDocument::fromJson(q.value(1).toString().toUtf8()).object();
+        result.insert(q.value(0).toString(), event.value(QStringLiteral("spec")).toObject()
+                     .value(QStringLiteral("bindings")).toObject());
+    }
+    return result;
+}
+
+QString SessionStore::chatWidgetSession(const QString &widgetId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT session_id FROM events WHERE widget_id=? LIMIT 1"));
+    q.addBindValue(widgetId);
+    return q.exec() && q.next() ? q.value(0).toString() : QString();
+}
+
+bool SessionStore::hasAttachment(const QString &sessionId, const QString &fileId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM events WHERE session_id=? AND attachment_id=?"));
+    q.addBindValue(sessionId);
+    q.addBindValue(fileId);
+    return q.exec() && q.next();
 }
 
 void SessionStore::backfillEventsFts()
@@ -932,6 +1021,23 @@ SessionStore::HistoryPage SessionStore::historyPage(const QString &sessionId, in
                 continue;
             default:
                 break;
+            }
+            if (ev->kind == K::ChatCard && ev->fields.value(QStringLiteral("card_type")) == QStringLiteral("widget")) {
+                if (ev->fields.contains(QStringLiteral("origin_seq"))) {
+                    page.oldestSeq = seq; // revisions render at the original card's position
+                    continue;
+                }
+                QSqlQuery latest(m_db);
+                latest.prepare(QStringLiteral("SELECT json FROM events WHERE session_id=? AND widget_id=? ORDER BY seq DESC LIMIT 1"));
+                latest.addBindValue(sessionId);
+                latest.addBindValue(ev->fields.value(QStringLiteral("card_id")).toString());
+                if (latest.exec() && latest.next()) {
+                    const QJsonObject content = QJsonDocument::fromJson(latest.value(0).toString().toUtf8()).object();
+                    if (auto revision = NormalizedBrainEvent::fromJson(content)) {
+                        revision->fields.remove(QStringLiteral("origin_seq"));
+                        ev = std::move(revision);
+                    }
+                }
             }
             // Coalesce a run of thinking chunks: walking DESC, this (older) chunk
             // goes IN FRONT of the newer block we already hold. Merging never adds

@@ -39,7 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cindro.app.net.JarvisRepository
-import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.face.BotFace
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
@@ -81,7 +81,7 @@ fun HomeTab(repo: JarvisRepository, onTalk: () -> Unit, onInbox: () -> Unit, onO
     val team = h?.getAsJsonArray("team")?.mapNotNull { it.takeIf { it.isJsonObject }?.asJsonObject }.orEmpty()
     val devs = h?.getAsJsonObject("devices")?.getAsJsonArray("devices")?.mapNotNull { it.takeIf { it.isJsonObject }?.asJsonObject }.orEmpty()
 
-    Column(Modifier.fillMaxSize().background(DesignTokens.bg).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(JarvisPalette.Background).statusBarsPadding()) {
         // .ph-head: mode chip on the right
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), horizontalArrangement = Arrangement.End) {
             mode?.let { Chip(it.s("label").ifBlank { it.s("mode") }) }
@@ -96,20 +96,20 @@ fun HomeTab(repo: JarvisRepository, onTalk: () -> Unit, onInbox: () -> Unit, onO
                         state = exFace?.s("state")?.ifBlank { null } ?: "idle", size = 78.dp)
                     Column {
                         Text(if (needs > 0) "$needs thing${if (needs > 1) "s" else ""} need${if (needs > 1) "" else "s"} you" else "All handled",
-                            color = DesignTokens.fg, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                            color = JarvisPalette.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("${ex?.s("name")?.ifBlank { null } ?: "Cindro"} · ${SimpleDateFormat("h:mm", Locale.getDefault()).format(Date())} · ",
-                                color = DesignTokens.mut, fontSize = 13.sp)
-                            Box(Modifier.size(7.dp).background(if (offline) DesignTokens.red else DesignTokens.green, CircleShape))
-                            Text(if (offline) " cindro-core unreachable" else " cindro-core", color = DesignTokens.mut, fontSize = 13.sp)
+                                color = JarvisPalette.TextSecondary, fontSize = 13.sp)
+                            Box(Modifier.size(7.dp).background(if (offline) JarvisPalette.Error else JarvisPalette.Success, CircleShape))
+                            Text(if (offline) " cindro-core unreachable" else " cindro-core", color = JarvisPalette.TextSecondary, fontSize = 13.sp)
                         }
                     }
                 }
             }
             if (needs > 0) Rise(1) {
                 Card(onClick = onInbox) {
-                    Text("Waiting on you", color = DesignTokens.fg, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Text("Approvals and decisions are in your Inbox. Approve with your fingerprint.", color = DesignTokens.faint, fontSize = 13.sp)
+                    Text("Waiting on you", color = JarvisPalette.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("Approvals and decisions are in your Inbox. Approve with your fingerprint.", color = JarvisPalette.TextFaint, fontSize = 13.sp)
                 }
             }
             proposals.take(3).forEachIndexed { i, p ->
@@ -117,8 +117,8 @@ fun HomeTab(repo: JarvisRepository, onTalk: () -> Unit, onInbox: () -> Unit, onO
                     Card {
                         val pl = p.getAsJsonObject("payload") ?: JsonObject()
                         Text(pl.s("summary").ifBlank { pl.s("title").ifBlank { pl.s("text").ifBlank { p.s("kind") + " proposal" } } },
-                            color = DesignTokens.fg, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Text("Saved for your review; nothing is written yet.", color = DesignTokens.faint, fontSize = 12.sp)
+                            color = JarvisPalette.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("Saved for your review; nothing is written yet.", color = JarvisPalette.TextFaint, fontSize = 12.sp)
                         Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Pill("Approve", primary = true) {
                                 scope.launch { runCatching { withContext(Dispatchers.IO) { repo.rpc("review.approve", JsonObject().apply { add("id", p.get("id")) }) } }; tick++ }
@@ -133,36 +133,36 @@ fun HomeTab(repo: JarvisRepository, onTalk: () -> Unit, onInbox: () -> Unit, onO
             Rise(5) {
                 Card {
                     Row(Modifier.fillMaxWidth()) {
-                        Text("BRIEFING", color = DesignTokens.faint, fontSize = 11.sp, letterSpacing = 0.8.sp, modifier = Modifier.weight(1f))
+                        Text("BRIEFING", color = JarvisPalette.TextFaint, fontSize = 11.sp, letterSpacing = 0.8.sp, modifier = Modifier.weight(1f))
                     }
                     Text(brief?.s("text")?.ifBlank { null } ?: brief?.s("summary")?.ifBlank { null }
                         ?: if (offline) "cindro-core isn’t reachable, so today’s briefing can’t load." else "No briefing yet today.",
-                        color = DesignTokens.fg, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 6.dp))
+                        color = JarvisPalette.TextPrimary, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 6.dp))
                     Row(Modifier.padding(top = 10.dp)) { Pill("Reply") { onTalk() } }
                 }
             }
             if (team.isNotEmpty()) Rise(6) {
                 Card {
-                    Text("BOTS", color = DesignTokens.faint, fontSize = 11.sp, letterSpacing = 0.8.sp)
+                    Text("BOTS", color = JarvisPalette.TextFaint, fontSize = 11.sp, letterSpacing = 0.8.sp)
                     team.forEach { b ->
                         val f = b.getAsJsonObject("face")
                         Row(Modifier.fillMaxWidth().clickable { onOpenBot(b.s("id")) }.padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             BotFace(body = f?.s("body")?.ifBlank { null } ?: "blob", color = f?.s("colour")?.ifBlank { null } ?: "#f4f4f5",
                                 state = f?.s("state")?.ifBlank { null } ?: "idle", size = 26.dp, still = true)
-                            Text(b.s("name"), color = DesignTokens.fg, fontSize = 14.sp)
+                            Text(b.s("name"), color = JarvisPalette.TextPrimary, fontSize = 14.sp)
                         }
                     }
                 }
             }
             if (devs.isNotEmpty()) Rise(7) {
                 Card {
-                    Text("DEVICES", color = DesignTokens.faint, fontSize = 11.sp, letterSpacing = 0.8.sp)
+                    Text("DEVICES", color = JarvisPalette.TextFaint, fontSize = 11.sp, letterSpacing = 0.8.sp)
                     devs.forEach { d ->
                         val on = d.get("online")?.asBoolean == true
                         Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(d.s("name").ifBlank { d.s("kind") }, color = DesignTokens.fg, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                            Chip(if (on) "online" else "offline", if (on) DesignTokens.green else DesignTokens.faint)
+                            Text(d.s("name").ifBlank { d.s("kind") }, color = JarvisPalette.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            Chip(if (on) "online" else "offline", if (on) JarvisPalette.Success else JarvisPalette.TextFaint)
                         }
                     }
                 }
@@ -184,22 +184,22 @@ private fun Rise(order: Int, content: @Composable () -> Unit) {
 @Composable
 private fun Card(onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().background(DesignTokens.s1, RoundedCornerShape(18.dp))
-            .border(1.dp, DesignTokens.line, RoundedCornerShape(18.dp))
+        Modifier.fillMaxWidth().background(JarvisPalette.BackgroundElevated, RoundedCornerShape(18.dp))
+            .border(1.dp, JarvisPalette.Outline, RoundedCornerShape(18.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(16.dp),
     ) { content() }
 }
 
 @Composable
-private fun Chip(text: String, ink: Color = DesignTokens.mut) {
+private fun Chip(text: String, ink: Color = JarvisPalette.TextSecondary) {
     Text(text, color = ink, fontSize = 11.sp, modifier = Modifier
-        .border(1.dp, DesignTokens.line2, RoundedCornerShape(99.dp)).padding(horizontal = 10.dp, vertical = 3.dp))
+        .border(1.dp, JarvisPalette.Outline2, RoundedCornerShape(99.dp)).padding(horizontal = 10.dp, vertical = 3.dp))
 }
 
 @Composable
 private fun Pill(text: String, primary: Boolean = false, onClick: () -> Unit) {
-    Text(text, color = if (primary) Color.Black else DesignTokens.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-        modifier = Modifier.background(if (primary) DesignTokens.fg else DesignTokens.s3, RoundedCornerShape(99.dp))
+    Text(text, color = if (primary) Color.Black else JarvisPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+        modifier = Modifier.background(if (primary) JarvisPalette.TextPrimary else JarvisPalette.SurfaceVariant, RoundedCornerShape(99.dp))
             .clickable { onClick() }.padding(horizontal = 14.dp, vertical = 8.dp))
 }

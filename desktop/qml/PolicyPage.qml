@@ -38,6 +38,24 @@ Item {
     property var explainResult: null
     property string lastError: ""
     property string ruleFilter: ""
+    property bool advanced: false
+    property var bots: []
+    property string selectedAgent: "cindro"
+
+    function agentLabel(id) {
+        const bot = bots.find(row => row.id === id || row.agent === id)
+        return bot ? bot.name : id === "cindro" ? qsTr("Cindro") : id
+    }
+    function category(group) {
+        return ({
+            files: qsTr("Work with files"), shell: qsTr("Run terminal commands"),
+            browser: qsTr("Use a browser"), desktop: qsTr("Use a desktop"),
+            github: qsTr("Use GitHub"), mail: qsTr("Read or send mail"),
+            calendar: qsTr("Work with calendars"), outpost: qsTr("Use enrolled computers"),
+            proxmox: qsTr("Work with virtual machines"), laptop: qsTr("Use this laptop"),
+            vault: qsTr("Access saved credentials"), web: qsTr("Use online services")
+        })[group] || group
+    }
     readonly property var groups: ["files", "shell", "browser", "desktop", "github", "mail",
                                    "calendar", "outpost", "proxmox", "laptop", "vault", "web"]
 
@@ -46,6 +64,7 @@ Item {
         bridge.policyCall("policy.rules.list", {})
         bridge.policyCall("policy.mode.get", {})
         bridge.loadSecurity()
+        bridge.teamCall("bots.list", {})
         bridge.policyCall("judge.status", {})
         bridge.policyCall("constitution.list", {})
         bridge.policyCall("policy.decisions", { "limit": 40 })
@@ -64,8 +83,6 @@ Item {
         var g = (page.doc.grants || {})[agent] || {}
         return g[group] || "n"
     }
-    function nextGrant(v) { return v === "y" ? "a" : v === "a" ? "n" : "y" }
-    function grantLabel(v) { return v === "y" ? "YES" : v === "a" ? "ASKS" : v === "n" ? "NO" : "—" }
     function ruleText(r) {
         var m = r.match || {}
         var parts = [m.tool || "*"]
@@ -95,6 +112,9 @@ Item {
     Connections {
         target: bridge
         function onConnectedChanged() { if (bridge.connected) page.refresh() }
+        function onTeamResult(method, result, error) {
+            if (method === "bots.list" && !error) page.bots = result.bots || []
+        }
         function onPolicyResult(method, result, error) {
             if (error.length) { page.lastError = method + ": " + error; return }
             page.lastError = ""
@@ -125,10 +145,11 @@ Item {
                 Layout.fillWidth: true
                 PageHeader {
                     Layout.fillWidth: true
-                    title: "Policy Studio"
-                    subtitle: "What the bots may do, where, and why — every decision cites a rule."
+                    title: qsTr("Permissions")
+                    subtitle: qsTr("Choose what each companion can do and when they should ask you.")
                 }
                 Text {
+                    visible: page.advanced
                     text: "policy rev " + (page.modeInfo.rev !== undefined ? page.modeInfo.rev : "–")
                     color: Theme.textFaint; font.family: Theme.fontMono; font.pixelSize: 11
                     Layout.alignment: Qt.AlignTop
@@ -172,62 +193,54 @@ Item {
             }
             Text {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: "Auto still asks for high-impact actions (restarts, merges, external sends, installs). "
-                      + "Plan and Read-only never change anything. There is no mode that skips the rules."
+                text: qsTr("Auto asks for high-impact actions. Read-only allows inspection. Plan prepares steps for your review.")
                 color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
             }
 
-            // ---- matrix -----------------------------------------------------------
-            Text { text: "WHO MAY USE WHAT"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
-            GridLayout {
-                id: matrix
-                Layout.fillWidth: true
-                columns: page.agents().length + 1
-                columnSpacing: 6; rowSpacing: 4
-                Text { text: ""; Layout.preferredWidth: 90 }
-                Repeater {
-                    model: page.agents()
-                    delegate: Text { required property string modelData
-                                     text: modelData; color: Theme.textMuted
-                                     font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.DemiBold }
-                }
-                Repeater {
-                    model: page.groups.length * (page.agents().length + 1)
-                    delegate: Item {
-                        id: cell
-                        required property int index
-                        readonly property int cols: page.agents().length + 1
-                        readonly property string group: page.groups[Math.floor(cell.index / cell.cols)]
-                        readonly property int c: cell.index % cell.cols
-                        readonly property string agent: cell.c > 0 ? page.agents()[cell.c - 1] : ""
-                        readonly property string v: cell.c > 0 ? page.grantOf(cell.agent, cell.group) : ""
-                        implicitWidth: cell.c === 0 ? 90 : 64; implicitHeight: 24
-                        Text { visible: cell.c === 0; anchors.verticalCenter: parent.verticalCenter
-                               text: cell.group; color: Theme.text; font.family: Theme.fontMono; font.pixelSize: 12 }
-                        Rectangle {
-                            visible: cell.c > 0
-                            anchors.fill: parent
-                            radius: 6
-                            color: cell.v === "y" ? Qt.rgba(0.3, 0.9, 0.5, 0.16)
-                                   : cell.v === "a" ? Qt.rgba(1, 0.75, 0.2, 0.16)
-                                   : cell.v === "n" ? Qt.rgba(1, 0.35, 0.35, 0.16) : Theme.surface
-                            border.width: 1; border.color: Theme.hairlineSoft
-                            Text { anchors.centerIn: parent; text: page.grantLabel(cell.v)
-                                   color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 10 }
-                            MouseArea {
-                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                ToolTip.visible: containsMouse; hoverEnabled: true
-                                ToolTip.text: cell.v === "-" ? "Not governed by grants — click to start requiring one"
-                                                             : "Click: YES → ASKS → NO"
-                                onClicked: bridge.policyCall("grants.set_agent", {
-                                    "agent": cell.agent, "group": cell.group,
-                                    "mode": cell.v === "-" ? "y" : page.nextGrant(cell.v) })
-                            }
-                        }
+            ModelChoice {
+                label: qsTr("Companion access")
+                key: page.selectedAgent
+                options: page.agents().map(id => ({key: id, label: page.agentLabel(id)}))
+                onPicked: id => page.selectedAgent = id
+            }
+            Repeater {
+                model: page.groups
+                delegate: RowLayout {
+                    id: capability
+                    required property string modelData
+                    Layout.fillWidth: true
+                    readonly property string accessMode: page.grantOf(page.selectedAgent, modelData)
+                    Text {
+                        Layout.fillWidth: true
+                        text: page.category(capability.modelData)
+                        color: Tokens.fg
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                        wrapMode: Text.WordWrap
+                    }
+                    PolicyCombo {
+                        Layout.preferredWidth: 126
+                        Accessible.name: page.category(capability.modelData)
+                        model: (capability.accessMode === "-" ? [{key: "-", label: qsTr("Use default")}] : [])
+                            .concat([{key: "y", label: qsTr("Allow")}, {key: "a", label: qsTr("Ask first")}, {key: "n", label: qsTr("Block")}])
+                        valueRole: "key"
+                        textRole: "label"
+                        currentIndex: indexOfValue(capability.accessMode)
+                        enabled: bridge.connected
+                        onActivated: if (currentValue !== "-")
+                            bridge.policyCall("grants.set_agent", {agent: page.selectedAgent, group: capability.modelData, mode: currentValue})
                     }
                 }
             }
 
+            Btn {
+                text: page.advanced ? qsTr("Hide advanced permissions") : qsTr("Advanced permissions")
+                onClicked: page.advanced = !page.advanced
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: page.advanced
+                spacing: 12
             // ---- dry run / explain ------------------------------------------------
             Text { text: "DRY RUN · EXPLAIN"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
             GridLayout {
@@ -477,6 +490,8 @@ Item {
                 }
             }
 
+            }
+
             // ---- E11.07 stop switches (no fingerprint to stop) ---------------------
             Text { text: "STOP SWITCHES"; color: Theme.danger; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
             Connections {
@@ -503,6 +518,7 @@ Item {
                 }
             }
             RowLayout {
+                visible: page.advanced
                 Layout.fillWidth: true; spacing: 8
                 PolicyCombo { id: swScope; model: ["agent", "device", "tool", "domain"] }
                 TextField { id: swId; Layout.fillWidth: true; placeholderText: "agent name / device id / tool group (mail) / domain (school)"

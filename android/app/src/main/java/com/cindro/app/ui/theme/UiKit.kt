@@ -30,9 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 /** Kept for source compatibility: a quiet off-white → muted sheen (black-first; no cyan). */
-val AccentGradient = Brush.linearGradient(
-    listOf(JarvisPalette.Accent, JarvisPalette.Accent2),
-)
+val AccentGradient @Composable get() = Brush.linearGradient(listOf(JarvisPalette.Accent, JarvisPalette.Accent2))
 
 /** A brain-tinted rounded-square avatar with a single initial. */
 @Composable

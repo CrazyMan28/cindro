@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Test server-first widgets over the real Cindro MCP and WebSocket protocols.
+
+env -u PYTHONPATH uv run --with 'websockets,pynacl' python scripts/chat_widgets_smoke.py
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+from urllib.error import HTTPError
+from urllib.request import Request, ProxyHandler, build_opener
+
+from smoke_lib import Daemon, control, find_jarvisd, finish, ok, pair_device, wait_for
+
+
+async def mcp(auth, method, params=None):
+    request = Request(auth["url"], method="POST",
+                      headers={"Authorization": "Bearer " + auth["token"], "Content-Type": "application/json"},
+                      data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}).encode())
+
+    def call():
+        try:
+            with build_opener(ProxyHandler({})).open(request, timeout=30) as response:
+                return response.status, json.load(response)
+        except HTTPError as error:
+            return error.code, json.load(error)
+
+    return await asyncio.to_thread(call)
+
+
+async def publish(auth, spec, name="snapshot"):
+    status, result = await mcp(auth, "tools/call", {"name": "render_widget",
+                                                   "arguments": {"id": name, "title": "Core at a glance", "spec": spec}})
+    assert status == 200, result
+    data = result["result"]
+    text = data["content"][0]["text"]
+    return {"error": text} if data.get("isError") else json.loads(text)
+
+
+def events(rpc, sid, kind):
+    return [entry for entry in rpc.session_events(sid) if entry.get("ev", {}).get("kind") == kind]
+
+
+def cards(history):
+    return [entry for entry in history["events"] if entry["ev"].get("card_type") == "widget"]
+
+
+async def run(daemon):
+    desktop = await control(daemon)
+    engine = await control(daemon, daemon.engine_token())
+    phone = None
+    try:
+        standing = await desktop.call("bots.standing", {"id": "exec"})
+        assert "session_id" in standing, standing
+        sid = standing["session_id"]
+        ordinary = await desktop.call("session.create", {"title": "Other conversation", "profile": "coder"})
+        other = ordinary["session_id"]
+        auth = await desktop.call("mcp.gateway.token", {"session_id": sid})
+        other_auth = await desktop.call("mcp.gateway.token", {"session_id": other})
+        desktop_scope = {"session_ids": [sid]}
+        await desktop.call("session.subscribe", desktop_scope)
+        phone, _, _, phone_key = await pair_device(daemon, desktop, "Widget smoke phone", {"role": "phone"})
+        await phone.call("session.subscribe", desktop_scope)
+        status, result = await mcp(auth, "tools/list")
+        names = [tool["name"] for tool in result["result"]["tools"]]
+        ok(status == 200 and "render_widget" in names, "standing bot gets the render tool without a desktop")
+        ok(not any("widget_live" in name for name in names), "shell-backed live widgets are unavailable")
+        foreign = {**auth, "url": other_auth["url"]}
+        ok((await mcp(foreign, "tools/list"))[0] == 401, "foreign conversation cannot reuse a gateway bearer")
+
+        malformed = await publish(auth, {"type": "button", "text": "Approve", "action": {"approval_id": "forged"}})
+        ok("error" in malformed and not events(desktop, sid, "chat_card"), "forged approval does not become a chat card")
+        denied = await publish(auth, {"type": "progress", "state": {"data": None},
+                                      "bindings": {"data": "cloud.secrets"}, "value": {"get": "data"}})
+        ok("error" in denied and not events(desktop, sid, "chat_card"), "unapproved live data does not get published")
+        ok("error" in await publish(other_auth, {"type": "text", "text": "Foreign"}), "ordinary conversation cannot create standing cards")
+        screenshot_status, screenshot = await mcp(auth, "tools/call", {"name": "computer_use__share_desktop_screenshot"})
+        ok(screenshot_status == 200 and screenshot["result"].get("isError") and not events(desktop, sid, "attachment"),
+           "unavailable private desktop cannot report that an attachment was published")
+        attachment = {"session_id": sid, "file_id": "shot_" + "0" * 32}
+        ok((await engine.call("attachment.get", attachment)).get("__error__", {}).get("code") == "forbidden",
+           "engine tokens cannot fetch private chat attachments")
+        ok((await phone.call("attachment.get", attachment)).get("__error__", {}).get("code") == "no_attachment",
+           "paired phone reaches the private attachment resolver")
+
+        quiz = {"type": "pager", "pages": [{"type": "column", "children": [
+            {"type": "heading", "text": "Which service encrypts traffic?"},
+            {"type": "button", "text": "HTTPS", "action": {"correct": True, "next": True}},
+            {"type": "button", "text": "HTTP", "action": {"correct": False}}]},
+            {"type": "text", "text": "Correct. HTTPS adds TLS."}]}
+        first = await publish(auth, quiz)
+        ok(first.get("published") and first["id"] == "snapshot", "MCP confirms publication only after durable insert", first)
+        ok(bool(await wait_for(lambda: events(desktop, sid, "chat_card") and events(phone, sid, "chat_card"), 3)),
+           "desktop and paired phone receive the same session card")
+        repeated = await publish(auth, quiz)
+        ok(repeated == first and len(events(desktop, sid, "chat_card")) == 1,
+           "retrying an acknowledged widget does not create another chat event")
+        await asyncio.sleep(.55)
+
+        live = {"type": "column", "state": {"memory": None, "trend": None},
+                "bindings": {"memory": "core.memory_percent", "trend": "core.memory_samples"}, "children": [
+                    {"type": "gauge", "label": "Memory", "min": 0, "max": 100, "unit": "%", "value": {"get": "memory"}},
+                    {"type": "chart", "kind": "line", "series": [{"label": "Memory", "values": {"get": "trend"}}]}]}
+        updated = await publish(auth, live)
+        ok(updated.get("card_id") == first["card_id"], "updating by model id retains the card identity")
+        transcript = cards(await desktop.call("session.history", {"session_id": sid, "compact": True}))
+        ok(len(transcript) == 1 and transcript[0]["ev"]["spec"] == live,
+           "compact replay places only the updated card in the conversation", transcript)
+        ok(not cards(await desktop.call("session.history", {"session_id": other, "compact": True})),
+           "other conversation cannot read the card")
+
+        await desktop.call("widget.viewing", {"scope": sid, "kind": "chat", "active": True})
+        state = await wait_for(lambda: events(desktop, sid, "widget_state"), 8, .2)
+        ok(bool(state) and "seq" not in state[-1] and
+           isinstance(state[-1]["ev"]["values"].get("memory"), (int, float)) and
+           state[-1]["ev"]["values"].get("trend") == [state[-1]["ev"]["values"]["memory"]],
+           "an active viewer receives measured RAM and chart history as a transient patch", state)
+        await desktop.call("widget.viewing", {"scope": sid, "kind": "chat", "active": False})
+        before = len(events(desktop, sid, "widget_state"))
+        await asyncio.sleep(5.5)
+        ok(len(events(desktop, sid, "widget_state")) == before, "leaving the conversation stops live sampling")
+
+        await desktop.close()
+        await engine.close()
+        await phone.close()
+        phone = None
+        daemon.stop()
+        daemon.start()
+        await daemon.wait_ready()
+        desktop = await control(daemon)
+        phone, _, _, _ = await pair_device(daemon, desktop, "Widget smoke phone", {"role": "phone"}, sk=phone_key)
+        replay = cards(await phone.call("session.history", {"session_id": sid, "compact": True}))
+        ok(len(replay) == 1 and replay[0]["ev"]["card_id"] == first["card_id"] and replay[0]["ev"]["spec"] == live,
+           "paired device restores the same widget after daemon restart")
+    finally:
+        await desktop.close()
+        await engine.close()
+        if phone:
+            await phone.close()
+
+
+async def try_real_model(daemon, model):
+    desktop = await control(daemon)
+    try:
+        sid = (await desktop.call("bots.standing", {"id": "exec"}))["session_id"]
+        picked = await desktop.call("session.switch_brain", {"session_id": sid, "brain": "api", "model": model})
+        assert picked.get("ok"), picked
+        await desktop.call("session.subscribe", {"session_ids": [sid]})
+        for goal in [
+            "Show me the current Cindro Core memory usage in an updating gauge. Use the available tool to put the visualization in this conversation.",
+            "Help me study networking by giving me one interactive multiple-choice question with immediate feedback. Put the interactive quiz in this conversation.",
+            "Make an editable two-item packing checklist I can check off right here without sending you a message for each item.",
+        ]:
+            before = len(events(desktop, sid, "chat_card"))
+            final_before = len(events(desktop, sid, "final"))
+            sent = await desktop.call("session.send", {"session_id": sid, "text": goal})
+            assert not sent.get("__error__"), sent
+            await wait_for(lambda: len(events(desktop, sid, "final")) > final_before, 150, .3)
+            added = events(desktop, sid, "chat_card")[before:]
+            ok(bool(added), f"real {model} generated a valid widget through MCP for: {goal}",
+               [item["ev"]["spec"].get("type") for item in added])
+    finally:
+        await desktop.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jarvisd")
+    parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--model", help="Optional real model in the loopback Ollama catalog, e.g. qwen3:1.7b")
+    args = parser.parse_args()
+    binary = find_jarvisd(args.jarvisd)
+    if not binary:
+        parser.error("no built jarvisd found; pass --jarvisd")
+
+    async def main():
+        daemon = Daemon(binary, "cindro-chat-widgets-")
+        daemon.start()
+        try:
+            await daemon.wait_ready()
+            await run(daemon)
+            if args.model:
+                await try_real_model(daemon, args.model)
+        except Exception as error:
+            ok(False, f"smoke raised {type(error).__name__}: {error}")
+        return finish(daemon, args.keep)
+
+    raise SystemExit(asyncio.run(main()))

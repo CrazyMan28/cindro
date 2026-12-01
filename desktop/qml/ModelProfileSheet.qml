@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import "ModelSettings.js" as Models
+import "Configuration.js" as Configuration
 
 Popup {
     id: panel
@@ -42,7 +43,7 @@ Popup {
     readonly property var providerOptions: [{ key: "", label: "Select a provider" }]
         .concat(Models.selectableProviders(snapshot, chosenProvider).map(p => ({ key: p, label: Models.name(p) })))
     readonly property var modelOptions: [{ key: "", label: "Provider default" }]
-        .concat(catalog.map(m => ({ key: m.id, label: m.id })))
+        .concat(catalog.map(m => ({ key: m.id, label: m.label || m.display_name || m.name || m.id })))
         .concat(chosenModel && !capability ? [{ key: chosenModel, label: chosenModel + " · outside catalog" }] : [])
     readonly property var availableFallbacks: (snapshot.profiles || []).filter(p =>
         p.role_key !== roleKey && !p.unsupported && !fallback.includes(p.role_key))
@@ -219,7 +220,7 @@ Popup {
                 ModelChoice { label: "Provider"; key: panel.chosenProvider; options: panel.providerOptions; onPicked: value => panel.chooseProvider(value) }
                 ModelChoice {
                     visible: !!panel.chosenProvider
-                    label: "Model"; key: panel.chosenModel; options: panel.modelOptions
+                    label: "Model"; key: panel.chosenModel; options: panel.modelOptions; searchable: true
                     onPicked: value => { panel.dirty = true; panel.chosenModel = value; if (!panel.effortOptions.includes(panel.effort)) panel.effort = "" }
                 }
                 TextField {
@@ -233,7 +234,7 @@ Popup {
                 ModelChoice {
                     visible: panel.effortOptions.length > 0
                     label: "Reasoning effort"; key: panel.effort
-                    options: [{ key: "", label: "Provider default" }].concat(panel.effortOptions.map(e => ({ key: e, label: e })))
+                    options: [{ key: "", label: "Provider default" }].concat(panel.effortOptions.map(e => ({ key: e, label: Configuration.reasoningLabel(e) })))
                     onPicked: value => { panel.dirty = true; panel.effort = value }
                 }
                 Text {

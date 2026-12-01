@@ -82,7 +82,8 @@ Rectangle {
                     track: true
                     bodyName: bp.face.body || bp.ident.body || "blob"
                     color: bp.face.colour || bp.ident.colour || "#f4f4f5"
-                    state: bp.face.state || "idle"
+                    state: !bridge.connected ? "offline" : bp.face.state || "idle"
+                    personality: bp.ident.personality || bp.bot.personality || ""
                 }
                 Text { Layout.alignment: Qt.AlignHCenter; text: bp.ident.name || bp.bot.name || ""; color: Tokens.fg
                        font.family: Theme.fontSans; font.pixelSize: 17; font.weight: Font.DemiBold }

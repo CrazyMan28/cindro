@@ -2,6 +2,8 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import "WidgetState.js" as WidgetState
+import "Configuration.js" as Configuration
 
 Rectangle {
     id: setup
@@ -11,6 +13,8 @@ Rectangle {
     property var setupData: ({})
     property var messages: []
     property var known: ({})
+    property var widgetDrafts: ({})
+    property var widgetStates: ({})
     property var cardEdits: ({})
     property int lastSeq: -1
     property string errorText: ""
@@ -20,25 +24,35 @@ Rectangle {
     property var login: ({})
     property string qrSvg: ""
     property var voices: []
+    property var standingBots: []
     property string voiceError: ""
     property bool modelOpen: false
     property bool progressOpen: false
     property var modelProposal: ({})
+    property string reviewCardId: ""
+    readonly property bool reviewing: !!reviewCardId
+    readonly property var reviewCard: reviewing ? (setupData.cards || {})[reviewCardId] || {} : {}
     readonly property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
-    readonly property string sid: setupData.session_id || ""
+    readonly property string sid: (reviewing ? reviewCard.review_session : setupData.session_id) || ""
     readonly property var executive: setupData.executive || {}
     readonly property var face: executive.face || {}
     readonly property var selection: setupData.selection || {}
     readonly property var cards: (setupData.card_order || []).map(id => setupData.cards[id])
-        .filter(c => c.status === "pending").concat(progressOpen ? [{id: "", kind: "progress"}] : [])
-    readonly property var bodies: ["blob", "circle", "drop", "star", "flower", "cloud", "clover"]
-    readonly property var colours: ["#f4f4f5", "#8ab4f8", "#c7a3ff", "#fb7185", "#fbbf24", "#74d7ad"]
-
+        .filter(c => c && c.status === "pending" && (reviewing ? c.id === reviewCardId : !c.review_session))
+        .concat(progressOpen && !reviewing ? [{id: "", kind: "progress"}] : [])
+    property var firstAppearance: ({})
+    function editCard(id, key, value) {
+        cardEdits = Object.assign({}, cardEdits, {[id]: Object.assign({}, cardEdits[id] || {}, {[key]: value})})
+    }
     function call(method, params) {
         errorText = ""
         bridge.onboarding("onboarding." + method, params || {})
     }
     function mergeEvent(event, seq, live) {
+        if (event.kind === "widget_state" && event.card_id && event.values) {
+            widgetStates = Object.assign({}, widgetStates, {[event.card_id]: event.values})
+            return
+        }
         if (seq >= 0 && known[seq]) return
         if (seq >= 0) {
             known[seq] = true
@@ -52,9 +66,29 @@ Rectangle {
             }
             if (event.role === "assistant" && live) partial = ""
         }
+        if (event.kind === "chat_card" && event.card_type === "widget" && event.card_id && event.spec) {
+            const next = messages.slice()
+            const at = next.findIndex(row => row.cardId === event.card_id)
+            const row = { seq: event.origin_seq >= 0 ? event.origin_seq : seq,
+                          revision: seq, cardId: event.card_id, title: event.title || "", spec: event.spec }
+            if (at < 0)
+                next.push(row)
+            else if (next[at].revision <= seq) {
+                if (widgetStates[event.card_id]) {
+                    const current = WidgetState.keepUnchangedBindings(next[at].spec, event.spec, widgetStates[event.card_id])
+                    widgetStates = Object.assign({}, widgetStates, {[event.card_id]: current})
+                }
+                next[at] = row
+            }
+            messages = next.sort((a, b) => a.seq - b.seq)
+        }
+        if (event.kind === "attachment" && event.file_id
+                && !messages.some(row => row.attachment && row.attachment.file_id === event.file_id)) {
+            messages = messages.concat([{seq: seq, attachment: event}]).sort((a, b) => a.seq - b.seq)
+        }
         if (live) {
             if (event.kind === "turn_started") { busy = true; partial = ""; errorText = "" }
-            if (event.kind === "message_delta") partial = event.text || ""
+            if (event.kind === "message_delta") partial = (partial + (event.text || "")).slice(0, 12000)
             if (event.kind === "error") errorText = event.message || qsTr("The provider could not complete this turn.")
             if (event.kind === "final" || event.kind === "error") { busy = false; waiting = false; partial = "" }
         }
@@ -67,7 +101,7 @@ Rectangle {
         bridge.sendOnboarding(text)
     }
     function review(card, action, changes) {
-        call("card", {card_id: card.id, action: action, changes: changes || {}})
+        call("card", {card_id: card.id, card_revision: card.revision ?? 1, action: action, changes: changes || {}})
     }
 
     onMessagesChanged: {
@@ -88,26 +122,47 @@ Rectangle {
         })
     }
     onSidChanged: {
+        if (reviewing) return
         known = ({})
+        widgetDrafts = ({})
+        widgetStates = ({})
         cardEdits = ({})
         messages = []
         lastSeq = -1
         bridge.watchOnboarding(sid)
         if (sid) bridge.onboardingHistory(-1)
     }
-    Component.onCompleted: if (!demo) call("get")
+    Component.onCompleted: if (!demo) {
+        call("get")
+        if (bridge.connected) bridge.teamCall("bots.list", {})
+    }
     Component.onDestruction: bridge.watchOnboarding("")
     Connections {
         target: bridge
         function onConnectedChanged() {
             if (bridge.connected) {
                 setup.call("get")
-                bridge.onboardingHistory(setup.lastSeq)
+                bridge.teamCall("bots.list", {})
+                if (!setup.reviewing) bridge.onboardingHistory(setup.lastSeq)
             } else setup.waiting = false
         }
         function onOnboardingState(incoming, error) {
             if (error) { setup.errorText = error; setup.waiting = false; return }
             if (!incoming.phase || (setup.setupData.rev || 0) > incoming.rev) return
+            const edits = Object.assign({}, setup.cardEdits)
+            for (const id of Object.keys(edits)) {
+                const before = (setup.setupData.cards || {})[id] || {}
+                const after = (incoming.cards || {})[id]
+                if (!after || after.status !== "pending") {
+                    delete edits[id]
+                    continue
+                }
+                const remaining = Object.assign({}, edits[id])
+                for (const key of Object.keys(remaining))
+                    if (before[key] !== after[key]) delete remaining[key]
+                edits[id] = remaining
+            }
+            setup.cardEdits = edits
             setup.setupData = incoming
             setup.busy = incoming.busy || false
         }
@@ -119,6 +174,10 @@ Rectangle {
                 bridge.onboardingHistory(events[events.length - 1].seq)
         }
         function onPairingStarted(svg, code, payload, exp) { setup.qrSvg = svg }
+        function onTeamChanged() { if (bridge.connected) bridge.teamCall("bots.list", {}) }
+        function onTeamResult(method, result, error) {
+            if (method === "bots.list" && !error) setup.standingBots = (result.bots || []).filter(bot => bot.kind !== "worker" && !bot.archived)
+        }
         function onVoicesListed(rows) { setup.voices = rows }
         function onVoiceCloneResult(ok, error) { setup.voiceError = ok ? "" : error }
         function onIntelResult(method, result, error) {
@@ -131,7 +190,7 @@ Rectangle {
     Timer {
         interval: 10500
         repeat: true
-        running: bridge.connected && (!setup.sid || setup.modelOpen)
+        running: bridge.connected && !setup.reviewing && (!setup.sid || setup.modelOpen)
         onTriggered: bridge.onboarding("onboarding.get")
     }
 
@@ -175,8 +234,8 @@ Rectangle {
         id: picker
         property var initial: ({})
         readonly property var providers: setup.setupData.providers || []
-        property string providerId: initial.provider || ""
-        property string modelId: initial.model || ""
+        property string providerId: initial.provider || (providers.find(row => row.available && row.models?.length) || {}).id || ""
+        property string modelId: initial.model || (models[0] || {}).id || ""
         property string effort: initial.effort || ""
         readonly property var provider: providers.find(row => row.id === providerId) || {}
         readonly property var models: provider.models || []
@@ -185,37 +244,31 @@ Rectangle {
         readonly property bool valid: !!provider.available && !!currentModel.id && efforts.indexOf(effort) >= 0
         function value() { return {provider: providerId, model: modelId, effort: effort} }
 
-        SetupChoice {
-            Layout.fillWidth: true
-            Accessible.name: qsTr("AI provider")
-            model: picker.providers
-            textRole: "label"
-            currentIndex: picker.providers.findIndex(row => row.id === picker.providerId)
-            displayText: currentIndex >= 0 ? currentText : qsTr("Choose an AI provider")
-            onActivated: function(i) {
-                picker.providerId = picker.providers[i].id
-                picker.modelId = ""
+        ModelChoice {
+            label: qsTr("Provider")
+            key: picker.providerId
+            options: picker.providers.map(row => ({key: row.id, label: row.label}))
+            onPicked: value => {
+                picker.providerId = value
+                picker.modelId = (picker.models[0] || {}).id || ""
                 picker.effort = ""
             }
         }
         Copy { visible: !!picker.provider.status; text: picker.provider.status || "" }
-        SetupChoice {
-            Layout.fillWidth: true
-            Accessible.name: qsTr("AI model")
+        ModelChoice {
+            label: qsTr("Model")
+            key: picker.modelId
             enabled: picker.models.length > 0
-            model: picker.models
-            textRole: "label"
-            currentIndex: picker.models.findIndex(row => row.id === picker.modelId)
-            displayText: currentIndex >= 0 ? currentText : qsTr("Choose a model")
-            onActivated: function(i) { picker.modelId = picker.models[i].id; picker.effort = "" }
+            searchable: true
+            options: picker.models.map(row => ({key: row.id, label: row.label}))
+            onPicked: value => { picker.modelId = value; picker.effort = "" }
         }
-        SetupChoice {
-            Layout.fillWidth: true
+        ModelChoice {
             visible: picker.efforts.length > 1
-            Accessible.name: qsTr("Reasoning effort")
-            model: picker.efforts.map(effort => effort || qsTr("Default reasoning effort"))
-            currentIndex: picker.efforts.indexOf(picker.effort)
-            onActivated: function(i) { picker.effort = picker.efforts[i] }
+            label: qsTr("Reasoning effort")
+            key: picker.effort
+            options: picker.efforts.map(value => ({key: value, label: Configuration.reasoningLabel(value)}))
+            onPicked: value => picker.effort = value
         }
     }
 
@@ -233,14 +286,17 @@ Rectangle {
             }
             ColumnLayout {
                 Layout.fillWidth: true
-                Copy { text: setup.executive.name || qsTr("Executive setup"); font.weight: Font.DemiBold }
-                Copy { text: [setup.selection.model, "cindro-core"].filter(Boolean).join(" · "); color: Tokens.mut; font.pixelSize: 12 }
+                Copy { text: setup.reviewing ? qsTr("Specialist proposal") : setup.executive.name || qsTr("Executive setup"); font.weight: Font.DemiBold }
+                Copy { text: setup.reviewing ? qsTr("Review the companion’s configuration") : setup.busy ? qsTr("Getting your companion ready") : qsTr("Companion setup"); color: Tokens.mut; font.pixelSize: 12 }
             }
             Btn {
-                text: qsTr("Finish later")
+                text: setup.reviewing ? qsTr("Close") : qsTr("Finish later")
                 small: true
-                enabled: bridge.connected
-                onClicked: setup.call("suspend")
+                enabled: setup.reviewing || bridge.connected
+                onClicked: {
+                    if (setup.reviewing) setup.finished()
+                    else setup.call("suspend")
+                }
             }
         }
 
@@ -255,54 +311,32 @@ Rectangle {
                 x: Math.max(0, (scroll.availableWidth - width) / 2)
                 spacing: 12
                 ColumnLayout {
-                    visible: !setup.sid
+                    visible: !setup.reviewing && !setup.sid
                     Layout.fillWidth: true
                     spacing: 10
-                    BotFace {
-                        Layout.alignment: Qt.AlignHCenter
-                        size: 116
-                        track: true
-                        bodyName: bodyPicker.currentText || "blob"
-                        color: /^#[0-9a-fA-F]{6}$/.test(colourField.text) ? colourField.text : "#f4f4f5"
-                        state: "sleeping"
+                    Copy {
+                        text: qsTr("Make Cindro yours")
+                        font.pixelSize: 28
+                        font.weight: Font.DemiBold
                     }
-                    Copy { text: qsTr("Choose your executive’s appearance and model"); font.pixelSize: 18 }
-                    SetupChoice {
-                        id: bodyPicker
+                    BotAppearance {
+                        id: firstLook
                         Layout.fillWidth: true
-                        Accessible.name: qsTr("Body")
-                        model: setup.bodies
-                        currentIndex: Math.max(0, setup.bodies.indexOf(setup.face.body || "blob"))
-                    }
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 6
-                        Repeater {
-                            model: setup.colours
-                            delegate: RoundButton {
-                                required property string modelData
-                                Accessible.name: qsTr("Colour %1").arg(modelData)
-                                text: colourField.text === modelData ? "✓" : ""
-                                width: 32; height: 32
-                                background: Rectangle { radius: 16; color: parent.modelData }
-                                onClicked: colourField.text = modelData
-                            }
-                        }
-                    }
-                    SetupField {
-                        id: colourField
-                        Layout.fillWidth: true
-                        Accessible.name: qsTr("Hex colour")
-                        text: setup.face.colour || "#f4f4f5"
-                        placeholderText: "#rrggbb"
+                        name: setup.executive.name || qsTr("Cindro")
+                        body: setup.firstAppearance.body || setup.face.body || "blob"
+                        colour: setup.firstAppearance.colour || setup.face.colour || "#f4f4f5"
+                        personality: setup.firstAppearance.personality || setup.executive.personality || qsTr("Calm & direct")
+                        onEdited: (key, value) => setup.firstAppearance = Object.assign({}, setup.firstAppearance, {[key]: value})
                     }
                     ProviderPicker { id: firstModel; Layout.fillWidth: true }
                     RowLayout {
                         Layout.fillWidth: true
                         Btn {
                             text: qsTr("Wake executive")
-                            enabled: bridge.connected && firstModel.valid && /^#[0-9a-fA-F]{6}$/.test(colourField.text)
-                            onClicked: setup.call("start", Object.assign(firstModel.value(), {body: bodyPicker.currentText, colour: colourField.text}))
+                            variant: "pri"
+                            enabled: bridge.connected && firstModel.valid
+                            onClicked: setup.call("start", Object.assign(firstModel.value(),
+                                {body: firstLook.body, colour: firstLook.colour, personality: firstLook.personality}))
                         }
                         Btn {
                             small: true
@@ -314,13 +348,13 @@ Rectangle {
                 ColumnLayout {
                     Layout.fillWidth: true
                     visible: setup.modelOpen
-                    ProviderPicker { id: replacement; visible: !!setup.sid; Layout.fillWidth: true; initial: setup.modelProposal.id ? setup.modelProposal : setup.selection }
+                    ProviderPicker { id: replacement; visible: !setup.reviewing && !!setup.sid; Layout.fillWidth: true; initial: setup.modelProposal.id ? setup.modelProposal : setup.selection }
                     Flow {
                         Layout.fillWidth: true
                         spacing: 6
                         Btn {
                             text: qsTr("Switch model")
-                            visible: !!setup.sid
+                            visible: !setup.reviewing && !!setup.sid
                             enabled: replacement.valid && !setup.busy
                             onClicked: {
                                 if (setup.modelProposal.id)
@@ -341,27 +375,71 @@ Rectangle {
                 }
                 Repeater {
                     model: setup.messages
-                    delegate: Rectangle {
-                        id: bubble
+                    delegate: Loader {
+                        id: row
                         required property var modelData
                         Layout.fillWidth: true
-                        implicitHeight: bubbleText.implicitHeight + 24
-                        radius: 12
-                        color: modelData.role === "user" ? Tokens.s3 : Tokens.s1
-                        ColumnLayout {
-                            id: bubbleText
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 12
-                            Copy { text: bubble.modelData.role === "user" ? qsTr("You") : setup.executive.name || qsTr("Executive"); color: Tokens.mut; font.pixelSize: 12 }
-                            Copy { text: bubble.modelData.text }
+                        readonly property bool inViewport: setup.visible && scroll.contentItem
+                            && y + height > scroll.contentItem.contentY
+                            && y < scroll.contentItem.contentY + scroll.availableHeight
+                        sourceComponent: modelData.spec ? widgetRow : modelData.attachment ? attachmentRow : messageRow
+                        Component {
+                            id: widgetRow
+                            ChatWidget {
+                                widgetId: row.modelData.cardId
+                                sessionId: setup.sid
+                                title: row.modelData.title
+                                spec: row.modelData.spec
+                                published: true
+                                presentationActive: row.inViewport
+                                draft: setup.widgetDrafts[widgetId] || {}
+                                liveValues: setup.widgetStates[widgetId] || {}
+                                onDraftChangedByUser: function(values) {
+                                    setup.widgetDrafts = Object.assign({}, setup.widgetDrafts, {[widgetId]: values})
+                                }
+                            }
+                        }
+                        Component {
+                            id: attachmentRow
+                            ChatAttachment {
+                                sessionId: setup.sid
+                                loadPreview: row.inViewport
+                                attachment: row.modelData.attachment
+                            }
+                        }
+                        Component {
+                            id: messageRow
+                            Rectangle {
+                                implicitHeight: bubbleText.implicitHeight + 24
+                                radius: Theme.radius
+                                color: row.modelData.role === "user" ? Theme.surfaceStrong : Theme.panel
+                                ColumnLayout {
+                                    id: bubbleText
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 12
+                                    spacing: 6
+                                    Copy { text: row.modelData.role === "user" ? qsTr("You") : setup.executive.name || qsTr("Executive"); color: Theme.textMuted; font.pixelSize: 12 }
+                                    Copy {
+                                        visible: row.modelData.role === "user"
+                                        text: row.modelData.text.slice(0, 12000)
+                                        font.pixelSize: Math.round(14 * Theme.chatScale)
+                                    }
+                                    ChatMarkdown {
+                                        visible: row.modelData.role !== "user"
+                                        Layout.fillWidth: true
+                                        markdown: visible ? row.modelData.text : ""
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                Copy {
+                ChatMarkdown {
+                    Layout.fillWidth: true
                     visible: !!setup.partial
-                    text: setup.partial
+                    markdown: setup.partial
                 }
                 Copy {
                     visible: setup.busy && !setup.partial
@@ -376,6 +454,13 @@ Rectangle {
                         ask: modelData
                         bot: setup.executive
                     }
+                }
+                Copy {
+                    visible: setup.reviewing && !!setup.setupData.phase && setup.cards.length === 0
+                    text: setup.reviewCard.status === "applied" ? qsTr("This companion has joined your team.")
+                        : setup.reviewCard.status === "dismissed" ? qsTr("You dismissed this proposal.")
+                        : qsTr("This proposal is no longer available.")
+                    color: Tokens.mut
                 }
                 Repeater {
                     id: proposalItems
@@ -428,32 +513,43 @@ Rectangle {
                                 text: proposal.modelData.reason || qsTr("From this conversation")
                                 color: Tokens.mut
                             }
-                            BotFace {
+                            BotAppearance {
                                 visible: ["identity", "bot", "bot_update"].includes(proposal.kind)
-                                size: 56
-                                bodyName: proposal.changes.body || proposal.modelData.body || setup.face.body || "blob"
-                                readonly property string choice: proposal.changes.colour || proposal.modelData.colour || setup.face.colour || "#f4f4f5"
-                                color: /^#[0-9a-fA-F]{6}$/.test(choice) ? choice : "#f4f4f5"
+                                Layout.fillWidth: true
+                                name: proposal.changes.name ?? proposal.modelData.name ?? setup.executive.name ?? ""
+                                body: proposal.changes.body ?? proposal.modelData.body ?? setup.face.body ?? "blob"
+                                colour: proposal.changes.colour ?? proposal.modelData.colour ?? setup.face.colour ?? "#f4f4f5"
+                                personality: proposal.changes.personality ?? proposal.modelData.personality ?? ""
+                                editShape: proposal.kind !== "bot_update" || proposal.modelData.body !== undefined
+                                editColour: proposal.kind !== "bot_update" || proposal.modelData.colour !== undefined
+                                editPersonality: proposal.kind !== "bot_update" || proposal.modelData.personality !== undefined
+                                onEdited: (key, value) => setup.editCard(proposal.modelData.id, key, value)
                             }
                             Repeater {
-                                model: proposal.editable.filter(k => !["identity", "bot_update"].includes(proposal.kind) || proposal.modelData[k] !== undefined)
+                                model: proposal.editable.filter(k => ["name", "user_name", "personality", "text", "reason", "responsibilities"].includes(k)
+                                    && (!["identity", "bot_update"].includes(proposal.kind) || proposal.modelData[k] !== undefined))
                                 delegate: ColumnLayout {
                                     id: fieldRow
                                     required property string modelData
                                     Layout.fillWidth: true
-                                    Copy { text: fieldRow.modelData.replace(/_/g, " "); color: Tokens.mut; font.pixelSize: 12 }
+                                    readonly property string label: ({
+                                        name: qsTr("Name"), user_name: qsTr("What should your companion call you?"),
+                                        personality: qsTr("Describe the personality"), text: qsTr("Memory"),
+                                        reason: qsTr("Why this is needed"), responsibilities: qsTr("Responsibilities")
+                                    })[modelData]
+                                    Copy { text: fieldRow.label; color: Tokens.mut; font.pixelSize: 12 }
                                     SetupField {
                                         Layout.fillWidth: true
-                                        Accessible.name: fieldRow.modelData.replace(/_/g, " ")
+                                        Accessible.name: fieldRow.label
                                         text: proposal.changes[fieldRow.modelData] ?? proposal.modelData[fieldRow.modelData] ?? ""
-                                        onTextEdited: {
-                                            const edits = Object.assign({}, setup.cardEdits)
-                                            edits[proposal.modelData.id] =
-                                                Object.assign({}, proposal.changes, {[fieldRow.modelData]: text})
-                                            setup.cardEdits = edits
-                                        }
+                                        onTextEdited: setup.editCard(proposal.modelData.id, fieldRow.modelData, text)
                                     }
                                 }
+                            }
+                            Copy {
+                                visible: proposal.kind === "bot"
+                                text: qsTr("Starts supervised. You can review access to tools and accounts separately.")
+                                color: Tokens.mut
                             }
                             ProviderPicker {
                                 id: botModel
@@ -461,19 +557,54 @@ Rectangle {
                                 Layout.fillWidth: true
                                 initial: proposal.modelData
                             }
-                            SetupChoice {
+                            RowLayout {
                                 visible: proposal.kind === "bot" || (proposal.kind === "bot_update" && proposal.modelData.voice_id !== undefined)
+                                Layout.fillWidth: true
+                                Component.onCompleted: if (visible && !setup.voices.length) bridge.listVoices()
+                                SetupChoice {
+                                id: specialistVoice
                                 Layout.fillWidth: true
                                 Accessible.name: qsTr("Specialist voice")
                                 model: [{id: "", label: qsTr("Default voice")}].concat(setup.voices)
                                 textRole: "label"
                                 currentIndex: model.findIndex(v => v.id === (proposal.changes.voice_id ?? proposal.modelData.voice_id ?? ""))
                                 displayText: currentIndex >= 0 ? currentText : qsTr("Choose a specialist voice")
-                                Component.onCompleted: if (visible && !setup.voices.length) bridge.listVoices()
-                                onActivated: function(i) {
-                                    const edits = Object.assign({}, setup.cardEdits)
-                                    edits[proposal.modelData.id] = Object.assign({}, proposal.changes, {voice_id: model[i].id})
-                                    setup.cardEdits = edits
+                                onActivated: i => setup.editCard(proposal.modelData.id, "voice_id", model[i].id)
+                                }
+                                Btn {
+                                    text: qsTr("Play voice")
+                                    enabledBtn: specialistVoice.currentIndex > 0
+                                    onClicked: bridge.previewVoice(specialistVoice.model[specialistVoice.currentIndex].id)
+                                }
+                            }
+                            ScheduleTime {
+                                id: briefingTime
+                                visible: proposal.kind === "briefing"
+                                Layout.fillWidth: true
+                                time: proposal.changes.time ?? proposal.modelData.time ?? "09:00"
+                                days: proposal.changes.days ?? proposal.modelData.days ?? "daily"
+                                zone: proposal.changes.tz ?? proposal.modelData.tz ?? ""
+                                onChanged: (key, value) => setup.editCard(proposal.modelData.id, key, value)
+                            }
+                            ColumnLayout {
+                                visible: proposal.kind === "connector_access" || proposal.kind === "bot_permission"
+                                Layout.fillWidth: true
+                                Copy {
+                                    text: (setup.standingBots.find(bot => bot.id === proposal.modelData.bot_id) || {}).name || qsTr("Companion")
+                                    color: Tokens.fg
+                                }
+                                Copy {
+                                    text: proposal.kind === "connector_access"
+                                        ? Configuration.scopeLabel(proposal.modelData.scope)
+                                        : Configuration.toolLabel(proposal.modelData.tool)
+                                    color: Tokens.mut
+                                }
+                                Seg {
+                                    options: proposal.kind === "connector_access"
+                                        ? [["grant", qsTr("Allow access")], ["revoke", qsTr("Revoke access")]]
+                                        : [["ask", qsTr("Ask first")], ["deny", qsTr("Block")]]
+                                    value: proposal.changes.decision ?? proposal.modelData.decision ?? ""
+                                    onPicked: value => setup.editCard(proposal.modelData.id, "decision", value)
                                 }
                             }
                             Loader {
@@ -482,7 +613,7 @@ Rectangle {
                                 Layout.fillWidth: true
                                 sourceComponent: proposal.kind === "connections" ? connections : proposal.kind === "workspace" ? workspaces : devices
                             }
-                            Component { id: connections; ConnectionsCard {} }
+                            Component { id: connections; ConnectionsCard { requestContext: proposal.modelData } }
                             Component { id: devices; DevicesCard {} }
                             Component {
                                 id: workspaces
@@ -562,8 +693,13 @@ Rectangle {
                                     visible: proposal.editable.length > 0
                                     text: proposal.kind === "bot" ? qsTr("Hire specialist") : qsTr("Apply")
                                     enabled: !botModel.visible || botModel.valid
-                                    onClicked: setup.review(proposal.modelData, "apply", botModel.visible
-                                        ? Object.assign({}, proposal.changes, botModel.value()) : proposal.changes)
+                                    onClicked: {
+                                        let changes = proposal.changes
+                                        if (botModel.visible) changes = Object.assign({}, changes, botModel.value())
+                                        if (proposal.kind === "briefing")
+                                            changes = Object.assign({}, changes, {time: briefingTime.time, days: briefingTime.days, tz: briefingTime.zone})
+                                        setup.review(proposal.modelData, "apply", changes)
+                                    }
                                 }
                                 Btn {
                                     visible: proposal.kind === "model"
@@ -579,8 +715,8 @@ Rectangle {
                                 Btn {
                                     visible: proposal.kind === "voice" && voicePicker.currentIndex >= 0
                                     text: qsTr("Use voice")
-                                    onClicked: setup.call("card", {card_id: proposal.modelData.id, action: "apply",
-                                        voice: setup.voices[voicePicker.currentIndex].id})
+                                    onClicked: setup.call("card", {card_id: proposal.modelData.id, card_revision: proposal.modelData.revision ?? 1,
+                                        action: "apply", voice: setup.voices[voicePicker.currentIndex].id})
                                 }
                                 Btn {
                                     readonly property var sections: ({permissions: "permissions",
@@ -608,7 +744,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.maximumWidth: 840
             Layout.alignment: Qt.AlignHCenter
-            visible: !!setup.sid
+            visible: !setup.reviewing && !!setup.sid
             SetupField {
                 id: composer
                 Layout.fillWidth: true
@@ -626,7 +762,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.maximumWidth: 840
             Layout.alignment: Qt.AlignHCenter
-            visible: !!setup.sid
+            visible: !setup.reviewing && !!setup.sid
             spacing: 6
             Btn { small: true; text: qsTr("Model"); onClicked: { setup.modelProposal = ({}); setup.modelOpen = !setup.modelOpen } }
             Btn { small: true; text: qsTr("Progress"); onClicked: setup.progressOpen = !setup.progressOpen }

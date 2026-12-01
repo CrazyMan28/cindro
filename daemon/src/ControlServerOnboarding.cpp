@@ -71,7 +71,7 @@ QJsonObject cleanCard(const QJsonObject &input, bool strict = false)
         {QStringLiteral("memory_remove"), {QStringLiteral("memory_id"), QStringLiteral("reason")}},
         {QStringLiteral("briefing"), {QStringLiteral("time"), QStringLiteral("days"), QStringLiteral("tz")}},
         {QStringLiteral("objective"), {QStringLiteral("objective"), QStringLiteral("status")}},
-        {QStringLiteral("connections"), {}}, {QStringLiteral("pair"), {}}, {QStringLiteral("device"), {}},
+        {QStringLiteral("connections"), {QStringLiteral("service"), QStringLiteral("bot_id"), QStringLiteral("purpose")}}, {QStringLiteral("pair"), {}}, {QStringLiteral("device"), {}},
         {QStringLiteral("voice"), {}}, {QStringLiteral("workspace"), {}}, {QStringLiteral("permissions"), {}},
         {QStringLiteral("automation"), {}}, {QStringLiteral("memory_review"), {}}, {QStringLiteral("progress"), {}}
     };
@@ -578,41 +578,87 @@ void ControlServer::filterOnboardingEvent(const QString &id, NormalizedBrainEven
     event.fields.insert(QStringLiteral("text"), Redactor::redact(visible.join(QLatin1Char('\n')).trimmed()));
 }
 
-QJsonObject ControlServer::presentOnboardingCard(const QString &sid, const QJsonObject &proposal)
+QJsonObject ControlServer::presentOnboardingCard(const QString &sid, const QJsonObject &proposal, bool standingReview)
 {
     const auto refuse = [&](const QString &code, const QString &message) {
         m_audit.record(QStringLiteral("onboarding.card.present"), false, QStringLiteral("low"), code, sid);
         return QJsonObject{{QStringLiteral("published"), false}, {QStringLiteral("error"), message}};
     };
-    if (!isActiveOnboarding(sid) || m_emergency.isEngaged())
-        return refuse(QStringLiteral("inactive"), QStringLiteral("Setup must be active to present a card."));
-    QJsonObject card = cleanCard(proposal, true);
-    if (card.isEmpty())
+    const auto conversation = m_store.get(sid);
+    const bool authorized = standingReview
+        ? conversation && gatewayTeamAllowed(*conversation) && m_store.standingSession(kExec) == sid
+        : isActiveOnboarding(sid);
+    if (!authorized || m_emergency.isEngaged())
+        return refuse(QStringLiteral("inactive"), QStringLiteral("This conversation cannot present that review."));
+    if (standingReview)
+        onboardingState();
+    QJsonObject input = proposal;
+    const QString replacementId = input.take(QStringLiteral("replace_card_id")).toString();
+    QJsonObject card = cleanCard(input, true);
+    if (card.isEmpty() || (standingReview && str(card, "kind") != QStringLiteral("bot")))
         return refuse(QStringLiteral("invalid_fields"), QStringLiteral("Use a supported card kind and valid text fields."));
+    if (standingReview)
+        card.insert(QStringLiteral("review_session"), sid);
+    if (str(card, "kind") == QStringLiteral("connections")) {
+        const QString service = str(card, "service");
+        const QString botId = str(card, "bot_id");
+        const auto bot = m_team.bot(botId);
+        if ((!service.isEmpty() && !QStringList{QStringLiteral("calendar"), QStringLiteral("gmail"),
+                QStringLiteral("drive"), QStringLiteral("github"), QStringLiteral("canvas")}.contains(service)) ||
+            (!botId.isEmpty() && (!bot || bot->archived || bot->kind == QStringLiteral("worker"))))
+            return refuse(QStringLiteral("invalid_connector"), QStringLiteral("Choose a supported service and a standing companion."));
+    }
     if (str(card, "kind") == QStringLiteral("bot")) {
         if (str(card, "name").isEmpty() || str(card, "name").size() > 40 ||
             str(card, "responsibilities").isEmpty() || str(card, "personality").size() > 240)
             return refuse(QStringLiteral("invalid_specialist"),
                           QStringLiteral("Give the specialist a name and responsibilities; keep personality under 240 characters."));
+        if (str(card, "personality").isEmpty())
+            card.insert(QStringLiteral("personality"), QStringLiteral("Calm & direct"));
         if (!kBodies.contains(str(card, "body")))
             card.insert(QStringLiteral("body"), QStringLiteral("blob"));
         if (!validColour(str(card, "colour")))
             card.insert(QStringLiteral("colour"), QStringLiteral("#9aa0a6"));
-        const QJsonObject selection = m_onboarding.value(QStringLiteral("selection")).toObject();
         if (str(card, "provider").isEmpty() || str(card, "model").isEmpty()) {
+            const auto profile = m_modelProfiles.resolve(kExec, QStringLiteral("executive"));
+            const QJsonObject selection = standingReview && profile ? profile->toJson()
+                : m_onboarding.value(QStringLiteral("selection")).toObject();
             for (const auto &key : {QStringLiteral("provider"), QStringLiteral("model"), QStringLiteral("effort")})
-                card.insert(key, selection.value(key));
+                if (selection.value(key).isString()) card.insert(key, selection.value(key));
         }
     }
     QJsonObject next = m_onboarding;
     QJsonObject cards = next.value(QStringLiteral("cards")).toObject();
     QJsonArray order = next.value(QStringLiteral("card_order")).toArray();
+    if (!replacementId.isEmpty()) {
+        const QJsonObject previous = cards.value(replacementId).toObject();
+        if (str(previous, "status") != QStringLiteral("pending") || str(previous, "kind") != str(card, "kind") ||
+            str(previous, "review_session") != str(card, "review_session"))
+            return refuse(QStringLiteral("invalid_replacement"), QStringLiteral("Choose an open proposal of the same kind."));
+        for (const auto &pending : std::as_const(m_pendingApprovals)) {
+            const auto held = pending.payload.value(QStringLiteral("onboarding_card")).toObject();
+            if (str(held, "card_id") == replacementId && pending.expiresAt > QDateTime::currentMSecsSinceEpoch())
+                return refuse(QStringLiteral("approval_pending"), QStringLiteral("This proposal is already awaiting your approval."));
+        }
+        card.insert(QStringLiteral("id"), replacementId);
+        card.insert(QStringLiteral("status"), QStringLiteral("pending"));
+        card.insert(QStringLiteral("revision"), previous.value(QStringLiteral("revision")).toInt(1) + 1);
+        cards.insert(replacementId, card);
+        next.insert(QStringLiteral("cards"), cards);
+        if (!saveOnboarding(next))
+            return refuse(QStringLiteral("store_error"), QStringLiteral("Cindro could not save the revised proposal."));
+        m_cardPresentedThisTurn.insert(sid);
+        publishOnboarding();
+        m_audit.record(QStringLiteral("onboarding.card.present"), true, QStringLiteral("low"), str(card, "kind"), sid);
+        return {{QStringLiteral("published"), true}, {QStringLiteral("card_id"), replacementId}};
+    }
     for (const auto &value : cards) {
         QJsonObject previous = value.toObject();
         if (str(previous, "status") != QStringLiteral("pending"))
             continue;
         const auto id = previous.take(QStringLiteral("id"));
         previous.remove(QStringLiteral("status"));
+        previous.remove(QStringLiteral("revision"));
         if (previous == card) {
             m_cardPresentedThisTurn.insert(sid);
             publishOnboarding();
@@ -631,6 +677,7 @@ QJsonObject ControlServer::presentOnboardingCard(const QString &sid, const QJson
     const QString cardId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     card.insert(QStringLiteral("id"), cardId);
     card.insert(QStringLiteral("status"), QStringLiteral("pending"));
+    card.insert(QStringLiteral("revision"), 1);
     cards.insert(cardId, card);
     order.append(cardId);
     next.insert(QStringLiteral("cards"), cards);
@@ -640,7 +687,8 @@ QJsonObject ControlServer::presentOnboardingCard(const QString &sid, const QJson
     m_cardPresentedThisTurn.insert(sid);
     publishOnboarding();
     publishLifecycleEvent(sid, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard,
-        {{QStringLiteral("card_id"), cardId}, {QStringLiteral("card_type"), QStringLiteral("setup_review")},
+        {{QStringLiteral("card_id"), cardId},
+         {QStringLiteral("card_type"), standingReview ? QStringLiteral("specialist_review") : QStringLiteral("setup_review")},
          {QStringLiteral("card"), QJsonObject{{QStringLiteral("kind"), str(card, "kind")},
                                              {QStringLiteral("name"), str(card, "name")}}}}));
     m_audit.record(QStringLiteral("onboarding.card.present"), true, QStringLiteral("low"), str(card, "kind"), sid);
@@ -1002,10 +1050,14 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
         if (start) {
             const QString body = str(params, "body");
             const QString colour = str(params, "colour");
-            if (!kBodies.contains(body) || !validColour(colour))
-                return fail(QStringLiteral("bad_request"), QStringLiteral("Choose a body and colour."));
+            const QString personality = str(params, "personality");
+            if (!kBodies.contains(body) || !validColour(colour) || personality.size() > 240 ||
+                Redactor::redact(personality) != personality || MemoryStore::looksLikeCredential(personality))
+                return fail(QStringLiteral("bad_request"), QStringLiteral("Check the companion’s shape, color and personality."));
             executive->body = body;
             executive->colour = colour;
+            if (!personality.isEmpty())
+                executive->personality = personality;
             if (!m_team.upsertBot(*executive))
                 return fail(QStringLiteral("store_error"), m_team.lastError());
         }
@@ -1074,9 +1126,9 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
         return ok();
     }
 
-    if (!row || phase != QStringLiteral("active"))
-        return fail(QStringLiteral("setup_inactive"), QStringLiteral("Resume onboarding first."));
     if (method == QStringLiteral("onboarding.objective")) {
+        if (!row || phase != QStringLiteral("active"))
+            return fail(QStringLiteral("setup_inactive"), QStringLiteral("Resume onboarding first."));
         const QString key = str(params, "objective");
         const QString status = str(params, "status");
         if (!kObjectives.contains(key) || (status != QStringLiteral("open") && status != QStringLiteral("addressed") &&
@@ -1096,6 +1148,22 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
         return fail(QStringLiteral("not_found"), QStringLiteral("This proposal is no longer available."));
     if (str(card, "status") != QStringLiteral("pending"))
         return ok();
+    const QString reviewSession = str(card, "review_session");
+    if (!reviewSession.isEmpty()) {
+        const auto review = m_store.get(reviewSession);
+        if (str(card, "kind") != QStringLiteral("bot") || !review ||
+            !gatewayTeamAllowed(*review) || m_store.standingSession(kExec) != reviewSession ||
+            (proofVerified && str(params, "review_session") != reviewSession))
+            return fail(QStringLiteral("stale_proposal"), QStringLiteral("This proposal no longer belongs to the executive conversation."));
+    } else if (!row || phase != QStringLiteral("active")) {
+        return fail(QStringLiteral("setup_inactive"), QStringLiteral("Resume onboarding first."));
+    }
+    const int revision = card.value(QStringLiteral("revision")).toInt(1);
+    const auto expectedRevision = params.value(QStringLiteral("card_revision"));
+    // Older clients can still review an original card. Once a proposal changes
+    // in place, require the revision the person actually saw.
+    if ((revision > 1 || !expectedRevision.isUndefined()) && expectedRevision.toInt() != revision)
+        return fail(QStringLiteral("stale_proposal"), QStringLiteral("This proposal changed. Review the latest version before continuing."));
     if (action == QStringLiteral("dismiss")) {
         card.insert(QStringLiteral("status"), QStringLiteral("dismissed"));
     } else if (action == QStringLiteral("apply")) {
@@ -1118,7 +1186,9 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
             if (!m_approvalStore.isOpen())
                 return fail(QStringLiteral("unavailable"), QStringLiteral("The approval registry is unavailable."));
             QJsonObject actionParams{{QStringLiteral("card_id"), id}, {QStringLiteral("action"), action},
-                {QStringLiteral("changes"), card}};
+                {QStringLiteral("changes"), card}, {QStringLiteral("card_revision"), revision}};
+            if (!reviewSession.isEmpty())
+                actionParams.insert(QStringLiteral("review_session"), reviewSession);
             if (kind == QStringLiteral("voice"))
                 actionParams.insert(QStringLiteral("voice"), str(params, "voice").left(80));
             for (const auto &pending : m_pendingApprovals) {
@@ -1159,8 +1229,9 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
                     .arg(str(card, "time"), str(card, "days"), str(card, "tz"));
             QJsonObject review = PolicyEngine::approvalCard(approval, decision, QStringLiteral("high"));
             review.insert(QStringLiteral("choices"), QJsonArray{QStringLiteral("once"), QStringLiteral("deny")});
-            const QString aid = registerAsk(QStringLiteral("ask"), QStringLiteral("onboarding"), sid,
-                QStringLiteral("Approve this change to executive setup: %1?").arg(title),
+            const QString aid = registerAsk(QStringLiteral("ask"), QStringLiteral("onboarding"),
+                reviewSession.isEmpty() ? sid : reviewSession,
+                QStringLiteral("Approve this change: %1?").arg(title),
                 {QStringLiteral("Approve"), QStringLiteral("Deny")}, QStringLiteral("high"),
                 {{QStringLiteral("binding"), binding}, {QStringLiteral("onboarding_card"), actionParams},
                  {QStringLiteral("card"), review}},
@@ -1199,6 +1270,9 @@ Response ControlServer::dispatchOnboarding(const Request &req, bool proofVerifie
         return fail(QStringLiteral("bad_request"), QStringLiteral("Choose apply or dismiss."));
     }
     card.insert(QStringLiteral("id"), id);
+    card.insert(QStringLiteral("revision"), revision);
+    if (!reviewSession.isEmpty())
+        card.insert(QStringLiteral("review_session"), reviewSession);
     cards.insert(id, card);
     next.insert(QStringLiteral("cards"), cards);
     return save(next);

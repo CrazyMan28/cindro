@@ -13,6 +13,8 @@ Item {
 
     required property Window win
     property bool dockedSurface: false
+    property bool nativeFrame: false
+    readonly property bool compact: nativeFrame && width < 760
     // the AppShell this bar drives (palette, voice)
     property var shell: null
     property var overview: ({})
@@ -42,7 +44,7 @@ Item {
     // drag anywhere that isn't a control
     MouseArea {
         anchors.fill: parent
-        enabled: !bar.dockedSurface
+        enabled: !bar.dockedSurface && !bar.nativeFrame
         onPressed: bar.win.startSystemMove()
         onDoubleClicked: bar.win.visibility === Window.Maximized ? bar.win.showNormal() : bar.win.showMaximized()
     }
@@ -51,21 +53,22 @@ Item {
         anchors.fill: parent
         anchors.leftMargin: 12
         anchors.rightMargin: 12
-        spacing: 12
+        spacing: bar.compact ? 6 : 12
 
         BotFace { size: 18; Layout.alignment: Qt.AlignVCenter; state: bridge.connected ? "idle" : "offline" }
         Text {
+            visible: !bar.compact
             text: bridge.assistantName && bridge.assistantName.length ? bridge.assistantName : "Cindro"
             color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold
         }
 
-        Item { Layout.fillWidth: true; Layout.minimumWidth: 8 }
+        Item { visible: !bar.compact; Layout.fillWidth: true; Layout.minimumWidth: 8 }
 
         // ---- search (opens the palette) ----
         Rectangle {
             id: search
             Layout.preferredWidth: Math.min(420, bar.width * 0.32)
-            Layout.minimumWidth: 160
+            Layout.minimumWidth: bar.nativeFrame ? 34 : 160
             implicitHeight: 26
             radius: 8
             color: Tokens.s2
@@ -74,35 +77,49 @@ Item {
             RowLayout {
                 anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 6; spacing: 8
                 Icon { name: "search"; size: 14; color: Tokens.faint }
-                Text { Layout.fillWidth: true; text: "Search everything or ask"; color: Tokens.faint; font.pixelSize: 12; font.family: Theme.fontSans; elide: Text.ElideRight }
+                Text { visible: search.width >= 90; Layout.fillWidth: true; text: "Search everything or ask"; color: Tokens.faint; font.pixelSize: 12; font.family: Theme.fontSans; elide: Text.ElideRight }
                 Rectangle {
+                    visible: !bar.nativeFrame || search.width >= 205
                     implicitWidth: kbd.implicitWidth + 10; implicitHeight: 17; radius: 5
                     color: "transparent"; border.width: 1; border.color: Tokens.line2
                     Text { id: kbd; anchors.centerIn: parent; text: "Ctrl K"; color: Tokens.mut; font.family: Theme.fontMono; font.pixelSize: 11 }
                 }
             }
-            MouseArea { id: searchMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                onClicked: if (bar.shell) bar.shell.openPalette() }
+            MouseArea {
+                id: searchMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (bar.shell) bar.shell.openPalette()
+                ToolTip.text: "Search everything or ask (Ctrl K)"
+                ToolTip.visible: containsMouse && search.width < 90
+            }
         }
 
         Item { Layout.fillWidth: true; Layout.minimumWidth: 8 }
 
         // ---- where it runs (E43.03 / E05.05) ----
         Chip {
+            id: connection
+            readonly property string description: !bridge.connected ? (bridge.outboxCount > 0 ? "Cindro Core unreachable · " + bridge.outboxCount + " waiting"
+                                                                                             : "Cindro Core unreachable · cached view")
+                    : bridge.outboxCount > 0 ? "Sending " + bridge.outboxCount + " waiting"
+                    : bridge.remote ? ("Streaming from " + (bridge.serverLabel || "Cindro Core"))
+                    : "Running on this computer"
             Layout.alignment: Qt.AlignVCenter
             kind: !bridge.connected ? "bad" : (bridge.outboxCount > 0 ? "warn" : "ok")
             icon: "server"
-            text: !bridge.connected ? (bridge.outboxCount > 0 ? "cindro-core unreachable · " + bridge.outboxCount + " waiting"
-                                                             : "cindro-core unreachable · cached view")
-                  : bridge.outboxCount > 0 ? "Sending " + bridge.outboxCount + " waiting"
-                  : bridge.remote ? ("Streaming from " + (bridge.serverLabel || "cindro-core"))
-                  : "Running on this computer"
+            text: bar.nativeFrame && bar.width < 1080 ? "" : description
+            Accessible.name: description
+            HoverHandler { id: connectionHover }
+            ToolTip.text: description
+            ToolTip.visible: text.length === 0 && connectionHover.hovered
         }
         Repeater {
             model: [["laptop", "Laptop"], ["phone", "Phone"]]
             delegate: RowLayout {
                 required property var modelData
-                visible: bar.hasDev(modelData[0])
+                visible: bar.hasDev(modelData[0]) && (!bar.nativeFrame || bar.width >= 1200)
                 spacing: 5
                 Rectangle { width: 7; height: 7; radius: 3.5
                     color: bar.devOnline(modelData[0]) ? Tokens.green : Tokens.red }
@@ -110,9 +127,10 @@ Item {
             }
         }
 
-        ModeChip { Layout.alignment: Qt.AlignVCenter }
+        ModeChip { visible: !bar.nativeFrame || bar.width >= 500; Layout.alignment: Qt.AlignVCenter }
 
         Seg {
+            visible: !bar.nativeFrame || bar.width >= 550
             small: true
             options: [["simple", "Simple"], ["detailed", "Detailed"]]
             value: Theme.detailedChat ? "detailed" : "simple"
@@ -127,7 +145,12 @@ Item {
         // ---- E11.07: STOP everything (1 click, no fingerprint, no model) ----
         Btn {
             visible: bridge.connected
-            variant: "danger"; small: true; icon: "stop"; text: "Stop"
+            variant: "danger"; small: true; icon: "stop"; text: bar.compact ? "" : "Stop"
+            Accessible.role: Accessible.Button
+            Accessible.name: "Stop all activity"
+            HoverHandler { id: stopHover }
+            ToolTip.text: "Stop all activity"
+            ToolTip.visible: bar.compact && stopHover.hovered
             onClicked: bridge.emergencyStop("stopped from the desktop title bar")
         }
 
@@ -138,15 +161,15 @@ Item {
             onClicked: bar.dockedSurface ? WindowController.undock() : WindowController.dock()
         }
         TitleButton { visible: bar.dockedSurface; glyphType: "hide"; tip: "Hide sidebar"; onClicked: WindowController.hideDock() }
-        TitleButton { visible: !bar.dockedSurface; glyphType: "min"; tip: "Minimize"; onClicked: bar.win.showMinimized() }
+        TitleButton { visible: !bar.dockedSurface && !bar.nativeFrame; glyphType: "min"; tip: "Minimize"; onClicked: bar.win.showMinimized() }
         TitleButton {
-            visible: !bar.dockedSurface
+            visible: !bar.dockedSurface && !bar.nativeFrame
             property bool maximized: bar.win.visibility === Window.Maximized
             glyphType: maximized ? "restore" : "max"
             tip: maximized ? "Restore" : "Maximize"
             onClicked: maximized ? bar.win.showNormal() : bar.win.showMaximized()
         }
-        TitleButton { glyphType: "close"; danger: true; tip: "Close"; onClicked: bar.requestClose() }
+        TitleButton { visible: !bar.nativeFrame; glyphType: "close"; danger: true; tip: "Close"; onClicked: bar.requestClose() }
     }
 
     component TitleButton: Item {

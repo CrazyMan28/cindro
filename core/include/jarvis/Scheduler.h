@@ -130,7 +130,7 @@ public:
                    const QString &profile = QString(), bool enabled = true,
                    const QString &targetRef = QString(),
                    const QString &reportThread = QString(),
-                   const QString &webhookToken = QString());
+                   const QString &webhookToken = QString(), const QString &tz = QString());
     QVector<ScheduleRow> list();
     std::optional<ScheduleRow> get(const QString &id);
     bool setEnabled(const QString &id, bool enabled);

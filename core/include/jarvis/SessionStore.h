@@ -183,6 +183,19 @@ public:
     int lastSeq(const QString &sessionId);
     bool hasUserMessage(const QString &sessionId, const QString &messageId);
 
+    // Server-authored widget revisions are scoped to a session, with the first
+    // sequence anchoring the card and the latest sequence carrying its content.
+    struct WidgetHistory {
+        int originSeq = -1;
+        qint64 updated = 0;
+        QJsonObject latest;
+    };
+    std::optional<WidgetHistory> widgetHistory(const QString &sessionId, const QString &widgetId);
+    int recentWidgetEventCount(const QString &sessionId, qint64 since);
+    QHash<QString, QJsonObject> liveWidgetBindings(const QString &sessionId);
+    QString chatWidgetSession(const QString &widgetId);
+    bool hasAttachment(const QString &sessionId, const QString &fileId);
+
     // Windowed, render-ready history for opening a chat (the "fast open" path).
     // Walks the session's events NEWEST-first and returns up to `maxItems`
     // renderable events (ascending), so opening a 10k-event session costs the

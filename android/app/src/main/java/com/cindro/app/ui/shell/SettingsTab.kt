@@ -1,9 +1,6 @@
 package com.cindro.app.ui.shell
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,16 +14,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -38,16 +40,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.protocol.Bot
-import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.theme.JarvisPalette
+import com.cindro.app.ui.face.BotAppearancePicker
 import com.cindro.app.ui.face.BotFace
+import com.cindro.app.ui.face.ColorChoices
+import com.cindro.app.ui.theme.InterfaceAppearance
+import com.cindro.app.ui.theme.appearanceScheme
+import com.cindro.app.ui.theme.isDark
+import com.cindro.app.ui.util.Biometric
+import androidx.compose.ui.platform.LocalContext
+import androidx.fragment.app.FragmentActivity
 import com.google.gson.JsonObject
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,7 +75,8 @@ val SETTINGS_ROWS = listOf(
     SettingsRow("set_appearance", "Appearance", "Simple or detailed, motion, start-up"),
     SettingsRow("set_botstudio", "Bot Studio", "Looks and personalities"),
     SettingsRow("executive_setup", "Executive setup", "Continue your setup conversation"),
-    SettingsRow("brains", "Models", "Who thinks with what, where"),
+    SettingsRow("brains", "Models", "Choose how your bots think"),
+    SettingsRow("connectors", "Connect accounts", "Manage Google, GitHub and connected services"),
     SettingsRow("phone", "Phone tools", "What the phone lets bots do"),
     SettingsRow("files", "Files", "Bot folders on cindro-core"),
     SettingsRow("memory", "Memory", "What your bots remember"),
@@ -84,7 +95,7 @@ val SETTINGS_ROWS = listOf(
 
 @Composable
 fun SettingsList(onOpen: (String) -> Unit) {
-    Column(Modifier.fillMaxSize().background(DesignTokens.bg)) {
+    Column(Modifier.fillMaxSize().background(JarvisPalette.Background)) {
         PhoneHead("Settings")
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp)) {
             SETTINGS_ROWS.forEach { r ->
@@ -93,15 +104,15 @@ fun SettingsList(onOpen: (String) -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(Modifier.size(30.dp).background(DesignTokens.s2, RoundedCornerShape(9.dp))
-                        .border(1.dp, DesignTokens.line, RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
-                        Text(r.title.take(1), color = DesignTokens.mut, fontSize = 13.sp)
+                    Box(Modifier.size(30.dp).background(JarvisPalette.Surface, RoundedCornerShape(9.dp))
+                        .border(1.dp, JarvisPalette.Outline, RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
+                        Text(r.title.take(1), color = JarvisPalette.TextSecondary, fontSize = 13.sp)
                     }
                     Column(Modifier.weight(1f)) {
-                        Text(r.title, color = DesignTokens.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text(r.desc, color = DesignTokens.faint, fontSize = 12.sp)
+                        Text(r.title, color = JarvisPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(r.desc, color = JarvisPalette.TextFaint, fontSize = 12.sp)
                     }
-                    Text("›", color = DesignTokens.faint)
+                    Text("›", color = JarvisPalette.TextFaint)
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -112,10 +123,10 @@ fun SettingsList(onOpen: (String) -> Unit) {
 @Composable
 private fun PanelHead(title: String, desc: String, onBack: () -> Unit) {
     Row(Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("‹", color = DesignTokens.fg, fontSize = 26.sp, modifier = Modifier.clickable { onBack() }.padding(horizontal = 8.dp))
+        Text("‹", color = JarvisPalette.TextPrimary, fontSize = 26.sp, modifier = Modifier.clickable { onBack() }.padding(horizontal = 8.dp))
         Column {
-            Text(title, color = DesignTokens.fg, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            Text(desc, color = DesignTokens.mut, fontSize = 12.sp)
+            Text(title, color = JarvisPalette.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Text(desc, color = JarvisPalette.TextSecondary, fontSize = 12.sp)
         }
     }
 }
@@ -125,159 +136,202 @@ private fun PanelHead(title: String, desc: String, onBack: () -> Unit) {
 private fun Opt(title: String, desc: String, control: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, color = DesignTokens.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(desc, color = DesignTokens.faint, fontSize = 12.sp, lineHeight = 16.sp)
+            Text(title, color = JarvisPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(desc, color = JarvisPalette.TextFaint, fontSize = 12.sp, lineHeight = 16.sp)
         }
         control()
     }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(DesignTokens.line))
+    Box(Modifier.fillMaxWidth().height(1.dp).background(JarvisPalette.Outline))
 }
 
 @Composable
 private fun Seg(options: List<Pair<String, String>>, value: String, onPick: (String) -> Unit) {
-    Row(Modifier.background(DesignTokens.s2, RoundedCornerShape(99.dp)).padding(3.dp)) {
+    Row(Modifier.background(JarvisPalette.Surface, RoundedCornerShape(99.dp)).padding(3.dp)) {
         options.forEach { (k, l) ->
-            val bg by animateColorAsState(if (value == k) DesignTokens.fg else Color.Transparent, label = "seg")
-            Text(l, color = if (value == k) Color.Black else DesignTokens.mut, fontSize = 12.sp,
+            val bg by animateColorAsState(if (value == k) JarvisPalette.Accent else Color.Transparent, label = "seg")
+            Text(l, color = if (value == k) JarvisPalette.OnAccent else JarvisPalette.TextSecondary, fontSize = 12.sp,
                 modifier = Modifier.background(bg, RoundedCornerShape(99.dp)).clickable { onPick(k) }.padding(horizontal = 12.dp, vertical = 6.dp))
         }
     }
 }
 
-@Composable
-private fun Toggle(on: Boolean, onToggle: (Boolean) -> Unit) {
-    val x by animateDpAsState(if (on) 19.dp else 3.dp, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium), label = "tg")
-    Box(Modifier.size(40.dp, 24.dp).background(if (on) DesignTokens.fg else DesignTokens.s4, RoundedCornerShape(12.dp)).clickable { onToggle(!on) }) {
-        Box(Modifier.offset(x = x, y = 3.dp).size(18.dp).background(if (on) Color.Black else DesignTokens.mut, CircleShape))
-    }
-}
-
-/** Appearance: Detail level (the cross-device Simple/Detailed), start-up animation, motion. */
+/** Appearance preferences stay in draft until Apply so the preview can be explored safely. */
 @Composable
 fun AppearancePanel(repo: JarvisRepository, onBack: () -> Unit) {
     val prefs by repo.uiPrefs.collectAsState()
+    val saved = remember(prefs) { InterfaceAppearance.from(prefs) }
+    var draft by remember(saved) { mutableStateOf(saved) }
+    var saving by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     fun set(k: String, v: Any) = scope.launch {
-        runCatching {
-            withContext(Dispatchers.IO) {
-                repo.setUiPrefs(JsonObject().apply { when (v) { is Boolean -> addProperty(k, v); else -> addProperty(k, v.toString()) } })
-            }
-        }
+        repo.setUiPrefs(JsonObject().apply {
+            if (v is Boolean) addProperty(k, v) else addProperty(k, v.toString())
+        })
     }
     val p = prefs ?: JsonObject()
-    Column(Modifier.fillMaxSize().background(DesignTokens.bg)) {
-        PanelHead("Appearance", "Simple or detailed, motion, start-up", onBack)
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
-            Opt("Detail level", "Simple shows faces and plain updates. Detailed adds tool calls, workers, policy decisions and logs. Approvals and failures always show. Saved for you on every device.") {
+    val preview = appearanceScheme(draft.isDark(), draft.accent)
+    Column(Modifier.fillMaxSize().background(JarvisPalette.Background)) {
+        PanelHead("Appearance", "Preview and personalize Cindro", onBack)
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            MaterialTheme(colorScheme = preview) {
+                Surface(Modifier.fillMaxWidth(), color = preview.surface, shape = RoundedCornerShape(16.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(draft.messageGap.dp)) {
+                        Text("Chat preview", style = MaterialTheme.typography.labelLarge, color = preview.onSurfaceVariant)
+                        Surface(color = preview.surfaceContainerHigh, shape = RoundedCornerShape(12.dp)) {
+                            Text(
+                                "Your day is ready to explore",
+                                modifier = Modifier.padding(12.dp),
+                                color = preview.onSurface,
+                                fontSize = (16f * draft.chatScale / 100).sp,
+                            )
+                        }
+                        Text("Your accent color highlights actions", color = preview.primary, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            Opt("Theme", "Use the device theme or choose a look.") {
+                Seg(listOf("dark" to "Dark", "light" to "Light", "system" to "System"), draft.theme) { draft = draft.copy(theme = it) }
+            }
+            Opt("Presets", "Start with a coordinated look.") {
+                Seg(listOf("night" to "Night", "studio" to "Studio", "day" to "Daybreak"), "") {
+                    draft = when (it) {
+                        "studio" -> draft.copy(theme = "dark", accent = "#8ab4f8")
+                        "day" -> draft.copy(theme = "light", accent = "#4f618e")
+                        else -> draft.copy(theme = "dark", accent = "")
+                    }
+                }
+            }
+            ColorChoices("Accent color", draft.accent, { draft = draft.copy(accent = it) }, allowDefault = true)
+            Opt("Spacing", "Set the space between conversation items.") {
+                Seg(listOf("compact" to "Compact", "comfortable" to "Comfortable", "spacious" to "Spacious"), draft.density) {
+                    draft = draft.copy(density = it)
+                }
+            }
+            Opt("Chat text size", "${draft.chatScale}%") {
+                Slider(draft.chatScale.toFloat(), { draft = draft.copy(chatScale = it.roundToInt()) }, valueRange = 85f..140f)
+            }
+            Opt("Animation intensity", "${draft.animationIntensity}%") {
+                Slider(draft.animationIntensity.toFloat(), { draft = draft.copy(animationIntensity = it.roundToInt()) },
+                    enabled = !draft.reducedMotion, valueRange = 50f..100f)
+            }
+            Opt("Reduced motion", "Keep changes of status and remove decorative movement.") {
+                Switch(draft.reducedMotion, { draft = draft.copy(reducedMotion = it) })
+            }
+            Opt("Ambient color", "Add a subtle accent behind the chat header.") {
+                Switch(draft.ambient, { draft = draft.copy(ambient = it) })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    scope.launch {
+                        saving = true
+                        message = ""
+                        try {
+                            val appearance = draft
+                            repo.setUiPrefs(appearance.changedFrom(saved))
+                            if (InterfaceAppearance.from(repo.uiPrefs.value) != appearance) message = "Could not save appearance."
+                        } finally { saving = false }
+                    }
+                }, enabled = draft != saved && !saving) { Text(if (saving) "Saving…" else "Apply appearance") }
+                TextButton(onClick = { draft = saved }, enabled = draft != saved && !saving) { Text("Reset preview") }
+            }
+            if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.error)
+            Opt("Conversation detail", "Detailed adds tool and policy details. Approvals and failures always show.") {
                 Seg(listOf("simple" to "Simple", "detailed" to "Detailed"), p.get("detail")?.asString ?: "simple") { set("detail", it) }
             }
-            Opt("Start-up animation", "Black screen, the bot wakes up, the team checks in.") {
-                Toggle(p.get("boot")?.asBoolean != false) { set("boot", it) }
+            Opt("Start-up animation", "See your bots check in when the app opens.") {
+                Switch(p.get("boot")?.asBoolean != false, { set("boot", it) })
             }
-            Opt("Motion", "Reduced keeps state changes but drops idle animation.") {
-                Seg(listOf("full" to "Full", "reduced" to "Reduced"), p.get("motion")?.asString ?: "full") { set("motion", it) }
-            }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
 
-/** Bot Studio: pick a bot; rename it; shape, colour, personality; every state previewed. */
+/** Customize a bot with the same preview, colors and shapes used in setup. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BotStudioPanel(repo: JarvisRepository, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val activity = LocalContext.current as? FragmentActivity
     var bots by remember { mutableStateOf<List<Bot>>(emptyList()) }
-    var sel by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    suspend fun refresh() {
+        bots = repo.listBots(false).filter { it.kind != "worker" }
+        if (bots.none { it.id == selected }) selected = bots.firstOrNull()?.id.orEmpty()
+    }
     LaunchedEffect(Unit) {
-        runCatching { withContext(Dispatchers.IO) { repo.listBots(false) } }
-            .onSuccess { bots = it.filter { b -> b.kind != "worker" }; if (sel.isBlank()) sel = bots.firstOrNull()?.id.orEmpty() }
-            .onFailure { error = "Bot Studio needs cindro-core. It isn’t reachable right now." }
-    }
-    val b = bots.firstOrNull { it.id == sel }
-    fun setId(patch: JsonObject) {
-        val cur = b ?: return
-        // optimistic locally, then the server (which broadcasts bots.changed)
-        bots = bots.map {
-            if (it.id != cur.id) it else it.copy(
-                name = patch.get("name")?.asString ?: it.name, body = patch.get("body")?.asString ?: it.body,
-                colour = patch.get("colour")?.asString ?: it.colour, personality = patch.get("personality")?.asString ?: it.personality)
-        }
-        scope.launch {
-            runCatching { withContext(Dispatchers.IO) { repo.rpc("bots.identity.set", JsonObject().apply { addProperty("id", cur.id); add("identity", patch) }) } }
-                .onFailure { error = it.message }
+        try { refresh() }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { error = "Bot Studio is unavailable while disconnected." }
+        repo.modelEvents.collect { (event, _) ->
+            if (event == "bots.changed" && !saving) {
+                try { refresh() }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { error = "Could not refresh your bots." }
+            }
         }
     }
-    val shapes = listOf("blob", "cloud", "star", "clover", "flower", "drop", "circle")
-    val colours = listOf("#f4f4f5", "#ff9f1c", "#3b82f6", "#a855f7", "#22c55e", "#2dd4bf", "#c0763a", "#ef4444", "#facc15", "#f472b6")
-    val vibes = listOf("Calm & direct", "Warm & encouraging", "Dry & funny", "Strict coach", "Shy & careful", "Big & dramatic", "Curious")
-    val states = listOf("idle" to "Idle", "listening" to "Listening", "thinking" to "Thinking", "talking" to "Talking", "working" to "Working",
-        "happy" to "Done", "blocked" to "Needs you", "sleeping" to "Paused")
-    Column(Modifier.fillMaxSize().background(DesignTokens.bg)) {
+    val bot = bots.firstOrNull { it.id == selected }
+    Column(Modifier.fillMaxSize().background(JarvisPalette.Background)) {
         PanelHead("Bot Studio", "Looks and personalities", onBack)
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            error?.let { Text(it, color = DesignTokens.faint, fontSize = 13.sp) }
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                bots.forEach { x ->
-                    Box(Modifier.size(56.dp).background(if (x.id == sel) DesignTokens.s3 else Color.Transparent, RoundedCornerShape(14.dp))
-                        .clickable { sel = x.id }, contentAlignment = Alignment.Center) {
-                        BotFace(body = x.body, color = x.colour, state = "idle", size = 40.dp, still = true)
-                    }
+                bots.forEach { b ->
+                    Box(
+                        Modifier.size(56.dp)
+                            .background(if (b.id == selected) JarvisPalette.SurfaceVariant else Color.Transparent, RoundedCornerShape(14.dp))
+                            .clickable(enabled = !saving, onClickLabel = "Edit ${b.name}") { selected = b.id },
+                        contentAlignment = Alignment.Center,
+                    ) { BotFace(body = b.body, color = b.colour, size = 40.dp, still = true, name = b.name) }
                 }
             }
-            if (b != null) {
-                Column(Modifier.fillMaxWidth().background(DesignTokens.s1, RoundedCornerShape(18.dp)).border(1.dp, DesignTokens.line, RoundedCornerShape(18.dp)).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        BotFace(body = b.body, color = b.colour, state = "idle", size = 84.dp)
-                        var name by remember(b.id) { mutableStateOf(b.name) }
-                        BasicTextField(name, { name = it }, singleLine = true,
-                            textStyle = TextStyle(color = DesignTokens.fg, fontSize = 16.sp), cursorBrush = SolidColor(DesignTokens.fg),
-                            modifier = Modifier.weight(1f).background(DesignTokens.s2, RoundedCornerShape(10.dp)).padding(12.dp)
-                                .then(Modifier),
-                        )
-                        if (name.isNotBlank() && name != b.name) Text("Save", color = Color.Black, fontSize = 12.sp,
-                            modifier = Modifier.background(DesignTokens.fg, RoundedCornerShape(99.dp)).clickable { setId(JsonObject().apply { addProperty("name", name.trim()) }) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp))
+            if (bot != null) {
+                var draft by remember(bot) { mutableStateOf(bot) }
+                OutlinedTextField(
+                    draft.name, { draft = draft.copy(name = it.take(40)) }, label = { Text("Bot name") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !saving,
+                )
+                BotAppearancePicker(draft.body, draft.colour, draft.personality, name = draft.name, onChange = { key, value ->
+                    draft = when (key) {
+                        "body" -> draft.copy(body = value)
+                        "colour" -> draft.copy(colour = value)
+                        else -> draft.copy(personality = value)
                     }
-                    Text("SHAPE", color = DesignTokens.faint, fontSize = 11.sp, letterSpacing = 0.8.sp)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        shapes.forEach { sh ->
-                            Column(Modifier.background(if (b.body == sh) DesignTokens.s3 else Color.Transparent, RoundedCornerShape(12.dp))
-                                .clickable { setId(JsonObject().apply { addProperty("body", sh) }) }.padding(6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally) {
-                                BotFace(body = sh, color = b.colour, state = "idle", size = 36.dp, still = true)
-                                Text(sh, color = DesignTokens.faint, fontSize = 10.sp)
-                            }
+                })
+                Button(
+                    onClick = {
+                        scope.launch {
+                            saving = true
+                            error = null
+                            try {
+                                val changes = draft
+                                if (activity == null || !Biometric.authenticate(activity, "Save bot appearance", "Confirm changes to ${bot.name}.")) return@launch
+                                repo.rpc("bots.identity.set", JsonObject().apply {
+                                    addProperty("id", bot.id)
+                                    add("identity", JsonObject().apply {
+                                        if (changes.name != bot.name) addProperty("name", changes.name.trim())
+                                        if (changes.body != bot.body) addProperty("body", changes.body)
+                                        if (changes.colour != bot.colour) addProperty("colour", changes.colour)
+                                        if (changes.personality != bot.personality) addProperty("personality", changes.personality)
+                                    })
+                                })
+                                refresh()
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { error = e.message ?: "Could not save this bot." }
+                            finally { saving = false }
                         }
-                    }
-                    Text("COLOUR", color = DesignTokens.faint, fontSize = 11.sp, letterSpacing = 0.8.sp)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        colours.forEach { c ->
-                            Box(Modifier.size(28.dp).background(Color(android.graphics.Color.parseColor(c)), CircleShape)
-                                .then(if (b.colour.equals(c, ignoreCase = true)) Modifier.border(2.dp, DesignTokens.fg, CircleShape) else Modifier)
-                                .clickable { setId(JsonObject().apply { addProperty("colour", c) }) })
-                        }
-                    }
-                    Text("PERSONALITY", color = DesignTokens.faint, fontSize = 11.sp, letterSpacing = 0.8.sp)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        vibes.forEach { v ->
-                            val on = b.personality == v
-                            Text(v, color = if (on) Color.Black else DesignTokens.fg, fontSize = 12.sp,
-                                modifier = Modifier.background(if (on) DesignTokens.fg else DesignTokens.s3, RoundedCornerShape(99.dp))
-                                    .clickable { setId(JsonObject().apply { addProperty("personality", v) }) }.padding(horizontal = 12.dp, vertical = 6.dp))
-                        }
-                    }
-                    Text("WHAT IT DOES IN EACH MOMENT", color = DesignTokens.faint, fontSize = 11.sp, letterSpacing = 0.8.sp)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        states.forEach { (k, l) ->
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                BotFace(body = b.body, color = b.colour, state = k, size = 46.dp)
-                                Text(l, color = DesignTokens.faint, fontSize = 11.sp)
-                            }
-                        }
-                    }
-                }
+                    },
+                    enabled = !saving && draft != bot && draft.name.isNotBlank(),
+                ) { Text(if (saving) "Saving…" else "Save bot") }
             }
             Spacer(Modifier.height(24.dp))
         }

@@ -7,6 +7,7 @@ import com.cindro.app.JarvisApp
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.protocol.CliMcp
 import com.cindro.app.protocol.McpServer
+import com.cindro.app.protocol.NativeTool
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +18,9 @@ import kotlinx.coroutines.withContext
 
 data class McpUiState(
     val servers: List<McpServer> = emptyList(),
+    val nativeTools: List<NativeTool> = emptyList(),
+    val nativeLoading: Boolean = false,
+    val nativeError: String? = null,
     // Per-brain CLI MCP servers (codex/claude CLI's own). Off = isolated (default).
     val cliServers: List<CliMcp> = emptyList(),
     val loading: Boolean = false,
@@ -45,6 +49,16 @@ class McpViewModel(private val repo: JarvisRepository) : ViewModel() {
             runCatching { withContext(Dispatchers.IO) { repo.cliListMcp() } }
                 .onSuccess { list -> _uiState.update { it.copy(cliServers = list) } }
                 .onFailure { /* leave cliServers as-is; section stays hidden if empty */ }
+        }
+    }
+
+    fun refreshNativeTools() {
+        if (_uiState.value.nativeLoading) return
+        _uiState.update { it.copy(nativeLoading = true, nativeError = null) }
+        viewModelScope.launch {
+            runCatching { repo.listNativeTools() }
+                .onSuccess { tools -> _uiState.update { it.copy(nativeTools = tools, nativeLoading = false) } }
+                .onFailure { _uiState.update { it.copy(nativeLoading = false, nativeError = "Tool access is unavailable on this server.") } }
         }
     }
 

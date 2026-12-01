@@ -1,6 +1,10 @@
 package com.cindro.app.ui.setup
 
 import androidx.compose.foundation.background
+import android.app.TimePickerDialog
+import android.text.format.DateFormat
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
@@ -11,18 +15,23 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,13 +54,27 @@ import com.cindro.app.net.DeviceClient
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.protocol.ApprovalCardEvent
 import com.cindro.app.protocol.BrainEvent
-import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.chat.AttachmentBubble
+import com.cindro.app.ui.chat.ChatItem
+import com.cindro.app.ui.chat.ChatMarkdown
+import com.cindro.app.ui.chat.TypingIndicator
+import com.cindro.app.ui.chat.WidgetBubble
+import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.face.BotFace
+import com.cindro.app.ui.face.BotAppearancePicker
+import com.cindro.app.ui.theme.ChoiceField
+import com.cindro.app.ui.theme.effortTitle
+import com.cindro.app.ui.theme.effortDescription
 import com.cindro.app.ui.util.Biometric
 import com.google.gson.JsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 
 private fun JsonObject.text(key: String) = get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
 private fun JsonObject.flag(key: String) = get(key)?.takeIf { it.isJsonPrimitive }?.asBoolean == true
@@ -60,9 +83,22 @@ private fun JsonObject.strings(key: String) = getAsJsonArray(key)?.mapNotNull { 
 private fun params(vararg pairs: Pair<String, String>) = JsonObject().apply {
     pairs.forEach { (key, value) -> addProperty(key, value) }
 }
-private val bodies = listOf("blob", "circle", "drop", "star", "flower", "cloud", "clover")
-private val colours = listOf("#f4f4f5", "#8ab4f8", "#c7a3ff", "#fb7185", "#fbbf24", "#74d7ad")
-private val colourPattern = Regex("^#[0-9a-fA-F]{6}$")
+
+private suspend fun reviewProposal(
+    repo: JarvisRepository, card: JsonObject, action: String, changes: JsonObject = JsonObject(), voice: String = "",
+): JsonObject = repo.rpc("onboarding.card", params("card_id" to card.text("id"), "action" to action).apply {
+    add("changes", changes)
+    addProperty("card_revision", card.get("revision")?.asInt ?: 1)
+    card.text("review_session").takeIf(String::isNotBlank)?.let { addProperty("review_session", it) }
+    if (voice.isNotEmpty()) addProperty("voice", voice)
+})
+
+private fun displayOnboardingEvent(event: BrainEvent) = when (event.kind) {
+    "message" -> !event.text.isNullOrEmpty()
+    "chat_card" -> event.str("card_type") == "widget"
+    "attachment" -> true
+    else -> false
+}
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
@@ -91,7 +127,20 @@ fun ExecutiveOnboardingScreen(
     val executive = setup.getAsJsonObject("executive") ?: JsonObject()
     val face = executive.getAsJsonObject("face") ?: JsonObject()
     val messages = remember(sid) { mutableStateMapOf<Int, BrainEvent>() }
-    val ordered = messages.entries.sortedBy { it.key }
+    val widgetState = remember(sid) { mutableStateMapOf<String, String>() }
+    val ordered by remember(sid) {
+        derivedStateOf {
+            val widgets = mutableMapOf<String, Int>()
+            val rows = mutableListOf<Pair<Int, BrainEvent>>()
+            messages.toSortedMap().forEach { (seq, ev) ->
+                val id = ev.str("card_id")?.takeIf { ev.kind == "chat_card" && ev.str("card_type") == "widget" }
+                val index = id?.let { widgets.putIfAbsent(it, rows.size) }
+                if (index == null) rows.add(seq to ev)
+                else rows[index] = rows[index].first to ev
+            }
+            rows
+        }
+    }
     val proposals = setup.getAsJsonObject("cards") ?: JsonObject()
     val cards = setup.strings("card_order").mapNotNull { id ->
         proposals.getAsJsonObject(id)?.takeIf { it.text("status") == "pending" }
@@ -120,10 +169,7 @@ fun ExecutiveOnboardingScreen(
     }
     suspend fun refresh() = accept(repo.rpc("onboarding.get"))
     fun review(card: JsonObject, action: String, changes: JsonObject = JsonObject(), voice: String = "") = run {
-        val result = repo.rpc("onboarding.card", params("card_id" to card.text("id"), "action" to action).apply {
-            add("changes", changes)
-            if (voice.isNotEmpty()) addProperty("voice", voice)
-        })
+        val result = reviewProposal(repo, card, action, changes, voice)
         accept(result)
         val approvalId = result.text("approval_id")
         if (approvalId.isNotEmpty()) {
@@ -180,6 +226,14 @@ fun ExecutiveOnboardingScreen(
             if (frame.sessionId != sid) return@collect
             val ev = frame.event
             when (ev.kind) {
+                "chat_card", "attachment" -> if (frame.seq >= 0 && displayOnboardingEvent(ev)) {
+                    messages[frame.seq] = ev
+                }
+                "widget_state" -> {
+                    val id = ev.str("card_id") ?: return@collect
+                    val values = ev.fields.get("values")?.takeIf { it.isJsonObject } ?: return@collect
+                    widgetState[id] = values.toString()
+                }
                 "message" -> {
                     if (ev.text.isNullOrEmpty()) return@collect
                     messages[frame.seq] = ev
@@ -189,7 +243,7 @@ fun ExecutiveOnboardingScreen(
                     }
                     if (ev.role == "assistant") partial = ""
                 }
-                "message_delta" -> partial = ev.text.orEmpty()
+                "message_delta" -> partial = (partial + ev.text.orEmpty()).take(12_000)
                 "turn_started" -> { busy = true; partial = ""; error = "" }
                 "final", "error" -> {
                     busy = false
@@ -214,15 +268,24 @@ fun ExecutiveOnboardingScreen(
                 rows.forEach { row ->
                     val event = BrainEvent.from(row.getAsJsonObject("ev"))
                     val seq = row.get("seq").asInt
-                    if (event.kind == "message" && !event.text.isNullOrEmpty()) messages[seq] = event
+                    if (displayOnboardingEvent(event)) messages[seq] = event
                     cursor = seq
                 }
             } while (response.flag("has_more") && rows.isNotEmpty())
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = e.message.orEmpty() }
     }
+    LaunchedEffect(sid, online) {
+        if (!online || sid.isBlank()) return@LaunchedEffect
+        while (true) {
+            repo.widgetViewing(sid, active = true, kind = "chat")
+            delay(20_000)
+        }
+    }
     LaunchedEffect(ordered.size) {
-        if (ordered.isNotEmpty() && cards.isEmpty()) list.scrollToItem(ordered.lastIndex)
+        if (ordered.isNotEmpty() && cards.isEmpty() &&
+            (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= ordered.lastIndex - 2
+        ) list.animateScrollToItem(ordered.lastIndex)
     }
     val latestCard = cards.lastOrNull()?.text("id")
     LaunchedEffect(latestCard) {
@@ -235,7 +298,7 @@ fun ExecutiveOnboardingScreen(
 
     Column(
         Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }
-            .background(DesignTokens.bg).statusBarsPadding().navigationBarsPadding()
+            .background(JarvisPalette.Background).statusBarsPadding().navigationBarsPadding()
             .imePadding().padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -243,8 +306,10 @@ fun ExecutiveOnboardingScreen(
             BotFace(body = face.text("body"), color = face.text("colour"),
                 state = if (!online) "offline" else if (busy) "thinking" else "idle", size = 44.dp)
             Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                Text(executive.text("name").ifEmpty { "Executive setup" }, color = DesignTokens.fg)
-                Text(selection.text("model").ifEmpty { "cindro-core" }, color = DesignTokens.mut)
+                Text(executive.text("name").ifEmpty { "Executive setup" }, color = JarvisPalette.TextPrimary)
+                val selectedProvider = providers.firstOrNull { it.text("id") == selection.text("provider") }
+                val selectedModel = selectedProvider?.objects("models")?.firstOrNull { it.text("id") == selection.text("model") }
+                Text(selectedModel?.text("label").orEmpty().ifEmpty { "Your AI companion" }, color = JarvisPalette.TextSecondary)
             }
             TextButton(enabled = online, onClick = {
                 if (setup.text("phase") == "completed") onDone()
@@ -270,17 +335,32 @@ fun ExecutiveOnboardingScreen(
                     TextButton(onClick = { modelOpen = !modelOpen }) { Text("Configure providers") }
                 }
             }
-            items(ordered, key = { it.key }) { entry ->
-                val ev = entry.value
-                Column(Modifier.fillMaxWidth().background(
-                    if (ev.role == "user") DesignTokens.s3 else DesignTokens.s1, RoundedCornerShape(12.dp),
-                ).padding(12.dp)) {
-                    Text(if (ev.role == "user") "You" else executive.text("name").ifEmpty { "Executive" }, color = DesignTokens.mut)
-                    Text(ev.text.orEmpty(), color = DesignTokens.fg)
+            items(ordered, key = { it.first }) { (_, ev) ->
+                when (ev.kind) {
+                    "attachment" -> ChatItem.Attachment.from(ev, sid)?.let { AttachmentBubble(it) }
+                    "chat_card" -> {
+                        val id = ev.str("card_id").orEmpty()
+                        val spec = ev.fields.get("spec")?.takeIf { it.isJsonObject }
+                        if (id.isNotEmpty() && spec != null) WidgetBubble(
+                            ChatItem.Widget("widget-$id", ev.str("title").orEmpty(), spec.toString(), widgetState[id], serverOwned = true),
+                        ) {}
+                    }
+                    else -> {
+                        Column(Modifier.fillMaxWidth().background(
+                            if (ev.role == "user") JarvisPalette.SurfaceVariant else JarvisPalette.BackgroundElevated, RoundedCornerShape(12.dp),
+                        ).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(if (ev.role == "user") "You" else executive.text("name").ifEmpty { "Executive" },
+                                color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelMedium)
+                            if (ev.role == "user") Text(ev.text.orEmpty(), color = JarvisPalette.TextPrimary)
+                            else ChatMarkdown(ev.text.orEmpty())
+                        }
+                    }
                 }
             }
-            if (partial.isNotEmpty() || busy)
-                item { Text(partial.ifEmpty { "Thinking…" }, color = DesignTokens.fg, modifier = Modifier.padding(12.dp)) }
+            if (partial.isNotEmpty() || busy) item(key = "active-turn") {
+                if (partial.isEmpty()) TypingIndicator()
+                else ChatMarkdown(partial, Modifier.padding(12.dp))
+            }
             if (modelOpen) item {
                 if (sid.isNotEmpty())
                     ModelSelection(providers, selection, "Switch model", online && !busy) { value ->
@@ -297,7 +377,7 @@ fun ExecutiveOnboardingScreen(
                     TextButton(onClick = { onOpen("brains") }) { Text("Model profiles") }
                 }
                 if (login.text("userCode").isNotEmpty()) {
-                    Text("Enter this code in your browser: ${login.text("userCode")}", color = DesignTokens.fg)
+                    Text("Enter this code in your browser: ${login.text("userCode")}", color = JarvisPalette.TextPrimary)
                     TextButton(onClick = { uri.openUri(login.text("verificationUrl")) },
                         enabled = login.text("verificationUrl").startsWith("https://")) { Text("Open sign-in") }
                 }
@@ -320,8 +400,8 @@ fun ExecutiveOnboardingScreen(
                 )
             }
         }
-        if (!online) Text("Waiting for cindro-core", color = DesignTokens.mut)
-        if (error.isNotEmpty()) Text(error, color = DesignTokens.fg, modifier = Modifier.heightIn(max = 76.dp))
+        if (!online) Text("Waiting for cindro-core", color = JarvisPalette.TextSecondary)
+        if (error.isNotEmpty()) Text(error, color = JarvisPalette.TextPrimary, modifier = Modifier.heightIn(max = 76.dp))
         if (setup.text("phase") == "active") {
             approvals.values.filter { it.sessionId == sid }.forEach { pending ->
                 TextButton(onClick = { context.startActivity(ApprovalActivity.intent(context, pending)) }) {
@@ -362,19 +442,19 @@ fun ExecutiveOnboardingScreen(
 private fun AppearanceAndModel(
     face: JsonObject, providers: List<JsonObject>, enabled: Boolean, onStart: (JsonObject) -> Unit,
 ) {
-    var body by remember { mutableStateOf(face.text("body").ifEmpty { "blob" }) }
-    var colour by remember { mutableStateOf(face.text("colour").ifEmpty { "#f4f4f5" }) }
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        BotFace(body = body, color = colour, state = "sleeping", size = 112.dp)
-        Text("Choose your executive’s appearance and model", color = DesignTokens.fg)
-    }
-    SetupPicker("Body", bodies.map { it to it }, body) { body = it }
-    SetupPicker("Colour", colours.map { it to it }, colour) { colour = it }
-    OutlinedTextField(colour, { colour = it }, label = { Text("Hex colour") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-    ModelSelection(providers, JsonObject(), "Wake executive", enabled && colourPattern.matches(colour)) { value ->
-        value.addProperty("body", body)
-        value.addProperty("colour", colour)
-        onStart(value)
+    var body by remember(face) { mutableStateOf(face.text("body").ifEmpty { "blob" }) }
+    var colour by remember(face) { mutableStateOf(face.text("colour").ifEmpty { "#f4f4f5" }) }
+    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Make your executive yours", style = MaterialTheme.typography.headlineSmall)
+        Text("Pick a shape and color, then choose how your executive thinks.", color = JarvisPalette.TextSecondary)
+        BotAppearancePicker(body, colour, face.text("personality"), onChange = { key, value ->
+            if (key == "body") body = value else colour = value
+        }, personalityEnabled = false)
+        ModelSelection(providers, JsonObject(), "Wake executive", enabled) { value ->
+            value.addProperty("body", body)
+            value.addProperty("colour", colour)
+            onStart(value)
+        }
     }
 }
 
@@ -382,39 +462,123 @@ private fun AppearanceAndModel(
 private fun ModelSelection(
     providers: List<JsonObject>, initial: JsonObject, submit: String, enabled: Boolean, onSubmit: (JsonObject) -> Unit,
 ) {
-    var providerId by remember(initial) { mutableStateOf(initial.text("provider")) }
-    var modelId by remember(initial) { mutableStateOf(initial.text("model")) }
-    var effort by remember(initial) { mutableStateOf(initial.text("effort")) }
+    val firstAvailable = providers.firstOrNull { it.flag("available") && it.objects("models").isNotEmpty() }
+    val defaultProvider = initial.text("provider").ifEmpty { firstAvailable?.text("id").orEmpty() }
+    var providerId by remember(defaultProvider) { mutableStateOf(defaultProvider) }
     val provider = providers.find { it.text("id") == providerId }
     val models = provider?.objects("models").orEmpty()
+    val defaultModel = initial.text("model").takeIf { providerId == defaultProvider }.orEmpty()
+        .ifEmpty { models.firstOrNull()?.text("id").orEmpty() }
+    var modelId by remember(providerId, defaultModel) { mutableStateOf(defaultModel) }
+    var effort by remember(modelId, initial.text("effort")) {
+        mutableStateOf(initial.text("effort").takeIf { modelId == initial.text("model") }.orEmpty())
+    }
     val model = models.find { it.text("id") == modelId }
     val efforts = model?.strings("efforts").orEmpty()
-    SetupPicker("AI provider", providers.map { it.text("id") to it.text("label") }, providerId) {
-        providerId = it; modelId = ""; effort = ""
-    }
-    provider?.text("status")?.takeIf(String::isNotEmpty)?.let { Text(it, color = DesignTokens.mut) }
-    SetupPicker("AI model", models.map { it.text("id") to it.text("label").ifEmpty { it.text("id") } }, modelId) {
-        modelId = it; effort = ""
-    }
-    if (efforts.isNotEmpty()) SetupPicker("Reasoning effort", listOf("" to "Default") + efforts.map { it to it }, effort) { effort = it }
-    Button(onClick = { onSubmit(params("provider" to providerId, "model" to modelId, "effort" to effort)) },
-        enabled = enabled && provider?.flag("available") == true && model != null && (effort.isEmpty() || effort in efforts)) {
-        Text(submit)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ChoiceField("AI provider", providers.map { it.text("id") to it.text("label") }, providerId,
+            description = { id -> providers.find { it.text("id") == id }?.takeUnless { it.flag("available") }
+                ?.let { "Connection required" } },
+        ) { providerId = it }
+        ChoiceField("AI model", models.map { it.text("id") to it.text("label").ifEmpty { "Model option" } },
+            modelId, searchable = true) { modelId = it }
+        if (efforts.isNotEmpty()) ChoiceField(
+            "Reasoning depth", (listOf("") + efforts).distinct().map { it to effortTitle(it) },
+            effort, description = ::effortDescription,
+        ) { effort = it }
+        Button(
+            onClick = { onSubmit(params("provider" to providerId, "model" to modelId, "effort" to effort)) },
+            enabled = enabled && provider?.flag("available") == true && model != null && (effort.isEmpty() || effort in efforts),
+        ) { Text(submit) }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SetupPicker(label: String, choices: List<Pair<String, String>>, value: String, onSelect: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val selected = choices.firstOrNull { it.first == value }?.second
-    Column(Modifier.fillMaxWidth()) {
-        TextButton(onClick = { open = true }, enabled = choices.isNotEmpty()) {
-            Text(selected?.let { "$label · $it" } ?: label)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            choices.forEach { (id, text) ->
-                DropdownMenuItem(text = { Text(text) }, onClick = { open = false; onSelect(id) })
+internal fun SpecialistReviewSheet(
+    repo: JarvisRepository,
+    activity: FragmentActivity,
+    cardId: String,
+    sessionId: String,
+    onDismiss: () -> Unit,
+) {
+    var snapshot by remember(cardId) { mutableStateOf<JsonObject?>(null) }
+    val pushed by repo.onboarding.collectAsStateWithLifecycle()
+    val online by repo.connectionState.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var busy by remember(cardId) { mutableStateOf(false) }
+    var message by remember(cardId) { mutableStateOf("") }
+    var pending by remember(cardId) { mutableStateOf<ApprovalCardEvent?>(null) }
+    val card = snapshot?.getAsJsonObject("cards")?.get(cardId)?.takeIf { it.isJsonObject }?.asJsonObject
+        ?.takeIf { it.text("review_session") == sessionId && it.text("kind") in listOf("bot", "bot_update") }
+    LaunchedEffect(cardId, online) {
+        if (online != DeviceClient.State.CONNECTED) return@LaunchedEffect
+        try { snapshot = repo.rpc("onboarding.get") }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { message = "Could not load this proposal." }
+    }
+    LaunchedEffect(pushed) {
+        val update = pushed ?: return@LaunchedEffect
+        if ((update.get("rev")?.asLong ?: 0L) >= (snapshot?.get("rev")?.asLong ?: -1L)) snapshot = update
+    }
+    LaunchedEffect(cardId) {
+        repo.approvalResolved.collect { id ->
+            if (pending?.approvalId == id) {
+                pending = null
+                snapshot = repo.onboarding.value ?: snapshot
+                try { snapshot = repo.rpc("onboarding.get") }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { }
             }
+        }
+    }
+    fun send(action: String, changes: JsonObject = JsonObject(), voice: String = "") {
+        val current = card ?: return
+        scope.launch {
+            busy = true
+            message = ""
+            try {
+                val result = reviewProposal(repo, current, action, changes, voice)
+                snapshot = result
+                val approvalId = result.text("approval_id")
+                if (approvalId.isNotEmpty()) {
+                    pending = repo.approvalPending().objects("approvals").mapNotNull(ApprovalCardEvent::fromData)
+                        .firstOrNull { it.approvalId == approvalId && it.sessionId == sessionId }
+                    if (pending == null) message = "Approval is pending. Check your inbox."
+                    else pending?.let { context.startActivity(ApprovalActivity.intent(context, it)) }
+                } else if (action == "dismiss") onDismiss()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { message = e.message ?: "Could not save this proposal." }
+            finally { busy = false }
+        }
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            if (card != null && card.text("status") == "pending") {
+                ProposalCard(
+                    card, snapshot?.objects("providers").orEmpty(), JsonObject(), repo, activity,
+                    online == DeviceClient.State.CONNECTED && !busy && pending == null,
+                    onApply = { changes, voice -> send("apply", changes, voice) },
+                    onDismiss = { send("dismiss") }, onOpen = {}, onObjective = { _, _ -> },
+                )
+                pending?.let { approval ->
+                    TextButton(onClick = { context.startActivity(ApprovalActivity.intent(context, approval)) }) {
+                        Text("Review signed approval")
+                    }
+                }
+            } else {
+                val status = card?.text("status")
+                Text(when {
+                    status == "applied" -> "This proposal was approved."
+                    status == "dismissed" -> "This proposal was dismissed."
+                    snapshot == null && online == DeviceClient.State.CONNECTED -> "Loading proposal…"
+                    snapshot == null -> "Connect to review this proposal."
+                    else -> "This proposal is unavailable."
+                }, Modifier.padding(16.dp))
+            }
+            if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
+            TextButton(onClick = onDismiss) { Text("Close") }
         }
     }
 }
@@ -444,42 +608,103 @@ private fun ProposalCard(
         "bot_permission" to "Specialist tool permission",
     )
     val fields = when (kind) {
-        "identity" -> listOf("name", "user_name", "personality", "body", "colour").filter { card.has(it) }
+        "identity" -> listOf("name", "user_name").filter { card.has(it) }
         "memory", "memory_edit" -> listOf("text")
         "memory_remove" -> listOf("reason")
-        "bot_update" -> listOf("name", "body", "colour", "personality", "responsibilities").filter { card.has(it) }
-        "connector_access" -> listOf("bot_id", "scope", "decision")
-        "bot_permission" -> listOf("bot_id", "tool", "decision")
-        "briefing" -> listOf("time", "days", "tz")
-        "bot" -> listOf("name", "personality", "body", "colour", "reason", "responsibilities")
-        "objective" -> listOf("objective", "status")
+        "bot_update" -> listOf("name", "responsibilities").filter { card.has(it) }
+        "bot" -> listOf("name", "reason", "responsibilities")
         else -> emptyList()
     }
-    val edits = remember(card.text("id")) { mutableStateMapOf<String, String>() }
+    val initialEdits = if (kind == "bot") mapOf(
+        "body" to card.text("body").ifEmpty { "blob" },
+        "colour" to card.text("colour").ifEmpty { "#8ab4f8" },
+        "personality" to card.text("personality").ifEmpty { "calm" },
+    ).filterKeys { card.text(it).isEmpty() } else emptyMap()
+    val edits = remember(card.text("id")) { mutableStateMapOf<String, String>().apply { putAll(initialEdits) } }
+    var source by remember(card.text("id")) { mutableStateOf(card) }
+    LaunchedEffect(card) {
+        edits.keys.toList().filter { card.get(it) != source.get(it) }.forEach { edits.remove(it) }
+        source = card
+    }
+    fun current(key: String) = edits[key] ?: card.text(key)
     fun edited(): JsonObject = JsonObject().apply { edits.forEach { (key, value) -> addProperty(key, value) } }
 
-    Column(Modifier.fillMaxWidth().background(DesignTokens.s2, RoundedCornerShape(12.dp)).padding(12.dp)) {
-        Text(titles[kind] ?: "Setup action", color = DesignTokens.fg)
-        if (kind == "memory")
-            Text(card.text("reason").ifEmpty { "From this conversation" }, color = DesignTokens.mut)
+    Surface(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+      Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(titles[kind] ?: "Setup action", style = MaterialTheme.typography.titleLarge)
+        if (kind == "memory") Text(card.text("reason").ifEmpty { "From this conversation" }, color = JarvisPalette.TextSecondary)
+        val showAppearance = kind == "bot" || (kind in listOf("bot_update", "identity") &&
+            listOf("body", "colour", "personality").any(card::has))
+        var appearanceOpen by remember(card.text("id")) { mutableStateOf(false) }
+        if (showAppearance) {
+            Row(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(14.dp)).padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BotFace(body = current("body"), color = current("colour"), personality = current("personality"), size = 68.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(current("name").ifBlank { "Your specialist" }, fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = { appearanceOpen = !appearanceOpen }) {
+                        Text(if (appearanceOpen) "Hide appearance controls" else "Customize appearance")
+                    }
+                }
+            }
+        }
         for (field in fields) {
-            val label = field.replace('_', ' ').replaceFirstChar(Char::uppercaseChar)
+            val label = when (field) {
+                "name" -> if (kind == "identity") "Executive name" else "Specialist name"
+                "user_name" -> "Your name"
+                "personality" -> "How they should communicate"
+                "reason" -> "Reason"
+                "responsibilities" -> "Responsibilities"
+                else -> "Memory"
+            }
             OutlinedTextField(
-                value = edits[field] ?: card.text(field), onValueChange = { edits[field] = it },
+                value = current(field), onValueChange = { edits[field] = it },
                 label = { Text(label) },
                 modifier = Modifier.fillMaxWidth().testTag("proposal-${kind}-${field}"), maxLines = 4,
             )
         }
-        if (kind == "bot" || (kind == "bot_update" && card.has("voice_id"))) {
-            var voices by remember { mutableStateOf(emptyList<JsonObject>()) }
-            LaunchedEffect(Unit) {
-                try { voices = repo.voiceListVoices().objects("voices") }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { }
+        if (showAppearance) {
+            val customize: @Composable () -> Unit = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BotAppearancePicker(
+                        current("body"), current("colour"), current("personality"),
+                        name = current("name"),
+                        onChange = { key, value -> edits[key] = value },
+                    )
+                    var customVoice by remember { mutableStateOf(false) }
+                    TextButton(onClick = { customVoice = !customVoice }) {
+                        Text(if (customVoice) "Hide personality notes" else "Add personality notes")
+                    }
+                    if (customVoice) OutlinedTextField(
+                        current("personality"), { edits["personality"] = it.take(240) },
+                        label = { Text("How they should communicate") }, modifier = Modifier.fillMaxWidth(), maxLines = 3,
+                    )
+                }
             }
-            SetupPicker("Specialist voice", listOf("" to "Default voice") +
-                voices.map { it.text("id") to it.text("label") }, edits["voice_id"] ?: card.text("voice_id")) {
-                edits["voice_id"] = it
+            if (com.cindro.app.ui.theme.LocalAppearance.current.reducedMotion) {
+                if (appearanceOpen) customize()
+            } else AnimatedVisibility(appearanceOpen) { customize() }
+        }
+        if (kind == "bot" || (kind == "bot_update" && card.has("voice_id"))) {
+            ProposalVoice(repo, current("voice_id"), enabled, allowDefault = true) { edits["voice_id"] = it }
+        }
+        when (kind) {
+            "briefing" -> BriefingOptions(current("time"), current("days"), current("tz")) { key, value -> edits[key] = value }
+            "bot_permission", "connector_access" -> AccessOptions(card, repo, ::current) { key, value -> edits[key] = value }
+            "objective" -> {
+                ChoiceField("Setup step", objectives.keySet().sorted().map { it to readable(it) }, current("objective")) {
+                    edits["objective"] = it
+                }
+                ChoiceField("Progress", listOf("open" to "To do", "addressed" to "Done", "skipped" to "Skipped"), current("status")) {
+                    edits["status"] = it
+                }
             }
         }
         val requiresModel = kind == "bot" || kind == "model" || (kind == "bot_update" && card.has("provider"))
@@ -490,10 +715,10 @@ private fun ProposalCard(
                 onApply(changes, "")
             }
             kind == "voice" -> VoiceControls(repo, enabled, onApply)
-            kind == "connections" -> OnboardingConnections(repo, activity, enabled)
+            kind == "connections" -> OnboardingConnections(repo, activity, enabled, card)
             kind == "progress" -> objectives.entrySet().sortedBy { it.key }.forEach { (key, value) ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${key.replaceFirstChar(Char::uppercaseChar)} · ${value.asString}", color = DesignTokens.fg,
+                    Text("${key.replaceFirstChar(Char::uppercaseChar)} · ${value.asString}", color = JarvisPalette.TextPrimary,
                         modifier = Modifier.weight(1f))
                     val skipped = value.asString == "skipped"
                     TextButton(onClick = { onObjective(key, if (skipped) "open" else "skipped") }, enabled = enabled) {
@@ -511,40 +736,128 @@ private fun ProposalCard(
                 }
                 TextButton(onClick = { onOpen(route) }) { Text("Open settings") }
             }
-            else -> if (fields.isNotEmpty())
+            else -> if (showAppearance || fields.isNotEmpty() || kind in listOf("briefing", "bot_permission", "connector_access", "objective"))
                 Button(onClick = { onApply(edited(), "") }, enabled = enabled) {
                     Text(if (kind == "briefing") "Request schedule approval" else "Apply")
                 }
         }
         TextButton(onClick = onDismiss, enabled = enabled) { Text("Dismiss") }
+      }
     }
+}
+
+private fun readable(value: String): String = value.replace(Regex("[._:-]+"), " ").trim()
+    .replaceFirstChar(Char::titlecase)
+
+@Composable
+private fun AccessOptions(
+    card: JsonObject,
+    repo: JarvisRepository,
+    current: (String) -> String,
+    change: (String, String) -> Unit,
+) {
+    val connector = card.text("kind") == "connector_access"
+    var bots by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+    var scopes by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+    LaunchedEffect(connector) {
+        try {
+            bots = repo.listBots(false).filter { connector || it.kind == "specialist" }.map { it.id to it.name }
+            if (connector) scopes = repo.rpc("connector.list").strings("scopes").map { it to connectorAccessTitle(it) }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { }
+    }
+    ChoiceField("Specialist", bots, current("bot_id")) { change("bot_id", it) }
+    if (connector) {
+        ChoiceField("Account access", scopes, current("scope"), searchable = true) { change("scope", it) }
+    } else {
+        Text("Tool", style = MaterialTheme.typography.labelLarge)
+        Text(readable(current("tool")), style = MaterialTheme.typography.bodyLarge)
+    }
+    val decisions = if (connector) listOf("grant" to "Allow access", "revoke" to "Remove access")
+        else listOf("ask" to "Ask me every time", "deny" to "Keep this tool blocked")
+    ChoiceField("Permission", decisions, current("decision")) { change("decision", it) }
+}
+
+private fun connectorAccessTitle(scope: String): String {
+    val parts = scope.split(Regex("[.:]"))
+    val service = when (parts.firstOrNull()) {
+        "calendar" -> "Google Calendar"
+        "gmail" -> "Gmail"
+        "drive" -> "Google Drive"
+        "github" -> "GitHub"
+        else -> readable(parts.firstOrNull().orEmpty())
+    }
+    val access = when (parts.lastOrNull()) {
+        "read" -> "View"
+        "write" -> "View and change"
+        "send" -> "Send"
+        else -> readable(parts.drop(1).joinToString(" "))
+    }
+    return listOf(service, access).filter(String::isNotBlank).joinToString(" · ")
+}
+
+@Composable
+private fun BriefingOptions(time: String, days: String, zone: String, change: (String, String) -> Unit) {
+    val context = LocalContext.current
+    val local = remember(time) { runCatching { LocalTime.parse(time) }.getOrDefault(LocalTime.of(8, 0)) }
+    val timeLabel = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(Locale.getDefault()).format(local)
+    val zones = remember {
+        (ZoneId.getAvailableZoneIds() + "UTC").sorted().map { it to it.replace('_', ' ').replace("/", " / ") }
+    }
+    TextButton(onClick = {
+        TimePickerDialog(context, { _, hour, minute ->
+            change("time", String.format(Locale.ROOT, "%02d:%02d", hour, minute))
+        }, local.hour, local.minute, DateFormat.is24HourFormat(context)).show()
+    }) { Text("Time · $timeLabel") }
+    ChoiceField("Repeats", listOf("daily" to "Every day", "weekdays" to "Weekdays"), days) { change("days", it) }
+    ChoiceField("Time zone", zones, zone, searchable = true) { change("tz", it) }
 }
 
 @Composable
 private fun VoiceControls(repo: JarvisRepository, enabled: Boolean, onApply: (JsonObject, String) -> Unit) {
+    var voice by remember { mutableStateOf("") }
+    ProposalVoice(repo, voice, enabled, allowDefault = false) { voice = it }
+    Button(onClick = { onApply(JsonObject(), voice) }, enabled = enabled && voice.isNotEmpty()) { Text("Use voice") }
+}
+
+@Composable
+private fun ProposalVoice(
+    repo: JarvisRepository,
+    voice: String,
+    enabled: Boolean,
+    allowDefault: Boolean,
+    onSelect: (String) -> Unit,
+) {
     val app = LocalContext.current.applicationContext as com.cindro.app.JarvisApp
     val scope = rememberCoroutineScope()
     var voices by remember { mutableStateOf(emptyList<JsonObject>()) }
-    var voice by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
+    var previewing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         try { voices = repo.voiceListVoices().objects("voices") }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = e.message.orEmpty() }
     }
-    SetupPicker("Voice", voices.map { it.text("id") to it.text("label") }, voice) { voice = it }
-    Row {
-        TextButton(onClick = {
-            scope.launch {
-                try {
-                    val preview = repo.voicePreviewClone(voice)
-                    if (preview == null) error = "Voice preview is unavailable."
-                    else app.ttsPlayer.play(preview.first, preview.second)
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { error = e.message.orEmpty() }
-            }
-        }, enabled = enabled && voice.isNotEmpty()) { Text("Preview") }
-        TextButton(onClick = { onApply(JsonObject(), voice) }, enabled = enabled && voice.isNotEmpty()) { Text("Use voice") }
+    ChoiceField(
+        "Voice", (if (allowDefault) listOf("" to "Default voice") else emptyList()) +
+            voices.map { it.text("id") to it.text("label").ifEmpty { "Voice option" } },
+        voice, enabled,
+        onSelect = onSelect,
+    )
+    TextButton(onClick = {
+        scope.launch {
+            previewing = true
+            error = ""
+            try {
+                val preview = repo.voicePreviewClone(voice)
+                if (preview == null) error = "Voice preview is unavailable."
+                else app.ttsPlayer.play(preview.first, preview.second)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.message.orEmpty() }
+            finally { previewing = false }
+        }
+    }, enabled = enabled && voice.isNotEmpty() && !previewing) {
+        Text(if (previewing) "Loading sample…" else "Play voice sample")
     }
-    if (error.isNotEmpty()) Text(error, color = DesignTokens.mut)
+    if (error.isNotEmpty()) Text(error, color = JarvisPalette.TextSecondary)
 }

@@ -119,6 +119,7 @@ add_library(jarvis-core STATIC
     # Live-widget viewer-lease registry (battery gating: a live widget only runs
     # while a desktop/phone viewer or a home-screen pin is watching it).
     src/WidgetLeaseRegistry.cpp
+    src/WidgetSpec.cpp
     # File-backed CRUD for the TUI's custom (non-builtin) page layout — Jarvis
     # can add/edit/remove/reorder terminal pages via MCP without touching code.
     src/TuiLayoutStore.cpp
@@ -559,6 +560,10 @@ add_test(NAME injection_guard_test COMMAND injection_guard_test)
 add_executable(widget_lease_test tests/widget_lease_test.cpp)
 target_link_libraries(widget_lease_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME widget_lease_test COMMAND widget_lease_test)
+
+add_executable(chat_widget_test tests/chat_widget_test.cpp)
+target_link_libraries(chat_widget_test PRIVATE jarvis-core)
+add_test(NAME chat_widget_test COMMAND chat_widget_test)
 
 # TuiLayoutStore: file-backed CRUD for the TUI's custom page layout —
 # add/edit/remove/reorder + reserved-id guard + persistence across instances.

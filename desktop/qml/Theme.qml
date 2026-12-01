@@ -34,9 +34,34 @@ QtObject {
     property int connectReplays: 0   // E21.06: Settings › Connect this computer to a server
     property int onboardingReplays: 0
     signal onboardingReviewRequested()
+    signal specialistReviewRequested(string cardId)
     property bool reducedMotion: (typeof reducedMotionDefault !== "undefined" && reducedMotionDefault === true)
                                  || (typeof bridge !== "undefined" && bridge && bridge.uiPrefs
-                                     && bridge.uiPrefs.motion === "reduced")
+                                     && preference("motion", "full") === "reduced")
+
+    readonly property var preferences: Tokens.preferences
+    function preference(key, fallback) {
+        return Tokens.preview[key] ?? preferences[key] ?? fallback
+    }
+    readonly property real chatScale: preference("chat_scale", 100) / 100
+    readonly property real density: ({compact: 0.82, comfortable: 1, spacious: 1.22})[preference("density", "comfortable")] || 1
+    readonly property bool ambient: preference("ambient", false)
+    readonly property real motionIntensity: preference("animation_intensity", 100) / 100
+    function animatedDuration(base) {
+        return reducedMotion ? 0 : Math.round(base * motionIntensity)
+    }
+    function luminance(fill) {
+        function channel(value) { return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4) }
+        return 0.2126 * channel(fill.r) + 0.7152 * channel(fill.g) + 0.0722 * channel(fill.b)
+    }
+    function inkFor(fill) {
+        return luminance(fill) > 0.179 ? "#000000" : "#ffffff"
+    }
+    readonly property bool lowContrastAccent: {
+        const a = luminance(accent) + 0.05
+        const bg = luminance(Tokens.bg) + 0.05
+        return Math.max(a, bg) / Math.min(a, bg) < 1.7
+    }
 
     // ---- Base / background -------------------------------------------------
     readonly property color bgTop:     Tokens.bg
@@ -58,8 +83,8 @@ QtObject {
     readonly property color hairlineFaint: Tokens.line
 
     // ---- Primary (was arc-reactor cyan → now off-white on black) ------------
-    readonly property color accent:       Tokens.fg
-    readonly property color accentBright: Tokens.fg
+    readonly property color accent:       Tokens.accent
+    readonly property color accentBright: Tokens.accent
     readonly property color accent2:      Tokens.mut
     readonly property color accentDeep:   Tokens.s4
     readonly property color accentDim:    Qt.rgba(Tokens.fg.r, Tokens.fg.g, Tokens.fg.b, 0.14)
@@ -84,7 +109,7 @@ QtObject {
     readonly property color text:        Tokens.fg
     readonly property color textMuted:   Tokens.mut
     readonly property color textFaint:   Tokens.faint
-    readonly property color inkOnAccent: Tokens.bg       // text drawn ON a primary (off-white) fill
+    readonly property color inkOnAccent: inkFor(accent)       // text drawn ON a primary (off-white) fill
 
     // Geist everywhere. Static weights (Regular/Medium/SemiBold/Bold, instanced from
     // design/fonts by desktop/fonts/make_static_fonts.py — Qt 6.8 cannot pick weights
@@ -117,9 +142,9 @@ QtObject {
     readonly property int radiusXs:  Tokens.radiusR1
 
     readonly property int padPage:   Tokens.spaceS4
-    readonly property int gapLg:     Tokens.spaceS4
-    readonly property int gapMd:     Tokens.spaceS3
-    readonly property int gapSm:     Tokens.spaceS2
+    readonly property int gapLg:     Math.round(Tokens.spaceS4 * density)
+    readonly property int gapMd:     Math.round(Tokens.spaceS3 * density)
+    readonly property int gapSm:     Math.round(Tokens.spaceS2 * density)
 
     // ---- Glow params (legacy MultiEffect call-sites; black-first = no glow) ----
     readonly property real glowSoft:   0.0

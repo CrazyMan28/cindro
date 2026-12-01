@@ -1,4 +1,5 @@
 #include "jarvis/FileBroker.h"
+#include "jarvis/WorkspaceExcludes.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -10,6 +11,7 @@
 #ifdef Q_OS_UNIX
 
 #include <cerrno>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -179,6 +181,54 @@ int FileBroker::openDirectory(const QString &absolutePath)
             return -1;
     }
     return directory.take();
+}
+
+FileBroker::Listing FileBroker::list(const QString &path, const QString &query, qsizetype resultLimit) const
+{
+    if ((!path.isEmpty() && !validPath(path)) || resultLimit < 1 || resultLimit > 100)
+        return {Status::InvalidPath};
+    Descriptor directory(openDirectory(m_root));
+    if (directory.get() < 0)
+        return {openFailure()};
+    if (!path.isEmpty()) {
+        for (const QString &part : path.split(QLatin1Char('/'))) {
+            const Status status = descend(directory, QFile::encodeName(part), false);
+            if (status != Status::Ok)
+                return {status};
+        }
+    }
+    const int fd = directory.get();
+    DIR *stream = ::fdopendir(fd);
+    if (!stream)
+        return {openFailure()};
+    directory.take(); // fdopendir now owns the descriptor
+    const auto cleanup = qScopeGuard([&] { ::closedir(stream); });
+    constexpr int maxExamined = 4096;
+    Listing result{Status::Ok};
+    for (int i = 0; i < maxExamined; ++i) {
+        errno = 0;
+        const dirent *entry = ::readdir(stream);
+        if (!entry)
+            return errno == 0 ? result : Listing{Status::IoError};
+        const QByteArray bytes(entry->d_name);
+        const QString name = QFile::decodeName(bytes);
+        if (QFile::encodeName(name) != bytes || !validPath(name) || !name.contains(query, Qt::CaseInsensitive))
+            continue;
+        const QString relative = path.isEmpty() ? name : path + QLatin1Char('/') + name;
+        if (workspaceSyncExcluded(relative))
+            continue;
+        struct stat info {};
+        if (::fstatat(fd, entry->d_name, &info, AT_SYMLINK_NOFOLLOW) != 0)
+            continue;
+        const bool isDirectory = S_ISDIR(info.st_mode);
+        if (!isDirectory && (!S_ISREG(info.st_mode) || info.st_nlink != 1))
+            continue;
+        if (result.entries.size() >= resultLimit)
+            break;
+        result.entries.append({name, isDirectory, isDirectory ? 0 : qint64(info.st_size)});
+    }
+    result.truncated = true;
+    return result;
 }
 
 FileBroker::Result FileBroker::read(const QString &path) const

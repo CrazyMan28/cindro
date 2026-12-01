@@ -15,14 +15,24 @@ Item {
     property bool composing: false
     property var availableBrains: ({})
 
-    onAvailableBrainsChanged: brainCombo.model = brainOptions()
+    property var cadence: ({time: "09:00", days: "daily", tz: ""})
+    property bool advanced: false
 
     function brainOptions() {
-        var out = []
-        if (page.availableBrains.codex === true) out.push("codex")
-        if (page.availableBrains.claude === true) out.push("claude")
-        out.push("api")
+        var out = [{key: "", label: qsTr("Default model")}]
+        if (page.availableBrains.codex === true) out.push({key: "codex", label: "Codex"})
+        if (page.availableBrains.claude === true) out.push({key: "claude", label: "Claude"})
+        out.push({key: "api", label: qsTr("Direct API")})
         return out
+    }
+
+    function describe(expression, zone) {
+        const match = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5)$/.exec(expression)
+        if (!match)
+            return qsTr("Custom cadence")
+        const label = match[3] === "*" ? qsTr("Daily at %1") : qsTr("Weekdays at %1")
+        const clock = match[2].padStart(2, "0") + ":" + match[1].padStart(2, "0")
+        return label.arg(clock) + (zone ? " · " + zone.replace(/_/g, " ") : "")
     }
 
     function refresh() { if (bridge.connected) bridge.scheduleList() }
@@ -45,6 +55,7 @@ Item {
                     "sid": s.id !== undefined ? ("" + s.id) : "",
                     "name": s.name !== undefined ? s.name : "(unnamed)",
                     "cron": s.cron !== undefined ? s.cron : (s.when !== undefined ? s.when : ""),
+                    "timezone": s.tz || "",
                     "nextRun": s.next_run !== undefined ? ("" + s.next_run) : "",
                     "lastRun": s.last_run !== undefined ? ("" + s.last_run) : "",
                     "enabled": s.enabled !== undefined ? s.enabled : true
@@ -63,7 +74,7 @@ Item {
             PageHeader {
                 Layout.fillWidth: true
                 title: "Schedules"
-                subtitle: "Cron-driven tasks the daemon fires as new sessions. Set a cadence and a prompt."
+                subtitle: qsTr("Set a time for recurring work and see what runs next.")
             }
             Widgets.PillButton {
                 label: page.composing ? "Close" : "+ New"
@@ -79,7 +90,7 @@ Item {
             visible: page.composing
 
             Text {
-                text: "// NEW SCHEDULE"
+                text: qsTr("New schedule")
                 color: Theme.accent
                 font.family: Theme.fontDisplay
                 font.pixelSize: 11
@@ -93,19 +104,34 @@ Item {
                 Widgets.StyledField {
                     id: nameField
                     Layout.fillWidth: true
-                    placeholder: "Name  (e.g. Morning briefing)"
-                }
-                Widgets.StyledField {
-                    id: cronField
-                    Layout.preferredWidth: 180
-                    placeholder: "Cron  (0 9 * * *)"
+                    placeholder: qsTr("Name, such as Morning briefing")
                 }
             }
-
-            Widgets.StyledField {
-                id: whenField
+            ScheduleTime {
                 Layout.fillWidth: true
-                placeholder: "…or natural cadence  (every day 09:00)  — used only if cron is empty"
+                time: page.cadence.time
+                days: page.cadence.days
+                zone: page.cadence.tz
+                onChanged: (key, value) => page.cadence = Object.assign({}, page.cadence, {[key]: value})
+            }
+            Btn {
+                text: page.advanced ? qsTr("Hide advanced options") : qsTr("Advanced options")
+                variant: "ghost"
+                onClicked: page.advanced = !page.advanced
+            }
+            ColumnLayout {
+                visible: page.advanced
+                Layout.fillWidth: true
+                Widgets.StyledField {
+                    id: cronField
+                    Layout.fillWidth: true
+                    placeholder: qsTr("Custom schedule expression (optional)")
+                }
+                Widgets.StyledField {
+                    id: whenField
+                    Layout.fillWidth: true
+                    placeholder: qsTr("Custom cadence, such as every 45 minutes (optional)")
+                }
             }
 
             Rectangle {
@@ -122,7 +148,7 @@ Item {
                     clip: true
                     TextArea {
                         id: promptArea
-                        placeholderText: "Prompt to run on each fire…"
+                        placeholderText: qsTr("What should Cindro do each time?")
                         placeholderTextColor: Theme.textFaint
                         color: Theme.text
                         font.family: Theme.fontSans
@@ -140,9 +166,10 @@ Item {
                 spacing: 12
 
                 ColumnLayout {
+                    visible: page.advanced
                     spacing: 4
                     Text {
-                        text: "BRAIN"; color: Theme.textFaint
+                        text: qsTr("Provider"); color: Theme.textFaint
                         font.family: Theme.fontDisplay; font.pixelSize: 9
                         font.letterSpacing: Theme.trackWide
                     }
@@ -150,13 +177,16 @@ Item {
                         id: brainCombo
                         Layout.preferredWidth: 150
                         model: page.brainOptions()
+                        textRole: "label"
+                        valueRole: "key"
                     }
                 }
                 ColumnLayout {
+                    visible: page.advanced
                     Layout.fillWidth: true
                     spacing: 4
                     Text {
-                        text: "MODEL (optional)"; color: Theme.textFaint
+                        text: qsTr("Override model (optional)"); color: Theme.textFaint
                         font.family: Theme.fontDisplay; font.pixelSize: 9
                         font.letterSpacing: Theme.trackWide
                     }
@@ -173,7 +203,6 @@ Item {
                     enabledBtn: bridge.connected
                                 && nameField.text.trim().length > 0
                                 && promptArea.text.trim().length > 0
-                                && (cronField.text.trim().length > 0 || whenField.text.trim().length > 0)
                     onClicked: page.commit()
                 }
             }
@@ -200,7 +229,7 @@ Item {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
-                    text: "Create a cron job and Cindro will spin up a session and run your prompt on cadence."
+                    text: qsTr("Create a schedule to have Cindro run a recurring task.")
                     color: Theme.textFaint
                     font.family: Theme.fontSans; font.pixelSize: 13; lineHeight: 1.3
                 }
@@ -231,6 +260,7 @@ Item {
                 required property string sid
                 required property string name
                 required property string cron
+                required property string timezone
                 required property string nextRun
                 required property string lastRun
                 required property bool enabled
@@ -287,7 +317,7 @@ Item {
                                 Text {
                                     id: cronTxt
                                     anchors.centerIn: parent
-                                    text: row.cron.length ? row.cron : "—"
+                                    text: page.describe(row.cron, row.timezone)
                                     color: Theme.accent
                                     font.family: Theme.fontMono
                                     font.pixelSize: 10
@@ -335,18 +365,24 @@ Item {
         var spec = {
             "name": nameField.text.trim(),
             "prompt": promptArea.text.trim(),
-            "brain": brainCombo.currentText,
+            "brain": page.advanced ? (brainCombo.currentValue || "") : "",
+            "tz": page.cadence.tz,
             "enabled": true
         }
-        if (cronField.text.trim().length > 0)
+        if (page.advanced && cronField.text.trim().length > 0)
             spec["cron"] = cronField.text.trim()
-        else
+        else if (page.advanced && whenField.text.trim().length > 0)
             spec["when"] = whenField.text.trim()
-        if (modelField.text.trim().length > 0)
+        else {
+            const parts = page.cadence.time.split(":").map(Number)
+            spec["cron"] = parts[1] + " " + parts[0] + " * * " + (page.cadence.days === "weekdays" ? "1-5" : "*")
+        }
+        if (page.advanced && modelField.text.trim().length > 0)
             spec["model"] = modelField.text.trim()
         bridge.scheduleCreate(spec)
         nameField.text = ""; cronField.text = ""; whenField.text = ""
         promptArea.text = ""; modelField.text = ""
         page.composing = false
+        page.advanced = false
     }
 }

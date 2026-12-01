@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Exercise the native catalog, actor scoping and consent through a real Core."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import threading
+import urllib.error
+import urllib.request
+
+from onboarding_smoke import FIXTURE, start, turn, until
+from smoke_lib import Daemon, approval_phone, control, find_jarvisd, finish, ok
+
+
+CANVAS_TOKEN = "canvas-smoke-only-auth"
+FIXTURE_CALL = r'''
+        if "NATIVE_CONTEXT" in actual:
+            import os
+            import urllib.request
+            option = next(arg for arg in sys.argv if arg.startswith("mcp_servers.cindro_gateway.url="))
+            url = option.split("=", 1)[1].strip('"')
+            headers = {"Authorization": "Bearer " + os.environ["CINDRO_GATEWAY_TOKEN"],
+                       "Content-Type": "application/json"}
+
+            def mcp(method, params):
+                req = urllib.request.Request(url, headers=headers, data=json.dumps(
+                    {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode())
+                with urllib.request.urlopen(req, timeout=10) as reply:
+                    return json.load(reply)["result"]
+
+            catalog = mcp("tools/list", {})
+            assert any(t["name"] == "native__context_budget" for t in catalog["tools"]), catalog
+            context = mcp("tools/call", {"name": "native__context_budget", "arguments": {}})
+            assert not context.get("isError", True), context
+            assert json.loads(context["content"][0]["text"])["window"] > 0, context
+            response = "Native context returned to the provider."
+'''
+PROVIDER = FIXTURE.replace("        emit(id=rid, result=result)", FIXTURE_CALL + "        emit(id=rid, result=result)")
+
+
+class Canvas(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path != "/api/v1/courses?enrollment_state=active" or self.headers.get("Authorization") != f"Bearer {CANVAS_TOKEN}":
+            self.send_error(403)
+            return
+        if self.server.block:
+            self.server.waiting.set()
+            self.server.release.wait(15)
+        payload = json.dumps([{"id": 101, "name": "Introduction to Music", "token": CANVAS_TOKEN}]).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def request(auth, method, params):
+    req = urllib.request.Request(auth["url"], data=json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
+        headers={"Authorization": f"Bearer {auth['token']}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=35) as response:
+            return response.status, json.load(response)["result"]
+    except urllib.error.HTTPError as error:
+        return error.code, {}
+
+
+async def call_raw(auth, name, args=None):
+    status, result = await asyncio.to_thread(request, auth, "tools/call",
+                                             {"name": name, "arguments": args or {}})
+    assert status == 200, status
+    value = result["content"][0]["text"]
+    return value if result.get("isError") else json.loads(value)
+
+
+async def call(auth, name, args=None):
+    return await call_raw(auth, f"native__{name}", args)
+
+
+async def catalog(auth):
+    status, result = await asyncio.to_thread(request, auth, "tools/list", {})
+    assert status == 200, status
+    return {t["name"] for t in result["tools"]}
+
+
+async def run(daemon, server):
+    adm = await control(daemon)
+    eng = await control(daemon, daemon.engine_token())
+    await adm.call("policy.mode.set", {"mode": "Auto"})
+    state = await start(adm, False)
+    sid = state["session_id"]
+    phone = await approval_phone(daemon, adm, "native-capabilities-phone")
+    await until(lambda: adm.call("onboarding.get"), lambda s: not s.get("busy"), timeout=90)
+    events = await turn(adm, sid, "NATIVE_CONTEXT. Search for the smoke-history marker.")
+    ok(any("Native context returned" in item["ev"].get("text", "") for item in events),
+       "the isolated Codex adapter discovers and invokes a native tool during its turn")
+
+    auth = await adm.call("mcp.gateway.token", {"session_id": sid})
+    tools = await catalog(auth)
+    native = {name for name in tools if name.startswith("native__")}
+    print(f"Standing executive catalog: {len(tools - native)} other tools, {len(native)} capability registry tools, {len(tools)} total")
+    ok(len(native) >= 25 and "native__canvas_courses" not in native, "catalog exposes working Core tools and hides unconfigured connectors")
+    ok("__error__" in await eng.call("mcp.studio.native"), "engine token cannot inspect user tool administration")
+    matrix = (await adm.call("mcp.studio.native"))["native_tools"]
+    ok(any(t["id"] == "native__canvas_courses" and t["access"][0]["status"] == "configuration" for t in matrix),
+       "Tool Studio reports the missing connection separately")
+    other = await adm.call("session.create", {"profile": "coder", "brain": "codex", "title": "Different audience"})
+    foreign = await adm.call("mcp.gateway.token", {"session_id": other["session_id"]})
+    status, _ = await asyncio.to_thread(request, {**auth, "token": foreign["token"]}, "tools/list", {})
+    ok(status == 401 and "native__memory_list" not in await catalog(foreign), "foreign token and non-standing access are rejected")
+    ok(isinstance(await call(auth, "memory_list", {"session_id": other["session_id"]}), str),
+       "tool schema rejects a caller-supplied session identity")
+
+    history = await call(auth, "conversation_search", {"q": "smoke-history"})
+    ok(isinstance(history, dict) and any("smoke-history" in hit["text"] for hit in history["matches"]),
+       "search is scoped to the current conversation")
+    saved = await call(auth, "memory_add", {"text": "I practise gently on a birch recorder.", "kind": "fact"})
+    if isinstance(saved, dict) and saved.get("approval_id"):
+        await phone.approve(saved["approval_id"], session_id=sid)
+        saved = await call(auth, "memory_add", {"text": "I practise gently on a birch recorder.", "kind": "fact"})
+    ok(isinstance(saved, dict) and "id" in saved, "memory stores a typed, private fact", saved)
+    if isinstance(saved, dict) and saved.get("id"):
+        memory_id = saved["id"]
+        found = await call(auth, "memory_search", {"q": "birch recorder"})
+        ok(any(memory_id == row["id"] for row in found.get("memories", [])), "search returns the stored fact", found)
+        detail = await call(auth, "memory_expand", {"id": memory_id})
+        ok(detail.get("owner") == "exec", "memory creation used the authenticated bot", detail.get("owner"))
+        correction = {"id": memory_id, "text": "I practise on a maple recorder.", "reason": "The user corrected the wood."}
+        corrected = await call(auth, "memory_correct", correction)
+        if isinstance(corrected, dict) and corrected.get("approval_id"):
+            await phone.approve(corrected["approval_id"], session_id=sid)
+            corrected = await call(auth, "memory_correct", correction)
+        ok(isinstance(corrected, dict) and corrected.get("ok"), "a correction persists through the policy lane", corrected)
+    ok(isinstance(await call(auth, "memory_add", {"text": "ghp_" + "x" * 36}), str),
+       "credential-shaped fact is rejected")
+
+    workspaces = await call(auth, "workspace_list")
+    root = workspaces["roots"][0]["id"]
+    rows = (await adm.call("workspace.list", {"bot": "exec"}))["roots"]
+    path = Path(next(w["server_path"] for w in rows if w["id"] == root))
+    ok("server_path" not in json.dumps(workspaces), "workspace discovery omits server paths")
+    path.joinpath("notes.txt").write_text("A chord is two or more notes.", encoding="utf-8")
+    path.joinpath(".env").write_text("Test exclusion.")
+    path.joinpath("linked.txt").symlink_to(path / "notes.txt")
+    entries = await call(auth, "workspace_files", {"root_id": root})
+    names = {entry["name"] for entry in entries["entries"]}
+    ok("notes.txt" in names and not names.intersection({".env", "linked.txt"}), "file discovery excludes links and sensitive names", entries)
+    body = await call(auth, "workspace_read", {"root_id": root, "path": "notes.txt"})
+    ok(body["text"] == "A chord is two or more notes.", "workspace reads through the descriptor broker")
+    denied = await adm.call("policy.rules.add", {"rule": {"id": "native-workspace-deny", "layer": "deny",
+        "match": {"tool": "workspace.*", "path_glob": f"{path}/notes.txt"}}})
+    ok("__error__" not in denied, "test path denial was installed", denied)
+    read = await call(auth, "workspace_read", {"root_id": root, "path": "notes.txt"})
+    entries = await call(auth, "workspace_files", {"root_id": root})
+    ok(isinstance(read, str) and all(entry["name"] != "notes.txt" for entry in entries["entries"]),
+       "path policy hides entries and refuses direct reads")
+    ok(isinstance(await call(auth, "workspace_read", {"root_id": root, "path": "../notes.txt"}), str),
+       "relative traversal is rejected")
+    write_args = {"root_id": root, "path": "lesson.txt", "text": "Practice on Tuesday."}
+    write = await call(auth, "workspace_write", write_args)
+    if isinstance(write, dict) and write.get("approval_id"):
+        await phone.approve(write["approval_id"], session_id=sid)
+        write = await call(auth, "workspace_write", write_args)
+    ok(isinstance(write, dict) and write.get("sha256") and (path / "lesson.txt").read_text() == write_args["text"],
+       "broker writes the approved text exactly", write)
+    proposal = await call(auth, "workspace_request", {"name": "Music plans"})
+    ok(proposal.get("needs_approval") and "Music plans" not in json.dumps(await call(auth, "workspace_list")),
+       "a managed workspace request appears only after approval", proposal)
+    if proposal.get("approval_id"):
+        await phone.approve(proposal["approval_id"], session_id=sid)
+        ok("Music plans" in json.dumps(await call(auth, "workspace_list")), "native signed workspace request is applied")
+    evening = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime("%H:%M")
+    schedule_args = {"name": "Music reminder", "when": f"daily {evening}",
+                     "tz": "UTC", "prompt": "Remind me to practise."}
+    pending = await call(auth, "schedule_create", schedule_args)
+    ok(pending.get("state") == "needs_approval" and not (await call(auth, "schedule_list"))["schedules"],
+       "scheduling requires a bound approval and cannot run before it")
+    if pending.get("approval_id"):
+        ok("__error__" in await eng.call("approval.respond", {"approval_id": pending["approval_id"], "decision": "allow"}),
+           "engine cannot forge a schedule approval")
+        response = await phone.approve(pending["approval_id"], session_id=sid)
+        ok("__error__" not in response, "the user approves the exact schedule", response)
+        scheduled = await call(auth, "schedule_create", schedule_args)
+        ok(isinstance(scheduled, dict) and scheduled.get("bot_id") == "exec",
+           "the approved schedule is persisted and bound to the executive", scheduled)
+
+    drafted = await call_raw(auth, "team__propose_specialist", {
+        "name": "Practice Coach", "responsibilities": "Help the user review music practice.",
+        "personality": "Encouraging"})
+    hire = await adm.call("onboarding.card", {"card_id": drafted["card_id"], "action": "apply"})
+    approved = await phone.approve(hire["approval_id"], session_id=sid)
+    ok("__error__" not in approved, "the separate standing specialist was approved")
+    bot = next(b for b in (await adm.call("bots.list"))["bots"] if b.get("kind") == "specialist")
+    associated = await adm.call("bots.standing", {"id": bot["id"]})
+    specialist = await adm.call("mcp.gateway.token", {"session_id": associated["session_id"]})
+    ok("native__memory_list" in await catalog(specialist) and
+       "native__core_resources" not in await catalog(specialist), "specialists have scoped tools without executive privileges")
+    if isinstance(saved, dict) and saved.get("id"):
+        other_memory = await call(specialist, "memory_expand", {"id": saved["id"]})
+        ok(isinstance(other_memory, str), "a valid second bot cannot expand a foreign private memory")
+    shared = {"bot": "exec", "recipient": bot["id"], "root_id": root, "access": "read"}
+    target = {"root_id": root, "path": "lesson.txt"}
+    ok(isinstance(await call(specialist, "workspace_read", target), str), "cross-bot file access requires a share")
+    grant = await adm.call("workspace.grant.request", shared)
+    ok("__error__" not in await phone.approve(grant["approval_id"]), "a separate signed share grants read access")
+    ok((await call(specialist, "workspace_read", target)).get("text") == write_args["text"],
+       "a signed share takes effect on the existing specialist gateway token")
+    ok(isinstance(await call(specialist, "workspace_write", {**target, "text": "Forbidden write."}), str),
+       "read-only share does not allow a write")
+    revoke = await adm.call("workspace.grant.request", {**shared, "access": "none"})
+    ok("__error__" not in await phone.approve(revoke["approval_id"]), "signed revocation removed the share")
+    ok(isinstance(await call(specialist, "workspace_read", target), str), "file access revocation takes effect immediately")
+    directory = await call(auth, "team_directory")
+    ok(any(b["id"] == bot["id"] for b in directory["teammates"]), "the executive can discover the active specialist")
+
+    # Configure a real local HTTP account endpoint. The only fixture data is the
+    # remote response, which is dispatched through ConnectorBroker and scoped MCP.
+    connected = await adm.call("connector.canvas.set", {"base_url": f"http://127.0.0.1:{server.server_port}",
+                                                       "token": CANVAS_TOKEN})
+    ok(connected.get("ok"), "configured the disposable Canvas endpoint")
+    ok("native__canvas_courses" not in await catalog(auth), "connection alone does not grant a companion access")
+    await adm.call("connector.grant", {"bot": "exec", "scope": "canvas.read"})
+    ok("native__canvas_courses" in await catalog(auth), "a new grant updates discovery for the same gateway token")
+    courses = await call(auth, "canvas_courses")
+    ok(isinstance(courses, dict) and courses["courses"][0]["name"] == "Introduction to Music"
+       and CANVAS_TOKEN not in json.dumps(courses), "native connector read is live and keeps the bearer server-side", courses)
+    server.block = True
+    in_flight = asyncio.create_task(call(auth, "canvas_courses"))
+    ok(await asyncio.to_thread(server.waiting.wait, 10), "connector request reached the test server")
+    await adm.call("connector.ungrant", {"bot": "exec", "scope": "canvas.read"})
+    server.release.set()
+    ok(isinstance(await in_flight, str), "a revoked connector grant blocks an in-flight response")
+    ok("native__canvas_courses" not in await catalog(auth) and isinstance(await call(auth, "canvas_courses"), str),
+       "revocation updates both catalog and direct calls")
+    await adm.call("onboarding.suspend")
+    suspended = await adm.call("mcp.gateway.token", {"session_id": sid})
+    ok("native__context_budget" in await catalog(suspended), "native Core tools remain present when onboarding is suspended")
+    await phone.rpc.ws.close()
+    await eng.ws.close()
+    await adm.ws.close()
+
+
+async def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jarvisd")
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args()
+    binary = find_jarvisd(args.jarvisd)
+    if not binary:
+        parser.error("pass --jarvisd PATH")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Canvas)
+    server.block = False
+    server.waiting = threading.Event()
+    server.release = threading.Event()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    daemon = Daemon(binary, "cindro-native-", fake_codex=PROVIDER, extra_env={"JARVIS_ROLE": "server"})
+    try:
+        daemon.start()
+        await daemon.wait_ready()
+        await run(daemon, server)
+    finally:
+        server.release.set()
+        server.shutdown()
+        server.server_close()
+        daemon.stop()
+        daemon.log.close()
+    return finish(daemon, args.keep)
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

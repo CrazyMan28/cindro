@@ -70,7 +70,7 @@ sealed interface ChatItem {
     data class ConnectorSettings(override val id: String) : ChatItem
 
     @Immutable
-    data class SetupReview(override val id: String, val name: String?) : ChatItem
+    data class SetupReview(override val id: String, val name: String?, val specialistCardId: String? = null) : ChatItem
 
     /** A turn-level error. */
     @Immutable
@@ -87,6 +87,27 @@ sealed interface ChatItem {
         val b64: String?,
     ) : ChatItem
 
+    @Immutable
+    data class Attachment(
+        override val id: String,
+        val fileId: String,
+        val sessionId: String,
+        val title: String,
+    ) : ChatItem {
+        companion object {
+            fun from(event: com.cindro.app.protocol.BrainEvent, sessionId: String): Attachment? {
+                if (event.str("mime") != "image/png" || sessionId.isBlank()) return null
+                val fileId = event.str("file_id")?.takeIf { it.isNotBlank() } ?: return null
+                return Attachment(
+                    id = "attachment-$fileId",
+                    fileId = fileId,
+                    sessionId = sessionId,
+                    title = event.str("caption")?.takeIf { it.isNotBlank() } ?: "Desktop screenshot",
+                )
+            }
+        }
+    }
+
     /** A canvas/widget the model rendered (render_widget -> widget.render). [specJson]
      *  is the raw DSL tree the phone draws via WidgetRenderer; a later event with the
      *  same [id] replaces it in place (live updates). */
@@ -95,6 +116,8 @@ sealed interface ChatItem {
         override val id: String,
         val title: String,
         val specJson: String,
+        val liveValues: String? = null,
+        val serverOwned: Boolean = false,
     ) : ChatItem
 }
 

@@ -24,8 +24,8 @@ android {
         applicationId = "com.cindro.app"
         minSdk = 30 // E10.09: Keystore user-auth keys for approvals (no degraded path)
         targetSdk = 36
-        versionCode = 76
-        versionName = "0.26.1"
+        versionCode = 77
+        versionName = "0.26.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -156,6 +156,8 @@ dependencies {
 
     // Image loading for chat photo attachments / previews.
     implementation(libs.coil.compose)
+    implementation("org.commonmark:commonmark:0.24.0")
+    implementation("org.commonmark:commonmark-ext-gfm-tables:0.24.0")
 
     // FCM push (project "the FCM project"). Resolved regardless; the google-services
     // plugin is only applied when google-services.json is present.
