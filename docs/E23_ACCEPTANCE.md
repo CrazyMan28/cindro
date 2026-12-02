@@ -50,6 +50,27 @@ and Impress operations took 1.53 s and 1.36 s, with most warm UNO calls at
 106–350 ms. LibreOffice used 538.8 MiB RSS and 1.0% of one CPU in a one-second
 idle sample with the three applications and several documents open.
 
+The full Core workflow also passed 37 checks, including two simultaneous
+bot desktops, paired-client streaming, actual Action Manager cancellation,
+human takeover and handback, and persistence across Core restart. The first
+thumbnail frames took 164 ms and 133 ms. A suspended desktop resumed with
+its existing browser in 571 ms. The following medians came from separate
+ten-second Linux process-tree samples.
+
+| Core lab workload | PSS, MiB | CPU cores |
+| --- | ---: | ---: |
+| Idle desktop | 149.96 | 0.01 |
+| Idle visible Chromium | 634.78 | 0.05 |
+| Active browser tools | 639.95 | 0.17 |
+| Two active desktops | 1,018.17 | 0.16 |
+| Two thumbnail streams | 1,018.95 | 0.15 |
+| One 960 px live stream at 4 fps | 994.04 | 0.34 |
+| Two active desktops with a third suspended | 1,121.33 | 0.05 |
+
+The lab used the repository's explicit unmanaged-resource setting and retained
+the operating-system isolation boundary. Production cgroup and streaming
+capacity measurements remain part of #561 and #645.
+
 Remaining acceptance includes browser spreadsheet adapters with cell read-back
 (#769), protected Vaultwarden browsing (#768), authorized laptop GUI end-to-end,
 physical Windows native and Fedora installed application checks, authenticated
