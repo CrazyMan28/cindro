@@ -43,7 +43,9 @@ jobs:
       # Fedora Sway carries cap_sys_nice; its executable needs this bounding
       # capability. Permit nested rootless namespaces for real isolation tests
       # without granting host SYS_ADMIN or disabling the desktop sandbox.
-      options: --cap-add SYS_NICE --security-opt no-new-privileges --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+      # A fresh private procfs also requires Docker's masked proc submounts to
+      # be absent in this outer test container (systempaths=unconfined).
+      options: --cap-add SYS_NICE --security-opt no-new-privileges --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined
 
     steps:
       # GitHub-hosted: the same fedora:44 environment as the self-hosted jarvis-ci
@@ -68,6 +70,12 @@ jobs:
         run: |
           cmake --version && ninja --version && qmake6 --version
           test -d /usr/lib64/cmake/Qt6 && echo "Qt6 + toolchain present"
+
+      - name: Verify unprivileged private procfs before building
+        run: |
+          useradd --create-home cindro-test
+          runuser -u cindro-test -- bwrap --unshare-all --die-with-parent --new-session \
+            --ro-bind / / --proc /proc --dev /dev /usr/bin/true
 
       - uses: actions/checkout@v4
 
@@ -126,7 +134,6 @@ jobs:
         env:
           PYTHONPATH: ""
         run: |
-          useradd --create-home cindro-test
           runuser -u cindro-test -- env CINDRO_REQUIRE_DESKTOP_STACK=1 \
             python3 -m pytest computer-use/tests/test_video_source.py computer-use/tests/test_workspaces.py computer-use/tests/test_personal_window_controls.py -q -p no:cacheprovider
           runuser -u cindro-test -- env CINDRO_TEST_REAL_DESKTOP_SANDBOX=1 \
