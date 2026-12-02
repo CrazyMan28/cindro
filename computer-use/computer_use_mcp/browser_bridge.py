@@ -7,6 +7,8 @@ Protocol (JSON text frames):
 """
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 import time
@@ -31,6 +33,16 @@ NOT_CONNECTED = (
 _LOG_FILE = Path(
     os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
 ) / "jarvis" / "bridge_log.jsonl"
+_PAIRED_SCOPE = ContextVar("cindro_paired_browser_scope", default=None)
+
+
+@contextmanager
+def paired_browser_scope(context: dict, permit):
+    token = _PAIRED_SCOPE.set((context, permit))
+    try:
+        yield
+    finally:
+        _PAIRED_SCOPE.reset(token)
 
 
 def _log_displaced(old: WebSocket, new: WebSocket) -> None:
@@ -71,19 +83,33 @@ class ExtensionBridge:
         self._ready = asyncio.Event()
         self.hello: dict = {}
         self._command_count = 0
+        self.paired_channel = None
 
     @property
     def connected(self) -> bool:
         return self._ws is not None
 
+    @property
+    def ready(self) -> bool:
+        return self._ready.is_set()
+
+    def managed(self) -> bool:
+        return self.paired_channel is not None or managed_browser.enabled()
+
+    async def disconnect(self) -> None:
+        if self._ws is not None:
+            self._ready.clear()
+            await self._ws.close(code=4001)
+
     async def handle(self, ws: WebSocket) -> None:
         """Endpoint coroutine: auth, single-connection policy, response pump."""
         subprotocol = None
-        if managed_browser.enabled():
+        if self.managed():
+            issuer = self.paired_channel or managed_browser
             offers = ws.scope.get("subprotocols", ())
             permitted = (len(offers) == 2 and offers[0] == "cindro-browser-v1" and
-                         ws.headers.get("origin") == managed_browser.extension_origin() and
-                         offers[1].startswith("token.") and managed_browser.accepts_token(offers[1][6:]))
+                         ws.headers.get("origin") == issuer.extension_origin() and
+                         offers[1].startswith("token.") and issuer.accepts_token(offers[1][6:]))
             subprotocol = "cindro-browser-v1"
         else:
             permitted = auth.ws_ok(ws)
@@ -95,12 +121,24 @@ class ExtensionBridge:
         else:
             await ws.accept()
 
+        paired_hello = None
+        if self.paired_channel is not None:
+            try:
+                first = json.loads(await asyncio.wait_for(ws.receive_text(), timeout=5))
+                if first.get("event") != "hello" or not self.paired_channel.accepts_hello(first.get("params")):
+                    raise ValueError("unexpected paired browser profile")
+                paired_hello = first["params"]
+            except (ValueError, AttributeError, OSError, WebSocketDisconnect, TimeoutError):
+                await ws.close(code=4401)
+                return
+
         old, self._ws = self._ws, ws
         self._ready.clear()
-        managed = managed_browser.enabled()
+        managed = self.managed()
         if not managed:
             self._ready.set()
-        handshake: asyncio.Task | None = None
+        self.hello = paired_hello or {}
+        handshake: asyncio.Task | None = asyncio.create_task(self._synchronize_control(ws)) if paired_hello else None
         if old is not None:
             self._fail_pending()
             _log_displaced(old, ws)  # audit: token-is-the-gate, so log who displaced whom
@@ -115,6 +153,8 @@ class ExtensionBridge:
                 if self._ws is not ws:
                     break
                 if msg.get("event") == "hello":
+                    if self.paired_channel is not None:
+                        continue
                     self.hello = msg.get("params", {})
                     if managed and handshake is None:
                         # Run separately so handle() keeps consuming the reply.
@@ -140,8 +180,10 @@ class ExtensionBridge:
         from computer_use_mcp import desktop_control
 
         try:
-            await self.send_command("control.user", {"held": desktop_control.held()},
-                                    timeout=10, bind_context=False)
+            held = self.paired_channel is not None or desktop_control.held()
+            result = await self.send_command("control.user", {"held": held}, timeout=10, bind_context=False)
+            if self.paired_channel is not None and result != {"user_control": True, "quiescent": True}:
+                raise RuntimeError("Paired Chrome did not confirm local control")
             if self._ws is ws:
                 self._ready.set()
         except Exception:
@@ -185,11 +227,19 @@ class ExtensionBridge:
         self._command_count += 1
         arguments = dict(params or {})
         context = desktop_authorization.browser_context() if bind_context else None
+        paired = _PAIRED_SCOPE.get() if self.paired_channel is not None and bind_context else None
+        if paired:
+            context, permit = paired
+            permit()
         if context and "origin" in context and "tab_id" in context:
             arguments["expectedOrigin"] = context["origin"]
             arguments["expectedTabId"] = context["tab_id"]
             if context.get("target_fingerprint"):
                 arguments["expectedTargetFingerprint"] = context["target_fingerprint"]
+            if context.get("document_id"):
+                arguments.update(expectedDocumentId=context["document_id"], expectedWindowId=context["window_id"])
+            if context.get("same_origin_frames"):
+                arguments["expectedSingleOrigin"] = True
         payload = json.dumps({"id": mid, "method": method, "params": arguments})
         try:
             # Serialize writes only: many agents may be awaiting responses at
@@ -197,11 +247,13 @@ class ExtensionBridge:
             async with self._send_lock:
                 if ws is not self._ws:
                     raise BridgeNotConnected(NOT_CONNECTED)
+                if paired:
+                    permit()
                 await ws.send_text(payload)
             msg = await asyncio.wait_for(fut, timeout)
         except asyncio.TimeoutError:
             stopped = False
-            if cancel_on_timeout and managed_browser.enabled() and method != "control.cancel":
+            if cancel_on_timeout and self.managed() and method != "control.cancel":
                 stopped = await self._cancel_command(mid)
             raise RuntimeError(
                 f"Extension command {method!r} timed out after {timeout}s "
@@ -209,7 +261,7 @@ class ExtensionBridge:
                    if stopped else "and could not confirm cancellation. Stop this computer before retrying; earlier actions may still be running.")
             )
         except asyncio.CancelledError:
-            if cancel_on_timeout and managed_browser.enabled() and method != "control.cancel":
+            if cancel_on_timeout and self.managed() and method != "control.cancel":
                 await asyncio.shield(self._cancel_command(mid))
             raise
         finally:
@@ -221,6 +273,8 @@ class ExtensionBridge:
             err = msg["error"]
             detail = err.get("message", str(err)) if isinstance(err, dict) else str(err)
             raise RuntimeError(f"Extension error for {method}: {detail}")
+        if paired:
+            permit()
         return msg.get("result")
 
     async def _cancel_command(self, command_id: str) -> bool:

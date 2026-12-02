@@ -171,7 +171,7 @@ jobs:
           CINDRO_SIGN_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.WINDOWS_SIGN_PASSWORD || '' }}
         run: .\windows\scripts\build.ps1 -Version ${{ steps.ver.outputs.version }} -VcpkgRoot $env:VCPKG_ROOT -FastCompress:$${{ github.event_name == 'pull_request' }}
 
-      - name: Verify the packaged Windows inventory provider
+      - name: Verify the packaged Windows capability provider
         shell: pwsh
         run: |
           & .\windows\dist\payload\engine\jarvis-engine.exe --device-provider --self-test

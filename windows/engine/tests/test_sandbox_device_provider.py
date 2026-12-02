@@ -58,6 +58,17 @@ def test_dispatch_forces_guest_selector_and_rejects_unknown_arguments(monkeypatc
         asyncio.run(sandbox_tools.execute(mcp, "app_launch", {"app": "cmd.exe"}))
 
 
+def test_clipboard_dispatch_accepts_shared_text_and_image_shapes(monkeypatch):
+    clipboard = sandbox_tools.tools_desktop.clipboard
+    monkeypatch.setattr(clipboard, "paste", lambda which: "guest text" if which == "agent" else "wrong target")
+    monkeypatch.setattr(clipboard, "model_get", lambda _mime, which: {"data_base64": "UE5H", "which": which})
+    mcp = sandbox_tools.registry()
+    assert asyncio.run(sandbox_tools.execute(mcp, "clipboard_get", {})) == {"text": "guest text"}
+    item = asyncio.run(sandbox_tools.execute(mcp, "clipboard_get", {"mime_type": "image/png"}))
+    assert item["capture"] == {"bytes": 3, "which": "agent"}
+    assert item["mcp_image"] == {"mimeType": "image/png", "data": "UE5H"}
+
+
 @dataclass
 class Slot:
     path: Path

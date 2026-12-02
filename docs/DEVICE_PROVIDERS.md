@@ -2,7 +2,7 @@
 
 Cindro Core exposes one authenticated MCP gateway per bot conversation. The provider channel is an outbound connection to the existing Contract C DeviceServer at `/device/ws`. It has a separate provider role and cannot use phone, approval, client or admin RPC. The existing DeviceRegistry owns enrollment and stores the last authenticated capability report. Existing lending settings, bot grants, policy decisions, the tool pin store and the Action Manager remain Core-owned. The legacy operator Outpost relay continues to serve its existing clients.
 
-The first Windows adapter lends installed application and Office automation dependency metadata. The provider mode starts without an MCP listener. See [the Windows availability matrix](WINDOWS_PROVIDER_TOOL_MATRIX.tsv) for the rest of the engine inventory and [the acceptance report](DEVICE_PROVIDER_ACCEPTANCE.md) for verification and remaining work.
+The Windows adapter offers installed application and Office dependency inventory, a real-desktop environment and an optional isolated Sandbox. The provider starts without an inbound MCP listener. [Windows availability matrix](WINDOWS_PROVIDER_TOOL_MATRIX.tsv) · [Acceptance report](DEVICE_PROVIDER_ACCEPTANCE.md)
 
 ## Enroll and lend the Windows inventory
 
@@ -15,6 +15,26 @@ Use `mcp.provider.group` with a provider device ID and a common `physical_id` to
 
 A bot can call `remote__list_devices`, select the exact device and environment, then call tools under `remote__`. The personal Core computer uses `computer_use__`. The selection stays in the live gateway session across turns and provider reconnections. Every remote call carries the explicit device, environment and schema hash. The returned Action ID is available through `native__action_get`. Use a fresh `operation_key` for each new operation, including intentionally repeated arguments. Use the same key and arguments for a retry within that task while the receipt is retained.
 
+## Lend the actual Windows desktop
+
+1. On the laptop, run `engine\jarvis-engine.exe --device-provider --enable-real` as the signed-in Windows user who paired it.
+2. Turn on computer use in Core. In Tool Studio, approve the provider catalog, grant the intended bot access and select **Lend with approval** for `windows_real`.
+3. The bot selects `windows_real` and requests `real_desktop_begin`. Approve the action in Core and answer the prompt on the Windows laptop. The laptop displays its control banner throughout the lease.
+4. Desktop, input, window, clipboard, UI Automation, OCR and spreadsheet tools use this real desktop under that lease. Core separately authorizes each operation. The laptop returns control on local keyboard or mouse input, the banner's **Stop** button, disconnect, permission withdrawal, lock or lease expiry. A new lease requires consent again.
+
+Use `--device-provider --disable-real` for local withdrawal. `--device-provider --pause` pauses every environment and `--device-provider --resume` restores the configured lending switches. Cindro withholds results from interrupted operations whose outcome cannot be verified.
+
+The optional `windows_sandbox` is a distinct execution target. It needs the Windows 11 24H2 Sandbox CLI, an installed engine, its own lending setting, and a dedicated result volume such as `S:\\` of at most 512 MiB. Configure it with `--device-provider --enable-sandbox S:\\`. The model starts the Sandbox through its own authorized action. The guest disables networking and host clipboard, device and printer redirection.
+
+## Lend a Chrome profile on Windows
+
+1. Run `engine\jarvis-engine.exe --device-provider --enable-chrome https://example.com` on the laptop. Give it each origin you intend to lend. Website paths cannot be used as origins.
+2. Open `chrome://extensions` in the Chrome profile you want to lend. Load the unpacked folder printed by the command and select **Connect this profile** from the extension toolbar menu. Keep Cindro running so the loopback bridge can connect.
+3. In Core Tool Studio, approve the current catalog and lend `windows_chrome` for the intended bot. The bot selects that target and requests `browser_lend_begin`. The laptop asks for consent and displays an indicator.
+4. The bot lists tabs on approved origins and uses `browser_bind_tab` to obtain the document scope before operating on a tab. A reconnect or document replacement invalidates old scopes. The broker excludes incognito tabs and rejects document reads or commands outside the configured origins.
+
+Use `--device-provider --disable-chrome` to stop local Chrome lending. The broker checks the actual window, tab, origin and document before dispatch. Semantic element actions also check the target fingerprint and reject detected cross-origin links and form targets. The origin list limits direct tab access and explicit navigation; ordinary website scripts run under Chrome's browser rules. [Current tool list](WINDOWS_PROVIDER_TOOL_MATRIX.tsv)
+
 ## Implement an adapter
 
 Use the `Provider` protocol in `computer_use_mcp.device_provider` or implement the following wire contract. `scripts/device_provider_smoke.py` contains a working reference provider exercised against the real gateway. A phone, server or VM can run the outbound client independently of a desktop engine. Core policy and local execution constraints still apply.
@@ -25,7 +45,7 @@ Use the `Provider` protocol in `computer_use_mcp.device_provider` or implement t
 | `invoke(authorization, progress)` | Revalidate local lending, environment and exact arguments at dispatch. Call the named local backend. Return a bounded JSON object. Use the progress callback for bounded status data. |
 | `cancel(authorization)` | Return true only when the adapter can verify that execution stopped. Use native cancellation, a process lease or another backend guarantee. |
 
-Each tool has a unique lowercase name, description, integer `schemaVersion`, JSON object `inputSchema`, optional `outputSchema`, and boolean `available`. `dependencies`, `permissions` and `constraints` are optional strings arrays. Reject unsupported resource scopes locally. Do not make provider-controlled tool names or annotations a source of permissions. V1 requires the existing signed Action approval on each operation, and Core only admits native and isolated environments. A new executor for sensitive capabilities needs a Core-owned resource and policy mapping before it is enabled.
+Each tool has a unique lowercase name, description, integer `schemaVersion`, JSON object `inputSchema`, optional `outputSchema`, and boolean `available`. `dependencies`, `permissions` and `constraints` are optional arrays of strings. Reject unsupported resource scopes locally. Core combines its own resource and policy mapping with signed Action approval for each operation. Real environments require their own Core lending switch and a local user consent boundary.
 
 ## Protocol version 1
 
@@ -37,6 +57,6 @@ Each tool has a unique lowercase name, description, integer `schemaVersion`, JSO
 
 ## Windows and Chrome boundaries
 
-The Windows adapter available here is scoped to `app_list` and `office_status`. The Office probe checks installation through the existing backend, without attaching to running documents. The Windows Sandbox path needs a device-local lease and verified input release, restricted network and redirection, and a broker that prevents host fallback. It is single-instance and the current Office COM implementation explicitly declines to run inside that Sandbox.
+The inventory environment probes Office installation. Document-level Office COM automation needs workspace-scoped authorization. Sandbox instances are single-owner, disposable and network-disabled. Real Windows control is tied to an active interactive Windows session and an exclusive task lease.
 
 The Windows installer currently ships the top-level `extension/` version. It has 22 inbound operations and supports 28 engine browser schemas. The private Core bridge in `computer-use/extension/` uses different target and transfer machinery, including profile and tab/origin controls and cancellation. Windows Chrome access depends on a Windows-specific trusted profile and origin boundary before the gateway can authorize it.

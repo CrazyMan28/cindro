@@ -132,6 +132,7 @@ def clipboard_read_typed(mime_type: str, which: str) -> bytes:
     if mime_type.startswith("text/plain"):
         return clipboard_paste(which).encode()
     with _Clipboard() as cb:
+        _bw._check_input_permit()
         if mime_type == "text/html":
             fmt = cb.RegisterClipboardFormat("HTML Format")
             if not cb.IsClipboardFormatAvailable(fmt):
@@ -175,6 +176,7 @@ def clipboard_write_typed(mime_type: str, payload: bytes, which: str) -> None:
             output = io.BytesIO()
             image.convert("RGB").save(output, format="DIB")
     with _Clipboard() as cb:
+        _bw._check_input_permit()
         cb.EmptyClipboard()
         if png:
             cb.SetClipboardData(cb.RegisterClipboardFormat("PNG"), payload)

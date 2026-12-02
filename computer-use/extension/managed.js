@@ -4,7 +4,13 @@
 const managedSockets = new Map();
 let synchronizing = false;
 
-function openManagedSocket(port, token) {
+async function pairedProfile() {
+  if (chrome.runtime.getManifest().name !== "Cindro Paired Chrome") return null;
+  const { profileId } = await chrome.storage.local.get("profileId");
+  return /^[a-f0-9-]{36}$/.test(profileId || "") ? profileId : null;
+}
+
+function openManagedSocket(port, token, profileId) {
   const sock = new WebSocket(`ws://127.0.0.1:${port}/ws/extension`, ["cindro-browser-v1", `token.${token}`]);
   managedSockets.set(port, { token, sock });
   sock.onopen = () => {
@@ -13,7 +19,7 @@ function openManagedSocket(port, token) {
       event: "hello",
       params: {
         extVersion: chrome.runtime.getManifest().version, userAgent: navigator.userAgent,
-        visual: CINDRO_VISUAL_VERSION, pageTools: 1,
+        visual: CINDRO_VISUAL_VERSION, pageTools: 1, profileId,
       },
     }));
   };
@@ -29,6 +35,8 @@ async function refreshManagedSockets() {
   if (synchronizing) return;
   synchronizing = true;
   try {
+    const profileId = await pairedProfile();
+    if (!profileId && chrome.runtime.getManifest().name === "Cindro Paired Chrome") return;
     const url = chrome.runtime.getURL("sessions.json");
     const response = await fetch(url, { cache: "no-store" });
     if (!response.ok) return;
@@ -42,7 +50,7 @@ async function refreshManagedSockets() {
       sock.close();
     }
     for (const [port, token] of expected) {
-      if (!managedSockets.has(port)) openManagedSocket(port, token);
+      if (!managedSockets.has(port)) openManagedSocket(port, token, profileId);
     }
   } catch (_) {
     // The daemon may be starting or ending the desktop; retry on the next tick.

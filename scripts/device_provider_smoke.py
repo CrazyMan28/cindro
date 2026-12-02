@@ -51,6 +51,9 @@ class ReferenceProvider:
                              "additionalProperties": False}},
             {"name": "capture_fixture", "description": "Return a synthetic reference PNG", "schemaVersion": 1, "available": True,
              "inputSchema": {"type": "object", "additionalProperties": False}}
+        ]}, {"id": "real_fixture", "type": "real", "tools": [
+            {"name": "real_fixture_observe", "description": "Observe a synthetic real desktop", "schemaVersion": 1,
+             "available": True, "inputSchema": {"type": "object", "additionalProperties": False}}
         ]}]}
 
     async def invoke(self, authorization, progress):
@@ -60,6 +63,8 @@ class ReferenceProvider:
         if authorization["args"]["tool"] == "capture_fixture":
             return {"capture": {"width": 1, "height": 1},
                     "mcp_image": {"mimeType": "image/png", "data": base64.b64encode(fixture_png()).decode()}}
+        if authorization["args"]["tool"] == "real_fixture_observe":
+            return {"environment": authorization["args"]["environment"]}
         values = authorization["args"]["arguments"]
         if values["value"] == "block":
             await self.release.wait()
@@ -126,6 +131,18 @@ async def run(daemon):
         finally:
             writer.close()
             await writer.wait_closed()
+        real_target = target | {"environment": "real_fixture"}
+        assert "not_lent" in await call_raw(auth, "remote__select_target", real_target)
+        patch = {"provider_environments": {"fixture": "ask", "real_fixture": "ask"}, "real": "ask"}
+        assert "__error__" not in await admin.call("devices.lend.set", {"device_id": device_id, "patch": patch})
+        assert "__error__" not in await admin.call("settings.set", {"patch": {"let_jarvis_use_computer": False}})
+        assert "not_lent" in await call_raw(auth, "remote__select_target", real_target)
+        assert "__error__" not in await admin.call("settings.set", {"patch": {"let_jarvis_use_computer": True}})
+        assert (await call_raw(auth, "remote__select_target", real_target))["state"] == "ready"
+        assert "remote__real_fixture_observe" in await catalog(auth) and "remote__echo" not in await catalog(auth)
+        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+        ok("remote__real_fixture_observe" not in await catalog(auth),
+           "the real environment needs explicit real-screen and computer-use lending and stays on its selected target")
         descriptor = (await studio())["environments"][0]["tools"][0]
         invocation = target | {"schema_hash": descriptor["schema_hash"], "operation_key": "smoke_operation_1",
                                "arguments": {"value": "verified echo"}, "continuation": "silent"}

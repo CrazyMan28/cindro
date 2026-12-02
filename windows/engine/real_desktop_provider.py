@@ -19,6 +19,7 @@ ENVIRONMENT = "windows_real"
 _BEGIN = "real_desktop_begin"
 _END = "real_desktop_end"
 _LEASE_SECONDS = 300
+_DESKTOP_OWNER = threading.Lock()
 
 
 class InteractiveDesktop:
@@ -80,7 +81,7 @@ class InteractiveDesktop:
                            wintypes.UINT, wintypes.WORD, wintypes.DWORD)
         prompt.restype = ctypes.c_int
         bot = "".join(char for char in lease.owner[1] if char.isalnum() or char in "-_")[:80]
-        return prompt(None, f"Allow bot {bot} to see and control this Windows desktop for up to five minutes? "
+        return prompt(None, f"Allow bot {bot} to see and control {lease.label} for up to five minutes? "
                          "Moving the mouse or using the keyboard returns control to you.",
                       "Cindro desktop lending", 0x50000 | 0x100 | 0x24, 0, 16000) == 6
 
@@ -172,14 +173,16 @@ class Lease:
     owner: tuple[str, str, str, str]
     revision: int
     deadline: float
+    label: str
     ready: threading.Event = field(default_factory=threading.Event)
     revoked: threading.Event = field(default_factory=threading.Event)
 
 
 class WindowsRealDesktop:
-    def __init__(self, policy, desktop=None):
+    def __init__(self, policy, desktop=None, label="this Windows desktop"):
         self.policy = policy
         self.desktop = desktop if desktop is not None else InteractiveDesktop()
+        self.label = label
         self.registry = sandbox_tools.registry()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cindro-desktop")
         self.active: Future | None = None
@@ -195,6 +198,10 @@ class WindowsRealDesktop:
                 self.policy() == (True, lease.revision) and self.desktop.available())
 
     def _watch(self, lease: Lease, approved: Future, expires: int) -> None:
+        if not _DESKTOP_OWNER.acquire(blocking=False):
+            lease.revoked.set()
+            approved.set_result(False)
+            return
         try:
             self.desktop.watch(lease, approved, lambda: self._valid(lease) and
                                (lease.ready.is_set() or int(time.time() * 1000) < expires))
@@ -202,10 +209,19 @@ class WindowsRealDesktop:
             # A missing prompt, hook or banner denies local consent.
             pass
         finally:
-            lease.revoked.set()
-            if not approved.done():
-                approved.set_result(False)
-            backend_windows.release_all()
+            try:
+                lease.revoked.set()
+                if not approved.done():
+                    approved.set_result(False)
+                backend_windows.release_all()
+                active = self.active
+                if active is not None:
+                    try:
+                        active.result()
+                    except Exception:
+                        pass  # The signed action reports its own result.
+            finally:
+                _DESKTOP_OWNER.release()
 
     async def report(self) -> dict:
         enabled, revision = self.policy()
@@ -229,7 +245,7 @@ class WindowsRealDesktop:
         if now >= expires:
             raise PermissionError("The signed request for local consent expired")
         self.lease = lease = Lease(self._owner(auth), auth["args"]["local_permission_revision"],
-                                   time.monotonic() + _LEASE_SECONDS)
+                                   time.monotonic() + _LEASE_SECONDS, self.label)
         approved = Future()
         self.monitor = threading.Thread(target=self._watch, args=(lease, approved, expires), daemon=True)
         self.monitor.start()

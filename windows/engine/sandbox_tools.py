@@ -25,7 +25,7 @@ ui_tree wait_for_screen_change wait_for_screen_idle window_activate window_close
 window_list window_screenshot window_set workspace_create workspace_list workspace_switch
 """.split())
 _OCR = {"click_text", "screen_find_text", "screen_ocr"}
-_SCREEN_IMAGES = {"desktop_screenshot", "window_screenshot"}
+_IMAGE_TOOLS = {"clipboard_get", "desktop_screenshot", "window_screenshot"}
 _REAL_TOOLS = (_DESKTOP_TOOLS - {"desktop_reset"}) | frozenset("""
 sheet_active_cell sheet_goto sheet_paste_table sheet_read_range sheet_read_selection
 sheet_set_cell sheet_shortcut
@@ -130,7 +130,7 @@ async def execute(mcp: FastMCP, tool: str, arguments: dict, *, real: bool = Fals
         if not isinstance(app, str) or app not in _APPS:
             raise ValueError("Choose an installed Sandbox application from the tool schema")
         bound["app"] = _APPS[app]
-    if tool in _SCREEN_IMAGES and "max_width" in properties:
+    if tool in _IMAGE_TOOLS and "max_width" in properties:
         width = bound.get("max_width")
         if width is None:
             bound["max_width"] = 1280
@@ -141,7 +141,7 @@ async def execute(mcp: FastMCP, tool: str, arguments: dict, *, real: bool = Fals
     result = await handler.run(bound)
     if isinstance(result, str):
         return _json_result(result)
-    if tool in _SCREEN_IMAGES and isinstance(result, list):
+    if tool in _IMAGE_TOOLS and isinstance(result, list):
         if len(result) == 1 and isinstance(result[0], str):
             return _json_result(result[0])
         if len(result) == 2 and isinstance(result[0], Image) and isinstance(result[1], str):

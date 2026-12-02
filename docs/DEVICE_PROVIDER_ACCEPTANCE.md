@@ -1,8 +1,6 @@
 # Distributed device provider acceptance
 
-Baseline `main` was `0bad3670` (#766). The Windows tool audit found **272** unique registrations, including **49** Windows-specific additions and **two** shared-tool overrides. **Two** Windows backend operations are wired through Core in this change. [Complete per-tool disposition](WINDOWS_PROVIDER_TOOL_MATRIX.tsv)
-
-The independent parity branch in [#770](https://github.com/CrazyMan28/cindro/pull/770) reports 280 Windows source registrations with its eight added shared browser operations. It owns the common computer-use semantics and browser schemas. The Windows matrix here covers the audited main baseline.
+The Windows audit covers `main` at `f3aa2cf`, after the shared computer-use and browser changes in #770. It counts **280** distinct source registrations, including **49** Windows-only additions and **two** overrides. The provider routes **78** distinct existing registrations and adds seven provider lease and scope tools. The real Windows environment has 56 existing desktop tools, the isolated environment has 50 and the enrolled Chrome environment has 20. Installed dependencies, per-bot grants and live lending decide which tools are available in a particular session. [Complete per-tool disposition](WINDOWS_PROVIDER_TOOL_MATRIX.tsv)
 
 | Verification | Result |
 | --- | --- |
@@ -12,13 +10,15 @@ The independent parity branch in [#770](https://github.com/CrazyMan28/cindro/pul
 | Core C++ | All 73 Core and daemon CTests passed. The existing MCP gateway and Action Continuation smoke suites also passed. |
 | Windows engine fixtures | 111 existing engine tests passed with mocked Windows prerequisites on Linux. The provider's app and Office backend calls were also exercised with mocks. |
 | Browser baselines | Real headless Chrome for Testing on Linux ran the unpacked extensions against fixture pages. 82 passed and four skipped. Another 36 browser safety and HTTP tests passed. These runs were independent of the device provider and did not exercise Windows Chrome. |
+| Native Windows desktop | The hosted headful Windows runner displayed the lending banner, captured an actual PNG through the native screen backend, verified tagged native input, and revoked the lease on a separate input source. The CI harness supplied desktop consent. [Windows CI evidence](https://github.com/CrazyMan28/cindro/actions/runs/46951098800/job/143712268021) |
+| Paired Chrome profile | Real headless Chrome for Testing on Linux loaded the shipped extension into a disposable profile. The test selected the profile, verified a DOM click and resulting page change, and rejected a mismatched window, a cross-origin form target, a stale document after reload, and calls after hand-back. The test used a local consent fixture and did not invoke Core. |
 
 Run the gateway fixture with `env -u PYTHONPATH uv run --with pynacl --with 'websockets>=15' --with 'cryptography>=44' python scripts/device_provider_smoke.py --jarvisd build/daemon/jarvisd`. It starts a disposable Core. The provider and approval phone use real protocols. A fixture imitates the Codex app-server and there are no authenticated model calls.
 
 ## Open acceptance
 
-- Windows Sandbox provisioning as a provider, persistent isolated Windows application environments, real-screen consent and takeover, and actual input, UIA, OCR and Office outcomes. The local Sandbox has a different trust boundary and Office is intentionally unavailable inside it today. [#571](https://github.com/CrazyMan28/cindro/issues/571) and [#585](https://github.com/CrazyMan28/cindro/issues/585)
-- Windows Chrome and extension execution with exact device, profile, window, tab, origin and document checks, vault protection, transfers and scoped browser authority. The gateway exposes zero Windows Chrome operations in this change. [#513](https://github.com/CrazyMan28/cindro/issues/513)
+- Full physical acceptance of real-screen consent, held-input hand-back, application launch, UI Automation, OCR and spreadsheet outcomes. The Sandbox broker needs verification on a compatible Windows 11 host. Persistent Windows isolation and scoped document-level Office COM execution remain open. [#571](https://github.com/CrazyMan28/cindro/issues/571) · [#585](https://github.com/CrazyMan28/cindro/issues/585)
+- Advanced Chrome visual input, trusted keys, console inspection, scoped JavaScript and CDP, and approved uploads and downloads require additional integration and acceptance. Existing local browser features remain in the per-tool matrix. [#513](https://github.com/CrazyMan28/cindro/issues/513)
 - End-to-end acceptance on the physical dual-boot Victus, including upgrade, sign-in startup, sleep, OS changes, user takeover, and background operation recovery. The Linux workspace has no configured Windows test VM or physical Victus access.
 - Authenticated permanent Codex, Claude and API-provider sessions. The existing SSE gateway emits catalog invalidations. The API tool round refreshes after selection. No live provider credentials were available for this verification.
 - Operator Outpost fleet execution and Android remain separate from the new provider adapters. Device credential replacement currently uses revocation and re-enrollment. Auto routine authorization is still gated on a verified device-local isolation and resource boundary.

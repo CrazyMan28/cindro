@@ -24,7 +24,8 @@ setBadge(false);
 const attached = new Set();          // tabIds with debugger attached
 const consoleBuffers = new Map();    // tabId -> [{ts, level, text}]
 const CONSOLE_RING = 500;
-let userControl = false;
+const pairedChrome = chrome.runtime.getManifest().name === "Cindro Paired Chrome";
+let userControl = pairedChrome;
 const connectionWork = new WeakMap();
 const commandConnections = new Set();
 
@@ -179,7 +180,7 @@ function scheduleReconnect(delayOverride) {
   setTimeout(ensureConnected, delay);
 }
 
-if (chrome.runtime.getManifest().name === "Cindro Desktop Browser") {
+if (["Cindro Desktop Browser", "Cindro Paired Chrome"].includes(chrome.runtime.getManifest().name)) {
   importScripts("managed.js");
 } else {
   chrome.alarms.create("cu-reconnect", { periodInMinutes: 0.5 });
@@ -249,7 +250,7 @@ async function onCommand(sock, raw) {
     const handler = HANDLERS[msg.method];
     if (!handler) throw new Error(`unknown method ${msg.method}`);
     const params = { ...(msg.params || {}), __command: state };
-    if (userControl && params.expectedTabId != null)
+    if (userControl && (params.expectedTabId != null || (pairedChrome && msg.method !== "ping")))
       throw new Error("user_control: Human input is active; bot browser commands are paused");
     if (params.expectedTabId != null || params.tabId != null ||
         msg.method.startsWith("page.") || msg.method.startsWith("input.") || msg.method.startsWith("console."))
@@ -260,12 +261,20 @@ async function onCommand(sock, raw) {
       const description = await targetDescription(tab, msg.method, params, params.pointer || null);
       if (description.target_fingerprint !== params.expectedTargetFingerprint)
         throw new Error("The target control changed after Core authorized it; request a fresh action decision");
+      if (pairedChrome) {
+        const target = description.target;
+        const destination = target.href || (target.submit_control ? target.form_action : "");
+        if (target.download || (destination && webOrigin(destination) !== params.expectedOrigin))
+          throw new Error("This control leaves the authorized origin or downloads a file");
+      }
       state.target = description.target;
     };
     await state.validate();
     if (state.canceled) throw new Error("Computer operation canceled");
     const result = await handler(params);
     if (state.canceled) throw new Error("Computer operation canceled; earlier events may already have been applied");
+    if (params.expectedDocumentId && !["nav.goto", "tabs.close", "nav.reload"].includes(msg.method))
+      await targetTab(params);
     respond({ id: msg.id, result: result === undefined ? null : result });
   } catch (e) {
     respond({ id: msg.id, error: { message: String(e && e.message || e) } });
@@ -287,9 +296,22 @@ async function targetTab(params) {
     [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   }
   if (!tab) throw new Error("no active tab");
+  if (pairedChrome && tab.incognito) throw new Error("Incognito tabs are excluded from lending");
   if (params?.expectedTabId != null) {
     if (tab.id !== params.expectedTabId || webOrigin(tab.url) !== params.expectedOrigin)
       throw new Error("Browser context changed after Core authorized the action; request a fresh policy decision");
+  }
+  if (params?.expectedDocumentId) {
+    const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+    if (tab.windowId !== params.expectedWindowId || !frame || frame.documentId !== params.expectedDocumentId ||
+        frame.documentLifecycle !== "active" || frame.url !== tab.url)
+      throw new Error("The Chrome window or document changed after authorization");
+    tab.cindroDocumentId = frame.documentId;
+  }
+  if (params?.expectedSingleOrigin) {
+    const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
+    if (!frames || frames.some(frame => frame.documentLifecycle === "active" && webOrigin(frame.url) !== params.expectedOrigin))
+      throw new Error("This capture contains a document outside the authorized origin");
   }
   return tab;
 }
@@ -304,13 +326,18 @@ function checkScriptable(tab) {
 async function contentCall(tab, payload) {
   checkScriptable(tab);
   let result;
+  const documentId = tab.cindroDocumentId;
+  const destination = documentId ? { documentId } : undefined;
   try {
-    result = await chrome.tabs.sendMessage(tab.id, payload);
+    result = documentId ? await chrome.tabs.sendMessage(tab.id, payload, destination) :
+      await chrome.tabs.sendMessage(tab.id, payload);
   } catch (e) {
     if (!String(e?.message || e).includes("Receiving end does not exist")) throw e;
     // Content script not there (tab opened before install / discarded) — inject and retry.
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
-    result = await chrome.tabs.sendMessage(tab.id, payload);
+    const target = documentId ? { tabId: tab.id, documentIds: [documentId] } : { tabId: tab.id };
+    await chrome.scripting.executeScript({ target, files: ["content.js"] });
+    result = documentId ? await chrome.tabs.sendMessage(tab.id, payload, destination) :
+      await chrome.tabs.sendMessage(tab.id, payload);
   }
   if (!result || typeof result !== "object") throw new Error("The page returned no action result");
   if (result.error) throw new Error(String(result.error));
@@ -414,11 +441,19 @@ const HANDLERS = {
 
   async "tabs.list"() {
     const tabs = await chrome.tabs.query({});
-    return tabs.map(tabInfo);
+    return tabs.filter(tab => !pairedChrome || !tab.incognito).map(tabInfo);
+  },
+
+  async "tabs.document"(p) {
+    const tab = await targetTab(p);
+    const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+    if (!frame || !frame.documentId || frame.url !== tab.url || frame.documentLifecycle !== "active")
+      throw new Error("Chrome does not have a stable active document for this tab");
+    return { ...tabInfo(tab), documentId: frame.documentId };
   },
 
   async "tabs.create"(p) {
-    const windowId = p.expectedTabId != null ? (await targetTab(p)).windowId : undefined;
+    const windowId = p.expectedTabId != null || pairedChrome ? (await targetTab(p)).windowId : undefined;
     const tab = await chrome.tabs.create({ url: p.url || "about:blank", active: p.active !== false,
       ...(windowId == null ? {} : { windowId }) });
     await waitForLoad(tab.id);
@@ -426,12 +461,14 @@ const HANDLERS = {
   },
 
   async "tabs.activate"(p) {
+    if (pairedChrome) await targetTab(p);
     const tab = await chrome.tabs.update(p.tabId, { active: true });
     await chrome.windows.update(tab.windowId, { focused: true });
     return tabInfo(tab);
   },
 
   async "tabs.close"(p) {
+    if (pairedChrome) await targetTab(p);
     await chrome.tabs.remove(p.tabId);
     return { closed: p.tabId };
   },
