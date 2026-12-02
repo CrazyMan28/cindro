@@ -927,13 +927,24 @@ QVector<StoredEvent> SessionStore::eventsSince(const QString &sessionId, int sin
 
 bool SessionStore::hasUserMessage(const QString &sessionId, const QString &messageId)
 {
+    return userMessageExists(sessionId, messageId).value_or(false);
+}
+
+std::optional<bool> SessionStore::userMessageExists(const QString &sessionId, const QString &messageId)
+{
+    if (!isOpen())
+        return std::nullopt;
     if (messageId.isEmpty())
         return false;
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT 1 FROM events WHERE session_id=? AND message_id=?"));
     q.addBindValue(sessionId);
     q.addBindValue(messageId);
-    return q.exec() && q.next();
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return std::nullopt;
+    }
+    return q.next();
 }
 
 bool SessionStore::hasTeammateMessage(const QString &sessionId, qint64 messageId)

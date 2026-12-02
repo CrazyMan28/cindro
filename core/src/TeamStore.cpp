@@ -773,23 +773,64 @@ QVector<PriorityHold> TeamStore::holds(const QString &target, qint64 nowMs)
     return out;
 }
 
-void TeamStore::putHeld(const QString &kind, const QString &key, const QJsonObject &value)
+bool TeamStore::putHeld(const QString &kind, const QString &key, const QJsonObject &value)
 {
+    if (!isOpen())
+        return false;
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("INSERT OR REPLACE INTO held (kind, key, value) VALUES (?,?,?)"));
     q.addBindValue(kind);
     q.addBindValue(key);
     q.addBindValue(QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact)));
-    q.exec();
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return true;
 }
 
-void TeamStore::dropHeld(const QString &kind, const QString &key)
+bool TeamStore::dropHeld(const QString &kind, const QString &key)
 {
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("DELETE FROM held WHERE kind=? AND key=?"));
     q.addBindValue(kind);
     q.addBindValue(key);
-    q.exec();
+    return q.exec();
+}
+
+std::optional<bool> TeamStore::heldExists(const QString &kind, const QString &key)
+{
+    if (!isOpen())
+        return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM held WHERE kind=? AND key=?"));
+    q.addBindValue(kind);
+    q.addBindValue(key);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return std::nullopt;
+    }
+    return q.next();
+}
+
+bool TeamStore::heldEquals(const QString &kind, const QString &key, const QJsonObject &expected)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM held WHERE kind=? AND key=? AND value=?"));
+    q.addBindValue(kind);
+    q.addBindValue(key);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(expected).toJson(QJsonDocument::Compact)));
+    return q.exec() && q.next();
+}
+
+bool TeamStore::dropHeldIfEquals(const QString &kind, const QString &key, const QJsonObject &expected)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("DELETE FROM held WHERE kind=? AND key=? AND value=?"));
+    q.addBindValue(kind);
+    q.addBindValue(key);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(expected).toJson(QJsonDocument::Compact)));
+    return q.exec() && q.numRowsAffected() == 1;
 }
 
 QVector<QPair<QString, QJsonObject>> TeamStore::held(const QString &kind)

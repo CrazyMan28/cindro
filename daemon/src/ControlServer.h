@@ -337,7 +337,7 @@ public:
                        const QStringList &images, QString *err,
                        const QString &turnSource = {}, const QString &scheduleId = {},
                        bool setupRetry = false, const QString &messageId = {}, const QString &clientTimeZone = {},
-                       QString *disposition = nullptr);
+                       QString *disposition = nullptr, bool heldDispatch = false, const QString &queueId = {});
     bool cancelSession(const QString &sessionId, QString *err);
     // Permanently delete a session: cancel/tear down its live brain + nested
     // desktop first, then drop the row + its event stream from the store.
@@ -1443,11 +1443,14 @@ private:
         QString scheduleId;
         QString messageId;
         QString clientTimeZone;
+        QString queueId;
     };
     QHash<QString, HeldTurn> m_injectionHeld;
     // Turns the user sent while the brain was still busy; flushed on turnFinished
     // so a fast follow-up is never rejected as "brain is busy".
     QHash<QString, HeldTurn> m_pendingTurns;
+    QSet<QString> m_flushingPendingTurns;
+    QSet<QString> m_recoveryHeldSessions;
     // Tool-loop guardrails (jarvis#76 item 4): the last ToolCall per session
     // (paired with its ToolResult), the per-session repeat window, and a
     // once-per-turn latch so the soft warn doesn't spam. Cleared on turn end /
@@ -1744,6 +1747,7 @@ private:
     QJsonObject botPanel(const BotRow &b);
     QJsonObject botFaceJson(const BotRow &b);
     void syncHeldQueues();
+    bool persistPendingTurn(const QString &sessionId);
     void restoreHeldQueues();
     void applyTeamApproval(const QJsonObject &action, const QString &approvalId);
     QString askTeamApproval(const QString &sid, const QString &question, const QJsonObject &action, const QString &tool);

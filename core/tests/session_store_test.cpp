@@ -36,6 +36,11 @@ int main(int argc, char **argv)
 
     SessionStore store;
     check(store.open(dbPath, QStringLiteral("sess-test-conn")), "store open + migrate");
+    {
+        SessionStore closed;
+        check(!closed.userMessageExists(QStringLiteral("missing"), QStringLiteral("id")).has_value(),
+              "a failed message lookup is not treated as an absent message");
+    }
 
     // --- two sessions with searchable event streams -------------------------
     SessionRow a;
@@ -284,6 +289,15 @@ int main(int argc, char **argv)
         check(store.standingSession(exec) == a.id && store.listEvents(a.id).size() == 4,
               "provider switch preserves the original session and transcript");
         check(store.get(a.id)->standingBotId == exec, "canonical metadata is available to clients");
+    }
+
+    {
+        auto event = NormalizedBrainEvent::message(QStringLiteral("user"), QStringLiteral("queued request"));
+        event.fields.insert(QStringLiteral("message_id"), QStringLiteral("queue:fixture"));
+        check(store.appendEvent(a.id, event) >= 0, "queued request identity saved");
+        check(store.userMessageExists(a.id, QStringLiteral("queue:fixture")) == std::optional<bool>(true) &&
+              store.userMessageExists(b.id, QStringLiteral("queue:fixture")) == std::optional<bool>(false),
+              "queued request identity lookup is scoped to the session");
     }
 
     // --- delete clears the FTS mirror ----------------------------------------

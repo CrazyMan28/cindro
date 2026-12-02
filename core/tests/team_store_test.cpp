@@ -24,6 +24,13 @@ int main(int argc, char **argv)
     QTemporaryDir td;
     const QString db = td.filePath("team.db");
     {
+        TeamStore closed;
+        check(!closed.heldExists("pending_turn", "s").has_value(),
+              "an unavailable store is not mistaken for an empty queue");
+        check(!closed.putHeld("pending_turn", "s", QJsonObject{{"text", "x"}}),
+              "a queued turn cannot be acknowledged when its store is unavailable");
+    }
+    {
         TeamStore t;
         check(t.open(db), "open: " + t.lastError());
         const BotRow ex = t.ensureExecutive();
@@ -110,6 +117,18 @@ int main(int argc, char **argv)
         check(t.holds(sc->id, QDateTime::currentMSecsSinceEpoch() + 120000).isEmpty(), "hold expires");
 
         t.putHeld("pending_turn", "sess_a", QJsonObject{{"text", "hi"}});
+        t.putHeld("pending_turn", "sess_race", QJsonObject{{"text", "old"}});
+        t.putHeld("pending_turn", "sess_race", QJsonObject{{"text", "new"}});
+        check(t.heldExists("pending_turn", "sess_race").value_or(false) &&
+              t.heldExists("pending_turn", "missing") == std::optional<bool>(false),
+              "saved and absent queued turns are distinguished");
+        check(!t.heldEquals("pending_turn", "sess_race", QJsonObject{{"text", "old"}}) &&
+              t.heldEquals("pending_turn", "sess_race", QJsonObject{{"text", "new"}}),
+              "recovery can detect a replaced held turn");
+        check(!t.dropHeldIfEquals("pending_turn", "sess_race", QJsonObject{{"text", "old"}}),
+              "a stale recovery cannot delete a newer queued turn");
+        check(t.dropHeldIfEquals("pending_turn", "sess_race", QJsonObject{{"text", "new"}}),
+              "the matching held turn can be removed");
         // queue a message that must survive a restart
         InboxMessage m2 = m;
         m2.dedupeKey = "k2";

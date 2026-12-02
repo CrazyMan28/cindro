@@ -4636,9 +4636,17 @@ void ControlServer::onTurnFinished(const QString &sessionId)
     const HeldTurn pending = m_pendingTurns.take(sessionId);
     QString err;
     // Re-enter the normal send path (injection gate + memory prefetch re-applied).
-    if (!sendToSession(sessionId, pending.text, pending.images, &err, pending.source, pending.scheduleId,
-                       false, pending.messageId, pending.clientTimeZone))
+    m_flushingPendingTurns.insert(sessionId);
+    const bool sent = sendToSession(sessionId, pending.text, pending.images, &err, pending.source, pending.scheduleId,
+                                    false, pending.messageId, pending.clientTimeZone, nullptr, true, pending.queueId);
+    m_flushingPendingTurns.remove(sessionId);
+    if (!sent) {
         qWarning("jarvisd: queued turn for %s failed: %s", qPrintable(sessionId), qPrintable(err));
+        if (!m_userStopped.contains(sessionId) && m_store.get(sessionId) && !m_pendingTurns.contains(sessionId)) {
+            m_pendingTurns.insert(sessionId, pending);
+            syncHeldQueues();
+        }
+    }
 }
 
 // Post-turn self-improvement review (jarvis#76 item 8): after a top-level turn
@@ -4788,14 +4796,33 @@ void ControlServer::generateSessionTitle(const QString &sessionId, const QString
 bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                                   const QStringList &images, QString *err,
                                   const QString &turnSource, const QString &scheduleId, bool setupRetry,
-                                  const QString &messageId, const QString &clientTimeZone, QString *disposition)
+                                  const QString &messageId, const QString &clientTimeZone, QString *disposition,
+                                  bool heldDispatch, const QString &queueId)
 {
     if (disposition)
         *disposition = QStringLiteral("started");
     if (m_shuttingDown) { if (err) *err = QStringLiteral("Core is shutting down"); return false; }
-    if (!messageId.isEmpty() && m_store.hasUserMessage(sessionId, messageId)) {
-        if (disposition) *disposition = QStringLiteral("already_recorded");
-        return true;
+    if (!heldDispatch && m_flushingPendingTurns.contains(sessionId)) {
+        if (err) *err = QStringLiteral("A queued message is being processed; try again shortly.");
+        return false;
+    }
+    if (heldDispatch && m_userStopped.contains(sessionId)) {
+        if (err) *err = QStringLiteral("The queued message was canceled.");
+        return false;
+    }
+    const QString trackedMessageId = !messageId.isEmpty() ? messageId
+        : heldDispatch && turnSource == QStringLiteral("user") && !queueId.isEmpty()
+            ? QStringLiteral("queue:") + queueId : QString();
+    if (!trackedMessageId.isEmpty()) {
+        const auto recorded = m_store.userMessageExists(sessionId, trackedMessageId);
+        if (!recorded.has_value()) {
+            if (err) *err = QStringLiteral("Could not check whether this message was already recorded.");
+            return false;
+        }
+        if (*recorded) {
+            if (disposition) *disposition = QStringLiteral("already_recorded");
+            return true;
+        }
     }
     const bool workspaceConflictPrompt = turnSource == QStringLiteral("event") && isWorkspaceConflictPrompt(text);
     const bool structured = turnSource == QStringLiteral("event") && m_structuredTurnEvents.contains(sessionId);
@@ -4810,8 +4837,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     }
     const auto makeUserEvent = [&](const QString &visibleText) {
         auto event = NormalizedBrainEvent::message(QStringLiteral("user"), visibleText);
-        if (!messageId.isEmpty())
-            event.fields.insert(QStringLiteral("message_id"), messageId);
+        if (!trackedMessageId.isEmpty())
+            event.fields.insert(QStringLiteral("message_id"), trackedMessageId);
         return event;
     };
     const auto setupRow = m_store.get(sessionId);
@@ -4854,7 +4881,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         return false;
     }
     // Any new send (user, phone, scheduler, subagent) re-arms the session after a Stop.
-    m_userStopped.remove(sessionId);
+    if (!heldDispatch)
+        m_userStopped.remove(sessionId);
     if (canonical && !onboarding && !syncStandingModel(sessionId, err))
         return false;
     const auto phaseChanged = [&] {
@@ -5049,6 +5077,10 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // If the brain is mid-turn (or winding down after the `final` event), QUEUE
     // this turn and flush it on turnFinished — never reject the user's message.
     // Never overwrite a queued user turn; tell the sender to retry later.
+    if (m_userStopped.contains(sessionId)) {
+        if (err) *err = QStringLiteral("The turn was canceled before execution.");
+        return false;
+    }
     if (brain->isBusy()) {
         if (structured)
             return false;
@@ -5059,9 +5091,13 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                 *err = QStringLiteral("This conversation already has a queued message.");
             return false;
         }
-        m_pendingTurns.insert(sessionId, HeldTurn{text, images, turnSource, scheduleId, messageId, turnZone});
-        if (canonical)
-            syncHeldQueues();
+        m_pendingTurns.insert(sessionId, HeldTurn{text, images, turnSource, scheduleId, messageId, turnZone,
+                                                QUuid::createUuid().toString(QUuid::WithoutBraces)});
+        if ((canonical || turnSource == QStringLiteral("user")) && !persistPendingTurn(sessionId)) {
+            m_pendingTurns.remove(sessionId);
+            if (err) *err = QStringLiteral("Could not save the queued message.");
+            return false;
+        }
         if (disposition) *disposition = QStringLiteral("queued");
         return true;
     }
@@ -5160,9 +5196,9 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                                     : text;
     const auto userEvent = makeUserEvent(visibleText);
     if (!structured && !setupRetry && !workspaceConflictPrompt) {
-        if (!canonical && messageId.isEmpty())
-            m_store.appendEvent(sessionId, userEvent);
-        else if (publishLifecycleEvent(sessionId, userEvent) < 0 && !messageId.isEmpty()) {
+        const int saved = !canonical && messageId.isEmpty()
+            ? m_store.appendEvent(sessionId, userEvent) : publishLifecycleEvent(sessionId, userEvent);
+        if (saved < 0 && !trackedMessageId.isEmpty()) {
             m_store.updateState(sessionId, QStringLiteral("idle"));
             if (err)
                 *err = QStringLiteral("Could not save the user message.");
@@ -5628,6 +5664,10 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         m_actionOrigins.insert(sessionId, origin);
         m_actionIntent.insert(sessionId, retainedIntent);
     }
+    if (m_userStopped.contains(sessionId)) {
+        if (err) *err = QStringLiteral("The turn was canceled before execution.");
+        return false;
+    }
     brain->send(withCurrentTime(sessionId, effectiveText), images);
 
     // Memory SYNC (post-turn write of salient user facts). SKIPPED for a subagent —
@@ -5644,10 +5684,14 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     const bool managedWorker = row && isManagedNativeWorker(*row);
     const auto worker = managedWorker ? botRowOf(sessionId) : std::nullopt;
     const auto recipe = m_actions.get(m_runningWorkspaceRecipe);
+    const auto savedTurnState = m_team.heldExists(QStringLiteral("pending_turn"), sessionId);
+    const bool savedTurn = row && savedTurnState.value_or(false);
     if (!brain && !(worker && !worker->archived) && !m_actions.hasWaiting(sessionId) &&
-        (!recipe || recipe->sessionId != sessionId)) {
+        (!recipe || recipe->sessionId != sessionId) && !savedTurn) {
         if (err)
-            *err = QStringLiteral("unknown or inactive session: ") + sessionId;
+            *err = !savedTurnState.has_value() && row
+                ? QStringLiteral("Could not check for saved queued work.")
+                : QStringLiteral("unknown or inactive session: ") + sessionId;
         return false;
     }
     // Mark + purge BEFORE cancel(): brain->cancel() emits turnFinished synchronously,
@@ -5661,6 +5705,10 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     if (!m_emergency.isEngaged())
         cancelActionTask(sessionId);
     m_pendingTurns.remove(sessionId);
+    const bool savedTurnRemoved = savedTurnState.has_value() &&
+        (!savedTurn || m_team.dropHeld(QStringLiteral("pending_turn"), sessionId));
+    if (savedTurnRemoved)
+        m_recoveryHeldSessions.remove(sessionId);
     m_toolLoopFollowups.remove(sessionId);
     m_subagentPendingWake.remove(sessionId);
     if (m_queueItemBySession.contains(sessionId)) {
@@ -5765,6 +5813,10 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     m_pendingTurns.remove(sessionId);
     m_toolLoopFollowups.remove(sessionId);
     m_subagentPendingWake.remove(sessionId);
+    if (!savedTurnRemoved) {
+        if (err) *err = QStringLiteral("The active work was stopped, but the saved queued turn could not be removed.");
+        return false;
+    }
     return true;
 }
 
@@ -15943,6 +15995,7 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
     const int heldTurns = int(m_pendingTurns.size() + m_injectionHeld.size());
     m_pendingTurns.clear();
     m_toolLoopFollowups.clear();
+    m_recoveryHeldSessions.clear();
     m_injectionHeld.clear();
     m_subagentPendingWake.clear();
     // Every pending approval is DENIED (never silently dropped): registry asks

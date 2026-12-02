@@ -146,8 +146,11 @@ public:
     QVector<PriorityHold> holds(const QString &target = QString(), qint64 nowMs = 0);
 
     // ---- held daemon queues --------------------------------------------------------
-    void putHeld(const QString &kind, const QString &key, const QJsonObject &value);
-    void dropHeld(const QString &kind, const QString &key);
+    bool putHeld(const QString &kind, const QString &key, const QJsonObject &value);
+    bool dropHeld(const QString &kind, const QString &key);
+    std::optional<bool> heldExists(const QString &kind, const QString &key);
+    bool heldEquals(const QString &kind, const QString &key, const QJsonObject &expected);
+    bool dropHeldIfEquals(const QString &kind, const QString &key, const QJsonObject &expected);
     QVector<QPair<QString, QJsonObject>> held(const QString &kind);
 
 private:
