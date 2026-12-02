@@ -241,7 +241,10 @@ def managed_launch_kind(argv: list[str]) -> str | None:
     if not argv or os.environ.get("CINDRO_ISOLATED_DESKTOP") != "1":
         return None
     program = shutil.which(argv[0])
-    if not program or Path(program).parent != Path("/usr/bin"):
+    # Fedora puts /usr/sbin before /usr/bin in PATH and merges the two
+    # directories. Normalize the directory without following the program's
+    # symlink, since its installed name determines the permitted launch form.
+    if not program or Path(program).parent.resolve() != Path("/usr/bin").resolve():
         return None
     return _OFFICE_LAUNCH_ARGUMENTS.get((Path(program).name, *argv[1:]))
 

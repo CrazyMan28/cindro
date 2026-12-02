@@ -29,6 +29,9 @@ OPEN_FORMATS = {
     "word": ("docx", "doc", "docm", "odt", "txt", "rtf"),
     "powerpoint": ("pptx", "ppt", "pptm", "odp"),
 }
+COMPONENT_REGISTRY = {
+    "excel": "calc.xcd", "word": "writer.xcd", "powerpoint": "impress.xcd",
+}
 OFFICE_PARTS = {
     "xlsx": "xl/workbook.xml", "docx": "word/document.xml", "pptx": "ppt/presentation.xml",
     "ods": "content.xml", "odt": "content.xml", "odp": "content.xml",
@@ -129,11 +132,20 @@ def _document(desktop, kind, selector=None, *, create=False):
 
 def status(desktop):
     executable = shutil.which("libreoffice") or shutil.which("soffice")
+    installations = []
+    if executable:
+        program = Path(executable).resolve().parent
+        if program.name == "program":
+            installations.append(program.parent)
+        # Some distributions use an executable wrapper in /usr/bin.
+        installations.extend(Path(path) for path in ("/usr/lib64/libreoffice", "/usr/lib/libreoffice"))
     result = {"backend": "libreoffice", "pyuno": True}
-    for kind, binary in (("excel", "localc"), ("word", "lowriter"), ("powerpoint", "loimpress")):
+    for kind, component in COMPONENT_REGISTRY.items():
         documents = _documents(desktop, kind)
         result[kind] = {
-            "installed": bool(documents or (executable and shutil.which(binary))),
+            "installed": bool(documents) or any(
+                (root / "share" / "registry" / component).is_file() for root in installations
+            ),
             "running": bool(documents),
             "documents": [unquote(urlsplit(doc.getURL()).path) if doc.getURL() else _name(doc)
                           for doc in documents],

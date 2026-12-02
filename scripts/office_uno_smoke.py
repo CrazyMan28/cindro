@@ -189,7 +189,8 @@ def workflow(endpoint, bearer, key, home, runtime, outside, env):
             assert status[kind]["installed"] and not status[kind]["running"], status
         assert (client.call_tool("office_open", {"path": str(outside)})).isError
 
-        launched = call("app_launch", app="localc")
+        calc_entry = Path("/usr/share/applications/libreoffice-calc.desktop")
+        launched = call("app_launch", app="libreoffice-calc" if calc_entry.is_file() else "localc")
         assert launched.get("office", {}).get("app") == "excel" and launched["office"]["verified"], launched
         new = launched["office"]["document"]
         write_data = [["Item", "Qty", "Total"], ["Coffee", 3, "=C3*4"], ["Tea", 9, "=SUM(C3:C4)"]]
