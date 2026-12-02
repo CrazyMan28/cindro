@@ -154,6 +154,17 @@ async def run(daemon):
         assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
         ok("remote__real_fixture_observe" not in await catalog(auth),
            "the real environment needs explicit real-screen and computer-use lending and stays on its selected target")
+        second = (await admin.call("bots.hire", {"bot": {"name": "Device fixture specialist"}}))["bot"]["id"]
+        second_session = (await admin.call("bots.standing", {"id": second}))["session_id"]
+        second_auth = await admin.call("mcp.gateway.token", {"session_id": second_session})
+        assert not (await call_raw(second_auth, "remote__list_devices"))["devices"]
+        assert "permission_denied" in await call_raw(second_auth, "remote__select_target", target)
+        assert "__error__" not in await admin.call("grants.set_agent", {
+            "agent": second, "group": f"device.{device_id}", "mode": "a"})
+        assert not (await call_raw(second_auth, "remote__list_devices"))["selected"]
+        assert (await call_raw(second_auth, "remote__select_target", real_target))["state"] == "ready"
+        ok("remote__real_fixture_observe" in await catalog(second_auth) and "remote__echo" in await catalog(auth),
+           "two bot sessions apply independent grants and selected environments on the same device")
         descriptor = (await studio())["environments"][0]["tools"][0]
         invocation = target | {"schema_hash": descriptor["schema_hash"], "operation_key": "smoke_operation_1",
                                "arguments": {"value": "verified echo"}, "continuation": "silent"}
@@ -167,6 +178,9 @@ async def run(daemon):
         received = await call(auth, "action_get", {"action_id": action["action_id"]})
         ok(received["action"]["result"]["data"]["echo"] == "verified echo" and fixture.executions == 1,
            "a signed action ran through the authenticated provider and returned the result")
+        other_result = await call_raw(second_auth, "native__action_get", {"action_id": action["action_id"]})
+        ok(not isinstance(other_result, dict) or "action" not in other_result,
+           "a second bot with a device grant cannot read a different bot's action result")
         assert (await call_raw(auth, "remote__echo", invocation))["action_id"] == action["action_id"]
         assert "operation_key_conflict" in await call_raw(auth, "remote__echo", invocation | {"arguments": {"value": "other"}})
 
@@ -328,6 +342,22 @@ async def run(daemon):
         assert (await action_outcome(admin, end["action_id"]))["status"] == "completed"
         assert (await sandbox_call("mouse_position", "sandbox_returned"))["status"] == "awaiting_approval"
         assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+
+        sibling = Identity(Ed25519PrivateKey.generate(), fingerprint)
+        code = (await admin.call("devices.pair_start", {"role": "provider"}))["code"]
+        sibling_id = await enroll(daemon.device_url(), sibling,
+            {"name": "Victus Fedora fixture", "platform": "fedora", "kind": "laptop", "pair_code": code})
+        for member in (device_id, sibling_id):
+            assert "__error__" not in await admin.call("mcp.provider.group", {
+                "device_id": member, "physical_id": "victus-fixture"})
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 10)
+        task = await launch()
+        async with connect(daemon.device_url(), proxy=None) as socket:
+            await authenticate(socket, sibling)
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 10)
+            ok((await studio())["state"] == "offline" and "remote__echo" not in await catalog(auth),
+               "the sibling OS retires the previous generation without redirecting the selected Windows target")
+        task = await launch()
 
         await stop(task)
         await admin.close()
