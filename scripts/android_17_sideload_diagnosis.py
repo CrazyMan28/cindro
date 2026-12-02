@@ -34,13 +34,14 @@ def log_screen(apk, phase):
             print(line[:350])
 
 
-def wait_for(label, attempts=6):
+def wait_for(*labels, attempts=6):
+    label_by_case = {label.casefold(): label for label in labels}
     for _ in range(attempts):
         for node in snapshot():
-            if label.casefold() not in (node.get("text", "").casefold(), node.get("content-desc", "").casefold()):
-                continue
-            left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds", "")))
-            return (left + right) // 2, (top + bottom) // 2
+            for value in (node.get("text", ""), node.get("content-desc", "")):
+                if value.casefold() in label_by_case:
+                    left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds", "")))
+                    return label_by_case[value.casefold()], ((left + right) // 2, (top + bottom) // 2)
         time.sleep(1)
     return None
 
@@ -51,6 +52,10 @@ def tap(point):
 
 def diagnose(apk):
     adb("uninstall", PACKAGE, check=False)
+    for _ in range(10):
+        if "ready" in adb("shell", "mkdir -p /sdcard/Download && echo ready", check=False):
+            break
+        time.sleep(2)
     adb("push", f"downloaded-apks/{apk}", f"/sdcard/Download/{apk}")
     downloads = "android.intent.action.VIEW_DOWNLOADS"
     resolved = adb("shell", "cmd", "package", "resolve-activity", "--brief", "-a", downloads)
@@ -65,17 +70,22 @@ def diagnose(apk):
     if not apk_row:
         log_screen(apk, "download-list")
         return "APK row unavailable in Downloads"
-    tap(apk_row)
-    time.sleep(2)
-    log_screen(apk, "after-opening-apk")
-    install = wait_for("Install")
-    if not install:
+    tap(apk_row[1])
+    confirmation = wait_for("Install", "Continue")
+    if not confirmation:
         log_screen(apk, "missing-confirmation")
         return "Install confirmation unavailable in Downloads"
-    tap(install)
-    for _ in range(40):
+    print(f"{apk} first package installer action: {confirmation[0]}")
+    tap(confirmation[1])
+    for attempt in range(30):
         if adb("shell", "pm", "path", PACKAGE, check=False).startswith("package:"):
             return "Installed with file-manager confirmation"
+        if confirmation[0] == "Continue" and attempt < 8:
+            install = wait_for("Install", attempts=1)
+            if install:
+                print(f"{apk} confirmed Install after Continue")
+                tap(install[1])
+                confirmation = install
         time.sleep(1)
     labels = [n.get("text") for n in snapshot() if n.get("text")]
     log_screen(apk, "after-confirming-install")
@@ -89,6 +99,8 @@ for path in sorted(Path("downloaded-apks").glob("*.apk")):
         outcome = diagnose(path.name)
     except (ET.ParseError, subprocess.SubprocessError, IndexError, ValueError) as exc:
         print(f"UI diagnostic error: {exc}")
+        if isinstance(exc, subprocess.CalledProcessError):
+            print("ADB error:", exc.stderr)
         outcome = "Could not operate the file-manager install flow"
     print(f"::notice title=File manager clean install {path.name}::{outcome}")
     with open(os.environ["GITHUB_OUTPUT"], "a") as step_output:
