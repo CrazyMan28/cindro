@@ -19,7 +19,7 @@ jobs:
       - name: Download the exact published APKs
         run: |
           mkdir -p downloaded-apks
-          for version in 150 160 165; do
+          for version in 156 157 158 159 161 162 165; do
             curl -fLSs --retry 3 --output "downloaded-apks/Cindro-0.12.$version.apk" \
               "https://github.com/CrazyMan28/cindro/releases/download/v0.12.$version/Cindro-0.12.$version.apk"
           done
@@ -27,6 +27,7 @@ jobs:
       - name: Enable KVM
         run: sudo chmod a+rw /dev/kvm
       - name: Clean-install published APKs on Android 17
+        id: emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: '37.0'
@@ -37,6 +38,12 @@ jobs:
           channel: stable
           emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot -camera-back none
           script: bash scripts/android_17_install_diagnosis.sh
+      - name: "Results | 0.12.156: ${{ steps.emulator.outputs.apk_156 }} | 0.12.157: ${{ steps.emulator.outputs.apk_157 }} | 0.12.158: ${{ steps.emulator.outputs.apk_158 }} | 0.12.159: ${{ steps.emulator.outputs.apk_159 }}"
+        if: always()
+        run: 'true'
+      - name: "Results | 0.12.161: ${{ steps.emulator.outputs.apk_161 }} | 0.12.162: ${{ steps.emulator.outputs.apk_162 }} | 0.12.165: ${{ steps.emulator.outputs.apk_165 }} | Downloads: ${{ steps.emulator.outputs.downloads }}"
+        if: always()
+        run: 'true'
       - name: Save package installer diagnostics
         if: always()
         uses: actions/upload-artifact@v4
