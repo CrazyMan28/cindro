@@ -40,6 +40,9 @@ env -u PYTHONPATH python3 "$HERE/appimage-server-smoke.py" "$IMG" "$W/cli/node_m
 
 if [[ "${ID}" == "fedora" ]]; then
   useradd --create-home cindro-smoke
+  # Fail with the actual host restriction before attempting the packaged desktop.
+  runuser -u cindro-smoke -- bwrap --unshare-all --die-with-parent --new-session \
+    --ro-bind / / --proc /proc --dev /dev /usr/bin/true
   chmod o+x "$W"
   install -d -o cindro-smoke -g cindro-smoke "$W/native"
   # Sway refuses root; use the same unprivileged launch mode as the system unit.
