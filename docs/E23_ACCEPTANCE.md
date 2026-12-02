@@ -76,9 +76,10 @@ TLS verification and Chromium sandboxing were not disabled.
 
 - Full core/daemon CTest: 73/73 passed. Final cancellation and pre-onboarding
   MCP diagnostic regressions also passed.
-- Full engine suite after pointer/window fixes: 1,164 passed, 56 optional or
-  host-policy skips. The host's enterprise extension blocklist is excluded
-  from the browser evidence below.
+- Full hosted Fedora engine suite after the final atomic window-resize fix:
+  1,200 passed, 26 optional tool/network or laptop-extension skips. The real
+  Chromium/extension lab remained required. A separate unprivileged run passed
+  all 60 real Sway capture, input, workspace and window-control checks.
 - Strict real Chromium/extension suite in the actual namespace boundary:
   50 passed, four intentional laptop-extension skips; sandbox enabled. Final
   window/geometry changes also passed focused real Sway/Chromium checks.
@@ -87,7 +88,10 @@ TLS verification and Chromium sandboxing were not disabled.
   the Cloud host lacks age/age-keygen and ShellCheck.
 - Real Sway window regression verifies activation, movement, resize,
   fullscreen/restore, close and stale-ID refusal. Real pointer regression
-  verifies focus goes to the clicked application.
+  verifies focus goes to the clicked application. Floating, resize and move
+  use one Sway transaction: separate IPC requests could overwrite the resize
+  with the application's initial size. The regression requires the requested
+  640-pixel width to remain settled and rejects any failed subcommand.
 - Android APK and 73 unit tests passed; Qt desktop build and six offscreen
   page checks passed. Hosted Android tag build passed after one transient
   dependency-resolution retry.
