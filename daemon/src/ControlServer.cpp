@@ -5741,6 +5741,8 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
 
 bool ControlServer::deleteSession(const QString &sessionId, QString *err)
 {
+    m_remoteTargets.remove(sessionId);
+    revokeRemoteCalls({}, sessionId);
     // E12.05: a deleted session gives back its browser profile and leaves no
     // stray per-session Chrome profile behind.
     m_profiles.release(sessionId);
@@ -5782,8 +5784,6 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     m_autoGlobalEngineSessions.remove(sessionId);
     m_pendingComputerUseRebind.remove(sessionId);
     m_sessionDiagnostics.remove(sessionId);
-    m_remoteTargets.remove(sessionId);
-    revokeRemoteCalls({}, sessionId);
     m_actionTasks.remove(sessionId);
     m_actionObjectives.remove(sessionId);
     m_actionOrigins.remove(sessionId);

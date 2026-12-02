@@ -349,7 +349,7 @@ bool PolicyEngine::isMutation(const QString &tool)
         QStringLiteral("lsp.diagnostics"), QStringLiteral("lsp.server_status")};
     if (desktopReads.contains(tool))
         return false;
-    if (tool == QStringLiteral("device.execute") || tool == QStringLiteral("type.text") || tool == QStringLiteral("phone.notify_user") ||
+    if (tool == QStringLiteral("type.text") || tool == QStringLiteral("phone.notify_user") ||
         tool == QStringLiteral("phone.call_user") || tool == QStringLiteral("phone.twilio_call_and_wait") ||
         tool == QStringLiteral("phone.device_sms") || tool == QStringLiteral("phone.twilio_sms"))
         return true;
