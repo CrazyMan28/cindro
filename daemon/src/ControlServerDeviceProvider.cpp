@@ -68,6 +68,16 @@ bool lendAllows(const DeviceLend &lend, const QJsonObject &environment, bool com
         (type == QStringLiteral("native") && (mode == QStringLiteral("on") || mode == QStringLiteral("ask"))));
 }
 
+bool needsWorkspaceFiles(const QJsonObject &tool)
+{
+    return tool.value(QStringLiteral("permissions")).toArray().contains(QStringLiteral("workspace.files"));
+}
+
+bool lendsToolResources(const DeviceLend &lend, const QJsonObject &tool)
+{
+    return !needsWorkspaceFiles(tool) || (lend.files && !lend.approvedDirs.isEmpty());
+}
+
 QJsonValue modelSchema(const QJsonValue &value)
 {
     if (value.isArray()) {
@@ -402,12 +412,13 @@ QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
             QJsonArray tools;
             for (const auto &item : environment.value(QStringLiteral("tools")).toArray()) {
                 auto tool = item.toObject();
-                const bool ready = connected && !live.report.isEmpty() && pinned && lent &&
+                const bool toolLent = lent && lendsToolResources(lend, tool);
+                const bool ready = connected && !live.report.isEmpty() && pinned && toolLent &&
                     !m_emergency.isEngaged() && allowsLauncherPreview(id) && tool.value(QStringLiteral("available")).toBool();
                 readyTools += ready;
                 tool.insert(QStringLiteral("schema_hash"), deviceProviderToolHash(tool));
                 tool.insert(QStringLiteral("state"), !healthy ? QStringLiteral("offline") : !pinned ? QStringLiteral("quarantined") :
-                    !lent ? QStringLiteral("denied") : ready ? QStringLiteral("ready") : QStringLiteral("unavailable"));
+                    !toolLent ? QStringLiteral("denied") : ready ? QStringLiteral("ready") : QStringLiteral("unavailable"));
                 if (row) {
                     tool.remove(QStringLiteral("description"));
                     tool.remove(QStringLiteral("inputSchema"));
@@ -503,14 +514,16 @@ QJsonArray ControlServer::remoteDeviceTools(const SessionRow &row)
     const auto environmentId = selected.value(QStringLiteral("environment")).toString();
     const auto report = m_deviceProviders.value(id).report;
     const auto environment = remoteDeviceEnvironment(report, environmentId);
+    const auto lend = m_lend.get(id);
     const auto hash = report.isEmpty() ? QString() : deviceProviderManifestHash(report);
-    if (environment.isEmpty() || remoteDeviceGrant(row, id).isEmpty() || !lendAllows(m_lend.get(id), environment, m_settings.letJarvisUseComputer()) ||
+    if (environment.isEmpty() || remoteDeviceGrant(row, id).isEmpty() || !lendAllows(lend, environment, m_settings.letJarvisUseComputer()) ||
         m_toolPins.value(pinKey(id)).toObject().value(QStringLiteral("schema_hash")) != hash)
         return tools;
     for (const auto &entry : environment.value(QStringLiteral("tools")).toArray()) {
         const auto tool = entry.toObject();
         const auto name = tool.value(QStringLiteral("name")).toString();
-        if (!tool.value(QStringLiteral("available")).toBool() || name == QStringLiteral("list_devices") || name == QStringLiteral("select_target") || name == QStringLiteral("wait_for_device"))
+        if (!tool.value(QStringLiteral("available")).toBool() || !lendsToolResources(lend, tool) ||
+            name == QStringLiteral("list_devices") || name == QStringLiteral("select_target") || name == QStringLiteral("wait_for_device"))
             continue;
         auto preview = nativeToolAction(row, operationName, {{QStringLiteral("tool"), name}});
         preview.target = QStringLiteral("device:") + id + QLatin1Char('/') + environmentId;
@@ -630,6 +643,8 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     if (descriptor.isEmpty() || pin.value(QStringLiteral("schema_hash")) != deviceProviderManifestHash(report) ||
         args.value(QStringLiteral("schema_hash")) != deviceProviderToolHash(descriptor))
         return remoteError("catalog_changed", "The tool does not match the current approved device catalog.");
+    if (!lendsToolResources(lend, descriptor))
+        return remoteError("not_lent", "This tool requires approved device workspace directories.");
     if (!live.report.isEmpty() && !descriptor.value(QStringLiteral("available")).toBool())
         return remoteError("unavailable", "The device reports that this tool is unavailable.");
 
@@ -648,6 +663,8 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     action.args.insert(QStringLiteral("local_permission_revision"), environment.value(QStringLiteral("permission_revision")));
     action.args.insert(QStringLiteral("manifest_hash"), pin.value(QStringLiteral("schema_hash")));
     action.args.insert(QStringLiteral("pin_revision"), pin.value(QStringLiteral("approved_at")));
+    if (needsWorkspaceFiles(descriptor))
+        action.args.insert(QStringLiteral("approved_directories"), QJsonArray::fromStringList(lend.approvedDirs));
     if (execution)
         action.source = execution->details.value(QStringLiteral("origin")).toString();
     auto decision = decideAction(action, row.id, execution != nullptr);
@@ -720,7 +737,8 @@ bool ControlServer::remoteDeviceResultAllowed(const ActionRow &action)
     canonical.verifiedBotId = action.botId;
     canonical.source = action.details.value(QStringLiteral("origin")).toString();
     return row && nativeCompanionId(*row) == action.botId && !remoteDeviceGrant(*row, id).isEmpty() &&
-        tool.value(QStringLiteral("available")).toBool() && lendAllows(lend, environment, m_settings.letJarvisUseComputer()) &&
+        tool.value(QStringLiteral("available")).toBool() && lendsToolResources(lend, tool) &&
+        lendAllows(lend, environment, m_settings.letJarvisUseComputer()) &&
         args.value(QStringLiteral("lending_revision")).toInteger() == lend.revision &&
         args.value(QStringLiteral("local_permission_revision")) == environment.value(QStringLiteral("permission_revision")) &&
         pin.value(QStringLiteral("schema_hash")) == deviceProviderManifestHash(report) && args.value(QStringLiteral("manifest_hash")) == pin.value(QStringLiteral("schema_hash")) &&

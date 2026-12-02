@@ -32,12 +32,14 @@ _EXTENSION_KEY = (
     "AWpnKqu/p5XlluYj19XaE7dv9htQIDAQAB"
 )
 _ACCOUNT_ACTIONS = {"browser_status", "browser_tabs", "browser_windows", "browser_window_new"}
+_VISUAL_ACTIONS = tools_browser.VISUAL_INPUT_TOOLS | {"browser_visual_inspect"}
 _DOCUMENT_ACTIONS = set("""
 browser_tab_new browser_tab_activate browser_tab_close browser_navigate browser_reload browser_wait browser_history
 browser_snapshot browser_click browser_type browser_select browser_scroll
-browser_screenshot browser_accessibility_snapshot browser_dialog_status browser_dialog_respond
-""".split())
+browser_screenshot browser_accessibility_snapshot browser_dialog_status browser_dialog_respond browser_console browser_cdp
+""".split()) | _VISUAL_ACTIONS
 _ELEMENT_ACTIONS = {"browser_click", "browser_type", "browser_select"}
+_READ_CDP = {"Page.getLayoutMetrics", "Page.getFrameTree"}
 _SCOPE = {"type": "object", "additionalProperties": False,
           "properties": {key: {"type": kind} for key, kind in {
               "instance": "string", "tab_id": "integer", "window_id": "integer", "origin": "string",
@@ -120,6 +122,7 @@ class WindowsChrome:
         self.server_lock = asyncio.Lock()
         self.watcher = None
         self.owner_instance = ""
+        self.inspections: dict[int, tuple[str, str]] = {}
 
     def _start_server(self):
         if self.server_task is not None:
@@ -196,6 +199,9 @@ class WindowsChrome:
             if handler.name == "browser_window_new":
                 properties["instance"] = {"type": "string"}
                 required.append("instance")
+            if handler.name == "browser_cdp":
+                properties["method"] = {"type": "string", "enum": sorted(_READ_CDP)}
+                properties.pop("params_json", None)
             schema.update(properties=properties, required=required, additionalProperties=False)
             tools.append(self._describe(handler.name, handler.description, schema, available))
         for name, description, properties in [
@@ -234,6 +240,7 @@ class WindowsChrome:
 
     async def _pause(self):
         self.owner_instance = ""
+        self.inspections.clear()
         if bridge.connected:
             try:
                 await self._control(True)
@@ -301,7 +308,8 @@ class WindowsChrome:
         scope = args.pop("scope", None)
         if name in _DOCUMENT_ACTIONS:
             self._check_scope(scope, name)
-            scope = dict(scope, same_origin_frames=name in {"browser_screenshot", "browser_accessibility_snapshot", "browser_snapshot"})
+            scope = dict(scope, same_origin_frames=name in _VISUAL_ACTIONS | {
+                "browser_screenshot", "browser_accessibility_snapshot", "browser_snapshot", "browser_console", "browser_cdp"})
             if "tab_id" in args:
                 raise ValueError("Use the signed tab scope")
             if name != "browser_tab_new":
@@ -310,6 +318,10 @@ class WindowsChrome:
                 raise PermissionError("Use a semantic click in the paired profile")
             if name == "browser_type" and "submit" in args:
                 raise PermissionError("Use a separately authorized semantic click to submit a form")
+            if name == "browser_cdp" and (args.get("method") not in _READ_CDP or "params_json" in args):
+                raise PermissionError("The paired Chrome profile allows only the listed read-only CDP methods")
+            if name in _VISUAL_ACTIONS:
+                self._check_visual(name, args, scope)
         if name in {"browser_navigate", "browser_window_new", "browser_tab_new"} and not self._allowed(args.get("url", "")):
             raise PermissionError("Supply an approved origin URL")
         handler = self.registry._tool_manager.get_tool(name)
@@ -320,6 +332,10 @@ class WindowsChrome:
                 result = await handler.run(args)
             permit()
             result = self._result(result)
+            if name in _VISUAL_ACTIONS:
+                capture = result.get("capture", {})
+                if isinstance(capture.get("inspect_id"), str):
+                    self.inspections[scope["tab_id"]] = (scope["document_id"], capture["inspect_id"])
             if name in {"browser_navigate", "browser_window_new", "browser_tab_new", "browser_reload"}:
                 if "url" in result and not self._allowed(result["url"]):
                     raise PermissionError("Chrome navigated outside its approved origins")
@@ -336,6 +352,23 @@ class WindowsChrome:
         fingerprint = scope.get("target_fingerprint")
         if name in _ELEMENT_ACTIONS and (not isinstance(fingerprint, str) or not re.fullmatch(r"[a-f0-9]{64}", fingerprint)):
             raise PermissionError("Bind the exact Chrome element before executing")
+        if name not in _ELEMENT_ACTIONS and fingerprint is not None:
+            raise PermissionError("Bind a document scope for this browser operation")
+
+    def _check_visual(self, name, args, scope):
+        saved = self.inspections.get(scope["tab_id"])
+        if name == "browser_visual_inspect":
+            if args.get("format", "png") != "png":
+                raise ValueError("Paired browser captures use PNG")
+            if (args.get("surface") or (args.get("region_x") is not None and args.get("region_space") != "viewport")):
+                if saved is None or saved[0] != scope["document_id"]:
+                    raise PermissionError("Inspect this Chrome document before using image coordinates")
+            return
+        if "x" in args or "x1" in args:
+            coordinate_space = args.get("coord_space", "image")
+            if (coordinate_space != "viewport" or args.get("inspect_id") is not None) and (
+                    saved is None or saved != (scope["document_id"], args.get("inspect_id"))):
+                raise PermissionError("Use the current Chrome inspection ID for image or surface coordinates")
 
     async def _bind(self, args, permit):
         tab = args.get("tab_id")

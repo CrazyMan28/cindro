@@ -371,6 +371,38 @@ Item {
                                 color: Tokens.mut
                                 wrapMode: Text.WordWrap
                             }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: deviceRow.details && (deviceRow.modelData.environments || []).some(environment =>
+                                    (environment.tools || []).some(tool => (tool.permissions || []).includes("workspace.files")))
+                                Text {
+                                    text: qsTr("Lent workspace folders")
+                                    font.weight: Font.DemiBold
+                                    color: Tokens.fg
+                                }
+                                CindroTextArea {
+                                    id: deviceWorkspaceFolders
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 64
+                                    text: ((deviceRow.modelData.lend || {}).approved_dirs || []).join("\n")
+                                    placeholderText: qsTr("Absolute device paths, one per line")
+                                    Accessible.name: qsTr("Approved folders on the device")
+                                    selectByMouse: true
+                                }
+                                RowLayout {
+                                    Btn {
+                                        text: qsTr("Lend these folders")
+                                        enabledBtn: deviceWorkspaceFolders.text.trim().length > 0
+                                        onClicked: bridge.lendSet(deviceRow.modelData.device_id, {files: true,
+                                            approved_dirs: deviceWorkspaceFolders.text.split(/\r?\n/).map(path => path.trim()).filter(Boolean)})
+                                    }
+                                    Btn {
+                                        text: qsTr("Stop lending folders")
+                                        visible: (deviceRow.modelData.lend || {}).files === true
+                                        onClicked: bridge.lendSet(deviceRow.modelData.device_id, {files: false})
+                                    }
+                                }
+                            }
                             RowLayout {
                                 visible: deviceRow.details
                                 Btn {

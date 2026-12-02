@@ -187,6 +187,7 @@
       form_method: form ? String(form.method || "get").toUpperCase() : "",
       form_action: form ? safeActionUrl(element?.getAttribute?.("formaction") || form.action || location.href) : "",
       download: tag === "a" && element.hasAttribute("download"),
+      sensitive: Boolean(element && sensitiveField(element)),
       submit_control: !!form && (tag === "button" && type === "submit" || tag === "input" && ["submit", "image"].includes(type)),
       script_handler: !!element && (element.hasAttribute?.("onclick") || typeof element.onclick === "function"),
       unknown, document_id: documentId, target_id: element ? String(targetIds.get(element)) : "",

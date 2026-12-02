@@ -13,6 +13,7 @@ LAZILY so the module imports on Linux for the test-suite.
 from __future__ import annotations
 
 import datetime as _dt
+from contextvars import ContextVar
 import importlib
 import os
 import sys
@@ -25,6 +26,25 @@ _EXT_APP = {".xlsx": "excel", ".xlsm": "excel", ".xls": "excel", ".csv": "excel"
             ".docx": "word", ".doc": "word", ".rtf": "word", ".txt": "word",
             ".pptx": "powerpoint", ".ppt": "powerpoint"}
 _MAX_CELLS = 20_000
+workspace_scope = ContextVar("windows_office_workspace", default=None)
+
+
+def _workspace_document(collection):
+    expected, check = workspace_scope.get()
+    for index in range(1, collection.Count + 1):
+        item = collection.Item(index)
+        try:
+            path = check(item.FullName)
+        except (OSError, ValueError, PermissionError):
+            continue
+        if path == expected:
+            return item
+    raise PermissionError("Open the exact authorized Office document before using this operation")
+
+
+def _workspace_path(path, *, exists=True):
+    scope = workspace_scope.get()
+    return str(scope[1](path, exists=exists)) if scope is not None else path
 
 
 def _com():
@@ -68,6 +88,7 @@ def _app(app: str, create: bool = True):
         raise RuntimeError(f"Microsoft {app.title()} (desktop) isn't installed here. "
                            "For Excel/Word/PowerPoint on the web, use the browser + "
                            "sheet_*/mouse/keyboard tools instead.")
+    _bw._check_input_permit()
     obj = _com().Dispatch(PROGIDS[app])
     obj.Visible = True
     return obj
@@ -115,7 +136,11 @@ def status() -> dict:
                     "powerpoint": "Presentations"}[app]
             try:
                 docs = getattr(obj, coll)
-                entry["documents"] = [docs.Item(i).FullName for i in range(1, docs.Count + 1)]
+                for i in range(1, docs.Count + 1):
+                    try:
+                        entry["documents"].append(_workspace_path(docs.Item(i).FullName))
+                    except (OSError, ValueError, PermissionError):
+                        continue
             except Exception:
                 pass
         out[app] = entry
@@ -128,12 +153,23 @@ def open_file(path: str) -> dict:
     if app is None:
         raise ValueError(f"don't know which Office app opens {path!r}")
     obj = _app(app)
-    if app == "excel":
-        obj.Workbooks.Open(path)
-    elif app == "word":
-        obj.Documents.Open(path)
-    else:
-        obj.Presentations.Open(path)
+    scoped = workspace_scope.get() is not None
+    previous_security = obj.AutomationSecurity if scoped else None
+    if scoped:
+        obj.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
+    try:
+        path = _workspace_path(path)
+        if app == "excel" and scoped:
+            obj.Workbooks.Open(path, UpdateLinks=0)
+        elif app == "excel":
+            obj.Workbooks.Open(path)
+        elif app == "word":
+            obj.Documents.Open(path)
+        else:
+            obj.Presentations.Open(path)
+    finally:
+        if scoped:
+            obj.AutomationSecurity = previous_security
     return {"opened": path, "app": app}
 
 
@@ -141,8 +177,9 @@ def open_file(path: str) -> dict:
 # Excel (desktop)
 # ---------------------------------------------------------------------------
 def _sheet(sheet: str | None, book: str | None, create: bool = False):
-    xl = _app("excel", create=create)
-    wb = xl.Workbooks.Item(book) if book else xl.ActiveWorkbook
+    scoped = workspace_scope.get() is not None
+    xl = _app("excel", create=create and not scoped)
+    wb = _workspace_document(xl.Workbooks) if scoped else xl.Workbooks.Item(book) if book else xl.ActiveWorkbook
     if wb is None:
         if not create:
             raise RuntimeError("Excel has no open workbook")
@@ -174,7 +211,14 @@ def excel_write(start: str, rows: list[list], sheet: str | None = None,
     _xl, wb, ws = _sheet(sheet, book, create=True)
     data = pad_rows(rows)
     rng = ws.Range(start).Resize(len(data), len(data[0]))
-    rng.Formula = tuple(tuple(r) for r in data)
+    _bw._check_input_permit()
+    if workspace_scope.get() is None:
+        rng.Formula = tuple(tuple(r) for r in data)
+    else:
+        # Treat workspace input as literal data. A formula could execute
+        # linked workbook or external operations beyond this document.
+        rng.Value = tuple(tuple("'" + cell if isinstance(cell, str) and cell.startswith(("=", "+", "-", "@"))
+                                else cell for cell in row) for row in data)
     return {"book": wb.Name, "sheet": ws.Name, "address": rng.Address.replace("$", ""),
             "rows": len(data), "cols": len(data[0])}
 
@@ -188,12 +232,13 @@ def excel_run(action: str, arg: str | None = None, sheet: str | None = None,
         wb = xl.Workbooks.Add()
         return {"action": action, "book": wb.Name}
     xl, wb, ws = _sheet(sheet, book)
+    _bw._check_input_permit()
     if action == "save":
         wb.Save()
     elif action == "save_as":
         if not arg:
             raise ValueError("save_as needs arg=<path>")
-        wb.SaveAs(os.path.abspath(os.path.expanduser(arg)))
+        wb.SaveAs(_workspace_path(os.path.abspath(os.path.expanduser(arg)), exists=False))
     elif action == "recalc":
         xl.Calculate()
     elif action == "autofit":
@@ -220,6 +265,9 @@ def excel_run(action: str, arg: str | None = None, sheet: str | None = None,
 # Word
 # ---------------------------------------------------------------------------
 def _doc(doc: str | None, create: bool = False):
+    if workspace_scope.get() is not None:
+        wd = _app("word", create=False)
+        return wd, _workspace_document(wd.Documents)
     wd = _app("word", create=create)
     if doc:
         return wd, wd.Documents.Item(doc)
@@ -239,6 +287,7 @@ def word_read(doc: str | None = None, max_chars: int = 20_000) -> dict:
 
 def word_insert(text: str, where: str = "end", doc: str | None = None) -> dict:
     wd, d = _doc(doc, create=True)
+    _bw._check_input_permit()
     if where == "end":
         d.Content.InsertAfter(text)
     elif where == "start":
@@ -259,6 +308,7 @@ def word_find_replace(find: str, replace: str, doc: str | None = None,
     # Find.Execute(FindText, MatchCase, MatchWholeWord, MatchWildcards,
     #   MatchSoundsLike, MatchAllWordForms, Forward, Wrap=wdFindContinue(1),
     #   Format, ReplaceWith, Replace=wdReplaceAll(2))
+    _bw._check_input_permit()
     rng.Find.Execute(find, match_case, whole_word, False, False, False, True, 1,
                      False, replace, 2)
     return {"document": d.Name, "replaced_approx": count}
@@ -269,7 +319,7 @@ def word_save_as(path: str, fmt: str = "docx", doc: str | None = None) -> dict:
     codes = {"docx": 16, "pdf": 17, "txt": 2, "rtf": 6}
     if fmt not in codes:
         raise ValueError(f"format must be one of {sorted(codes)}")
-    path = os.path.abspath(os.path.expanduser(path))
+    path = _workspace_path(os.path.abspath(os.path.expanduser(path)), exists=False)
     d.SaveAs2(path, codes[fmt])
     return {"saved": path, "format": fmt}
 
@@ -278,6 +328,9 @@ def word_save_as(path: str, fmt: str = "docx", doc: str | None = None) -> dict:
 # PowerPoint
 # ---------------------------------------------------------------------------
 def _pres(pres: str | None, create: bool = False):
+    if workspace_scope.get() is not None:
+        pp = _app("powerpoint", create=False)
+        return pp, _workspace_document(pp.Presentations)
     pp = _app("powerpoint", create=create)
     if pres:
         return pp, pp.Presentations.Item(pres)
@@ -315,10 +368,13 @@ def ppt_add_slide(title: str = "", body: str = "", layout: int = 2,
     """layout: 1 title, 2 title+content (default), 11 title only, 12 blank."""
     _pp, p = _pres(pres, create=True)
     idx = int(index) if index else p.Slides.Count + 1
+    _bw._check_input_permit()
     s = p.Slides.Add(idx, int(layout))
     if title and s.Shapes.Count >= 1:
+        _bw._check_input_permit()
         s.Shapes.Item(1).TextFrame.TextRange.Text = title
     if body and s.Shapes.Count >= 2:
+        _bw._check_input_permit()
         s.Shapes.Item(2).TextFrame.TextRange.Text = body
     return {"presentation": p.Name, "slide": idx}
 
@@ -328,6 +384,7 @@ def ppt_set_text(slide: int, shape: str, text: str, pres: str | None = None) -> 
     s = p.Slides.Item(int(slide))
     key = int(shape) if str(shape).isdigit() else shape
     sh = s.Shapes.Item(key)
+    _bw._check_input_permit()
     sh.TextFrame.TextRange.Text = text
     return {"presentation": p.Name, "slide": int(slide), "shape": sh.Name}
 
@@ -337,6 +394,6 @@ def ppt_export(path: str, fmt: str = "pptx", pres: str | None = None) -> dict:
     codes = {"pptx": 24, "pdf": 32}
     if fmt not in codes:
         raise ValueError(f"format must be one of {sorted(codes)}")
-    path = os.path.abspath(os.path.expanduser(path))
+    path = _workspace_path(os.path.abspath(os.path.expanduser(path)), exists=False)
     p.SaveAs(path, codes[fmt])
     return {"saved": path, "format": fmt}

@@ -97,9 +97,15 @@ class ExtensionBridge:
         return self.paired_channel is not None or managed_browser.enabled()
 
     async def disconnect(self) -> None:
-        if self._ws is not None:
-            self._ready.clear()
-            await self._ws.close(code=4001)
+        ws, self._ws = self._ws, None
+        self._ready.clear()
+        self.hello = {}
+        self._fail_pending()
+        if ws is not None:
+            try:
+                await ws.close(code=4001)
+            except (RuntimeError, OSError, WebSocketDisconnect):
+                pass  # The browser may have already closed the socket.
 
     async def handle(self, ws: WebSocket) -> None:
         """Endpoint coroutine: auth, single-connection policy, response pump."""

@@ -24,31 +24,31 @@ bg_wait	tools_bg	unavailable	Background execution needs scoped process ownership
 briefing_now	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
 browser_accessibility_snapshot	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_bind_tab	Windows provider	windows_chrome	Signed provider lease or document-scope operation.
-browser_cdp	tools_browser	unavailable	Permit a bounded method allowlist with verified tab/origin; reject raw credential and browser-wide operations.
+browser_cdp	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.Read-only Page.getLayoutMetrics and Page.getFrameTree.
 browser_click	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
-browser_click_xy	tools_browser_visual	unavailable	Packaged Chrome Bridge visual protocol; bound target and cancellation checks required.
-browser_console	tools_browser	unavailable	Packaged Chrome Bridge; additional device/browser/profile, tab and origin controls required for remote use.
+browser_click_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_console	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_dialog_respond	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_dialog_status	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
-browser_drag_xy	tools_browser_visual	unavailable	Packaged Chrome Bridge visual protocol; bound target and cancellation checks required.
+browser_drag_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_eval	tools_browser	unavailable	Browser JavaScript can affect external state. Pin profile/tab/origin and judge the script.
 browser_history	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
-browser_input_release	tools_browser_visual	unavailable	Packaged Chrome Bridge visual protocol; bound target and cancellation checks required.
-browser_key_press	tools_browser_visual	unavailable	Packaged Chrome Bridge visual protocol; bound target and cancellation checks required.
+browser_input_release	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_key_press	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_lend_begin	Windows provider	windows_chrome	Signed provider lease or document-scope operation.
 browser_lend_end	Windows provider	windows_chrome	Signed provider lease or document-scope operation.
-browser_mouse_down	tools_browser_visual	unavailable	Packaged Chrome Bridge visual protocol; bound target and cancellation checks required.
-browser_mouse_down_xy	tools_browser_visual	unavailable	Packaged Chrome Bridge visual protocol; bound target and cancellation checks required.
-browser_mouse_move_xy	tools_browser_visual	unavailable	Packaged Chrome Bridge visual protocol; bound target and cancellation checks required.
-browser_mouse_up	tools_browser_visual	unavailable	Packaged Chrome Bridge visual protocol; bound target and cancellation checks required.
-browser_mouse_up_xy	tools_browser_visual	unavailable	Packaged Chrome Bridge visual protocol; bound target and cancellation checks required.
-browser_move_xy	tools_browser_visual	unavailable	Packaged Chrome Bridge visual protocol; bound target and cancellation checks required.
+browser_mouse_down	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_mouse_down_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_mouse_move_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_mouse_up	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_mouse_up_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_move_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_navigate	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_profile_use	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
 browser_reload	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_screenshot	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_scroll	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
-browser_scroll_xy	tools_browser_visual	unavailable	Packaged Chrome Bridge visual protocol; bound target and cancellation checks required.
+browser_scroll_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_select	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_snapshot	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_status	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
@@ -57,8 +57,8 @@ browser_tab_close	tools_browser	windows_chrome	Selected profile, signed approval
 browser_tab_new	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_tabs	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_type	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
-browser_type_trusted	tools_browser_visual	unavailable	Packaged Chrome Bridge visual protocol; bound target and cancellation checks required.
-browser_visual_inspect	tools_browser_visual	unavailable	Packaged Chrome Bridge visual protocol; bound target and cancellation checks required.
+browser_type_trusted	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_visual_inspect	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_wait	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_window_new	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_windows	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
@@ -93,9 +93,9 @@ edit_memory	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execut
 edit_skill	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
 end_call	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
 enter_plan_mode	tools_plan	unavailable	Core planning state; use existing plan policy.
-excel_read_range	tools_windows	unavailable	Host-only Office COM; per-application dependency, real desktop consent, and exact file scope required.
-excel_run	tools_windows	unavailable	Host-only Office COM; per-application dependency, real desktop consent, and exact file scope required.
-excel_write_range	tools_windows	unavailable	Host-only Office COM; per-application dependency, real desktop consent, and exact file scope required.
+excel_read_range	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+excel_run	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+excel_write_range	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
 exit_plan_mode	tools_plan	unavailable	Core planning state; use existing plan policy.
 forget	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
 get_call_summary	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
@@ -149,15 +149,15 @@ mouse_position	tools_windows	windows_real, windows_sandbox	Signed approval and t
 mouse_up	tools_windows	windows_real, windows_sandbox	Signed approval and the environment's local lending and lease checks apply.
 notify_user	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
 notify_user_and_wait	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
-office_open	tools_windows	unavailable	Host-only Office COM; per-application dependency, real desktop consent, and exact file scope required.
-office_status	tools_windows	available with signed approval	Checks Office COM installation via the Windows backend; running documents and host paths are withheld.
+office_open	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+office_status	tools_windows	windows_inventory, windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
 phone_tool	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
 pin_skill	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
 post_group_message	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
-ppt_add_slide	tools_windows	unavailable	Host-only Office COM; per-application dependency, real desktop consent, and exact file scope required.
-ppt_export	tools_windows	unavailable	Host-only Office COM; per-application dependency, real desktop consent, and exact file scope required.
-ppt_list_slides	tools_windows	unavailable	Host-only Office COM; per-application dependency, real desktop consent, and exact file scope required.
-ppt_set_text	tools_windows	unavailable	Host-only Office COM; per-application dependency, real desktop consent, and exact file scope required.
+ppt_add_slide	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+ppt_export	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+ppt_list_slides	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+ppt_set_text	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
 present_plan	tools_plan	unavailable	Core planning state; use existing plan policy.
 priority_hold	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
 proactive_settings	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
@@ -274,10 +274,10 @@ window_close	tools_desktop	windows_real, windows_sandbox	Signed approval and the
 window_list	tools_desktop	windows_real, windows_sandbox	Signed approval and the environment's local lending and lease checks apply.
 window_screenshot	tools_windows	windows_real, windows_sandbox	Signed approval and the environment's local lending and lease checks apply.
 window_set	tools_desktop	windows_real, windows_sandbox	Signed approval and the environment's local lending and lease checks apply.
-word_find_replace	tools_windows	unavailable	Host-only Office COM; per-application dependency, real desktop consent, and exact file scope required.
-word_insert	tools_windows	unavailable	Host-only Office COM; per-application dependency, real desktop consent, and exact file scope required.
-word_read	tools_windows	unavailable	Host-only Office COM; per-application dependency, real desktop consent, and exact file scope required.
-word_save_as	tools_windows	unavailable	Host-only Office COM; per-application dependency, real desktop consent, and exact file scope required.
+word_find_replace	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+word_insert	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+word_read	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+word_save_as	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
 workflow_create	tools_workflows	unavailable	Core workflow state; use existing durable tasks.
 workflow_delete	tools_workflows	unavailable	Core workflow state; use existing durable tasks.
 workflow_list	tools_workflows	unavailable	Core workflow state; use existing durable tasks.

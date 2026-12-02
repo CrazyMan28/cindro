@@ -13,6 +13,7 @@ import time
 from computer_use_mcp.device_provider import OperationUncertain
 
 import backend_windows
+import office_device_tools as office
 import sandbox_tools
 
 ENVIRONMENT = "windows_real"
@@ -179,10 +180,11 @@ class Lease:
 
 
 class WindowsRealDesktop:
-    def __init__(self, policy, desktop=None, label="this Windows desktop"):
+    def __init__(self, policy, desktop=None, label="this Windows desktop", office_paths=None):
         self.policy = policy
         self.desktop = desktop if desktop is not None else InteractiveDesktop()
         self.label = label
+        self.office_paths = office_paths
         self.registry = sandbox_tools.registry()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cindro-desktop")
         self.active: Future | None = None
@@ -227,6 +229,9 @@ class WindowsRealDesktop:
         enabled, revision = self.policy()
         available = enabled and self.desktop.available()
         tools = await sandbox_tools.catalog(self.registry, available=available, real=True)
+        if self.office_paths is not None:
+            paths = await asyncio.to_thread(self.office_paths) if available else ()
+            tools.extend(await office.catalog(self.registry, available and bool(paths)))
         for name, description in (
             (_BEGIN, "Ask the person at the Windows laptop to lend its real desktop to this task."),
             (_END, "Release this task's real Windows desktop lease and all held input."),
@@ -290,7 +295,12 @@ class WindowsRealDesktop:
         def run():
             token = backend_windows.input_permit.set(permit)
             try:
-                result = asyncio.run(sandbox_tools.execute(self.registry, name, arguments, real=True, permit=permit))
+                if name in office._TOOLS and self.office_paths is not None:
+                    core = office.roots(args.get("approved_directories"))
+                    roots = office.shared_roots(self.office_paths(), core)
+                    result = asyncio.run(office.execute(self.registry, name, arguments, roots, permit))
+                else:
+                    result = asyncio.run(sandbox_tools.execute(self.registry, name, arguments, real=True, permit=permit))
                 permit()
                 if result.get("error"):
                     raise OperationUncertain("The desktop backend did not confirm the operation")

@@ -256,16 +256,19 @@ async function onCommand(sock, raw) {
         msg.method.startsWith("page.") || msg.method.startsWith("input.") || msg.method.startsWith("console."))
       state.tabId = (await targetTab(params)).id;
     state.validate = async () => {
-      if (!params.expectedTargetFingerprint) return;
+      const pairedInput = pairedChrome && msg.method === "input.sequence";
+      if (!params.expectedTargetFingerprint && !pairedInput) return;
       const tab = await targetTab(params);
       const description = await targetDescription(tab, msg.method, params, params.pointer || null);
-      if (description.target_fingerprint !== params.expectedTargetFingerprint)
+      if (params.expectedTargetFingerprint && description.target_fingerprint !== params.expectedTargetFingerprint)
         throw new Error("The target control changed after Core authorized it; request a fresh action decision");
       if (pairedChrome) {
-        const target = description.target;
-        const destination = target.href || (target.submit_control ? target.form_action : "");
-        if (target.download || (destination && webOrigin(destination) !== params.expectedOrigin))
-          throw new Error("This control leaves the authorized origin or downloads a file");
+        for (const target of [description.target, description.target.destination].filter(Boolean)) {
+          const destination = target.href || (target.submit_control ? target.form_action : "");
+          if (target.sensitive || target.tag === "iframe" || target.download ||
+              (destination && webOrigin(destination) !== params.expectedOrigin))
+            throw new Error("This control uses a protected field, frame, download or foreign origin");
+        }
       }
       state.target = description.target;
     };
@@ -404,6 +407,12 @@ chrome.debugger.onDetach.addListener((source) => {
   }
 });
 
+if (pairedChrome) {
+  chrome.webNavigation.onCommitted.addListener(details => {
+    if (details.frameId === 0) consoleBuffers.delete(details.tabId);
+  });
+}
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (attached.has(tabId)) {
     chrome.debugger.detach({ tabId }).catch(() => {});
@@ -431,6 +440,11 @@ const HANDLERS = {
       const stopped = await Promise.all([...commandConnections].map(sock => cancelSocketCommands(sock)));
       if (stopped.some(result => !result.quiescent))
         throw new Error("Browser input could not be confirmed stopped; keep the desktop paused");
+      if (pairedChrome) {
+        await Promise.all([...attached].map(tabId => chrome.debugger.detach({ tabId }).catch(() => {})));
+        attached.clear();
+        consoleBuffers.clear();
+      }
     }
     return { user_control: userControl, quiescent: true };
   },

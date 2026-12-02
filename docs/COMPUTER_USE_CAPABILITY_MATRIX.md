@@ -568,6 +568,7 @@ to testing actual visible browser effects.
 | `tabs.activate` | Both copies | Focus a chosen tab and its window | browser_tab_activate |
 | `tabs.close` | Both copies | Close a chosen tab | browser_tab_close |
 | `tabs.create` | Both copies | Open a tab | browser_tab_new |
+| `tabs.document` | Core bridge | Identify the active Chrome document, tab and window for paired-device action authorization | browser_bind_tab |
 | `tabs.list` | Both copies | List tabs visible to the authorized browser instance | browser_tabs |
 | `windows.create` | Both copies | Open a normal browser window in the authorized browser | browser_window_new |
 | `windows.list` | Both copies | List browser windows and their bounds | browser_windows |

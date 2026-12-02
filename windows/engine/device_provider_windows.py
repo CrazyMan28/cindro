@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from computer_use_mcp.device_provider import ExecutionJournal, Identity, enroll, serve
 
 from chrome_device_provider import ENVIRONMENT as CHROME_ENVIRONMENT, WindowsChrome, origin, stage_extension
+import office_device_tools as office
 import win_office
 import win_platform
 from real_desktop_provider import ENVIRONMENT as REAL_ENVIRONMENT, WindowsRealDesktop
@@ -103,7 +104,8 @@ class WindowsProvider(WindowsInventory):
         self.sandbox = WindowsSandboxProvider(config_path.parent / "sandboxes", engine,
                                              lambda: self._policy("lend_sandbox"),
                                              lambda: self._config().get("sandbox_result_drive"))
-        self.real = WindowsRealDesktop(lambda: self._policy("lend_real"))
+        self.real = WindowsRealDesktop(lambda: self._policy("lend_real"),
+            office_paths=lambda: office.roots(self._config().get("office_directories")) if self._policy("lend_office")[0] else ())
         self.chrome = WindowsChrome(config_path.parent, _extension_assets(engine), lambda: self._policy("lend_chrome"),
                                    lambda: self._config().get("chrome_origins", []))
 
@@ -203,6 +205,8 @@ def main(argv: list[str]) -> None:
     mode.add_argument("--enable-chrome", nargs="+", metavar="ORIGIN",
                       help="Prepare a Chrome profile extension with a local list of approved origins")
     mode.add_argument("--disable-chrome", action="store_true", help="Stop paired Chrome lending")
+    mode.add_argument("--enable-office", nargs="+", metavar="FOLDER", help="Lend local directories for desktop Office automation")
+    mode.add_argument("--disable-office", action="store_true", help="Stop Windows Office automation lending")
     mode.add_argument("--forget", action="store_true")
     mode.add_argument("--self-test", action="store_true", help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
@@ -244,16 +248,23 @@ def main(argv: list[str]) -> None:
     config = json.loads(path.read_text(encoding="utf-8"))
     engine = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
     if (options.pause or options.resume or options.enable_sandbox or options.disable_sandbox or options.enable_real or
-            options.disable_real or options.enable_chrome or options.disable_chrome):
+            options.disable_real or options.enable_chrome or options.disable_chrome or options.enable_office or options.disable_office):
         if options.pause or options.resume:
             category, enabled = "paused", options.pause
         elif options.enable_real or options.disable_real:
             category, enabled = "lend_real", options.enable_real
         elif options.enable_chrome or options.disable_chrome:
             category, enabled = "lend_chrome", bool(options.enable_chrome)
+        elif options.enable_office or options.disable_office:
+            category, enabled = "lend_office", bool(options.enable_office)
         else:
             category, enabled = "lend_sandbox", bool(options.enable_sandbox)
         changes = {category: enabled}
+        if options.enable_office:
+            paths = office.roots(options.enable_office)
+            if len(paths) != len(options.enable_office):
+                parser.error("Specify existing local Office folders with canonical absolute paths")
+            changes["office_directories"] = sorted({str(directory) for directory in paths})
         if options.enable_chrome:
             try:
                 changes["chrome_origins"] = sorted({origin(value, origin_only=True) for value in options.enable_chrome})

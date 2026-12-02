@@ -50,7 +50,10 @@ class ReferenceProvider:
              "inputSchema": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"],
                              "additionalProperties": False}},
             {"name": "capture_fixture", "description": "Return a synthetic reference PNG", "schemaVersion": 1, "available": True,
-             "inputSchema": {"type": "object", "additionalProperties": False}}
+             "inputSchema": {"type": "object", "additionalProperties": False}},
+            {"name": "workspace_fixture", "description": "Confirm the signed workspace scope", "schemaVersion": 1,
+             "available": True, "permissions": ["workspace.files"],
+             "inputSchema": {"type": "object", "additionalProperties": False}},
         ]}, {"id": "real_fixture", "type": "real", "tools": [
             {"name": "real_fixture_observe", "description": "Observe a synthetic real desktop", "schemaVersion": 1,
              "available": True, "inputSchema": {"type": "object", "additionalProperties": False}}
@@ -65,6 +68,8 @@ class ReferenceProvider:
                     "mcp_image": {"mimeType": "image/png", "data": base64.b64encode(fixture_png()).decode()}}
         if authorization["args"]["tool"] == "real_fixture_observe":
             return {"environment": authorization["args"]["environment"]}
+        if authorization["args"]["tool"] == "workspace_fixture":
+            return {"workspace": authorization["args"].get("approved_directories", [])}
         values = authorization["args"]["arguments"]
         if values["value"] == "block":
             await self.release.wait()
@@ -171,6 +176,20 @@ async def run(daemon):
         ok(image.get("mimeType") == "image/png" and base64.b64decode(image["data"]) == fixture_png() and
            all(block["type"] != "image" for block in repeated_reply["content"]),
            "authorized remote captures are validated and delivered once as MCP image content")
+
+        assert "remote__workspace_fixture" not in await catalog(auth)
+        workspace = ["/fixture/approved"]
+        assert "__error__" not in await admin.call("devices.lend.set", {
+            "device_id": device_id, "patch": {"files": True, "approved_dirs": workspace}})
+        assert "remote__workspace_fixture" in await catalog(auth)
+        scoped = next(tool for tool in (await studio())["environments"][0]["tools"] if tool["name"] == "workspace_fixture")
+        ws_action = await call_raw(auth, "remote__workspace_fixture", target | {"schema_hash": scoped["schema_hash"],
+            "operation_key": "smoke_workspace_1", "arguments": {}, "continuation": "silent"})
+        assert "__error__" not in await phone.approve(ws_action["approval_id"], session_id=sid)
+        scoped_result = await action_outcome(admin, ws_action["action_id"])
+        received = await call(auth, "action_get", {"action_id": ws_action["action_id"]})
+        ok(scoped_result["status"] == "completed" and received["action"]["result"]["data"]["workspace"] == workspace,
+           "a workspace capability receives only the directories approved and signed by Core")
 
         await stop(task)
         ok("remote__echo" not in await catalog(auth) and

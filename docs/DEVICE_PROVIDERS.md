@@ -24,6 +24,8 @@ A bot can call `remote__list_devices`, select the exact device and environment, 
 
 Use `--device-provider --disable-real` for local withdrawal. `--device-provider --pause` pauses every environment and `--device-provider --resume` restores the configured lending switches. Cindro withholds results from interrupted operations whose outcome cannot be verified.
 
+To lend Office COM automation, run `engine\jarvis-engine.exe --device-provider --enable-office "C:\Work"` and lend the matching absolute folder in Core Tool Studio. Each Office action must bind the exact authorized document. The Windows provider uses the intersection of Core's signed folders and the local folders. It detects the installed Office applications and uses macro-free Excel, Word and PowerPoint files. Exports require a new path in a lent folder.
+
 The optional `windows_sandbox` is a distinct execution target. It needs the Windows 11 24H2 Sandbox CLI, an installed engine, its own lending setting, and a dedicated result volume such as `S:\\` of at most 512 MiB. Configure it with `--device-provider --enable-sandbox S:\\`. The model starts the Sandbox through its own authorized action. The guest disables networking and host clipboard, device and printer redirection.
 
 ## Lend a Chrome profile on Windows
@@ -33,7 +35,7 @@ The optional `windows_sandbox` is a distinct execution target. It needs the Wind
 3. In Core Tool Studio, approve the current catalog and lend `windows_chrome` for the intended bot. The bot selects that target and requests `browser_lend_begin`. The laptop asks for consent and displays an indicator.
 4. The bot lists tabs on approved origins and uses `browser_bind_tab` to obtain the document scope before operating on a tab. A reconnect or document replacement invalidates old scopes. The broker excludes incognito tabs and rejects document reads or commands outside the configured origins.
 
-Use `--device-provider --disable-chrome` to stop local Chrome lending. The broker checks the actual window, tab, origin and document before dispatch. Semantic element actions also check the target fingerprint and reject detected cross-origin links and form targets. The origin list limits direct tab access and explicit navigation; ordinary website scripts run under Chrome's browser rules. [Current tool list](WINDOWS_PROVIDER_TOOL_MATRIX.tsv)
+Use `--device-provider --disable-chrome` to stop local Chrome lending. The broker checks the actual window, tab, origin and document before dispatch. Semantic element actions also check the target fingerprint and reject detected cross-origin links and form targets. The origin list limits direct tab access and explicit navigation. Websites retain their normal Chrome network behavior. Raw script evaluation and Chrome upload/download tools need separate protection. [Current tool list](WINDOWS_PROVIDER_TOOL_MATRIX.tsv)
 
 ## Implement an adapter
 
@@ -47,6 +49,8 @@ Use the `Provider` protocol in `computer_use_mcp.device_provider` or implement t
 
 Each tool has a unique lowercase name, description, integer `schemaVersion`, JSON object `inputSchema`, optional `outputSchema`, and boolean `available`. `dependencies`, `permissions` and `constraints` are optional arrays of strings. Reject unsupported resource scopes locally. Core combines its own resource and policy mapping with signed Action approval for each operation. Real environments require their own Core lending switch and a local user consent boundary.
 
+The `workspace.files` permission requires the device's existing Core file-lending grant and approved folders. Core adds those folders to the signed invocation. Adapters must intersect that scope with their local grants, resolve the actual resource and reject paths that escape the resulting scope.
+
 ## Protocol version 1
 
 - The hello carries the provider protocol version, device Ed25519 public key, client nonce and ephemeral X25519 public key. Core signs the exact transcript, including its ephemeral key. The client pins Core's fingerprint and proves its own enrolled Ed25519 identity. First enrollment sends the provider-specific pairing code only inside the authenticated encrypted frame. Existing provider connections prove the full enrolled key.
@@ -57,6 +61,6 @@ Each tool has a unique lowercase name, description, integer `schemaVersion`, JSO
 
 ## Windows and Chrome boundaries
 
-The inventory environment probes Office installation. Document-level Office COM automation needs workspace-scoped authorization. Sandbox instances are single-owner, disposable and network-disabled. Real Windows control is tied to an active interactive Windows session and an exclusive task lease.
+The inventory environment probes Office installation. Document-level Office COM automation requires workspace-scoped authorization. Sandbox instances are single-owner, disposable and network-disabled. Real Windows control is tied to an active interactive Windows session and an exclusive task lease.
 
 The Windows installer currently ships the top-level `extension/` version. It has 22 inbound operations and supports 28 engine browser schemas. The private Core bridge in `computer-use/extension/` uses different target and transfer machinery, including profile and tab/origin controls and cancellation. Windows Chrome access depends on a Windows-specific trusted profile and origin boundary before the gateway can authorize it.

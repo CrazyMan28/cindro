@@ -168,7 +168,9 @@ const PAGE_TOOL_HANDLERS = {
       if (webOrigin(current.url) !== origin) throw new Error("The inspected tab changed origin");
       let sample = { matched: current.status === "complete", ready_state: current.status };
       if (p.state !== "loaded") {
-        const [frame] = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] },
+        const target = current.cindroDocumentId ? { tabId: tab.id, documentIds: [current.cindroDocumentId] } :
+          { tabId: tab.id, frameIds: [0] };
+        const [frame] = await chrome.scripting.executeScript({ target,
           func: samplePageState, args: [p.state, p.selector ?? null, origin] });
         if (!frame?.result) throw new Error("The browser did not return document readiness");
         sample = frame.result;

@@ -56,7 +56,7 @@ class FixtureDesktop:
 
 class Page(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = (b'<!DOCTYPE html><title>Paired fixture</title><button id="action" '
+        body = (b'<!DOCTYPE html><title>Paired fixture</title><button id="action" style="width:160px;height:40px" '
                 b'onclick="this.textContent = \'Verified result\'">Test action</button>'
                 + f'<form action="http://localhost:{self.server.server_port}/external">'
                   '<button id="external">Outside origin</button></form>'.encode())
@@ -152,14 +152,24 @@ def test_paired_browser_rejects_old_document_on_real_chrome(tmp_path, monkeypatc
                 await provider.invoke(signed("browser_navigate", {"scope": document, "url": "https://other.test/"}), None)
             new_document = await provider.invoke(signed("browser_bind_tab", {"tab_id": tab}), None)
             assert new_document["document_id"] != document["document_id"]
+            with pytest.raises(PermissionError):
+                await provider.invoke(signed("browser_cdp", {"scope": new_document, "method": "Network.getCookies"}), None)
+            metrics = await provider.invoke(signed("browser_cdp", {"scope": new_document, "method": "Page.getLayoutMetrics"}), None)
+            assert "cssVisualViewport" in metrics
+            visual = await provider.invoke(signed("browser_visual_inspect", {"scope": new_document, "max_width": 320}), None)
+            assert visual["mcp_image"]["mimeType"] == "image/png" and visual["capture"]["inspect_id"]
+            await provider.invoke(signed("browser_click_xy", {"scope": new_document, "x": 20, "y": 20,
+                                                               "coord_space": "viewport"}), None)
+            visual_effect = await provider.invoke(signed("browser_snapshot", {"scope": new_document}), None)
+            assert "Verified result" in str(visual_effect)
             assert (await provider.invoke(signed("browser_lend_end"), None))["state"] == "released"
             with pytest.raises(PermissionError):
                 await provider.invoke(signed("browser_snapshot", {"scope": new_document}), None)
         finally:
+            await provider.close()
             if process is not None:
                 process.terminate()
                 await asyncio.to_thread(process.wait, 8)
-            await provider.close()
             if provider.authority.monitor is not None:
                 await asyncio.to_thread(provider.authority.monitor.join, 2)
 

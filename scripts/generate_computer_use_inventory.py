@@ -441,6 +441,7 @@ BRIDGE_OPERATIONS = {
     "control.cancel": ("Cancel in-flight bridge commands and release held input", "Internal lifecycle"),
     "control.user": ("Pause automation when the human holds input", "Internal lifecycle"),
     "tabs.list": ("List tabs visible to the authorized browser instance", "browser_tabs"),
+    "tabs.document": ("Identify the active Chrome document, tab and window for paired-device action authorization", "browser_bind_tab"),
     "tabs.create": ("Open a tab", "browser_tab_new"),
     "tabs.activate": ("Focus a chosen tab and its window", "browser_tab_activate"),
     "tabs.close": ("Close a chosen tab", "browser_tab_close"),
