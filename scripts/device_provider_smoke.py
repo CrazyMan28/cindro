@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import asyncio
 import json
 from pathlib import Path
 import os
 import sys
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosedError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "computer-use"))
 from computer_use_mcp.device_provider import (
     ExecutionJournal, Identity, _verified_invocation, authenticate, enroll, serve_connection,
 )
 
+from mcp_gateway_smoke import catalog_stream, next_catalog_update
 from native_capabilities_smoke import PROVIDER, action_outcome, call, call_raw, catalog
 from onboarding_smoke import start, turn, until
 from smoke_lib import Daemon, approval_phone, control, finish, ok
@@ -97,8 +101,16 @@ async def run(daemon):
         ]:
             result = await admin.call(method, params)
             assert "__error__" not in result, (method, result)
-        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
-        ok("remote__echo" in await catalog(auth), "the existing permanent session discovers the selected provider")
+        reader, writer, headers = await catalog_stream(auth["url"], auth["token"])
+        try:
+            assert headers.startswith(b"HTTP/1.1 200"), headers
+            assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+            update = await next_catalog_update(reader)
+            ok(update["method"] == "notifications/tools/list_changed" and "remote__echo" in await catalog(auth),
+               "the existing permanent session receives the catalog notification and discovers the selected provider")
+        finally:
+            writer.close()
+            await writer.wait_closed()
         descriptor = (await studio())["environments"][0]["tools"][0]
         invocation = target | {"schema_hash": descriptor["schema_hash"], "operation_key": "smoke_operation_1",
                                "arguments": {"value": "verified echo"}, "continuation": "silent"}
@@ -146,7 +158,15 @@ async def run(daemon):
             assert dropped["status"] == "awaiting_approval", dropped
             assert "__error__" not in await phone.approve(dropped["approval_id"], session_id=sid)
             envelope = channel.open(await asyncio.wait_for(socket.recv(), 10))
-            request, digest = _verified_invocation(envelope, core_key, accepted, await fixture.report())
+            local_report = await fixture.report()
+            forged = envelope | {"signature": base64.b64encode(bytes(64)).decode()}
+            try:
+                _verified_invocation(forged, core_key, accepted, local_report)
+            except InvalidSignature:
+                ok(True, "the provider rejects a forged Core signature")
+            else:
+                ok(False, "the provider rejects a forged Core signature")
+            request, digest = _verified_invocation(envelope, core_key, accepted, local_report)
             assert journal.start(request["operation_id"], digest, request["generation"])
 
             async def no_progress(_):
@@ -178,14 +198,20 @@ async def run(daemon):
         await until(studio, lambda device: device["manifest_hash"] != manifest, timeout=10)
         ok("remote__echo" not in await catalog(auth) and "catalog_changed" in await call_raw(auth, "remote__echo", invocation),
            "schema change withdraws tools and denies stale calls without another list")
+        group = {"agent": "exec", "group": f"device.{device_id}"}
+        assert "__error__" not in await admin.call("grants.set_agent", group | {"mode": "n"})
+        ok(not (await call_raw(auth, "remote__list_devices"))["devices"], "live grant revocation removes device visibility")
+        assert "__error__" not in await admin.call("emergency.stop", {"reason": "Provider smoke fixture"})
+        await until(studio, lambda device: device["state"] == "offline", timeout=10)
+        ok(not (await studio())["online"], "emergency stop closes the enrolled provider channel")
         revoke = await admin.call("devices.revoke", {"id": device_id})
         assert "__error__" not in revoke, revoke
-        assert not (await call_raw(auth, "remote__list_devices"))["devices"]
         async with connect(daemon.device_url(), proxy=None) as socket:
             try:
                 await authenticate(socket, identity)
-            except Exception:
-                ok(True, "revoked provider cannot authenticate again")
+            except ConnectionClosedError as exc:
+                ok(exc.rcvd is not None and exc.rcvd.reason == "provider enrollment required",
+                   "revoked provider cannot authenticate again")
             else:
                 ok(False, "revoked provider cannot authenticate again")
     finally:

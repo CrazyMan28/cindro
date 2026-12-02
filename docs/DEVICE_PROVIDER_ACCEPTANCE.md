@@ -6,9 +6,9 @@ The independent parity branch in [#770](https://github.com/CrazyMan28/cindro/pul
 
 | Verification | Result |
 | --- | --- |
-| Real Core daemon and MCP gateway with synthetic provider | The existing permanent conversation discovered tools after selection. Pairing alone granted nothing. Signed approval unlocked a typed result. Duplicate operation keys returned the original receipt, and conflicting arguments were rejected. |
+| Real Core daemon and MCP gateway with synthetic provider | The existing permanent conversation received an SSE catalog notification and discovered tools after selection. Pairing alone granted nothing. Signed approval unlocked a typed result. Duplicate operation keys returned the original receipt, and conflicting arguments were rejected. |
 | Connection and action fixtures | Disconnect withdrew tools and left the known device visible. Reconnect restored unchanged approved tools, completed a durable wait, and used a matching authenticated receipt to reconcile an uncertain action without executing again. |
-| Authorization and replay fixtures | Stale catalog approval and stale invocations failed. Schema drift quarantined the catalog. Frame replay retired the connection. Cancellation required confirmation. Revoked keys failed authentication. |
+| Authorization and replay fixtures | Stale catalog approval and stale invocations failed. Schema drift quarantined the catalog. A forged invocation signature was refused and frame replay retired the connection. Cancellation required confirmation. Grant withdrawal removed the device from the bot catalog, emergency stop disconnected it, and revoked keys failed authentication. |
 | Core C++ | `device_registry_test` and `policy_engine_test` passed. |
 | Windows engine fixtures | 111 existing engine tests passed with mocked Windows prerequisites on Linux. The provider's app and Office backend calls were also exercised with mocks. |
 | Browser baselines | Real headless Chrome for Testing on Linux ran the unpacked extensions against fixture pages. 82 passed and four skipped. Another 36 browser safety and HTTP tests passed. These runs were independent of the device provider and did not exercise Windows Chrome. |
