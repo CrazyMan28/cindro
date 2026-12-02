@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real Core, paired-device transport and MCP gateway with synthetic provider executors."""
+"""Exercise paired device transport with real Core and a fixture or packaged Windows provider."""
 from __future__ import annotations
 
 import argparse
@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import os
 import struct
+import subprocess
 import sys
 import zlib
 
@@ -85,13 +86,89 @@ class ReferenceProvider:
         return True  # fixture only performs interruptible async work
 
 
-async def run(daemon):
-    admin = await control(daemon)
+async def prepare_conversation(admin):
     sid = (await start(admin, False))["session_id"]
     await until(lambda: admin.call("onboarding.get"), lambda state: not state["busy"], timeout=60)
     assert "__error__" not in await admin.call("onboarding.finish")
-    phone = await approval_phone(daemon, admin, "device-provider-approval-fixture")
     await turn(admin, sid, "Inspect my enrolled device when available.")
+    return sid
+
+
+async def exercise_windows_package(daemon, engine):
+    import win32crypt
+
+    admin = await control(daemon)
+    phone = None
+    process = None
+    try:
+        sid = await prepare_conversation(admin)
+        phone = await approval_phone(daemon, admin, "packaged-provider-approval-fixture")
+        auth = await admin.call("mcp.gateway.token", {"session_id": sid})
+        assert "remote__app_list" not in await catalog(auth)
+        pair = await admin.call("devices.pair_start", {"role": "provider"})
+        key = Identity(Ed25519PrivateKey.generate(), pair["provider_fingerprint"])
+        device_id = await enroll(daemon.device_url(), key,
+            {"name": "Packaged Windows fixture", "platform": "windows", "kind": "laptop", "pair_code": pair["code"]})
+        profile = Path(daemon.home) / "provider-appdata"
+        config = profile / "Cindro" / "device-provider" / "provider.json"
+        config.parent.mkdir(parents=True)
+        protected = win32crypt.CryptProtectData(key.private_key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
+        config.write_text(json.dumps({"core_url": daemon.device_url(), "core_fingerprint": key.core_fingerprint,
+            "device_id": device_id, "identity": base64.b64encode(protected).decode(), "lend_inventory": True,
+            "permission_revision": 1}), encoding="utf-8")
+
+        async def status():
+            response = await admin.call("mcp.studio.devices")
+            return next(row for row in response["devices"] if row["device_id"] == device_id)
+
+        assert (await status())["state"] == "offline"
+        process = await asyncio.create_subprocess_exec(str(engine), "--device-provider",
+            env=dict(os.environ, LOCALAPPDATA=str(profile)), cwd=engine.parent, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        live = await until(status, lambda row: row["state"] == "online", timeout=45)
+        assert "remote__app_list" not in await catalog(auth)
+        target = {"device_id": device_id, "environment": "windows_inventory"}
+        for method, args in (
+            ("mcp.provider.approve", {"device_id": device_id, "manifest_hash": live["manifest_hash"]}),
+            ("grants.set_agent", {"agent": "exec", "group": f"device.{device_id}", "mode": "a"}),
+            ("devices.lend.set", {"device_id": device_id, "patch": {"provider_environments": {"windows_inventory": "ask"}}}),
+        ):
+            assert "__error__" not in await admin.call(method, args), method
+        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+        assert "remote__app_list" in await catalog(auth)
+        tools = next(env["tools"] for env in live["environments"] if env["id"] == "windows_inventory")
+        for name in ("app_list", "office_status"):
+            schema_hash = next(tool["schema_hash"] for tool in tools if tool["name"] == name)
+            action = await call_raw(auth, "remote__" + name, target | {"schema_hash": schema_hash,
+                "operation_key": "windows_packaged_" + name, "arguments": {}, "continuation": "silent"})
+            assert action["status"] == "awaiting_approval", action
+            assert "__error__" not in await phone.approve(action["approval_id"], session_id=sid)
+            assert (await action_outcome(admin, action["action_id"]))["status"] == "completed"
+            result = (await call(auth, "action_get", {"action_id": action["action_id"]}))["action"]["result"]["data"]
+            if name == "app_list":
+                assert result["apps"] and all(app["name"] for app in result["apps"]), result
+            else:
+                assert result["installed"] and all(isinstance(value, bool) for value in result["installed"].values()), result
+            ok(True, f"the packaged Windows provider executed {name} through the live Core MCP gateway")
+        process.terminate()
+        await asyncio.wait_for(process.wait(), 10)
+        await until(status, lambda row: row["state"] == "offline", timeout=10)
+        assert "remote__app_list" not in await catalog(auth)
+        ok((await call_raw(auth, "remote__list_devices"))["selected"] == target,
+           "the packaged provider going offline retained the conversation target and withdrew the live tools")
+    finally:
+        if process is not None and process.returncode is None:
+            process.terminate()
+            await process.wait()
+        if phone is not None:
+            await phone.rpc.close()
+        await admin.close()
+
+
+async def run(daemon):
+    admin = await control(daemon)
+    sid = await prepare_conversation(admin)
+    phone = await approval_phone(daemon, admin, "device-provider-approval-fixture")
     auth = await admin.call("mcp.gateway.token", {"session_id": sid})
     assert "remote__echo" not in await catalog(auth)
     pair = await admin.call("devices.pair_start", {"role": "provider"})
@@ -407,15 +484,30 @@ async def run(daemon):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jarvisd", required=True)
+    parser.add_argument("--windows-engine", type=Path, help="Verify an actual packaged Windows engine over MCP")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
     daemon = Daemon(args.jarvisd, "device-provider-smoke-", fake_codex=PROVIDER,
                     extra_env={"JARVIS_ROLE": "server", "JARVIS_DEVICE_HEARTBEAT_MS": "600",
                                **{k: os.environ[k] for k in ("QT_PLUGIN_PATH",) if k in os.environ}})
+    if args.windows_engine:
+        if sys.platform != "win32" or not args.windows_engine.is_file():
+            parser.error("Run --windows-engine on Windows with a packaged jarvis-engine.exe")
+        fixture = Path(daemon.home, "bin", "codex_fixture.py")
+        fixture.write_text(PROVIDER, encoding="utf-8")
+        fixture.with_name("codex.cmd").write_text(f'@"{sys.executable}" "{fixture}" %*\n', encoding="utf-8")
+        names = ("SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA")
+        daemon.extra_env.update({name: os.environ[name] for name in names if name in os.environ})
+        daemon.extra_env.update(PATH=os.pathsep.join((str(fixture.parent), os.environ["PATH"])),
+                                USERPROFILE=daemon.home, JARVIS_CONFIG_DIR=daemon.cfg,
+                                JARVIS_DATA_DIR=str(Path(daemon.home, "data")), JARVIS_DEVICE_HEARTBEAT_MS="5000")
     daemon.start()
     try:
         await daemon.wait_ready()
-        await run(daemon)
+        if args.windows_engine:
+            await exercise_windows_package(daemon, args.windows_engine.resolve())
+        else:
+            await run(daemon)
     finally:
         daemon.stop()
         daemon.log.close()

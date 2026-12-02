@@ -177,6 +177,14 @@ jobs:
           & .\windows\dist\payload\engine\jarvis-engine.exe --device-provider --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Route signed MCP calls to the packaged Windows provider
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          python -m pip install "websockets>=15" pynacl "cryptography>=44" pywin32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/device_provider_smoke.py --jarvisd windows/dist/payload/jarvisd.exe --windows-engine windows/dist/payload/engine/jarvis-engine.exe
+
       - name: Render the onboarding cards in the Windows app
         if: github.event_name == 'pull_request'
         shell: pwsh
