@@ -88,6 +88,26 @@ bool privateChild(const QString &parent, const QString &name)
                                                 QFileDevice::ExeOwner);
 }
 
+QString desktopSessionBus(const QString &runtime)
+{
+    return QStringLiteral("unix:path=%1").arg(QString::fromLatin1(
+        QUrl::toPercentEncoding(runtime + QStringLiteral("/.dbus"), "/")));
+}
+
+bool writeDesktopSessionBusConfig(const QString &path, const QString &address)
+{
+    // The compositor and its session engines live in separate namespaces.
+    // Use a filesystem socket reachable through just their shared runtime.
+    QSaveFile file(path);
+    const QByteArray bytes = QStringLiteral(
+        "<busconfig><type>session</type><listen>%1</listen>"
+        "<auth>EXTERNAL</auth><standard_session_servicedirs/>"
+        "<policy context=\"default\"><allow send_destination=\"*\"/>"
+        "<allow receive_sender=\"*\"/><allow own=\"*\"/></policy>"
+        "</busconfig>").arg(address).toUtf8();
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
+}
+
 void boundedDiagnostics(QProcess *process)
 {
     // Descendant application output must never become an unbounded buffer in
@@ -256,6 +276,7 @@ bool AgentDesktop::wrapSandbox(QProcess &process, const Compositor &compositor,
         if (!base.isEmpty() && !base.startsWith(QStringLiteral("/usr/"))) assets.append(QDir(base).canonicalPath());
     }
     assets.append(compositor.confPath);
+    if (!compositor.sessionBusConfig.isEmpty()) assets.append(compositor.sessionBusConfig);
     QJsonArray mounts;
     for (const QString &path : compositor.storageMounts)
         mounts.append(QJsonObject{{QStringLiteral("source"), path}, {QStringLiteral("target"), path}});
@@ -502,6 +523,7 @@ AgentDesktop::Compositor::~Compositor()
         QDir(runtimeDir).removeRecursively();
     if (!confPath.isEmpty())
         QFile::remove(confPath);
+    if (!sessionBusConfig.isEmpty()) QFile::remove(sessionBusConfig);
     if (!sandboxConfig.isEmpty()) QFile::remove(sandboxConfig);
     if (!policyFile.isEmpty()) QFile::remove(policyFile);
 }
@@ -938,12 +960,18 @@ DesktopTask AgentDesktop::provisionDesktop(QString sessionId, QString botId,
             env.insert(QStringLiteral("XDG_DATA_HOME"), c.homeDir + QStringLiteral("/.local/share"));
             env.insert(QStringLiteral("XDG_CACHE_HOME"), c.homeDir + QStringLiteral("/.cache"));
             env.insert(QStringLiteral("SHELL"), QStringLiteral("/bin/bash"));
+            env.insert(QStringLiteral("QT_LINUX_ACCESSIBILITY_ALWAYS_ON"), QStringLiteral("1"));
         }
         c.process->setProcessEnvironment(env);
         if (m_requireIsolation) {
+            c.sessionBusConfig = dataDir() + QStringLiteral("/agent/session-bus-") + runtimeId + QStringLiteral(".conf");
+            if (!writeDesktopSessionBusConfig(c.sessionBusConfig, desktopSessionBus(c.runtimeDir))) {
+                fail(QStringLiteral("cannot initialize the private desktop session bus")); co_return;
+            }
             c.process->setProgram(QStringLiteral("/usr/bin/dbus-run-session"));
             const QString sway = QFileInfo(m_opts.swayProgram).isAbsolute() ? m_opts.swayProgram : QStandardPaths::findExecutable(m_opts.swayProgram);
-            c.process->setArguments({QStringLiteral("--"), sway, QStringLiteral("-c"), c.confPath});
+            c.process->setArguments({QStringLiteral("--config-file=") + c.sessionBusConfig,
+                QStringLiteral("--"), sway, QStringLiteral("-c"), c.confPath});
         } else {
             c.process->setProgram(m_opts.swayProgram);
             c.process->setArguments({QStringLiteral("-c"), c.confPath});
@@ -1073,6 +1101,7 @@ DesktopTask AgentDesktop::provisionDesktop(QString sessionId, QString botId,
             }
             env.insert(QStringLiteral("CINDRO_DESKTOP_VERIFY_KEY"), QString::fromLatin1(publicKey.toBase64()));
             env.insert(QStringLiteral("CINDRO_ISOLATED_DESKTOP"), QStringLiteral("1"));
+            env.insert(QStringLiteral("DBUS_SESSION_BUS_ADDRESS"), desktopSessionBus(d.compositor->runtimeDir));
             env.insert(QStringLiteral("COMPUTER_USE_UDS"), d.compositor->runtimeDir + QStringLiteral("/.e/") + QString::number(d.info.port) + QStringLiteral("/s"));
             env.insert(QStringLiteral("HOME"), d.compositor->homeDir);
             env.insert(QStringLiteral("XDG_CONFIG_HOME"), stateDir.isEmpty() ? d.compositor->homeDir + QStringLiteral("/.config") : stateDir);

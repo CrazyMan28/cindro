@@ -4,10 +4,14 @@ Counts below describe the Linux build, not a promise that every bot has every
 permission. A tool schema is distinct from an execution grant. Core checks the
 current bot, task, permissions, desktop ownership and isolation when a call runs.
 MCP Studio reports each bot's availability and the reason for a restriction.
+The [cross-platform capability matrix](COMPUTER_USE_CAPABILITY_MATRIX.md)
+contains current source counts and per-operation dispositions for the shared
+engine, Windows additions, native Core registry, browser extensions and
+separately authorized service tools.
 
-## Counts
+## E23 baseline counts
 
-| Catalog | Before E23 completion work | Current implementation |
+| Catalog | Before E23 completion work | Baseline main `0bad3670` |
 | --- | ---: | ---: |
 | Python engine, all registered tools | 223 | 226 |
 | Desktop engine tools | 23 | 23 |
@@ -28,7 +32,7 @@ The former server allowlist admitted seven engine names: `session_info`,
 on the phone service. Other built-ins, native capabilities, configured accounts
 and user MCP servers were additional catalogs.
 
-The current personal computer gateway has **68 schemas independent of the phone
+The baseline personal computer gateway has **68 schemas independent of the phone
 service**: 61 local engine capabilities, five Core worker adapters and two Core
 wrappers. Its five phone adapters bring that family to **73** when the phone
 service is available. These counts exclude the 55 native capabilities, widgets,
@@ -49,9 +53,9 @@ CI and the packaging test run the check. Core verifies the selected tool's name,
 argument fields and required fields against the running engine before executing
 it. An engine/catalog mismatch returns an error instead of claiming success.
 
-## Personal computer capabilities
+## E23 baseline personal computer capabilities
 
-These existing engine operations are offered under `computer_use__`. The
+These baseline engine operations are offered under `computer_use__`. The
 screenshot inspection operation is named `computer_use__inspect_desktop` in the
 model catalog; it calls the existing `desktop_screenshot` engine operation.
 

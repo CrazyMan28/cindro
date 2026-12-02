@@ -430,7 +430,8 @@ int main(int argc, char **argv)
         check(PolicyEngine::decide(ui, c2).decision == "deny", "human takeover gates the mouse tool family");
         c2.takeoverActors.clear();
         c2.mode = "Plan";
-        for (const auto &tool : {"browser.eval", "browser.cdp", "browser.navigate", "browser.tab_new", "mouse.drag", "type.text", "app.launch"}) {
+        for (const auto &tool : {"browser.eval", "browser.cdp", "browser.navigate", "browser.tab_new", "mouse.drag",
+                                "type.text", "type.text_paced", "key.down", "ui.toggle", "sheet.paste_table", "app.launch"}) {
             ui.tool = QLatin1String(tool);
             check(PolicyEngine::decide(ui, c2).decision == "deny", "Plan mode denies actual desktop mutations: " + ui.tool);
         }

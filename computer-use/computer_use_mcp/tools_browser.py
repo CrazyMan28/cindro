@@ -23,8 +23,7 @@ from computer_use_mcp import managed_browser, tools_browser_visual
 from computer_use_mcp.browser_bridge import bridge
 
 MANAGED_CDP_METHODS = frozenset({
-    "Page.captureScreenshot", "Page.getLayoutMetrics", "Page.getNavigationHistory",
-    "Page.navigateToHistoryEntry", "Page.navigate", "Page.reload", "Page.getFrameTree",
+    "Page.captureScreenshot", "Page.getLayoutMetrics", "Page.reload", "Page.getFrameTree",
     "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.getProperties", "Runtime.releaseObject",
     "Runtime.enable", "DOM.getDocument", "DOM.querySelector", "DOM.querySelectorAll",
     "DOM.describeNode", "DOM.getBoxModel", "DOM.getOuterHTML", "DOM.resolveNode",
@@ -34,15 +33,14 @@ MANAGED_CDP_METHODS = frozenset({
 
 
 def validate_cdp_method(method: str) -> None:
-    # File uploads have their own root-checked operation. Cookies, session
-    # credentials, browser targets and browser-wide configuration do not belong
-    # in this tab-scoped escape hatch, even after authorizing script evaluation.
+    # Navigation, history and file uploads have scoped operations. Cookies,
+    # browser targets and browser-wide configuration stay outside this escape hatch.
     if managed_browser.enabled() and method not in MANAGED_CDP_METHODS:
         raise PermissionError("This CDP method is unavailable in a personal browser; use the scoped browser tools")
 
 
 def _err(exc: Exception) -> str:
-    return json.dumps({"error": str(exc)})
+    return json.dumps({"error": redact_browser_result(str(exc))})
 
 
 def _j(result: Any) -> str:
@@ -73,31 +71,55 @@ def redact_browser_result(value: Any) -> Any:
     return value
 
 
-NATIVE_INPUT_TOOLS = frozenset({"mouse_click", "mouse_drag", "key_press", "type_text"})
+_NATIVE_POINTER = frozenset({"mouse_click", "mouse_drag", "mouse_click_ex", "mouse_drag_smooth",
+                            "mouse_down", "mouse_up", "mouse_move", "mouse_hover", "scroll", "scroll_smooth"})
+_NATIVE_DRAG = frozenset({"mouse_drag", "mouse_drag_smooth"})
+NATIVE_INPUT_TOOLS = _NATIVE_POINTER | {"key_press", "key_down", "key_up", "type_text", "type_text_paced", "click_text"}
+SEMANTIC_INPUT_TOOLS = frozenset({"ui_click", "ui_set_value", "ui_toggle", "ui_expand", "ui_select"})
 VISUAL_INPUT_TOOLS = frozenset({"browser_click_xy", "browser_move_xy", "browser_drag_xy", "browser_scroll_xy",
     "browser_mouse_down", "browser_mouse_down_xy", "browser_mouse_move_xy", "browser_mouse_up", "browser_mouse_up_xy",
     "browser_key_press", "browser_type_trusted", "browser_input_release"})
 
 
 def _native_window_context(tool: str, arguments: dict) -> tuple[dict, dict | None]:
-    from computer_use_mcp import screen, session, windows
+    from computer_use_mcp import held_input, screen, session, windows
 
     point = None
-    if tool in {"mouse_click", "mouse_drag"}:
-        x, y = arguments.get("x", arguments.get("x1")), arguments.get("y", arguments.get("y1"))
+    if tool in _NATIVE_POINTER:
+        smooth = tool == "mouse_drag_smooth"
+        start = ("from_x", "from_y") if smooth else ("x1", "y1") if tool == "mouse_drag" else ("x", "y")
+        end = ("to_x", "to_y") if smooth else ("x2", "y2")
+        space = arguments.get("coord_space", "desktop" if smooth else "image")
+        x, y = (arguments.get(key) for key in start)
+        if (x is None) != (y is None):
+            raise ValueError("Supply both pointer coordinates")
         if x is not None and y is not None:
-            x, y = screen.map_to_desktop(x, y, arguments.get("coord_space", "image"), "agent")
+            x, y = screen.map_to_desktop(x, y, space, "agent")
             point = {"x": x, "y": y, "desktop": True}
-            if tool == "mouse_drag":
-                end_x, end_y = screen.map_to_desktop(arguments["x2"], arguments["y2"], arguments.get("coord_space", "image"), "agent")
+            if tool in _NATIVE_DRAG:
+                end_x, end_y = screen.map_to_desktop(arguments[end[0]], arguments[end[1]], space, "agent")
                 if (end_x, end_y) != (x, y):
                     point["end_point"] = {"x": end_x, "y": end_y, "desktop": True}
-    entries = windows.list_windows("agent")
+        elif tool in {"mouse_click_ex", "mouse_down", "mouse_up", "scroll", "scroll_smooth"}:
+            from computer_use_mcp import advanced_input
+
+            position = advanced_input.pointer_location()
+            if position is not None:
+                point = {"x": position[0], "y": position[1], "desktop": True}
+    entries = [window for window in windows.list_windows("agent")
+               if window.get("visible") is not False and not window.get("minimized") and not window.get("error")]
     selected = next((window for window in entries if window.get("active")), {})
+
+    def window_at(location):
+        return next((window for window in reversed(entries) if
+            (rect := window.get("rect", {})).get("x", 0) <= location["x"] < rect.get("x", 0) + rect.get("w", 0) and
+            rect.get("y", 0) <= location["y"] < rect.get("y", 0) + rect.get("h", 0)), {})
+
+    destination = {}
     if point:
-        selected = next((window for window in reversed(entries) if
-            (rect := window.get("rect", {})).get("x", 0) <= point["x"] < rect.get("x", 0) + rect.get("w", 0) and
-            rect.get("y", 0) <= point["y"] < rect.get("y", 0) + rect.get("h", 0)), {})
+        selected = window_at(point)
+        if point.get("end_point"):
+            destination = window_at(point["end_point"])
     rect = selected.get("client_rect") or selected.get("rect", {})
     output_scale = 1.0
     if rect:
@@ -109,7 +131,9 @@ def _native_window_context(tool: str, arguments: dict) -> tuple[dict, dict | Non
     return {"id": selected.get("id", ""), "app": selected.get("app", ""),
             "rect": selected.get("rect", {}), "client_rect": rect, "output_scale": output_scale,
             "active": bool(selected.get("active")),
-            "pointer_unknown": tool.startswith("mouse_") and point is None}, point
+            "pointer_unknown": tool in _NATIVE_POINTER and point is None, "point": dict(point or {}),
+            "pointer_held": held_input.has_buttons(),
+            "destination_app": destination.get("app", ""), "destination_id": destination.get("id", "")}, point
 
 
 async def browser_context(tab_id: Optional[int] = None, tool: str = "", arguments: dict | None = None) -> dict:
@@ -121,12 +145,40 @@ async def browser_context(tab_id: Optional[int] = None, tool: str = "", argument
     """
     arguments = arguments or {}
     point, end_point, native_window = None, None, None
+    native_resolution = ""
+    if tool in SEMANTIC_INPUT_TOOLS:
+        from computer_use_mcp import accessibility_linux
+
+        resolved = await asyncio.to_thread(accessibility_linux.action_target, tool, arguments)
+        target = {**resolved["control"], "kind": "accessibility", "native_window": resolved["native_window"]}
+        return {"tab_id": None, "url": "", "origin": "", "title": "", "status": "native",
+                "target": target, "target_fingerprint": resolved["fingerprint"],
+                "native_resolution": resolved["fingerprint"]}
     if tool in NATIVE_INPUT_TOOLS:
-        native_window, point = await asyncio.to_thread(_native_window_context, tool, arguments)
+        input_tool, input_args = tool, arguments
+        if tool == "click_text":
+            from computer_use_mcp import screen_linux
+
+            resolution = await asyncio.to_thread(screen_linux.text_target, arguments)
+            x, y = resolution["center"]
+            native_resolution = resolution["fingerprint"]
+            input_tool, input_args = "mouse_click", {"x": x, "y": y, "coord_space": "desktop"}
+        native_window, point = await asyncio.to_thread(_native_window_context, input_tool, input_args)
+        if tool == "click_text" and native_window["id"] != resolution["window_id"]:
+            raise PermissionError("The recognized text is covered by a different window")
         if point:
             end_point = point.pop("end_point", None)
-        if (not re.search(r"chrom(?:e|ium)", str(native_window["app"]), re.IGNORECASE) or
-                native_window["pointer_unknown"] or point and not native_window.get("active")):
+        chrome = re.search(r"chrom(?:e|ium)", str(native_window["app"]), re.IGNORECASE)
+        unbound = native_window["pointer_unknown"] or point and not native_window.get("active")
+        if tool in {"mouse_click_ex", "mouse_down", "mouse_up"} and native_window["pointer_unknown"]:
+            raise PermissionError("Supply coordinates or move the desktop pointer before holding or releasing it")
+        if tool in {"mouse_click_ex", "mouse_down", "mouse_up", "mouse_hover", "scroll_smooth", "click_text"} and chrome and unbound:
+            raise PermissionError("Activate the target Chromium window or use the tab's browser tools")
+        if tool in _NATIVE_DRAG and end_point and native_window["destination_id"] != native_window["id"]:
+            if re.search(r"chrom(?:e|ium)|foot|konsole|terminal|xterm",
+                         f'{native_window["app"]} {native_window["destination_app"]}', re.IGNORECASE):
+                raise PermissionError("Use a bound browser or terminal operation for this drag target")
+        if not chrome or unbound:
             # The extension's active tab belongs to the focused browser window.
             # A click into another window must not inherit that tab's harmless
             # control semantics before the compositor actually focuses it.
@@ -134,7 +186,7 @@ async def browser_context(tab_id: Optional[int] = None, tool: str = "", argument
                       "label": "", "tag": "", "type": "", "role": "", "form_method": "", "form_action": ""}
             fingerprint = hashlib.sha256(json.dumps(target, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
             return {"tab_id": None, "url": "", "origin": "", "title": "", "status": "native",
-                    "target": target, "target_fingerprint": fingerprint}
+                    "target": target, "target_fingerprint": fingerprint, "native_resolution": native_resolution}
     elif tool in VISUAL_INPUT_TOOLS:
         context = tools_browser_visual._Ctx(tab_id, arguments.get("inspect_id"), arguments.get("coord_space", "viewport" if tool == "browser_key_press" else "image"))
         tab_id = context.tab
@@ -172,6 +224,8 @@ async def browser_context(tab_id: Optional[int] = None, tool: str = "", argument
         if not isinstance(status.get("target"), dict) or not re.fullmatch(r"[a-f0-9]{64}", status.get("target_fingerprint", "")):
             raise RuntimeError("The browser did not identify the requested control")
         result.update(target=status["target"], target_fingerprint=status["target_fingerprint"])
+    if native_resolution:
+        result["native_resolution"] = native_resolution
     return result
 
 
@@ -180,10 +234,11 @@ async def validate_execution_context(tool: str, arguments: dict) -> None:
     from computer_use_mcp import desktop_authorization
 
     expected = desktop_authorization.browser_context()
-    if tool not in NATIVE_INPUT_TOOLS or not expected.get("target_fingerprint"):
+    if tool not in NATIVE_INPUT_TOOLS | SEMANTIC_INPUT_TOOLS or not expected.get("target_fingerprint"):
         return
     actual = await browser_context(arguments.get("tab_id"), tool, arguments)
-    if actual.get("target_fingerprint") != expected["target_fingerprint"]:
+    if (actual.get("target_fingerprint") != expected["target_fingerprint"] or
+            (actual.get("native_resolution") or "") != (expected.get("native_resolution") or "")):
         raise PermissionError("The focused application or target control changed after authorization")
 
 
@@ -292,6 +347,22 @@ def register(mcp: FastMCP) -> None:
             return _err(exc)
 
     @mcp.tool()
+    async def browser_windows() -> str:
+        """List normal windows in this browser, with actual bounds, state and tab IDs."""
+        try:
+            return _j(await bridge.send_command("windows.list"))
+        except Exception as exc:
+            return _err(exc)
+
+    @mcp.tool()
+    async def browser_window_new(url: str = "about:blank", focused: bool = True) -> str:
+        """Open a normal window in this browser at an authorized URL. Returns its window and tab IDs."""
+        try:
+            return _j(await bridge.send_command("windows.create", {"url": url, "focused": focused}))
+        except Exception as exc:
+            return _err(exc)
+
+    @mcp.tool()
     async def browser_tab_new(url: str = "about:blank", activate: bool = True) -> str:
         """Open a new tab (returns its id)."""
         try:
@@ -318,9 +389,79 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool()
     async def browser_navigate(url: str, tab_id: Optional[int] = None) -> str:
         """Navigate a tab (default: active tab) to a URL and wait for load.
-        Also accepts 'back' or 'forward' as the url for history navigation."""
+        Also accepts 'back' or 'forward' for history navigation within the
+        authorized origin in a personal computer."""
         try:
             return _j(await bridge.send_command("nav.goto", {"url": url, "tabId": tab_id}))
+        except Exception as exc:
+            return _err(exc)
+
+    @mcp.tool()
+    async def browser_reload(tab_id: Optional[int] = None, bypass_cache: bool = False) -> str:
+        """Reload and verify completion in the selected tab. Reloading can prompt to resend a form."""
+        try:
+            return _j(await bridge.send_command("nav.reload", {"tabId": tab_id, "bypassCache": bypass_cache}))
+        except Exception as exc:
+            return _err(exc)
+
+    @mcp.tool()
+    async def browser_history(tab_id: Optional[int] = None, limit: int = 30) -> str:
+        """Inspect this tab's session history. Distance zero is the current entry. A personal computer returns entries for the authorized origin."""
+        try:
+            if not 1 <= limit <= 100:
+                raise ValueError("History limit must be between 1 and 100")
+            return _j(await bridge.send_command("nav.history", {"tabId": tab_id, "limit": limit}))
+        except Exception as exc:
+            return _err(exc)
+
+    @mcp.tool()
+    async def browser_wait(state: str = "loaded", selector: Optional[str] = None,
+                           timeout_ms: int = 8000, tab_id: Optional[int] = None) -> str:
+        """Wait for the current document to finish loading, or for a CSS selector to become visible or hidden. Returns the last measured state and timed_out."""
+        try:
+            if state not in {"loaded", "visible", "hidden"}:
+                raise ValueError("Choose loaded, visible or hidden")
+            if state != "loaded" and (not selector or len(selector) > 1000):
+                raise ValueError("Provide a CSS selector of at most 1000 characters")
+            if not 0 <= timeout_ms <= 15000:
+                raise ValueError("Wait time must be between 0 and 15000 milliseconds")
+            return _j(await bridge.send_command(
+                "page.wait", {"tabId": tab_id, "state": state, "selector": selector, "timeoutMs": timeout_ms},
+                timeout=timeout_ms / 1000 + 7))
+        except Exception as exc:
+            return _err(exc)
+
+    @mcp.tool()
+    async def browser_accessibility_snapshot(tab_id: Optional[int] = None, depth: int = 10,
+                                             max_nodes: int = 200) -> str:
+        """Inspect the selected tab's main document through Chromium's accessibility tree. Returns bounded roles, names and states without editable values. Use a DOM snapshot for action references."""
+        try:
+            if not 1 <= depth <= 15 or not 1 <= max_nodes <= 400:
+                raise ValueError("Accessibility depth must be 1 to 15 and max_nodes must be 1 to 400")
+            return _j(await bridge.send_command("page.accessibility", {"tabId": tab_id, "depth": depth,
+                                                                       "maxNodes": max_nodes}))
+        except Exception as exc:
+            return _err(exc)
+
+    @mcp.tool()
+    async def browser_dialog_status(tab_id: Optional[int] = None) -> str:
+        """Start watching this tab for JavaScript dialogs or return the dialog already observed. Arm this before an action expected to open a dialog."""
+        try:
+            return _j(await bridge.send_command("dialogs.status", {"tabId": tab_id}))
+        except Exception as exc:
+            return _err(exc)
+
+    @mcp.tool()
+    async def browser_dialog_respond(dialog_id: str, accept: bool, prompt_text: Optional[str] = None,
+                                    tab_id: Optional[int] = None) -> str:
+        """Accept or dismiss the exact JavaScript dialog reported by browser_dialog_status. Optional prompt_text applies only to an accepted prompt."""
+        try:
+            if not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", dialog_id):
+                raise ValueError("Use the dialog ID returned by browser_dialog_status")
+            if prompt_text is not None and (not accept or len(prompt_text) > 4000):
+                raise ValueError("Accepted prompt text is limited to 4000 characters")
+            return _j(await bridge.send_command("dialogs.respond", {"tabId": tab_id, "dialogId": dialog_id,
+                                                                    "accept": accept, "promptText": prompt_text}))
         except Exception as exc:
             return _err(exc)
 
@@ -419,7 +560,7 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool()
     async def browser_screenshot(tab_id: Optional[int] = None, full_page: bool = False) -> list:
         """Screenshot a tab (default: active). full_page captures beyond the
-        viewport via the debugger. Returns a PNG image."""
+        viewport. Returns a PNG image of the selected browser tab."""
         try:
             result = await bridge.send_command(
                 "page.screenshot", {"tabId": tab_id, "fullPage": full_page}, timeout=45)

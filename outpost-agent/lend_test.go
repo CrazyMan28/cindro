@@ -23,13 +23,22 @@ func TestExecOffByDefault(t *testing.T) {
 func TestHelloAdvertisesCaps(t *testing.T) {
 	h := helloFrame(agentConfig{MachineID: "m1"})
 	caps := h["caps"].([]string)
-	if len(caps) != 1 || caps[0] != "screenshot" || h["version"] != agentVersion {
-		t.Fatalf("default caps should be screenshot only: %v", h)
+	if len(caps) != 0 || h["version"] != agentVersion {
+		t.Fatalf("default caps should be empty: %v", h)
 	}
 	h = helloFrame(agentConfig{AllowExec: true, DenyScreenshot: true})
 	caps = h["caps"].([]string)
 	if len(caps) != 1 || caps[0] != "exec" {
 		t.Fatalf("caps follow the local lend switches: %v", caps)
+	}
+}
+
+func TestRealScreenRequiresLocalOptIn(t *testing.T) {
+	for _, cfg := range []agentConfig{{}, {AllowScreenshot: true, DenyScreenshot: true}} {
+		res := dispatch(context.Background(), cfg, map[string]any{"type": "screenshot"})
+		if res["ok"] != false || !strings.HasPrefix(res["error"].(string), "screenshot_not_lent") {
+			t.Fatalf("real-screen capture must be refused without an active opt-in: %v", res)
+		}
 	}
 }
 

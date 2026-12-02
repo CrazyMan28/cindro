@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"os/exec"
 	"runtime"
 	"sync"
@@ -59,11 +60,12 @@ func (l *limitedBuffer) String() string {
 // PowerShell on Windows, sh -c elsewhere. Reached only when the user turned
 // allow_exec on for this machine (handleExec, E04.04); the server-side policy
 // engine (E08/E24) decides which commands.
-func runShell(cmd string, timeoutSec float64, shell string) (bool, int, string, string) {
-	if timeoutSec <= 0 {
+func runShell(parent context.Context, cmd string, timeoutSec float64, shell string) (bool, int, string, string) {
+	if timeoutSec <= 0 || math.IsNaN(timeoutSec) {
 		timeoutSec = 30
 	}
-	ctx, cancel := context.WithTimeout(context.Background(),
+	timeoutSec = min(timeoutSec, 3600)
+	ctx, cancel := context.WithTimeout(parent,
 		time.Duration(timeoutSec*float64(time.Second)))
 	defer cancel()
 
@@ -77,9 +79,13 @@ func runShell(cmd string, timeoutSec float64, shell string) (bool, int, string, 
 	buf := &limitedBuffer{capBytes: maxOutputBytes}
 	c.Stdout = buf
 	c.Stderr = buf
-	err := c.Run()
+	c.WaitDelay = 2 * time.Second
+	err := runLocalCommand(c)
 	if ctx.Err() == context.DeadlineExceeded {
 		return false, -1, buf.String(), "timeout"
+	}
+	if ctx.Err() == context.Canceled {
+		return false, -1, "", "canceled"
 	}
 	code := 0
 	if err != nil {

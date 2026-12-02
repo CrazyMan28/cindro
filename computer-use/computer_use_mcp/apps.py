@@ -213,7 +213,19 @@ def launch(app: str, wait_for_window: bool = True, timeout: float = 10.0,
     before = {w["id"] for w in windows.list_windows(win_scope) if "error" not in w}
 
     managed = is_agent and managed_browser.enabled()
-    if managed and not os.environ.get("JARVIS_BROWSER_PROFILE_DIR") and managed_browser.owns_program(argv[0]):
+    office_result = None
+    office_unavailable = None
+    if is_agent and os.environ.get("CINDRO_ISOLATED_DESKTOP") == "1":
+        from computer_use_mcp import tools_office
+        office_kind = tools_office.managed_launch_kind(argv)
+        if office_kind:
+            try:
+                office_result = tools_office.launch(office_kind)
+            except tools_office.OfficeDependencyUnavailable as exc:
+                office_unavailable = str(exc)
+    if office_result is not None:
+        unit = None
+    elif managed and not os.environ.get("JARVIS_BROWSER_PROFILE_DIR") and managed_browser.owns_program(argv[0]):
         argv = managed_browser.launch(argv[1:] or ["about:blank"])
         unit = None
     elif is_agent:
@@ -247,6 +259,10 @@ def launch(app: str, wait_for_window: bool = True, timeout: float = 10.0,
 
     result = {"launched": label, "argv": argv, "unit": unit,
               "which": info.kind, "new_windows": []}
+    if office_result is not None:
+        result["office"] = office_result
+    elif office_unavailable:
+        result["office_automation_unavailable"] = office_unavailable
     if wait_for_window:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
