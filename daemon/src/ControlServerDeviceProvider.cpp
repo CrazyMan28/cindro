@@ -49,6 +49,13 @@ Response uncertain()
     return remoteError("uncertain", "The device could not confirm the outcome. Check the device before attempting this operation again.");
 }
 
+QJsonObject untrustedPayload(const QJsonObject &object, const QByteArray &encoded)
+{
+    if (InjectionGuard::shouldGate(InjectionGuard::scanText(QString::fromUtf8(encoded))))
+        return {{QStringLiteral("content_withheld"), true}};
+    return object;
+}
+
 bool lendAllows(const DeviceLend &lend, const QJsonObject &environment, bool computerAllowed)
 {
     // V1 currently admits native and isolated providers only. Real-screen
@@ -229,10 +236,11 @@ bool ControlServer::deviceProviderFrame(const QString &deviceId, const QString &
     }
     if (type == QStringLiteral("progress")) {
         const auto progress = frame.value(QStringLiteral("progress")).toObject();
-        if (now - pending.lastProgress >= 250 && !progress.isEmpty() &&
-            QJsonDocument(progress).toJson(QJsonDocument::Compact).size() <= 4096) {
+        const auto encoded = QJsonDocument(progress).toJson(QJsonDocument::Compact);
+        if (now - pending.lastProgress >= 250 && !progress.isEmpty() && encoded.size() <= 4096) {
             m_remoteCalls[id].lastProgress = now;
-            m_actions.recordProgress(id, {{QStringLiteral("progress"), redactNativeToolResult(progress)}}, now);
+            m_actions.recordProgress(id, {{QStringLiteral("provenance"), QStringLiteral("untrusted_device_result")},
+                {QStringLiteral("progress"), redactNativeToolResult(untrustedPayload(progress, encoded))}}, now);
         }
         return true;
     }
@@ -241,8 +249,7 @@ bool ControlServer::deviceProviderFrame(const QString &deviceId, const QString &
     const auto result = frame.value(QStringLiteral("result"));
     const auto encoded = QJsonDocument(result.toObject()).toJson(QJsonDocument::Compact);
     if (status == QStringLiteral("completed") && result.isObject() && encoded.size() <= 180000) {
-        const auto payload = InjectionGuard::shouldGate(InjectionGuard::scanText(QString::fromUtf8(encoded)))
-            ? QJsonObject{{QStringLiteral("content_withheld"), true}} : result.toObject();
+        const auto payload = untrustedPayload(result.toObject(), encoded);
         pending.complete(Response::success(0, {{QStringLiteral("provenance"), QStringLiteral("untrusted_device_result")},
             {QStringLiteral("device_id"), deviceId}, {QStringLiteral("data"), payload}}));
     } else if (status == QStringLiteral("failed")) {
