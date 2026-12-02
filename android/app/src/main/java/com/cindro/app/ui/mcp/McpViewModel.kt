@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.cindro.app.JarvisApp
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.protocol.CliMcp
+import com.cindro.app.protocol.DeviceProvider
 import com.cindro.app.protocol.McpServer
 import com.cindro.app.protocol.NativeTool
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +22,9 @@ data class McpUiState(
     val nativeTools: List<NativeTool> = emptyList(),
     val nativeLoading: Boolean = false,
     val nativeError: String? = null,
+    val providers: List<DeviceProvider> = emptyList(),
+    val providersLoading: Boolean = false,
+    val providersError: String? = null,
     // Per-brain CLI MCP servers (codex/claude CLI's own). Off = isolated (default).
     val cliServers: List<CliMcp> = emptyList(),
     val loading: Boolean = false,
@@ -33,12 +37,17 @@ class McpViewModel(private val repo: JarvisRepository) : ViewModel() {
 
     private val _uiState = MutableStateFlow(McpUiState())
     val uiState: StateFlow<McpUiState> = _uiState.asStateFlow()
+    private var providersVisible = false
 
     init {
         refresh()
         viewModelScope.launch {
-            repo.policyGeneration.collect { if (_uiState.value.nativeTools.isNotEmpty()) refreshNativeTools() }
+            repo.policyGeneration.collect {
+                if (_uiState.value.nativeTools.isNotEmpty()) refreshNativeTools()
+                if (providersVisible) refreshProviders()
+            }
         }
+        viewModelScope.launch { repo.devicesChanged.collect { if (providersVisible) refreshProviders() } }
         viewModelScope.launch {
             repo.modelEvents.collect { (event, _) ->
                 if (event in setOf("desktop.changed", "bots.changed") && _uiState.value.nativeTools.isNotEmpty()) refreshNativeTools()
@@ -69,6 +78,21 @@ class McpViewModel(private val repo: JarvisRepository) : ViewModel() {
             runCatching { repo.listNativeTools() }
                 .onSuccess { tools -> _uiState.update { it.copy(nativeTools = tools, nativeLoading = false) } }
                 .onFailure { _uiState.update { it.copy(nativeLoading = false, nativeError = "Tool access is unavailable on this server.") } }
+        }
+    }
+
+    fun setProvidersVisible(visible: Boolean) {
+        providersVisible = visible
+        if (visible) refreshProviders()
+    }
+
+    fun refreshProviders() {
+        if (_uiState.value.providersLoading) return
+        _uiState.update { it.copy(providersLoading = true, providersError = null) }
+        viewModelScope.launch {
+            runCatching { repo.listDeviceProviders() }
+                .onSuccess { providers -> _uiState.update { it.copy(providers = providers, providersLoading = false) } }
+                .onFailure { _uiState.update { it.copy(providersLoading = false, providersError = "Device inventory is unavailable.") } }
         }
     }
 

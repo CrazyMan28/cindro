@@ -111,7 +111,10 @@ class Device:
         node = await self.wait(field, resource=True, scroll=True)
         assert self.label(node) == original, self.label(node)
         await self.tap_node(node)
-        await self.run("shell", "input", "keycombination", "113", "29")  # Ctrl+A
+        # The emulator's soft keyboard need not recognize injected Ctrl+A.
+        # Clear both sides of the cursor using the EditText's native key handling.
+        await self.run("shell", "input", "keyevent", *["67"] * len(original))   # DEL
+        await self.run("shell", "input", "keyevent", *["112"] * len(original))  # FORWARD_DEL
         first, second = updated.split("\n")
         await self.run("shell", "input", "text", first.replace(" ", "%s"))
         await self.run("shell", "input", "keyevent", "66")
