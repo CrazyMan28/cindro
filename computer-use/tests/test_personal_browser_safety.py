@@ -251,6 +251,12 @@ def test_download_paths_and_missing_results_fail_truthfully():
         tools_browser._j({"error": "stale"})
 
 
+def test_personal_upload_fails_closed_without_linux_descriptor_gateway(monkeypatch):
+    monkeypatch.setattr(tools_browser.sys, "platform", "win32")
+    with pytest.raises(PermissionError, match="isolated Linux desktop file gateway"):
+        tools_browser.upload_payload(["C:/Users/test/report.txt"])
+
+
 def test_oauth_callback_credentials_are_withheld_from_browser_outputs():
     output = tools_browser._j({"url": "https://fixture.test/callback?code=private-code&state=private-state&view=report",
                                "text": "URL: https://fixture.test/?SAMLResponse=private-assertion"})
