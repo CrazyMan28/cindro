@@ -43,7 +43,9 @@ jobs:
       # Fedora Sway carries cap_sys_nice; its executable needs this bounding
       # capability. Permit nested rootless namespaces for real isolation tests
       # without granting host SYS_ADMIN or disabling the desktop sandbox.
-      options: --cap-add SYS_NICE --security-opt no-new-privileges --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+      # A fresh private procfs also requires Docker's masked proc submounts to
+      # be absent in this outer test container (systempaths=unconfined).
+      options: --cap-add SYS_NICE --security-opt no-new-privileges --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined
 
     steps:
       # GitHub-hosted: the same fedora:44 environment as the self-hosted jarvis-ci

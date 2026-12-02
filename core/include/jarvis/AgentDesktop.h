@@ -236,6 +236,12 @@ private:
     int nextPort() const;
     // Write the nested-sway config (HEADLESS-1 output sized, no bars/idle).
     QString writeSwayConf(const QString &sessionId, int width, int height) const;
+#ifdef Q_OS_WIN
+    // Windows Sandbox readiness uses the relay's event-loop-pumping waiters.
+    // Linux provisioning keeps its asynchronous coroutine path below.
+    bool waitForEngineHealth(const Desk &d, int timeoutMs);
+    bool waitForEngineReady(const Desk &d, int timeoutMs);
+#endif
 #ifdef Q_OS_LINUX
     AgentDesktopInfo ensureDesktop(const QString &sessionId, const QString &botId,
                                    const QString &trustDomain, QString *err);
