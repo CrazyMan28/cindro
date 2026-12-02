@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import socket
 import sys
@@ -97,7 +98,9 @@ async def test_pair_download_gate_and_exec_roundtrip(server):
         async def fake_agent():
             async with websockets.connect(f"{done['ws_url']}?token={mtoken}") as ws:
                 await ws.send(json.dumps({"type": "hello", "machine_id": machine_id,
-                                          "caps": ["exec", "screenshot"], "version": "0.2.0"}))
+                                          "os": "linux", "caps": ["exec", "screenshot"],
+                                          "lend": {"exec": True, "screenshot": True},
+                                          "version": "0.2.0"}))
                 req = json.loads(await ws.recv())
                 assert req["type"] == "exec"
                 await ws.send(json.dumps({
@@ -107,6 +110,8 @@ async def test_pair_download_gate_and_exec_roundtrip(server):
 
         agent_task = asyncio.create_task(fake_agent())
         await asyncio.sleep(0.4)  # let the agent register
+        machines = (await hc.get(f"{base}/api/machines", headers=auth)).json()["machines"]
+        assert machines[0]["caps"] == ["exec"]  # legacy default capture is not opt-in
         res = (await hc.post(f"{base}/api/exec", headers=auth,
                              json={"machine": "box", "cmd": "echo pong"})).json()
         assert res == {"ok": True, "exit_code": 0, "output": "pong", "error": ""}
@@ -218,6 +223,15 @@ def test_pairing_routes_refuse_off_tailnet_plain_http():
     assert _pairing_peer_ok(req("203.0.113.9", "https"))      # TLS is fine
     # a spoofed X-Forwarded-Proto from a LAN peer is not trusted
     assert not _pairing_peer_ok(req("10.0.0.2", headers=[("x-forwarded-proto", "https")]))
+
+
+def test_legacy_websocket_credentials_are_removed_from_logs():
+    from outpost_mcp.server import _RelayCredentialFilter
+
+    record = logging.LogRecord("uvicorn.error", logging.INFO, __file__, 1,
+        '%s - "WebSocket %s" [accepted]', ("127.0.0.1", "/agent/ws?token=disposable-test-token"), None)
+    assert _RelayCredentialFilter().filter(record)
+    assert record.getMessage() == '127.0.0.1 - "WebSocket /agent/ws" [accepted]'
 
 
 async def test_fleet_enrollment_requires_admin_credential(server):

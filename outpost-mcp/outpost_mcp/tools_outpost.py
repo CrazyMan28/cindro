@@ -23,7 +23,7 @@ def register(mcp: FastMCP, registry: Any, pairing: Any, hub: Any) -> list[str]:
     @mcp.tool()
     async def outpost_list_machines() -> dict[str, Any]:
         """List enrolled Outpost machines and their approved fleet metadata."""
-        return {"machines": registry.fleet(include_production=False)}
+        return {"machines": hub.live_rows(registry.fleet(include_production=False))}
 
     @mcp.tool()
     async def outpost_pair_start(name: str = "", os_hint: str = "") -> dict[str, Any]:
@@ -65,8 +65,7 @@ def register(mcp: FastMCP, registry: Any, pairing: Any, hub: Any) -> list[str]:
         row = registry.get(machine)
         if not row or not row.get("enrolled"):
             return {"ok": False, "revoked": False}
-        await hub.drop(row["id"])
-        ok = registry.revoke(row["id"])
+        ok = await hub.revoke(row["id"])
         return {"ok": ok, "revoked": ok}
 
     return [

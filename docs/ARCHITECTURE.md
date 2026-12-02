@@ -19,7 +19,7 @@ bridge. It runs in two profiles — **coder** and **co-worker** — over a
 | `jarvisd`       | `daemon/`      | C++ exe (`QCoreApplication`) | Control WebSocket server (Contract A), device WebSocket server (Contract C), scheduler, push. Spawns/streams brains. |
 | `cindro-sidebar`| `desktop/`     | C++ exe (`QGuiApplication` + QtQuick/QML + LayerShellQt) | The anchored sidebar UI: chat view, input box, model picker; control-WS client. |
 | computer-use    | `computer-use/`| Python FastMCP engine        | Screen/keyboard/mouse computer-use tools, served over HTTP MCP. |
-| extension       | `extension/`   | Chrome MV3                   | Browser bridge for the computer-use engine. |
+| extension       | `extension/`, `computer-use/extension/` | Chrome MV3 | Standalone side-panel extension and managed browser bridge. |
 | android         | `android/`     | Kotlin/Compose (`com.cindro.app`) | Phone client: pairing, sessions, chat + photo, queue, FCM push. |
 | plugins         | `plugins/`     | Plugin SDK + signed catalog  | Extensibility surface (later waves). |
 | kde-applet      | `kde-applet/`  | Plasma applet/tray           | Toggles the sidebar on KDE. |
@@ -338,6 +338,23 @@ streaming, input leases and suspension remain Core-owned lifecycle operations.
 Paired clients view the daemon relay and never receive engine credentials or
 private engine addresses. User control of a bot's computer is distinct from
 permission for a bot to control the user's physical screen.
+
+The computer-use gateway uses shared operation names with platform backends.
+Core owns the request's bot, task and desktop
+identity and checks authorization on each execution. Browser operations also
+bind the authorized browser, tab and origin. Input adapters run through the
+selected compositor's virtual seat. Clipboard, OCR, accessibility and office
+adapters have separate dependency requirements and use only the authorized
+desktop's application state.
+
+A lend setting allows a connected device to offer a supported operation.
+Outpost and Core check current enrollment and permissions before using a
+device capability. Explicitly selecting the laptop changes the execution
+target only when an applicable device operation is available. A session that
+uses its own Linux desktop stays bound to that desktop. The
+[cross-platform capability matrix](COMPUTER_USE_CAPABILITY_MATRIX.md) lists
+implemented backends, permission requirements, equivalent operations and
+pending platform integration.
 
 The [E23 acceptance report](E23_ACCEPTANCE.md) records actual Sway, extension,
 MCP, persistence, worker and resource evidence separately from remaining

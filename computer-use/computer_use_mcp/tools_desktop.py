@@ -1,6 +1,8 @@
 """Desktop MCP tools: session info, screenshots, mouse, keyboard, windows, clipboard."""
 
+import base64
 import json
+import sys
 import time
 
 from mcp.server.fastmcp import FastMCP, Image
@@ -55,6 +57,10 @@ def _retry_once_if_not_ready(fn, *, delay: float = 0.9):
 
 
 def register(mcp: FastMCP) -> None:
+    if sys.platform == "linux":
+        from computer_use_mcp import tools_advanced_input
+        tools_advanced_input.register(mcp)
+
     @mcp.tool()
     def session_info() -> str:
         """Describe the desktop sessions: active compositor (kde/sway), TTYs,
@@ -215,17 +221,27 @@ def register(mcp: FastMCP) -> None:
     # -- clipboard ---------------------------------------------------------------
 
     @mcp.tool()
-    def clipboard_get(session_name: str = "active") -> str:
-        """Read the clipboard text of the given session (active/kde/sway)."""
+    def clipboard_get(session_name: str = "active", mime_type: str | None = None) -> list:
+        """Read clipboard text, TSV, HTML or image/png. PNG is returned as an MCP image."""
         try:
-            return json.dumps({"text": clipboard.paste(session_name)})
+            if mime_type is not None:
+                item = clipboard.model_get(mime_type, session_name)
+                if mime_type == "image/png":
+                    payload = base64.b64decode(item.pop("data_base64"), validate=True)
+                    item["bytes"] = len(payload)
+                    if payload:
+                        return [Image(data=payload, format="png"), json.dumps(item)]
+                return [json.dumps(item)]
+            return [json.dumps({"text": clipboard.paste(session_name)})]
         except Exception as exc:
-            return _err(exc)
+            return [_err(exc)]
 
     @mcp.tool()
-    def clipboard_set(text: str, session_name: str = "active") -> str:
-        """Set the clipboard text of the given session (active/kde/sway)."""
+    def clipboard_set(text: str, session_name: str = "active", mime_type: str | None = None) -> str:
+        """Set clipboard text or a typed selection. For image/png, supply base64 in text."""
         try:
+            if mime_type is not None:
+                return json.dumps(clipboard.model_set(text, mime_type, session_name))
             clipboard.copy(text, session_name)
             return json.dumps({"copied_chars": len(text)})
         except Exception as exc:

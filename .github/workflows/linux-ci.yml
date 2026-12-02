@@ -68,7 +68,9 @@ jobs:
             desktop-file-utils fuse fuse-libs xcb-util-cursor \
             mesa-libGL-devel mesa-libEGL-devel unzip \
             chromium sway grim foot wl-clipboard bubblewrap nodejs22 wayland-devel libxkbcommon-devel \
-            xkeyboard-config dejavu-sans-fonts dejavu-sans-mono-fonts age openssl ShellCheck
+            xkeyboard-config dejavu-sans-fonts dejavu-sans-mono-fonts age openssl ShellCheck \
+            dbus-daemon at-spi2-core tesseract tesseract-langpack-eng python3-gobject gtk3 gtk4 \
+            libreoffice-calc libreoffice-writer libreoffice-impress libreoffice-pyuno libreoffice-gtk3
 
       - name: Verify toolchain
         run: |
@@ -84,7 +86,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Built-in desktop tool catalog is current
-        run: env -u PYTHONPATH python3 scripts/generate_desktop_catalog.py --check
+        run: |
+          env -u PYTHONPATH python3 scripts/generate_desktop_catalog.py --check
+          env -u PYTHONPATH python3 scripts/generate_computer_use_inventory.py --check
 
       - name: Verify real desktop isolation and Chromium before building
         env:
@@ -140,14 +144,18 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install -e ./computer-use
-          python3 -m pytest computer-use/tests -q
+          # The advanced input suite runs as the unprivileged desktop user below.
+          python3 -m pytest computer-use/tests --ignore=computer-use/tests/test_advanced_input.py -q
 
       - name: Real Sway capture and input (required, unprivileged compositor)
         env:
           PYTHONPATH: ""
         run: |
-          runuser -u cindro-test -- env CINDRO_REQUIRE_DESKTOP_STACK=1 \
-            python3 -m pytest computer-use/tests/test_video_source.py computer-use/tests/test_workspaces.py computer-use/tests/test_personal_window_controls.py -q -p no:cacheprovider
+          runuser -u cindro-test -- env CINDRO_REQUIRE_DESKTOP_STACK=1 CINDRO_GTK_TEST_PYTHON=/usr/bin/python3 \
+            python3 -m pytest computer-use/tests/test_video_source.py computer-use/tests/test_workspaces.py \
+              computer-use/tests/test_personal_window_controls.py computer-use/tests/test_advanced_input.py -q -p no:cacheprovider
+          runuser -u cindro-test -- python3 scripts/linux_desktop_observation_smoke.py --separate-namespace
+          runuser -u cindro-test -- python3 scripts/office_uno_smoke.py
 
   # ---------------------------------------------------------------------------
   # Redesign gates (E01/E02). Small, independent jobs; the build-test job above is unchanged.

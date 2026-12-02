@@ -101,6 +101,7 @@ def _sway_windows(info: session.SessionInfo) -> list[dict]:
                                 "w": client.get("width", rect.get("width")),
                                 "h": client.get("height", rect.get("height"))},
                 "active": bool(node.get("focused")),
+                "visible": node.get("visible"),
                 "minimized": False,
                 "output": output if output != "__i3" else None,
                 "session": "sway",

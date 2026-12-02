@@ -40,6 +40,7 @@ Windows v2 -- the isolated "beside-you" agent desktop (see windows/isolation/):
 
 from __future__ import annotations
 
+import atexit
 import io
 import os
 import random
@@ -587,7 +588,7 @@ _HOLD_MAX_S = float(os.environ.get("CINDRO_INPUT_HOLD_MAX_S", "15"))
 # becomes a shift-click / every move a drag), so the watchdog below releases
 # anything held longer than _HOLD_MAX_S, and input_release_all() frees it all.
 _HELD: dict[tuple[str, object], tuple[float, bool]] = {}
-_HELD_LOCK = threading.Lock()
+_HELD_LOCK = threading.RLock()
 _WATCHDOG: threading.Timer | None = None
 
 
@@ -677,18 +678,24 @@ def release_all() -> dict:
     """Release every button/key still held via mouse_down/key_down."""
     with _HELD_LOCK:
         held = list(_HELD.items())
-        _HELD.clear()
-    released = []
-    # keys first (reverse press order), then buttons -- so a shift+drag ends as
-    # a plain button-up rather than a shift-modified one.
-    held.sort(key=lambda kv: (kv[0][0] == "button", -kv[1][0]))
+        # Release modifiers first so a shift+drag ends as a plain button-up.
+        held.sort(key=lambda kv: (kv[0][0] == "button", -kv[1][0]))
+        released = _release_held(held)
+        _arm_watchdog()
+        return {"released": released, "pending": len(_HELD)}
+
+
+def _release_held(held) -> list[str]:
+    """Release and retire entries while the caller holds _HELD_LOCK."""
+    freed = []
     for key, (_t, ext) in held:
         try:
             _release_entry(key, ext)
-            released.append(f"{key[0]}:{key[1]}")
+            _HELD.pop(key, None)
+            freed.append(f"{key[0]}:{key[1]}")
         except Exception:
-            pass
-    return {"released": released}
+            continue  # Keep a failed release tracked so the watchdog can retry.
+    return freed
 
 
 def _watchdog_sweep(now: float | None = None) -> list[str]:
@@ -696,16 +703,7 @@ def _watchdog_sweep(now: float | None = None) -> list[str]:
     now = time.monotonic() if now is None else now
     with _HELD_LOCK:
         stale = [(k, v) for k, v in _HELD.items() if now - v[0] >= _HOLD_MAX_S]
-        for k, _v in stale:
-            _HELD.pop(k, None)
-    freed = []
-    for key, (_t, ext) in stale:
-        try:
-            _release_entry(key, ext)
-            freed.append(f"{key[0]}:{key[1]}")
-        except Exception:
-            pass
-    return freed
+        return _release_held(stale)
 
 
 def _watchdog_fire() -> None:
@@ -721,12 +719,18 @@ def _watchdog_fire() -> None:
 def _arm_watchdog() -> None:
     global _WATCHDOG
     with _HELD_LOCK:
-        if _WATCHDOG is not None:
+        if _WATCHDOG is not None or not _HELD:
             return
-        t = threading.Timer(_HOLD_MAX_S, _watchdog_fire)
+        first = min(timestamp for timestamp, _ in _HELD.values())
+        remaining = first + _HOLD_MAX_S - time.monotonic()
+        t = threading.Timer(max(.05, remaining), _watchdog_fire)
         t.daemon = True
         _WATCHDOG = t
     t.start()
+
+
+if sys.platform == "win32":
+    atexit.register(release_all)
 
 
 def mouse_down(x: float | None = None, y: float | None = None, button: str = "left",
@@ -735,8 +739,9 @@ def mouse_down(x: float | None = None, y: float | None = None, button: str = "le
     pos = move(x, y, coord_space, which) if x is not None and y is not None else None
     if pos is not None:
         time.sleep(0.04)
-    _send(_mouse_input(0, 0, 0, down))
-    _hold(("button", button))
+    with _HELD_LOCK:
+        _hold(("button", button))
+        _send(_mouse_input(0, 0, 0, down))
     p = pos or _cursor_pos()
     if p is not None:
         _agent_bus.publish(p[0], p[1], button=button, kind="down",
@@ -751,8 +756,9 @@ def mouse_up(x: float | None = None, y: float | None = None, button: str = "left
     pos = move(x, y, coord_space, which) if x is not None and y is not None else None
     if pos is not None:
         time.sleep(0.04)
-    _send(_mouse_input(0, 0, 0, up))
-    _unhold(("button", button))
+    with _HELD_LOCK:
+        _send(_mouse_input(0, 0, 0, up))
+        _unhold(("button", button))
     p = pos or _cursor_pos()
     if p is not None:
         _agent_bus.publish(p[0], p[1], button=button, kind="up",
@@ -762,17 +768,19 @@ def mouse_up(x: float | None = None, y: float | None = None, button: str = "left
 
 def key_down(combo: str) -> dict:
     vks = _resolve_vk(combo)
-    _send(*[_key_input(vk, extended=ext) for vk, ext in vks])
-    for vk, ext in vks:
-        _hold(("key", vk), ext)
+    with _HELD_LOCK:
+        for vk, ext in vks:
+            _hold(("key", vk), ext)
+        _send(*[_key_input(vk, extended=ext) for vk, ext in vks])
     return {"down": combo, "auto_release_after_s": _HOLD_MAX_S}
 
 
 def key_up(combo: str) -> dict:
     vks = _resolve_vk(combo)
-    _send(*[_key_input(vk, up=True, extended=ext) for vk, ext in reversed(vks)])
-    for vk, _ext in vks:
-        _unhold(("key", vk))
+    with _HELD_LOCK:
+        _send(*[_key_input(vk, up=True, extended=ext) for vk, ext in reversed(vks)])
+        for vk, _ext in vks:
+            _unhold(("key", vk))
     return {"up": combo}
 
 
@@ -795,8 +803,10 @@ def click_ex(x: float | None = None, y: float | None = None, button: str = "left
             time.sleep(0.03)
         for i in range(clicks):
             _send(_mouse_input(0, 0, 0, down))
-            time.sleep(hold or 0.04)
-            _send_release(_mouse_input(0, 0, 0, up))
+            try:
+                time.sleep(hold or 0.04)
+            finally:
+                _send_release(_mouse_input(0, 0, 0, up))
             if i + 1 < clicks:
                 time.sleep(0.08)   # well inside the double-click time
     finally:

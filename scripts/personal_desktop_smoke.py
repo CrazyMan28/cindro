@@ -17,6 +17,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import socket
@@ -261,7 +262,7 @@ class Acceptance:
         target = await self.value(auth, "browser_eval", {"js": "(()=>{let r=document.querySelector('#name').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(outerHeight-innerHeight+r.y+r.height/2)}})()"})
         self.evidence["browser_geometry"] = await self.value(auth, "browser_eval", {"js": "({screenX,screenY,outerHeight,innerHeight,outerWidth,innerWidth,devicePixelRatio,rect:document.querySelector('#name').getBoundingClientRect().toJSON()})"})
         windows = await self.value(auth, "window_list", {"session_name": "agent"})
-        browser = next(window for window in windows["windows"] if "chromium" in window.get("app", "").lower())
+        browser = next(window for window in windows["windows"] if re.search(r"chrom(?:e|ium)", window.get("app", ""), re.I))
         self.evidence["browser_window"] = browser
         # Wayland intentionally does not expose truthful global screenX/Y.
         # Use the actual compositor window origin with viewport coordinates.
@@ -273,6 +274,56 @@ class Acceptance:
         target["value"]["y"] = round(client["y"] + client["h"] - zoom * geometry["innerHeight"] +
                                        zoom * (rectangle["y"] + rectangle["height"] / 2))
         return target
+
+    async def parity(self, auth):
+        coordinates = (await self.fixture(auth, "Desktop parity sample", "rgb(20,60,180)"))["value"]
+        assert await self.value(auth, "browser_tabs")
+        assert await self.value(auth, "browser_windows")
+        wait = await self.value(auth, "browser_wait", {"state": "visible", "selector": "#name"})
+        assert wait.get("matched") and not wait.get("timed_out"), wait
+        ax = await self.value(auth, "browser_accessibility_snapshot")
+        assert "Desktop parity sample" in json.dumps(ax), ax
+        self.checked("Core returns ready state and actual accessible Chromium controls")
+
+        image_from(await self.tool(auth, "window_screenshot", {"max_width": 900}))
+        started = time.monotonic()
+        found = await self.value(auth, "screen_find_text", {"text": "Desktop parity sample"})
+        assert found.get("count") and found["matches"][0]["center"], found
+        self.checked("Core returns OCR coordinates from actual application pixels", {"elapsed_ms": round(1000 * (time.monotonic() - started))})
+        await self.value(auth, "browser_eval", {"js": "document.querySelector('h1').onclick=()=>document.body.dataset.parity='confirmed'; 'ready'"})
+        await self.value(auth, "click_text", {"text": "Desktop parity sample"})
+        clicked = await self.value(auth, "browser_eval", {"js": "document.body.dataset.parity"})
+        assert clicked["value"] == "confirmed", clicked
+        self.checked("A signed OCR target click changes the actual browser control")
+
+        await self.value(auth, "mouse_click_ex", {**coordinates, "coord_space": "desktop"})
+        await self.value(auth, "key_press", {"combo": "ctrl+a"})
+        await self.value(auth, "key_down", {"combo": "shift"})
+        await self.value(auth, "key_press", {"combo": "a"})
+        await self.value(auth, "key_up", {"combo": "shift"})
+        await self.value(auth, "type_text_paced", {"text": "é漢🙂"})
+        typed = await self.value(auth, "browser_eval", {"js": "document.querySelector('#name').value"})
+        assert typed["value"] == "Aé漢🙂", typed
+        self.checked("Held modifiers and paced Unicode reach the actual focused input through Core")
+
+        table = [["Name", "Value"], ["Beta", "2"]]
+        await self.value(auth, "clipboard_set_table", {"rows": table, "include_html": True})
+        formats = await self.value(auth, "clipboard_formats")
+        data = await self.value(auth, "clipboard_get_table")
+        assert "text/html" in formats["formats"] and data["rows"] == table, (formats, data)
+        self.checked("Core verifies clipboard table read-back and HTML format availability")
+
+        with io.BytesIO() as buffer:
+            Image.effect_noise((400, 400), 64).save(buffer, format="PNG")
+            png = buffer.getvalue()
+        encoded = base64.b64encode(png).decode()
+        assert len(encoded) > 128 * 1024
+        await self.value(auth, "clipboard_set", {"text": encoded, "mime_type": "image/png"})
+        received = await self.tool(auth, "clipboard_get", {"mime_type": "image/png"})
+        _, actual_png = image_from(received)
+        assert actual_png == png, (len(actual_png), len(png))
+        self.checked("A large PNG round-trips through the body-bound desktop grant", {"bytes": len(png)})
+        self.evidence["sensitive_action_approvals"] = self.approvals
 
     async def run(self):
         self.admin = await control(self.lab)
@@ -289,6 +340,12 @@ class Acceptance:
         if self.args.workspace_only:
             await self.prepare_workspace()
         sid, auth, info = await self.establish()
+        if self.args.parity_only:
+            if self.args.benchmarks:
+                await self.benchmark("desktop_idle")
+            await self.parity(auth)
+            await self.seven_catalogs()
+            return
         if self.args.workspace_only:
             await self.workspace_view(sid, auth)
             return
@@ -998,6 +1055,7 @@ if __name__ == "__main__":
     parser.add_argument("--security-only", action="store_true")
     parser.add_argument("--workspace-only", action="store_true")
     parser.add_argument("--pool-only", action="store_true")
+    parser.add_argument("--parity-only", action="store_true")
     parser.add_argument("--failure-pause", type=int, default=0,
                         help="Keep a failed disposable daemon alive for at most 60 seconds for diagnosis")
     parser.add_argument("--benchmarks", action="store_true")

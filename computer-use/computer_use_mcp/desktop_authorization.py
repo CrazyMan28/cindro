@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import contextvars
+import hashlib
 import json
 import os
 import threading
@@ -15,6 +16,7 @@ import time
 from collections.abc import Mapping
 
 _HEADER = contextvars.ContextVar("cindro_desktop_grant", default="")
+_REQUEST_DIGEST = contextvars.ContextVar("cindro_desktop_request_digest", default="")
 _VERIFIED = contextvars.ContextVar("cindro_desktop_verified", default=None)
 _USED: dict[str, int] = {}
 _LOCK = threading.Lock()
@@ -25,14 +27,16 @@ def enabled() -> bool:
 
 
 @contextlib.contextmanager
-def request_grant(headers: Mapping[str, str]):
+def request_grant(headers: Mapping[str, str], *, http_body: bytes | None = None):
     """Bind one authenticated HTTP request; propagated by asyncio.to_thread."""
     token = _HEADER.set(headers.get("x-cindro-desktop-grant", ""))
+    digest = _REQUEST_DIGEST.set(hashlib.sha256(http_body).hexdigest() if http_body is not None else "")
     verified = _VERIFIED.set({})
     try:
         yield
     finally:
         _HEADER.reset(token)
+        _REQUEST_DIGEST.reset(digest)
         _VERIFIED.reset(verified)
 
 
@@ -53,10 +57,15 @@ def authorize(tool: str, arguments: dict, header: str | None = None) -> None:
         now = int(time.time() * 1000)
         expiry = grant["expires_ms"]
         nonce = grant["nonce"]
-        if (set(grant) - {"browser_context"} != {"session_id", "tool", "arguments", "nonce", "expires_ms"}
-                or grant["session_id"] != os.environ.get("JARVIS_AGENT_SESSION")
-                or grant["tool"] != tool or json.dumps(grant["arguments"], sort_keys=True, separators=(",", ":"))
-                    != json.dumps(arguments, sort_keys=True, separators=(",", ":"))
+        fields = set(grant) - {"browser_context", "session_id", "tool", "nonce", "expires_ms"}
+        if fields == {"http_body_sha256"}:
+            digest = _REQUEST_DIGEST.get()
+            valid_input = bool(digest) and digest == grant["http_body_sha256"]
+        else:
+            valid_input = fields == {"arguments"} and json.dumps(grant["arguments"], sort_keys=True, separators=(",", ":")) == \
+                json.dumps(arguments, sort_keys=True, separators=(",", ":"))
+        if (not valid_input or grant["session_id"] != os.environ.get("JARVIS_AGENT_SESSION")
+                or grant["tool"] != tool
                 or not isinstance(expiry, int) or isinstance(expiry, bool)
                 or not now < expiry <= now + 30000
                 or not isinstance(nonce, str) or not 16 <= len(nonce) <= 128):
@@ -77,3 +86,14 @@ def browser_context() -> dict:
     """Only metadata covered by the verified exact-operation signature."""
     state = _VERIFIED.get()
     return dict(state.get("browser_context", {})) if state is not None else {}
+
+
+def input_context() -> dict:
+    """Task ownership recorded by Core in the signed execution context."""
+    owner = browser_context().get("input_owner")
+    if not isinstance(owner, dict) or not all(isinstance(owner.get(field), str) and owner[field]
+                                             for field in ("session_id", "task_id", "policy_rev")):
+        return {}
+    if owner["session_id"] != os.environ.get("JARVIS_AGENT_SESSION"):
+        return {}
+    return owner.copy()

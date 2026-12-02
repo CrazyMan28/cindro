@@ -200,6 +200,7 @@ private:
         QProcess *process = nullptr;
         QString runtimeDir;
         QString confPath;
+        QString sessionBusConfig;
         QString profileDir;
         QString homeDir;
         QString policyFile;

@@ -364,6 +364,8 @@ bool ControlServer::start()
         connect(syncRetry, &QTimer::timeout, this, &ControlServer::retryWorkspaceConflictNotices);
         connect(syncRetry, &QTimer::timeout, this, &ControlServer::notifySyncthingConflicts);
         syncRetry->start();
+        checkDesktopToolDependencies();
+        connect(grantTimer, &QTimer::timeout, this, &ControlServer::checkDesktopToolDependencies);
     }
     auto *pruneTimer = new QTimer(this);
     pruneTimer->setInterval(3600 * 1000);
@@ -4493,6 +4495,7 @@ void ControlServer::onTurnFinished(const QString &sessionId)
 {
 #ifdef Q_OS_LINUX
     if (!m_actions.hasWaiting(sessionId)) {
+        releaseDesktopTaskInput(sessionId);
         const auto row = m_store.get(sessionId);
         if (row && desktopControlRefusal(*row).isEmpty()) {
             m_agentDesktops.revokeNetwork(sessionId);
@@ -5596,6 +5599,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             taskId = m_intents.value(sessionId).intentId;
         if (taskId.isEmpty())
             taskId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        if (m_actionTasks.value(sessionId) != taskId)
+            releaseDesktopTaskInput(sessionId);
         m_actionTasks.insert(sessionId, taskId);
         m_actionObjectives.insert(sessionId, objective);
         m_actionOrigins.insert(sessionId, origin);
@@ -5631,6 +5636,7 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     revokeRemoteLeases({}, sessionId);
     releaseWorkerDesktop(sessionId);
 #ifdef Q_OS_LINUX
+    releaseDesktopTaskInput(sessionId);
     m_agentDesktops.revokeNetwork(sessionId);
 #endif
     if (!m_emergency.isEngaged())
@@ -5787,6 +5793,7 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     m_autoGlobalEngineSessions.remove(sessionId);
     m_pendingComputerUseRebind.remove(sessionId);
     m_sessionDiagnostics.remove(sessionId);
+    m_desktopInputScopes.remove(sessionId);
     m_actionTasks.remove(sessionId);
     m_actionObjectives.remove(sessionId);
     m_actionOrigins.remove(sessionId);
@@ -11410,7 +11417,7 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         rs.needs = sp.value(QStringLiteral("needs")).toString();
         rs.placement = sp.value(QStringLiteral("placement")).toString();
         rs.os = sp.value(QStringLiteral("os")).toString();
-        return Response::success(req.id, TaskRouter::route(rs, routeDevices(), routeLend()).toJson());
+        return Response::success(req.id, routeTask(rs).toJson());
     }
     const auto w = m_kanban.get(id);
     if (!w)
@@ -11539,7 +11546,7 @@ void ControlServer::tickWorkQueue()
         rs.os = item->spec.value(QStringLiteral("os")).toString();
         for (const QJsonValue &v : item->spec.value(QStringLiteral("synced_roots")).toArray())
             rs.syncedRoots << v.toString();
-        const RouteResult route = TaskRouter::route(rs, routeDevices(), routeLend());
+        const RouteResult route = routeTask(rs);
         m_kanban.setLocation(item->id, route.where, route.toJson());
         if (!route.ok) {
             if (route.where == QStringLiteral("queue_until_online")) {
@@ -11572,6 +11579,7 @@ void ControlServer::tickWorkQueue()
             m_nextSessionProfile = fb;
             m_kanban.logEvent(item->id, QStringLiteral("admission"), QStringLiteral("fallback"), ad.reason);
         }
+        item->route = route.toJson();
         startOrResumeTask(*item);
         m_nextSessionProfile.reset();
     }
@@ -11613,12 +11621,34 @@ LendSettings ControlServer::routeLend() const
         out.files |= l.files;
         out.desktop |= l.desktop;
         out.claude |= l.claude;
+        out.exec |= l.exec;
         if (l.real == QStringLiteral("ask"))
             out.real = QStringLiteral("ask");
         any = true;
     }
     Q_UNUSED(any); // no laptop lends anything yet => nothing is lent (E04.04)
     return out;
+}
+
+RouteResult ControlServer::routeTask(const RouteSpec &spec) const
+{
+    RouteResult route = TaskRouter::route(spec, routeDevices(), routeLend());
+    // The paired client advertises policy preferences, not a callable remote
+    // desktop backend. Never launch a Core worker for a claimed laptop GUI.
+    if (route.ok && route.where == QStringLiteral("laptop_desktop")) {
+        route.ok = false;
+        route.reason = QStringLiteral("The laptop has no connected isolated desktop backend.");
+        route.label = QStringLiteral("Laptop isolated desktop unavailable");
+    } else if (route.ok && route.where == QStringLiteral("real_screen")) {
+        route.ok = false;
+        route.reason = QStringLiteral("The laptop has no connected real-screen input and takeover backend.");
+        route.label = QStringLiteral("Laptop real-screen control unavailable");
+    } else if (route.ok && route.needs == QStringLiteral("laptop-exec")) {
+        route.ok = false;
+        route.reason = QStringLiteral("This task has no bound Outpost connection for the exact laptop.");
+        route.label = QStringLiteral("Laptop shell connection unavailable");
+    }
+    return route;
 }
 
 void ControlServer::noteDeviceLive(const QString &deviceId, const DeviceLive &d)
@@ -11677,14 +11707,8 @@ QJsonArray ControlServer::lentTools(const QString &deviceId, const DeviceLive &l
     if (live.kind == QStringLiteral("laptop") || live.kind == QStringLiteral("pc")) {
         if (l.files)
             add("laptop.files.read", "on");
-        if (l.desktop)
-            add("laptop.desktop.open", "on");
         if (l.claude)
             add("claude_session", "on");
-        if (l.exec)
-            add("shell.exec", "on");
-        if (l.real != QStringLiteral("never"))
-            add("desktop.real.takeover", "asks");
     } else if (live.kind == QStringLiteral("phone")) {
         for (auto it = l.phone.constBegin(); it != l.phone.constEnd(); ++it) {
             const QString mode = it.value().toString();
@@ -11764,23 +11788,27 @@ void ControlServer::announceDevicesChanged(const QString &deviceId, const QStrin
     data.insert(QStringLiteral("tools"), lentTools(deviceId, m_deviceLive.value(deviceId)));
     broadcastAdminEvent(QStringLiteral("devices.changed"), data);
     emit devicesChanged(data);
+    notifyGatewayToolsChanged();
 }
 
 void ControlServer::rerouteWaitingTasks()
 {
     if (!m_kanban.isOpen())
         return;
-    const RouteDevices dev = routeDevices();
-    const LendSettings lend = routeLend();
     for (const WorkItem &w : m_kanban.waiting()) {
         RouteSpec rs;
         rs.text = w.title + QLatin1Char('\n') + w.prompt;
         rs.needs = w.spec.value(QStringLiteral("needs")).toString();
         rs.placement = w.spec.value(QStringLiteral("placement")).toString();
         rs.os = w.spec.value(QStringLiteral("os")).toString();
-        const RouteResult r = TaskRouter::route(rs, dev, lend);
+        const RouteResult r = routeTask(rs);
         if (r.ok && m_kanban.releaseWaiting(w.id))
             m_kanban.setLocation(w.id, r.where, r.toJson());
+        else if (!r.ok && (r.where == QStringLiteral("laptop_desktop") || r.where == QStringLiteral("real_screen") ||
+                          (r.where == QStringLiteral("laptop") && r.needs == QStringLiteral("laptop-exec")))) {
+            m_kanban.setLocation(w.id, r.where, r.toJson());
+            m_kanban.updateStatus(w.id, QStringLiteral("blocked"), w.sessionId, r.reason);
+        }
     }
 }
 
@@ -12733,8 +12761,12 @@ QString ControlServer::outpostPort()
 
 QJsonObject ControlServer::outpostHttp(const QString &httpMethod, const QString &path,
                                        const QJsonObject &body, bool *reachable,
-                                       int localTimeoutMs)
+                                       int localTimeoutMs, const std::function<bool()> &authorized)
 {
+    if (authorized && !authorized()) {
+        if (reachable) *reachable = false;
+        return {};
+    }
     // The operator credential is separate from the model-facing MCP bearer.
     // OUTPOST_CONFIG_DIR / OUTPOST_MCP_PORT mirror outpost_mcp/config.py's
     // own env overrides (used by its test suite) so a shared harness that sets them
@@ -12765,6 +12797,14 @@ QJsonObject ControlServer::outpostHttp(const QString &httpMethod, const QString 
     // served by the loop; another blocking flow is QUEUED (dispatchRequest), so
     // waits never stack inside each other.
     QEventLoop loop;
+    QTimer watch;
+    if (authorized) {
+        connect(&watch, &QTimer::timeout, &loop, [&] {
+            if (!authorized())
+                loop.quit();
+        });
+        watch.start(100);
+    }
     QTimer::singleShot(localTimeoutMs, &loop, &QEventLoop::quit);
     connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
     ++m_outpostNestDepth;
@@ -12772,8 +12812,9 @@ QJsonObject ControlServer::outpostHttp(const QString &httpMethod, const QString 
     --m_outpostNestDepth;
     if (m_outpostNestDepth == 0 && !m_outpostQueue.isEmpty())
         QTimer::singleShot(0, this, &ControlServer::drainOutpostQueue);
-    if (!reply->isFinished()) {
-        reply->abort();
+    if (!reply->isFinished() || (authorized && !authorized())) {
+        if (!reply->isFinished())
+            reply->abort();
         reply->deleteLater();
         if (reachable) *reachable = false;
         return {};
@@ -16295,7 +16336,9 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
         const QString held = m_profiles.heldBy(sessionId);
         const auto prof = held.isEmpty() ? std::optional<BrowserProfile>() : m_profiles.get(held);
         if (prof && prof->vaultBound)
-            for (const char *t : {"browser.eval", "browser.cdp", "browser.snapshot", "browser.devtools*", "browser.console*"}) {
+            for (const char *t : {"browser.eval", "browser.cdp", "browser.snapshot", "browser.devtools*", "browser.console*",
+                                 "browser.accessibility_snapshot", "browser.history", "browser.wait", "browser.dialog*",
+                                 "terminal.*", "bg.*", "ui.*", "screen.*", "click.text", "clipboard.*"}) {
                 PolicyRule r;
                 r.id = QStringLiteral("VAULT-BOUND");
                 r.layer = QStringLiteral("deny");
@@ -16802,6 +16845,7 @@ void ControlServer::onPolicyChanged(const QString &reason)
     revokeRemoteLeases();
     notifyGatewayToolsChanged();
 #ifdef Q_OS_LINUX
+    for (const auto &sid : m_desktopInputScopes.keys()) releaseDesktopTaskInput(sid);
     for (const QString &sid : m_brains.keys()) m_agentDesktops.revokeNetwork(sid);
     const QString change = reason.toLower();
     if (change.contains(QStringLiteral("revok")) || change.contains(QStringLiteral("expired")) ||
@@ -18883,8 +18927,9 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
         for (const auto &entry : QJsonDocument::fromJson(kDesktopToolCatalog).array()) {
             auto tool = entry.toObject();
             const auto name = tool.value(QStringLiteral("name")).toString();
-            if (!desktopWorkerToolRefusal(*row, name).isEmpty())
+            if (!missingDesktopToolDependencies(tool).isEmpty() || !desktopWorkerToolRefusal(*row, name).isEmpty())
                 continue;
+            tool.remove(QStringLiteral("coreDependencies"));
             static const QSet<QString> phoneProxyNames{QStringLiteral("call_user"), QStringLiteral("twilio_call_and_wait"),
                 QStringLiteral("device_sms"), QStringLiteral("twilio_sms"), QStringLiteral("notify_user")};
             if (phoneProxyNames.contains(name) && (!m_phoneAuthenticated || row->standingBotId.isEmpty()))
@@ -19312,6 +19357,10 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         return toolText(QStringLiteral("Only the operator can revoke a paired machine."), true);
     QJsonObject routeMachine;
     if (fleetExec || fleetCapture) {
+        if (m_shuttingDown || m_userStopped.contains(sessionId))
+            return toolText(QStringLiteral("This task is stopped."), true);
+        if (fleetCapture && !m_settings.letJarvisUseComputer())
+            return toolText(QStringLiteral("Computer use is disabled in Settings."), true);
         const QString target = args.value(QStringLiteral("machine")).toString();
         if (target.isEmpty())
             return toolText(QStringLiteral("Choose an enrolled machine."), true);
@@ -19322,6 +19371,10 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         if (!route.ok)
             return toolText(route.errorMessage, true);
         routeMachine = route.result.value(QStringLiteral("machine")).toObject();
+        if (m_kills.killed(QStringLiteral("device")).contains(routeMachine.value(QStringLiteral("id")).toString()))
+            return toolText(QStringLiteral("Outpost execution on this device is stopped."), true);
+        if (routeMachine.value(QStringLiteral("connection_generation")).toString().isEmpty())
+            return toolText(QStringLiteral("Outpost did not provide an active connection binding."), true);
     }
     // canonicalize -> policy.decide -> (bound approval) -> upstream -> redact -> audit
     CanonicalAction a;
@@ -19333,14 +19386,25 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         a.tool = fleetExec ? QStringLiteral("outpost.exec") : QStringLiteral("outpost.screenshot");
         a.target = QStringLiteral("machine:") + routeMachine.value(QStringLiteral("id")).toString();
         a.dataDomain = routeMachine.value(QStringLiteral("domain")).toString();
+        a.actor = botOf(sessionId);
+        a.actorDomain = agentDesktopDomain(sessionId);
+        a.task = m_actionTasks.value(sessionId, m_intents.value(sessionId).intentId);
+        if (a.task.isEmpty())
+            return toolText(QStringLiteral("Outpost execution requires an active task."), true);
     }
     const Decision d = decideAction(a, sessionId);
     if (d.decision == QStringLiteral("deny"))
         return toolText(QStringLiteral("Blocked by policy (%1): %2").arg(d.ruleIds.join(QLatin1Char(',')), d.reason), true);
     const McpServerRow resolved = resolveMcpUpstream(*srv);
-    const QString routeHash = ActionCanon::hash(QJsonObject{{QStringLiteral("server"), resolved.toJson()},
+    QJsonObject routeBinding{{QStringLiteral("server"), resolved.toJson()},
         {QStringLiteral("schema_hash"), pin.value(QStringLiteral("schema_hash"))},
-        {QStringLiteral("token"), resolved.token}, {QStringLiteral("env"), resolved.env}});
+        {QStringLiteral("token"), resolved.token}, {QStringLiteral("env"), resolved.env}};
+    if (!routeMachine.isEmpty()) {
+        routeBinding.insert(QStringLiteral("connection_generation"),
+                            routeMachine.value(QStringLiteral("connection_generation")));
+        routeBinding.insert(QStringLiteral("groups"), routeMachine.value(QStringLiteral("groups")));
+    }
+    const QString routeHash = ActionCanon::hash(routeBinding);
     const QString requestHash = approvalRequestHash(sessionId, full, args);
     if (!continuation) {
         if (const auto previous = recentApprovalExecution(sessionId, requestHash, a.hash())) {
@@ -19353,11 +19417,20 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
             if (previous->execution != QStringLiteral("completed"))
                 return toolText(QStringLiteral("Core is continuing the approved call."), false);
             const auto binding = previous->payload.value(QStringLiteral("binding")).toObject();
-            const QString output = previous->executionResult.value(QStringLiteral("output")).toString();
-            if (binding.value(QStringLiteral("route_hash")).toString() == routeHash &&
-                binding.value(QStringLiteral("policy_rev")).toInteger() == d.policyRev && !output.isEmpty())
-                return toolText(output, false);
-            return toolText(QStringLiteral("The approved call already completed."), false);
+            const bool sameAuthorization = binding.value(QStringLiteral("route_hash")).toString() == routeHash &&
+                ((!(fleetExec || fleetCapture)) || binding.value(QStringLiteral("action_hash")).toString() == a.hash()) &&
+                binding.value(QStringLiteral("policy_rev")).toInteger() == d.policyRev;
+            if (fleetCapture) {
+                const std::unique_ptr<OutpostCapture> capture(m_outpostCaptures.take(previous->id));
+                const auto now = QDateTime::currentMSecsSinceEpoch();
+                if (capture && sameAuthorization && capture->expiresAt > now && previous->expiresAt > now)
+                    return ok({{QStringLiteral("content"), QJsonArray{capture->image}}});
+            } else {
+                const QString output = previous->executionResult.value(QStringLiteral("output")).toString();
+                if (sameAuthorization && !output.isEmpty())
+                    return toolText(output, false);
+                return toolText(QStringLiteral("The approved call already completed."), false);
+            }
         }
     }
     if (continuation) {
@@ -19368,7 +19441,8 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
             || binding.value(QStringLiteral("policy_rev")).toInteger() != d.policyRev
             || binding.value(QStringLiteral("route_hash")).toString() != routeHash)
             return toolText(QStringLiteral("The approved call expired or its route or permissions changed. Review it again."), true);
-    } else if (d.decision == QStringLiteral("ask") || routeMachine.value(QStringLiteral("requires_approval")).toBool()) {
+    } else if (d.decision == QStringLiteral("ask") || fleetCapture ||
+               routeMachine.value(QStringLiteral("requires_approval")).toBool()) {
         QJsonObject card = PolicyEngine::approvalCard(a, d);
         card.insert(QStringLiteral("choices"), QJsonArray{QStringLiteral("once"), QStringLiteral("deny")});
         QJsonObject payload{{QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), a.toJson()},
@@ -19377,12 +19451,19 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
             {QStringLiteral("action_execution"), QJsonObject{{QStringLiteral("gateway"), true}, {QStringLiteral("tool"), full},
                 {QStringLiteral("args"), args}, {QStringLiteral("request_hash"), requestHash}}},
             {QStringLiteral("card"), card}, {QStringLiteral("chat_transcript"), true}};
-        const QString aid = registerAsk(QStringLiteral("ask"), QStringLiteral("mcp"), sessionId,
-            QStringLiteral("Cindro wants to call %1 on %2 — %3").arg(tool, srv->name, d.reason),
+        const QString question = fleetCapture
+            ? QStringLiteral("Allow Cindro to capture the real screen on %1 (%2)?")
+                  .arg(routeMachine.value(QStringLiteral("name")).toString(),
+                       routeMachine.value(QStringLiteral("os")).toString())
+            : QStringLiteral("Cindro wants to call %1 on %2 — %3").arg(tool, srv->name, d.reason);
+        const QString aid = registerAsk(QStringLiteral("ask"), QStringLiteral("mcp"), sessionId, question,
             QJsonArray{QStringLiteral("Allow"), QStringLiteral("Deny")}, QStringLiteral("high"), payload, 600000);
         if (aid.isEmpty())
             return toolText(QStringLiteral("Cindro could not save this approval request."), true);
-        return toolText(QStringLiteral("Waiting for approval (%1). Core will automatically continue after approval.").arg(aid), true);
+        const QString message = fleetCapture
+            ? QStringLiteral("Waiting for approval (%1). Core will capture once approved. Repeat this call to retrieve the image.")
+            : QStringLiteral("Waiting for approval (%1). Core will automatically continue after approval.");
+        return toolText(message.arg(aid), true);
     }
     // Upstream: the bearer / env are injected HERE (server-side); the session's
     // gateway token is never forwarded (no token passthrough).
@@ -19393,21 +19474,55 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         body.insert(QStringLiteral("machine"), routeMachine.value(QStringLiteral("id")));
         body.insert(QStringLiteral("fleet_scope"), QJsonObject{
             {QStringLiteral("domain"), routeMachine.value(QStringLiteral("domain"))},
-            {QStringLiteral("groups"), routeMachine.value(QStringLiteral("groups"))}});
+            {QStringLiteral("groups"), routeMachine.value(QStringLiteral("groups"))},
+            {QStringLiteral("connection_generation"), routeMachine.value(QStringLiteral("connection_generation"))}});
         const double timeout = qBound(1.0, body.value(QStringLiteral("timeout")).toDouble(30.0), 60.0);
         body.insert(QStringLiteral("timeout"), timeout);
+        const QString machineId = routeMachine.value(QStringLiteral("id")).toString();
+        const auto authorized = [&, this] {
+            const auto currentBot = m_team.bot(a.actor);
+            return currentBot && !currentBot->archived && botOf(sessionId) == a.actor &&
+                !m_shuttingDown && !m_emergency.isEngaged() && !m_userStopped.contains(sessionId) &&
+                !m_kills.killed(QStringLiteral("device")).contains(machineId) &&
+                !m_kills.killed(QStringLiteral("agent")).contains(a.actor) &&
+                !m_kills.killed(QStringLiteral("tool")).contains(a.tool) &&
+                !m_kills.killed(QStringLiteral("domain")).contains(a.dataDomain) &&
+                m_policy.rev() == d.policyRev &&
+                a.actorDomain == agentDesktopDomain(sessionId) &&
+                a.task == m_actionTasks.value(sessionId, m_intents.value(sessionId).intentId) &&
+                (!continuation || continuation->expiresAt > QDateTime::currentMSecsSinceEpoch()) &&
+                (!fleetCapture || m_settings.letJarvisUseComputer());
+        };
         bool reached = false;
         const auto result = outpostHttp(QStringLiteral("POST"), fleetExec ? QStringLiteral("/api/exec")
                                                                           : QStringLiteral("/api/screenshot"),
-                                        body, &reached, (int(timeout) + 6) * 1000);
+                                        body, &reached, fleetCapture ? 46000 : (int(timeout) + 6) * 1000,
+                                        authorized);
         const bool succeeded = reached && result.value(QStringLiteral("ok")).toBool();
         m_audit.record(a.tool, succeeded, QStringLiteral("high"), a.target, sessionId);
+        if (!authorized())
+            return toolText(QStringLiteral("Outpost authorization changed during the call. Inspect the laptop before retrying."), true);
         if (succeeded && fleetCapture) {
-            return ok({{QStringLiteral("content"), QJsonArray{QJsonObject{
+            const QString pixels = result.value(QStringLiteral("image_base64")).toString();
+            const auto cost = pixels.size() * qsizetype(sizeof(QChar));
+            if (!continuation || pixels.isEmpty() || cost > m_outpostCaptures.maxCost())
+                return toolText(QStringLiteral("The laptop did not provide an image within Core's capture limit."), true);
+            // The approval runner only persists text. Keep approved pixels
+            // transient and deliver them once through the same authorized call.
+            constexpr qint64 captureTtl = 60 * 1000;
+            auto *capture = new OutpostCapture{QDateTime::currentMSecsSinceEpoch() + captureTtl, {
                 {QStringLiteral("type"), QStringLiteral("image")},
                 {QStringLiteral("mimeType"), QStringLiteral("image/png")},
-                {QStringLiteral("data"), result.value(QStringLiteral("image_base64"))}}}}});
+                {QStringLiteral("data"), pixels}}};
+            const QString captureId = continuation->id;
+            if (!m_outpostCaptures.insert(captureId, capture, cost))
+                return toolText(QStringLiteral("Core could not retain the approved capture."), true);
+            QTimer::singleShot(captureTtl, this, [this, captureId] { m_outpostCaptures.remove(captureId); });
+            return toolText(QStringLiteral("Screen captured. Repeat the same tool call within one minute to retrieve the image."), false);
         }
+        if (fleetCapture)
+            return toolText(Redactor::redact(result.value(QStringLiteral("error"))
+                .toString(QStringLiteral("The laptop capture did not complete."))).left(600), true);
         return toolText(Redactor::redact(QString::fromUtf8(
             QJsonDocument(result).toJson(QJsonDocument::Compact))).left(200000), !succeeded);
     }
@@ -19700,8 +19815,12 @@ Response ControlServer::dispatchVault(const Request &req)
         const QString sid = p.value(QStringLiteral("session_id")).toString();
         const QString origin = VaultStore::normalizeOrigin(p.value(QStringLiteral("origin")).toString());
         // The fill goes ONLY into a profile this (real) session holds.
-        if (sid.isEmpty() || !m_store.get(sid))
+        const auto session = m_store.get(sid);
+        if (sid.isEmpty() || !session)
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("a live session is required"));
+        if (m_config.isServer() && desktopBotForSession(*session))
+            return Response::failure(req.id, QStringLiteral("protected_browser_required"),
+                QStringLiteral("Core Vault credentials require a protected browser that is separate from the bot's computer."));
         const QString profileId = m_profiles.heldBy(sid);
         if (profileId.isEmpty())
             return Response::failure(req.id, QStringLiteral("forbidden"),
@@ -19919,6 +20038,12 @@ Response ControlServer::dispatchVault(const Request &req)
         const QString id = p.value(QStringLiteral("profile_id")).toString();
         const QString domain = agentDesktopDomain(sid);
         const auto profile = m_profiles.get(id);
+        if (m_config.isServer() && profile && profile->vaultBound) {
+            const auto row = m_store.get(sid);
+            if (row && desktopBotForSession(*row))
+                return Response::failure(req.id, QStringLiteral("protected_browser_required"),
+                    QStringLiteral("Core Vault profiles require a protected browser that is separate from the bot's computer."));
+        }
 #ifdef Q_OS_LINUX
         if (m_config.isServer() && profile && profile->vaultBound) {
             const AgentDesktopInfo desktop = m_agentDesktops.info(sid);

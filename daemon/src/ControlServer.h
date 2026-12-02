@@ -75,6 +75,7 @@
 #include "jarvis/CommandStore.h"
 
 #include <QFileInfo>
+#include <QCache>
 #include <QHash>
 #include <QJsonArray>
 #include <QObject>
@@ -822,7 +823,8 @@ private:
     // the remote timeout) so the client doesn't abort work still running remotely.
     QJsonObject outpostHttp(const QString &httpMethod, const QString &path,
                             const QJsonObject &body, bool *reachable,
-                            int localTimeoutMs = 60000);
+                            int localTimeoutMs = 60000,
+                            const std::function<bool()> &authorized = {});
     // Proxmox workload manager: installs the always-on jarvisd-proxmox-agent +
     // proxmox-mcp onto a paired machine, and the status/report/restart_vm/
     // set_blocklist ops against it — every one of them is an outpost.exec
@@ -1245,11 +1247,16 @@ private:
     void gatewayDesktopRpc(const QString &sid, const QString &tool, const QJsonObject &args,
                            const QString &actionId, const std::function<void(const Response &)> &complete, const QJsonObject &browserContext = {});
     QJsonArray desktopToolMatrix();
+    QStringList missingDesktopToolDependencies(const QJsonObject &tool) const;
+    void checkDesktopToolDependencies();
+    void releaseDesktopTaskInput(const QString &sid, const QJsonObject &owner = {});
     Response callGatewayPhoneTool(const SessionRow &row, const QString &tool, const QJsonObject &args, const ActionRow *execution = nullptr);
     Response callGatewayWorkerTool(const SessionRow &row, const QString &tool, const QJsonObject &args, const ActionRow *execution = nullptr);
     QHash<QString, std::function<void()>> m_desktopCallCancels;
     QHash<QString, QString> m_desktopCallSessions;
     QHash<QString, QJsonObject> m_desktopTaskOrigins;
+    QHash<QString, QJsonObject> m_desktopInputScopes;
+    QStringList m_missingDesktopToolDependencies;
     bool gatewayTeamAllowed(const SessionRow &row);
     bool isManagedNativeWorker(const SessionRow &row) const;
     QString nativeCompanionId(const SessionRow &row);
@@ -1421,6 +1428,7 @@ public:
     LendPolicyStore &lend() { return m_lend; }
     RouteDevices routeDevices() const;
     LendSettings routeLend() const;
+    RouteResult routeTask(const RouteSpec &spec) const;
     // Re-route waiting tasks (a device came online / lend changed).
     void rerouteWaitingTasks();
 public:
@@ -1445,6 +1453,11 @@ private:
     QSet<QString> m_activeNativeWorkers;
     QHash<QString, DeviceLive> m_deviceLive;
     QJsonArray m_outpostMachinesCache; // last /api/machines answer (E04.01 overview)
+    struct OutpostCapture {
+        qint64 expiresAt = 0;
+        QJsonObject image;
+    };
+    QCache<QString, OutpostCapture> m_outpostCaptures{64 * 1024 * 1024};
     QJsonArray lentTools(const QString &deviceId, const DeviceLive &live) const;
     void announceDevicesChanged(const QString &deviceId, const QString &state);
     static constexpr qint64 kTaskLeaseMs = 3 * 60 * 1000;

@@ -42,6 +42,7 @@ def _mod(name: str):
 # Clipboard
 # ===========================================================================
 _CF_UNICODETEXT = 13
+_CF_DIB = 8
 
 
 def rows_to_tsv(rows: list[list]) -> str:
@@ -125,6 +126,64 @@ def clipboard_paste(which: str = "active") -> str:
             return ""
         data = cb.GetClipboardData(_CF_UNICODETEXT)
     return data if isinstance(data, str) else data.decode("utf-16-le", "replace")
+
+
+def clipboard_read_typed(mime_type: str, which: str) -> bytes:
+    if mime_type.startswith("text/plain"):
+        return clipboard_paste(which).encode()
+    with _Clipboard() as cb:
+        if mime_type == "text/html":
+            fmt = cb.RegisterClipboardFormat("HTML Format")
+            if not cb.IsClipboardFormatAvailable(fmt):
+                return b""
+            data = cb.GetClipboardData(fmt)
+            start, end = b"<!--StartFragment-->", b"<!--EndFragment-->"
+            if start in data and end in data:
+                return data.split(start, 1)[1].split(end, 1)[0]
+            return data.rstrip(b"\0")
+        if mime_type == "text/tab-separated-values":
+            fmt = cb.RegisterClipboardFormat("text/tab-separated-values")
+            if cb.IsClipboardFormatAvailable(fmt):
+                return cb.GetClipboardData(fmt).rstrip(b"\0")
+            if cb.IsClipboardFormatAvailable(_CF_UNICODETEXT):
+                text = cb.GetClipboardData(_CF_UNICODETEXT)
+                return (text if isinstance(text, str) else text.decode("utf-16-le", "replace")).encode()
+            return b""
+        fmt = cb.RegisterClipboardFormat("PNG")
+        if cb.IsClipboardFormatAvailable(fmt):
+            return cb.GetClipboardData(fmt)
+        if not cb.IsClipboardFormatAvailable(_CF_DIB):
+            return b""
+        dib = cb.GetClipboardData(_CF_DIB)
+    from PIL import Image
+    with Image.open(io.BytesIO(dib), formats=("DIB",)) as image:
+        if image.width * image.height > 4_000_000:
+            raise ValueError("Clipboard image exceeds 4 million pixels")
+        output = io.BytesIO()
+        image.save(output, format="PNG")
+    return output.getvalue()
+
+
+def clipboard_write_typed(mime_type: str, payload: bytes, which: str) -> None:
+    if mime_type.startswith("text/plain"):
+        clipboard_copy(payload.decode(), which)
+        return
+    png = mime_type == "image/png"
+    if png:
+        from PIL import Image
+        with Image.open(io.BytesIO(payload), formats=("PNG",)) as image:
+            output = io.BytesIO()
+            image.convert("RGB").save(output, format="DIB")
+    with _Clipboard() as cb:
+        cb.EmptyClipboard()
+        if png:
+            cb.SetClipboardData(cb.RegisterClipboardFormat("PNG"), payload)
+            cb.SetClipboardData(_CF_DIB, output.getvalue())
+        elif mime_type == "text/html":
+            cb.SetClipboardData(cb.RegisterClipboardFormat("HTML Format"), build_cf_html(payload.decode()))
+        else:
+            cb.SetClipboardData(_CF_UNICODETEXT, payload.decode())
+            cb.SetClipboardData(cb.RegisterClipboardFormat(mime_type), payload)
 
 
 def clipboard_set_table(rows: list[list], include_html: bool = False) -> dict:
@@ -612,7 +671,8 @@ def rename_workspace(name: str, old: str | None = None, which: str = "active") -
 # Patch table (consumed by server_windows.apply_patches)
 # ===========================================================================
 PATCHES = {
-    "clipboard": {"copy": clipboard_copy, "paste": clipboard_paste},
+    "clipboard": {"copy": clipboard_copy, "paste": clipboard_paste,
+                  "read_typed": clipboard_read_typed, "write_typed": clipboard_write_typed},
     "windows": {"list_windows": list_windows, "activate": activate, "close": close,
                 "set_state": set_state},
     "apps": {"list_apps": list_apps, "launch": launch},

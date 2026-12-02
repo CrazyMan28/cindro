@@ -253,6 +253,16 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
+                            visible: text.length > 0
+                            text: [accessRow.modelData.execution_target, ...(accessRow.modelData.platforms || [])]
+                                .filter(item => item).join(" · ")
+                            textFormat: Text.PlainText
+                            color: Tokens.mut
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                        }
+                        Text {
+                            Layout.fillWidth: true
                             text: accessRow.access.reason && accessRow.status !== "available"
                                 ? accessRow.access.reason : accessRow.modelData.description
                             textFormat: Text.PlainText

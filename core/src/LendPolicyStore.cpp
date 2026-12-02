@@ -62,6 +62,7 @@ LendSettings DeviceLend::toRouter() const
     l.desktop = desktop && !paused;
     l.claude = claude && !paused;
     l.real = paused ? QStringLiteral("never") : real;
+    l.exec = exec && !paused;
     return l;
 }
 

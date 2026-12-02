@@ -13,7 +13,7 @@ function openManagedSocket(port, token) {
       event: "hello",
       params: {
         extVersion: chrome.runtime.getManifest().version, userAgent: navigator.userAgent,
-        visual: CINDRO_VISUAL_VERSION,
+        visual: CINDRO_VISUAL_VERSION, pageTools: 1,
       },
     }));
   };

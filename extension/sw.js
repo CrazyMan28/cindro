@@ -7,6 +7,7 @@
 
 // Graphical/VM control (page.inspect, input.sequence, ...): see visual.js.
 importScripts("visual.js");
+importScripts("page_tools.js");
 
 let ws = null;
 let reconnectDelay = 1000;
@@ -74,7 +75,7 @@ async function ensureConnected() {
         event: "hello",
         params: {
           extVersion: chrome.runtime.getManifest().version, userAgent: navigator.userAgent,
-          visual: CINDRO_VISUAL_VERSION,
+          visual: CINDRO_VISUAL_VERSION, pageTools: 1,
         },
       }));
     };
@@ -173,24 +174,35 @@ async function onCommand(sock, raw) {
   let msg;
   try { msg = JSON.parse(raw); } catch (e) { return; }
   if (!msg.id || !msg.method) return;
+  const respond = response => { if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(response)); };
   try {
     const handler = HANDLERS[msg.method];
     if (!handler) throw new Error(`unknown method ${msg.method}`);
-    const result = await handler(msg.params || {});
-    sock.send(JSON.stringify({ id: msg.id, result: result === undefined ? null : result }));
+    const params = { ...(msg.params || {}), __command: { get canceled() {
+      return ws !== sock || sock.readyState !== WebSocket.OPEN;
+    } } };
+    if (params.expectedTabId != null) await targetTab(params);
+    const result = await handler(params);
+    respond({ id: msg.id, result: result === undefined ? null : result });
   } catch (e) {
-    sock.send(JSON.stringify({ id: msg.id, error: { message: String(e && e.message || e) } }));
+    respond({ id: msg.id, error: { message: String(e && e.message || e) } });
   }
 }
 
 // ---------------------------------------------------------------- helpers
 
 async function targetTab(params) {
+  let tab;
   if (params && params.tabId != null) {
-    return await chrome.tabs.get(params.tabId);
+    tab = await chrome.tabs.get(params.tabId);
+  } else if (params?.expectedTabId != null) {
+    tab = await chrome.tabs.get(params.expectedTabId);
+  } else {
+    [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   }
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tab) throw new Error("no active tab");
+  if (params?.expectedTabId != null && (tab.id !== params.expectedTabId || webOrigin(tab.url) !== params.expectedOrigin))
+    throw new Error("Browser context changed after authorization; request a fresh policy decision");
   return tab;
 }
 
@@ -206,29 +218,11 @@ async function contentCall(tab, payload) {
   try {
     return await chrome.tabs.sendMessage(tab.id, payload);
   } catch (e) {
+    if (!String(e?.message || e).includes("Receiving end does not exist")) throw e;
     // Content script not there (tab opened before install / discarded) — inject and retry.
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
     return await chrome.tabs.sendMessage(tab.id, payload);
   }
-}
-
-function waitForLoad(tabId, timeoutMs = 25000) {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = () => { if (!done) { done = true; cleanup(); resolve(); } };
-    const listener = (id, info) => { if (id === tabId && info.status === "complete") finish(); };
-    const removed = (id) => { if (id === tabId) finish(); };
-    const cleanup = () => {
-      chrome.tabs.onUpdated.removeListener(listener);
-      chrome.tabs.onRemoved.removeListener(removed);
-      clearTimeout(timer);
-    };
-    chrome.tabs.onUpdated.addListener(listener);
-    chrome.tabs.onRemoved.addListener(removed);
-    const timer = setTimeout(finish, timeoutMs);
-    // Already complete?
-    chrome.tabs.get(tabId).then((t) => { if (t.status === "complete") finish(); }).catch(finish);
-  });
 }
 
 function tabInfo(t) {
@@ -264,6 +258,7 @@ function pushConsole(tabId, entry) {
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId;
   if (tabId == null) return;
+  pageToolEvent(tabId, method, params);
   if (method === "Runtime.consoleAPICalled") {
     const text = (params.args || []).map((a) => {
       if (a.value !== undefined) return String(a.value);
@@ -278,7 +273,10 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 });
 
 chrome.debugger.onDetach.addListener((source) => {
-  if (source.tabId != null) attached.delete(source.tabId);
+  if (source.tabId != null) {
+    attached.delete(source.tabId);
+    resetPageTools(source.tabId);
+  }
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -287,6 +285,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     attached.delete(tabId);
   }
   consoleBuffers.delete(tabId);
+  resetPageTools(tabId);
 });
 
 async function cdp(tabId, method, params) {
@@ -308,7 +307,9 @@ const HANDLERS = {
   },
 
   async "tabs.create"(p) {
-    const tab = await chrome.tabs.create({ url: p.url || "about:blank", active: p.active !== false });
+    const windowId = p.expectedTabId != null ? (await targetTab(p)).windowId : undefined;
+    const tab = await chrome.tabs.create({ url: p.url || "about:blank", active: p.active !== false,
+      ...(windowId == null ? {} : { windowId }) });
     await waitForLoad(tab.id);
     return tabInfo(await chrome.tabs.get(tab.id));
   },
@@ -339,7 +340,7 @@ const HANDLERS = {
 
   async "nav.reload"(p) {
     const tab = await targetTab(p);
-    await chrome.tabs.reload(tab.id);
+    await chrome.tabs.reload(tab.id, { bypassCache: p.bypassCache === true });
     await waitForLoad(tab.id);
     return tabInfo(await chrome.tabs.get(tab.id));
   },
@@ -347,18 +348,17 @@ const HANDLERS = {
   async "nav.goto"(p) {
     const tab = await targetTab(p);
     if (p.url === "back" || p.url === "forward") {
-      let history;
+      let entry;
       try {
-        history = await cdp(tab.id, "Page.getNavigationHistory");
-      } catch (_) {
-        // DevTools and internal pages may prevent debugger attachment.
+        entry = await historyEntry(tab, p.url, p.expectedTabId != null);
+      } catch (error) {
+        if (p.expectedTabId != null) throw error;
+        // DevTools and internal pages may prevent debugger attachment in standalone use.
         if (p.url === "back") await chrome.tabs.goBack(tab.id);
         else await chrome.tabs.goForward(tab.id);
       }
-      if (history) {
-        const index = history.currentIndex + (p.url === "back" ? -1 : 1);
-        const entry = history.entries[index];
-        if (!entry) return tabInfo(tab);
+      if (entry) {
+        await confirmPageTarget(p, tab.id);
         await cdp(tab.id, "Page.navigateToHistoryEntry", { entryId: entry.id });
       }
     } else {
@@ -430,38 +430,16 @@ const HANDLERS = {
 
   async "page.screenshot"(p) {
     const tab = await targetTab(p);
-    if (!p.fullPage && tab.active) {
-      const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
-      return { dataUrl, tabId: tab.id, method: "captureVisibleTab" };
-    }
     const res = await cdp(tab.id, "Page.captureScreenshot",
       p.fullPage ? { format: "png", captureBeyondViewport: true } : { format: "png" });
+    await confirmPageTarget(p, tab.id);
     return { dataUrl: `data:image/png;base64,${res.data}`, tabId: tab.id, method: "cdp" };
   },
 
   async "page.eval"(p) {
     const tab = await targetTab(p);
     checkScriptable(tab);
-    // Prefer MAIN-world injection (no debugger banner); page CSP can block
-    // eval there, in which case fall back to CDP Runtime.evaluate.
-    try {
-      const [res] = await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        world: "MAIN",
-        func: (code) => {
-          try { return { ok: true, value: window.eval(code) }; }
-          catch (e) { return { ok: false, error: String(e) }; }
-        },
-        args: [p.js],
-      });
-      const r = res && res.result;
-      if (r && r.ok) return { value: r.value === undefined ? null : r.value, method: "main-world" };
-      if (r && !/EvalError|unsafe-eval|CSP|Content Security Policy/i.test(r.error || "")) {
-        throw new Error(r.error);
-      }
-    } catch (e) {
-      // fall through to CDP
-    }
+    // A failing program may already have changed the page. Dispatch once.
     const out = await cdp(tab.id, "Runtime.evaluate", { expression: p.js, returnByValue: true, awaitPromise: true });
     if (out.exceptionDetails) {
       throw new Error(out.exceptionDetails.exception?.description || out.exceptionDetails.text);
@@ -484,3 +462,4 @@ const HANDLERS = {
 };
 
 Object.assign(HANDLERS, VISUAL_HANDLERS);
+Object.assign(HANDLERS, PAGE_TOOL_HANDLERS);

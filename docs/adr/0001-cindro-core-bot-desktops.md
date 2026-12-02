@@ -55,6 +55,13 @@ Options considered for the per-bot compositor:
 
 - No new compositor code: E23's per-bot desktops generalise `AgentDesktop` from session ids to bot ids.
 - Streaming to clients keeps using grim frames from the nested output (low-fps thumbnails, capped live view).
+- Screen waits and Tesseract OCR use that same compositor's capture path. OCR keeps a bounded cache keyed
+  by image content, size and language. Window capture returns the visible compositor region, including
+  occlusion by other windows. OCR clicks recheck the authorized point and focused window before input.
+- The isolated compositor and its engines share a private session D-Bus socket in the owner runtime.
+  The app and engine activate AT-SPI on the desktop's separate accessibility bus. Core signs semantic
+  actions over the exact application window and control. Models use scoped browser and native input tools
+  for browser and terminal windows. Protected accessibility fields withhold their values and actions.
 - Bots do not get Plasma features (KRunner, Plasma widgets, KDE Connect). If a bot ever needs a real Plasma
   shell, option B can be added per bot later behind the same `cindro-desktop@` unit name.
 - Footprint is not measured yet. Defaults (2–3 awake desktops, `MemoryHigh=1536M` each, 12 GiB VM RAM) are
@@ -68,5 +75,10 @@ Options considered for the per-bot compositor:
 - In a fedora:44 container (no systemd, no GPU) the real installer installed the package set and the real
   `cindro-headless-desktop selftest --app konsole` started headless Sway as the `cindro` user, mapped a Konsole
   window and returned a PNG screenshot (see the E03 notes in AGENTS.md for the exact output).
+- `scripts/linux_desktop_observation_smoke.py --separate-namespace` tests a real Sway desktop and GTK app
+  through the signed engine MCP endpoint. It verifies Tesseract results, image coordinates, semantic control
+  effects, stale-target rejection, human takeover and window discovery across two private runtimes. The
+  harness exercises separate compositor and engine namespaces using disposable signing keys. Core policy
+  and installed resource enforcement are covered by their own acceptance checks.
 - Not yet proven: the same inside the real cindro-core VM on the R710 under systemd (see the R710 steps in
   docs/CINDRO_CORE_INSTALL.md).

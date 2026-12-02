@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import stat
 import threading
 import time
 import uuid
@@ -25,6 +26,7 @@ _quiescing = False
 _human = ContextVar("cindro_human_input", default=False)
 _generation = ContextVar("cindro_control_generation", default=None)
 _canceled = ContextVar("cindro_input_cancellation", default=None)
+_active_input_scope = ContextVar("cindro_active_input_scope", default=None)
 _local_generation = ""
 _active: set[asyncio.Task] = set()
 _input_lock = asyncio.Lock()
@@ -40,6 +42,10 @@ def held() -> bool:
     return _held
 
 
+def human_input() -> bool:
+    return _human.get()
+
+
 def assert_bot_access() -> None:
     if _human.get():
         return
@@ -47,13 +53,20 @@ def assert_bot_access() -> None:
         raise PermissionError("canceled: The computer operation was canceled")
     if _quiescing or held() or (_generation.get() is not None and _generation.get() != generation()):
         raise PermissionError("user_control: The user currently controls this desktop")
+    from computer_use_mcp import held_input
+    held_input.assert_scope()
 
 
 def generation():
     runtime = os.environ.get("JARVIS_AGENT_RUNTIME_DIR")
     if runtime:
         try:
-            return (Path(runtime) / ".cindro-control-generation").read_text()
+            fd = os.open(Path(runtime) / ".cindro-control-generation",
+                         os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as marker:
+                if not stat.S_ISREG(os.fstat(marker.fileno()).st_mode):
+                    raise PermissionError("The desktop control generation is invalid")
+                return marker.read(128).decode("ascii", errors="replace")
         except FileNotFoundError:
             return ""
     return _local_generation
@@ -106,14 +119,10 @@ def input_guard():
             os.close(descriptor)
 
 
-def _settle_input():
+def _settle_input(expected=None):
     with input_guard():
-        if os.environ.get("JARVIS_AGENT_SWAYSOCK"):
-            info = session.get_session("agent")
-            if info.kind != "agent":
-                raise RuntimeError("The private desktop is unavailable")
-            for button in ("left", "right", "middle"):
-                desktop_input._agent_cursor_button(info, button, False)
+        from computer_use_mcp import held_input
+        held_input.release(expected, wait_for_other=expected is None)
 
 
 async def _background(operation):
@@ -148,7 +157,13 @@ def install_mcp_gate(mcp) -> None:
             def offload(function):
                 @functools.wraps(function)
                 async def invoke(**arguments):
-                    return await asyncio.to_thread(function, **arguments)
+                    from computer_use_mcp import held_input
+                    current = _active_input_scope.get()
+                    if current is not None:
+                        current[0] = held_input.scope()
+                    result = await asyncio.to_thread(function, **arguments)
+                    assert_bot_access()
+                    return result
                 return invoke
 
             tool.fn = offload(function)
@@ -161,16 +176,30 @@ def install_mcp_gate(mcp) -> None:
         token = _generation.set(generation())
         canceled = threading.Event()
         cancel_token = _canceled.set(canceled)
+        input_scope = [None]
+        input_scope_token = _active_input_scope.set(input_scope)
         try:
             result = await original(name, arguments, *args, **kwargs)
             assert_bot_access()  # withhold results captured during human input
             return result
         except asyncio.CancelledError:
+            from computer_use_mcp import held_input
+            canceled.set()
+            token_human = _human.set(True)
+            try:
+                expected = input_scope[0] or (None if desktop_authorization.enabled() else held_input.scope())
+                if expected is not None:
+                    await asyncio.to_thread(_settle_input, expected)
+            except (OSError, RuntimeError, TimeoutError):
+                raise RuntimeError("The computer could not confirm cancellation") from None
+            finally:
+                _human.reset(token_human)
             if held():
                 raise PermissionError("user_control: The user currently controls this desktop") from None
             raise
         finally:
             canceled.set()
+            _active_input_scope.reset(input_scope_token)
             _canceled.reset(cancel_token)
             _generation.reset(token)
             _active.discard(task)
@@ -353,6 +382,25 @@ async def quiesce(body: dict, request: Request = None):
     except (RuntimeError, OSError, TimeoutError):
         raise HTTPException(503, "The browser did not confirm cancellation") from None
     return {"ok": True, "quiescent": True}
+
+
+@router.post("/release-input")
+async def release_input(body: dict, request: Request = None):
+    _authorize(request, "desktop_release_input", body)
+    if set(body) != {"task_id", "policy_rev"} or any(
+            not isinstance(body[key], str) or len(body[key]) > 1024 for key in body):
+        raise HTTPException(400, "A task and policy revision are required")
+    from computer_use_mcp import held_input
+    expected = body["task_id"], body["policy_rev"], os.environ.get("JARVIS_AGENT_SESSION", "")
+    held_input.fence_scope(expected)
+    token = _human.set(True)
+    try:
+        await asyncio.to_thread(_settle_input, expected)
+    except (OSError, RuntimeError, TimeoutError):
+        raise HTTPException(503, "The desktop did not confirm input release") from None
+    finally:
+        _human.reset(token)
+    return {"ok": True, "released": True}
 
 
 @router.post("/apps")

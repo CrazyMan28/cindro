@@ -185,7 +185,7 @@ class ExtensionBridge:
         self._command_count += 1
         arguments = dict(params or {})
         context = desktop_authorization.browser_context() if bind_context else None
-        if context:
+        if context and "origin" in context and "tab_id" in context:
             arguments["expectedOrigin"] = context["origin"]
             arguments["expectedTabId"] = context["tab_id"]
             if context.get("target_fingerprint"):
