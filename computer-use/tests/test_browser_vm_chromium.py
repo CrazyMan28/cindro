@@ -8,6 +8,7 @@ coordinates). See browser_lab.py. Skipped when no Chromium binary is available
 """
 
 import base64
+import asyncio
 import json
 import urllib.error
 import urllib.request
@@ -483,6 +484,122 @@ def test_html5_drag_is_cancelled_not_dropped_by_input_release(lab):
     # and plain clicks work again afterwards (interception switched off)
     lab.call("browser_click_xy", x=140, y=140, **vp)
     lab.call("browser_tab_close", tab_id=tab)
+
+
+def test_personal_browser_takeover_waits_for_delayed_input_to_stop(lab):
+    if lab.ext_dir.name != "extension" or lab.ext_dir.parent.name != "computer-use":
+        pytest.skip("Personal computer control belongs to the bundled desktop bridge")
+    tab = lab.open("form.html")
+    try:
+        lab.call("browser_click", selector="#name", tab_id=tab)
+        key = {"key": "x", "code": "KeyX", "windowsVirtualKeyCode": 88, "nativeVirtualKeyCode": 88}
+        events = [
+            {"method": "Input.dispatchKeyEvent", "params": dict(key, type="keyDown", text="x")},
+            {"method": "Input.dispatchKeyEvent", "params": dict(key, type="keyUp"), "delayMs": 2000},
+            {"method": "Input.insertText", "params": {"text": "must-not-arrive"}},
+        ]
+        pending = asyncio.run_coroutine_threadsafe(lab.bridge.send_command(
+            "input.sequence", {"tabId": tab, "events": events, "releaseOnError": []}, timeout=10), lab.loop)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and lab.eval("document.querySelector('#name').value", tab) != "x":
+            time.sleep(.025)
+        assert lab.eval("document.querySelector('#name').value", tab) == "x"
+        started = time.monotonic()
+        held = lab.run(lab.bridge.send_command("control.user", {"held": True}, timeout=5))
+        assert held["quiescent"] is True
+        assert time.monotonic() - started < 1.8
+        with pytest.raises(RuntimeError, match="canceled"):
+            pending.result(timeout=5)
+        time.sleep(.1)
+        assert lab.eval("document.querySelector('#name').value", tab) == "x"
+        lab.run(lab.bridge.send_command("control.user", {"held": False}))
+        lab.call("browser_type", text="resumed", selector="#name", tab_id=tab)
+        assert lab.eval("document.querySelector('#name').value", tab) == "resumed"
+    finally:
+        lab.run(lab.bridge.send_command("control.user", {"held": False}))
+        lab.call("browser_tab_close", tab_id=tab)
+
+
+def test_personal_browser_quiescence_releases_completed_command_input(lab):
+    if lab.ext_dir.parent.name != "computer-use":
+        pytest.skip("Personal computer quiescence belongs to the bundled desktop bridge")
+    tab = lab.open("novnc.html")
+    try:
+        inspect(lab, tab_id=tab)
+        lab.log(tab)
+        lab.call("browser_mouse_down", x=300, y=300, tab_id=tab)
+        quiet = lab.run(lab.bridge.quiesce())
+        assert quiet["quiescent"] is True
+        events = lab.log(tab)
+        assert [event["type"] for event in events if event["type"] in {"mousedown", "mouseup"}] == ["mousedown", "mouseup"]
+    finally:
+        lab.call("browser_tab_close", tab_id=tab)
+
+
+def test_personal_browser_actual_download_and_upload_snapshots(lab, monkeypatch):
+    if lab.ext_dir.parent.name != "computer-use":
+        pytest.skip("Personal transfers belong to the bundled desktop bridge")
+    from mcp.server.fastmcp import FastMCP
+    from computer_use_mcp import managed_browser, tools_browser
+    monkeypatch.setattr(managed_browser, "enabled", lambda: True)
+    original_mcp = lab.mcp
+    lab.mcp = FastMCP("personal-transfer-browser-fixture")
+    tools_browser.register(lab.mcp)
+    downloads = lab.tmp / "authorized-transfers"
+    downloads.mkdir()
+    monkeypatch.setenv("JARVIS_DESKTOP_DOWNLOADS_DIR", str(downloads))
+    monkeypatch.delenv("JARVIS_DESKTOP_SCRATCH_DIR", raising=False)
+    monkeypatch.delenv("JARVIS_DESKTOP_WORKSPACE_ROOTS", raising=False)
+    tab = lab.open("form.html")
+    try:
+        transfer = lab.call("browser_download", url=f"{lab.origin_a}/form.html", filename="browser-transfer-fixture.html")
+        assert isinstance(transfer.get("id"), int), transfer
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            actual = lab.call("browser_downloads", download_id=transfer["id"])[0]
+            if actual["state"] != "in_progress":
+                break
+            time.sleep(.05)
+        assert actual["state"] == "complete", actual
+        assert "<title>form</title>" in __import__("pathlib").Path(actual["filename"]).read_text()
+        source = downloads / "safe-report.txt"
+        source.write_text("IMMUTABLE_AUTHORIZED_UPLOAD")
+        lab.eval("document.body.insertAdjacentHTML('beforeend','<input id=upload type=file>')", tab)
+        uploaded = lab.call("browser_upload", paths=[str(source)], selector="#upload", tab_id=tab)
+        assert uploaded["selected"] == 1, uploaded
+        source.write_text("CHANGED_AFTER_SELECTION")
+        assert lab.eval("document.querySelector('#upload').files[0].name", tab) == "safe-report.txt"
+        assert lab.eval("document.querySelector('#upload').files[0].text()", tab) == "IMMUTABLE_AUTHORIZED_UPLOAD"
+    finally:
+        lab.call("browser_tab_close", tab_id=tab)
+        lab.mcp = original_mcp
+
+
+def test_personal_browser_binds_sensitive_controls_without_exposing_values(lab):
+    if lab.ext_dir.parent.name != "computer-use":
+        pytest.skip("Personal target attestation belongs to the bundled desktop bridge")
+    tab = lab.open("form.html")
+    try:
+        lab.eval("""document.body.insertAdjacentHTML('beforeend',
+          '<form method=post action="https://fixture.test/send?token=hidden" onsubmit="event.preventDefault()">'
+          + '<input type=password value=NEVER_RETURN_THIS><button id=send>Send message</button></form>');
+          window.sent=0; document.querySelector('#send').onclick=()=>window.sent++;""", tab)
+        request = {"tabId": tab, "tool": "browser_click", "arguments": {"selector": "#send"}}
+        context = lab.run(lab.bridge.send_command("page.context", request))
+        target = context["target"]
+        assert target["tag"] == "button" and target["label"] == "Send message"
+        assert target["form_method"] == "POST" and target["submit_control"] is True
+        assert "NEVER_RETURN_THIS" not in json.dumps(context)
+        assert target["form_action"] == "https://fixture.test/send"
+        origin = lab.origin_a
+        bound = {"tabId": tab, "selector": "#send", "expectedTabId": tab,
+                 "expectedOrigin": origin, "expectedTargetFingerprint": context["target_fingerprint"]}
+        lab.eval("document.querySelector('#send').replaceWith(document.querySelector('#send').cloneNode(true))", tab)
+        with pytest.raises(RuntimeError, match="target control changed"):
+            lab.run(lab.bridge.send_command("page.click", bound))
+        assert lab.eval("window.sent", tab) == 0
+    finally:
+        lab.call("browser_tab_close", tab_id=tab)
 
 
 def test_browser_page_http_uses_the_live_extension(lab, monkeypatch):

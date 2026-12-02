@@ -92,13 +92,44 @@ def _stage_extension() -> Path:
 
 
 def _already_running() -> bool:
+    if os.environ.get("CINDRO_ISOLATED_DESKTOP") == "1":
+        from computer_use_mcp.browser_bridge import bridge
+        # The browser lives in Sway's PID namespace. Only its authenticated
+        # bridge handshake proves readiness to this engine's namespace.
+        if bridge.connected and bridge._ready.is_set():
+            return True
     profile = Path(os.environ["JARVIS_DESKTOP_PROFILE_DIR"])
     try:
         pid = int((profile / "SingletonLock").readlink().name.rsplit("-", 1)[1])
-        args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
     except (OSError, ValueError, IndexError):
         return False
-    return os.fsencode(f"--user-data-dir={profile}") in args
+    try:
+        args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        if os.fsencode(f"--user-data-dir={profile}") in args:
+            return True
+    except OSError:
+        pass
+    # Engine and compositor can be in distinct PID namespaces. Resolve the
+    # profile lock's PID through Sway, whose namespace also owns Chromium,
+    # rather than mistaking an unrelated engine-namespace PID for the browser.
+    try:
+        result = subprocess.run(["swaymsg", "-s", os.environ["JARVIS_AGENT_SWAYSOCK"],
+                                 "-t", "get_tree"], capture_output=True, text=True, timeout=3)
+        if result.returncode != 0:
+            return False
+        tree = json.loads(result.stdout)
+        stack = [tree]
+        while stack:
+            node = stack.pop()
+            if node.get("pid") == pid:
+                app = str(node.get("app_id") or node.get("window_properties", {}).get("class", "")).lower()
+                if "chromium" in app:
+                    return True
+            stack.extend(node.get("nodes", []))
+            stack.extend(node.get("floating_nodes", []))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return False
 
 
 def launch(args: list[str] | None = None) -> list[str]:
@@ -115,6 +146,7 @@ def launch(args: list[str] | None = None) -> list[str]:
             return []
         extension = _stage_extension()
         argv = [_chromium_program(), *_managed_chromium_flags(), f"--load-extension={extension}",
+                f"--disable-extensions-except={extension}",
                 *(args or ["about:blank"])]
         command = ["swaymsg", "-s", os.environ["JARVIS_AGENT_SWAYSOCK"], "exec", "--", shlex.join(argv)]
         environment = dict(os.environ)
@@ -127,9 +159,21 @@ def launch(args: list[str] | None = None) -> list[str]:
         result = subprocess.run(command, capture_output=True, text=True, timeout=10, env=environment)
         if result.returncode != 0:
             raise RuntimeError(f"Chromium launch failed inside the bot desktop: {result.stderr.strip()}")
-        deadline = time.monotonic() + 2
+        if result.stdout:
+            acknowledgement = json.loads(result.stdout)
+            if (not isinstance(acknowledgement, list) or not acknowledgement or
+                    any(not row.get("success") for row in acknowledgement)):
+                raise RuntimeError("The desktop refused the Chromium launch")
+        if os.environ.get("CINDRO_ISOLATED_DESKTOP") == "1":
+            # wait_for_connection() awaits the actual authenticated extension
+            # hello and control/privacy acknowledgement. A profile PID cannot
+            # establish readiness across distinct PID namespaces.
+            return argv
+        deadline = time.monotonic() + 10
         while not _already_running() and time.monotonic() < deadline:
             time.sleep(0.05)
+        if not _already_running():
+            raise RuntimeError("Chromium did not start with this desktop's private profile; inspect its startup diagnostics")
         return argv
 
 

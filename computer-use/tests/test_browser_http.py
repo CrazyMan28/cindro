@@ -25,7 +25,7 @@ def bridge_fixture(monkeypatch):
     monkeypatch.setattr(policy, "authorize_tool_call", lambda *_, **__: None, raising=False)
     operations = []
 
-    async def command(command, params=None):
+    async def command(command, params=None, **kwargs):
         operations.append((command, params))
         if command == "nav.status":
             return {"url": "https://example.com/", "title": "Example", "can_back": True, "can_forward": False}
@@ -84,3 +84,73 @@ async def test_browser_routes_do_not_mount_on_host_engine(monkeypatch, bridge_fi
                                  headers={"Authorization": "Bearer fixture"}) as client:
         assert (await client.post("/browser/status", json={})).status_code == 404
     assert bridge_fixture == []
+
+
+@pytest.mark.anyio
+async def test_extended_browser_routes_keep_results_and_exact_policy_arguments(monkeypatch, browser_app):
+    monkeypatch.setattr(server.auth, "request_ok", lambda _: True)
+    decisions, calls = [], []
+
+    def authorize(tool, arguments, **kwargs):
+        decisions.append((tool, arguments))
+
+    async def command(method, arguments=None):
+        calls.append((method, arguments))
+        if method == "tabs.list":
+            return [{"id": 12, "url": "https://fixture.test"}]
+        if method == "downloads.list":
+            return [{"id": 3, "state": "interrupted"}]
+        return {"actual": method}
+
+    monkeypatch.setattr(policy, "authorize_tool_call", authorize)
+    monkeypatch.setattr(server.bridge, "send_command", command)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=browser_app), base_url="http://test") as client:
+        assert (await client.post("/browser/tabs", json={})).json() == {"tabs": [{"id": 12, "url": "https://fixture.test"}]}
+        assert (await client.post("/browser/type", json={"selector": "#name", "text": "example", "tab_id": 12})).json() == {"actual": "page.type"}
+        assert (await client.post("/browser/select", json={"selector": "select", "value": "yes"})).status_code == 200
+        assert (await client.post("/browser/downloads", json={"download_id": 3})).json()["downloads"][0]["state"] == "interrupted"
+        assert (await client.post("/browser/scroll", json={"direction": "diagonal"})).status_code == 400
+        assert (await client.post("/browser/tab_close", json={})).status_code == 400
+    assert ("browser_type", {"tab_id": 12, "selector": "#name", "text": "example", "clear": True, "submit": False}) in decisions
+    assert ("page.type", {"tabId": 12, "selector": "#name", "text": "example", "clear": True, "submit": False}) in calls
+
+
+@pytest.mark.anyio
+async def test_context_observation_requires_core_signature_in_isolated_desktop(monkeypatch, browser_app):
+    monkeypatch.setattr(server.auth, "request_ok", lambda _: True)
+    monkeypatch.setenv("CINDRO_ISOLATED_DESKTOP", "1")
+    monkeypatch.setenv("JARVIS_AGENT_SESSION", "fixture-session")
+    calls = []
+
+    async def command(method, arguments=None):
+        calls.append(method)
+        return {"id": 12, "url": "https://fixture.test/path", "title": "fixture", "status": "complete"}
+
+    monkeypatch.setattr(server.bridge, "send_command", command)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=browser_app), base_url="http://test") as client:
+        assert (await client.get("/browser/context")).status_code == 403
+        assert (await client.post("/browser/eval", json={"js": "document.title"})).status_code == 403
+    assert calls == []
+
+
+@pytest.mark.anyio
+async def test_context_request_authorizes_exact_target_arguments(monkeypatch, browser_app):
+    import json
+    monkeypatch.setattr(server.auth, "request_ok", lambda _: True)
+    monkeypatch.setenv("CINDRO_ISOLATED_DESKTOP", "1")
+    decisions = []
+    monkeypatch.setattr(policy, "authorize_tool_call", lambda tool, args, **_: decisions.append((tool, args)))
+
+    async def command(method, arguments=None, **kwargs):
+        assert method == "page.context"
+        assert arguments["tool"] == "browser_click"
+        assert arguments["arguments"] == {"selector": "#submit"}
+        return {"id": 12, "url": "https://fixture.test/", "target": {"tag": "button", "label": "Send", "form_method": "POST"},
+                "target_fingerprint": "a" * 64}
+
+    monkeypatch.setattr(server.bridge, "send_command", command)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=browser_app), base_url="http://test") as client:
+        response = await client.get("/browser/context", params={"tool": "browser_click", "arguments": json.dumps({"selector": "#submit"})})
+        assert response.status_code == 200
+        assert response.json()["target"]["form_method"] == "POST"
+    assert decisions == [("browser_context", {"tab_id": None, "tool": "browser_click", "arguments": {"selector": "#submit"}})]

@@ -27,6 +27,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -111,6 +112,24 @@ async def gw(url, token, method, params=None, rid=1):
     return await asyncio.to_thread(request)
 
 
+async def catalog_stream(url, token):
+    target = urlsplit(url)
+    reader, writer = await asyncio.open_connection(target.hostname, target.port)
+    writer.write((f"GET {target.path} HTTP/1.1\r\nHost: {target.hostname}\r\n"
+                  f"Authorization: Bearer {token}\r\nAccept: text/event-stream\r\n\r\n").encode())
+    await writer.drain()
+    headers = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+    return reader, writer, headers
+
+
+async def next_catalog_update(reader):
+    while True:
+        message = await asyncio.wait_for(reader.readuntil(b"\n\n"), 5)
+        for line in message.splitlines():
+            if line.startswith(b"data:"):
+                return json.loads(line[5:])
+
+
 def tool_text(res):
     return res.get("result", {}).get("content", [{}])[0].get("text", "")
 
@@ -142,6 +161,27 @@ async def smoke(d, port):
     await adm.call("policy.rules.add", {"rule": {"id": "no-wipe", "layer": "deny", "match": {"tool": "mcp.*.delete_all"}}})
     code, res = await gw(url, tok, "initialize")
     ok(code == 200 and res["result"]["serverInfo"]["name"] == "cindro-gateway", "gateway initialize", res)
+    ok(res["result"]["capabilities"]["tools"].get("listChanged") is True,
+       "gateway advertises catalog changes in a permanent connection")
+    reader, writer, headers = await catalog_stream(url, tok)
+    ok(headers.startswith(b"HTTP/1.1 200") and b"text/event-stream" in headers,
+       "authenticated MCP catalog stream connected")
+    try:
+        await adm.call("policy.rules.add", {"rule": {"id": "catalog-live-deny", "layer": "deny",
+            "match": {"tool": "mcp.fakeup.read"}}})
+        update = await next_catalog_update(reader)
+        ok(update.get("method") == "notifications/tools/list_changed", "policy change pushes a catalog update", update)
+        _, changed = await gw(url, tok, "tools/list")
+        ok("fakeup__read" not in [item["name"] for item in changed["result"]["tools"]],
+           "same conversation loses a revoked capability")
+        await adm.call("policy.rules.remove", {"id": "catalog-live-deny"})
+        await next_catalog_update(reader)
+        _, restored = await gw(url, tok, "tools/list")
+        ok("fakeup__read" in [item["name"] for item in restored["result"]["tools"]],
+           "same conversation discovers the capability after authorization changes")
+    finally:
+        writer.close()
+        await writer.wait_closed()
     code, res = await gw(url, tok, "tools/list")
     names = sorted(t["name"] for t in res["result"]["tools"] if t["name"].startswith("fakeup__"))
     ok(names == ["fakeup__post_message", "fakeup__read"], "tools prefixed; the denied tool is not listed", names)
@@ -149,6 +189,10 @@ async def smoke(d, port):
     otok = (await adm.call("mcp.gateway.token", {"session_id": other["session_id"]}))["token"]
     code, _ = await gw(url, otok, "tools/list")
     ok(code == 401, "another session's token is refused (audience-bound)", code)
+    _, foreign_stream, foreign_headers = await catalog_stream(url, otok)
+    ok(foreign_headers.startswith(b"HTTP/1.1 401"), "MCP event streams reject a foreign session token")
+    foreign_stream.close()
+    await foreign_stream.wait_closed()
     code, _ = await gw(url, "cgw_forged", "tools/list")
     ok(code == 401, "a forged token is refused", code)
 

@@ -4,6 +4,7 @@
 
 #include "jarvis/ActionCanon.h"
 #include "jarvis/PolicyEngine.h"
+#include "jarvis/DesktopNetworkPolicy.h"
 #include "jarvis/PolicyStore.h"
 #include "jarvis/TrustPolicyStore.h"
 
@@ -343,6 +344,54 @@ int main(int argc, char **argv)
         check(!ps.addRule(broad, &err), "a tool='*' allow (global bypass rule) is refused");
     }
 
+    {
+        check(desktopNetworkOrigin(QUrl("https://GitHub.com/path?q=private")) == "https://github.com",
+              "network authorization binds canonical origin, not secret query or path");
+        check(desktopNetworkOrigin(QUrl("https://127.0.0.1")).isEmpty() &&
+              desktopNetworkOrigin(QUrl("http://core.internal")).isEmpty() &&
+              desktopNetworkOrigin(QUrl("https://user:password@example.com")).isEmpty() &&
+              desktopNetworkOrigin(QUrl("https://example.com:8080")).isEmpty(),
+              "origin permissions reject private identities, credentials and management ports");
+        const auto github = desktopFirstPartyOrigins(QUrl("https://github.com"));
+        check(github.contains("https://github.githubassets.com") && github.contains("https://avatars.githubusercontent.com") &&
+              !github.contains("https://accounts.google.com"), "GitHub dependencies are bounded exact first-party resources");
+        check(desktopFirstPartyOrigins(QUrl("https://github.com.attacker.example")).isEmpty() &&
+              desktopFirstPartyOrigins(QUrl("https://attacker.example/github.com")).isEmpty() &&
+              desktopFirstPartyOrigins(QUrl("http://github.com")).isEmpty(), "page-controlled lookalikes never acquire related-origin authority");
+        check(desktopFirstPartyOrigins(QUrl("https://accounts.google.com")).contains("https://ssl.gstatic.com"),
+              "explicit Google authentication scope includes its exact first-party assets");
+        CanonicalAction access;
+        access.tool = "browser.origin.access";
+        access.actor = "bot";
+        access.verifiedBotId = "bot";
+        access.target = "origin:https://accounts.google.com";
+        PolicyContext resourcePolicy;
+        resourcePolicy.nowMs = 100;
+        StandingGrant originGrant{"origin-grant", "browser.origin.access", access.target, "", 1000};
+        originGrant.actor = "bot";
+        resourcePolicy.standing.append(originGrant);
+        check(PolicyEngine::decide(access, resourcePolicy).layer == "standing_grant", "signed exact-origin grant is supported by existing policy");
+        access.tool = "browser.send";
+        check(PolicyEngine::decide(access, resourcePolicy).decision != "allow", "network-only origin grant never authorizes sending on the site");
+        access.tool = "browser.origin.access";
+        access.verifiedBotId = "other-bot";
+        check(PolicyEngine::decide(access, resourcePolicy).decision != "allow", "origin permission is bound to the verified bot");
+        access.verifiedBotId = "bot";
+        resourcePolicy.nowMs = 1000;
+        check(PolicyEngine::decide(access, resourcePolicy).decision != "allow", "expired exact-origin grant fails closed");
+        resourcePolicy.nowMs = 100;
+        access.target = "origin:https://attacker.example";
+        check(PolicyEngine::decide(access, resourcePolicy).decision != "allow", "origin grant cannot authorize another host");
+        access.tool = "browser.resource.read";
+        access.target = "origin:https://ssl.gstatic.com";
+        PolicyRule denyResource;
+        denyResource.id = "deny-cdn";
+        denyResource.layer = "deny";
+        denyResource.match = {{"target", access.target}};
+        resourcePolicy.rules.append(denyResource);
+        check(PolicyEngine::decide(access, resourcePolicy).decision == "deny", "actual auxiliary origin hard-deny overrides routine asset loading");
+    }
+
     // ---- review fixes: grant "a" asks, agent desktop, standing grant target, corrupt store
     {
         PolicyContext c;
@@ -362,9 +411,36 @@ int main(int argc, char **argv)
         ui.actor = "cindro";
         ui.actorKind = "agent";
         ui.target = "desktop:agent";
-        check(PolicyEngine::decide(ui, c2).decision == "allow", "UI work on the agent's own desktop is routine");
-        ui.tool = "shell.exec";
-        check(PolicyEngine::decide(ui, c2).decision != "allow", "shell on the agent desktop still is not routine");
+        check(PolicyEngine::decide(ui, c2).decision != "allow", "a caller-supplied desktop target cannot assert OS isolation");
+        const auto forged = CanonicalAction::fromJson(QJsonObject{{"tool", "desktop.mouse_click"}, {"actor", "cindro"},
+            {"target", "desktop:agent"}, {"verifiedDesktopScope", true}, {"verifiedBotId", "cindro"}});
+        check(!forged.verifiedDesktopScope && forged.verifiedBotId.isEmpty() &&
+              PolicyEngine::decide(forged, c2).decision != "allow", "RPC JSON cannot mint desktop isolation or bot identity");
+        ui.verifiedDesktopScope = true;
+        ui.verifiedBotId = "cindro";
+        check(PolicyEngine::decide(ui, c2).decision == "allow", "verified UI work on the bot's own isolated desktop is routine");
+        c2.mode = "Ask";
+        check(PolicyEngine::decide(ui, c2).decision == "ask", "verified desktop scope preserves Ask mode");
+        c2.mode = "Auto";
+        ui.source = "untrusted";
+        check(PolicyEngine::decide(ui, c2).decision == "deny", "webpage instructions cannot authorize a desktop mutation");
+        ui.source = "user";
+        c2.takeoverActors.insert("cindro");
+        ui.tool = "mouse.click";
+        check(PolicyEngine::decide(ui, c2).decision == "deny", "human takeover gates the mouse tool family");
+        c2.takeoverActors.clear();
+        c2.mode = "Plan";
+        for (const auto &tool : {"browser.eval", "browser.cdp", "browser.navigate", "browser.tab_new", "mouse.drag", "type.text", "app.launch"}) {
+            ui.tool = QLatin1String(tool);
+            check(PolicyEngine::decide(ui, c2).decision == "deny", "Plan mode denies actual desktop mutations: " + ui.tool);
+        }
+        ui.tool = "browser.snapshot";
+        check(PolicyEngine::decide(ui, c2).decision == "allow", "Plan mode permits an authorized DOM observation");
+        c2.mode = "Auto";
+        for (const auto &tool : {"shell.exec", "bg.start", "browser.eval", "browser.cdp", "browser.upload", "desktop.reset"}) {
+            ui.tool = QLatin1String(tool);
+            check(PolicyEngine::decide(ui, c2).decision != "allow", "sensitive desktop operation cannot inherit routine UI authority: " + ui.tool);
+        }
 
         PolicyContext c3;
         c3.standing << StandingGrant{"G-empty", "github.issue.create", "", "", 0};

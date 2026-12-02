@@ -249,6 +249,13 @@ Bridge::Bridge(QObject *parent)
     connect(m_socket, &QWebSocket::disconnected, this, &Bridge::onDisconnected);
     connect(m_socket, &QWebSocket::textMessageReceived, this, &Bridge::onTextMessageReceived);
     connect(m_socket, &QWebSocket::binaryMessageReceived, this, &Bridge::handleDesktopFrame);
+    connect(this, &Bridge::sessionIdChanged, this, [this] {
+        ++m_browserEndpointGeneration;
+        m_browserShotPending = false;
+        m_browserStatusPending = false;
+        m_browserTabId = -1;
+        emit browserReadyChanged();
+    });
     connect(m_socket, QOverload<QAbstractSocket::SocketError>::of(&QWebSocket::errorOccurred),
             this, &Bridge::onSocketError);
 
@@ -3678,60 +3685,58 @@ void Bridge::refreshCoworkerBrowser()
 
 void Bridge::engineBrowserCall(const QString &tag, const QVariantMap &body)
 {
-    // The desktop never embeds QtWebEngine — it asks the per-session computer-use
-    // engine to drive its controlled Chrome tab and renders the returned image.
-    // The engine exposes /browser/<op>; tag routes the async reply.
-    if (!browserReady())
-        return;
+    if (!browserReady()) return;
     const bool shot = tag == QStringLiteral("screenshot");
     const bool status = tag == QStringLiteral("status");
-    if ((shot && m_browserShotPending) || (status && m_browserStatusPending))
-        return;
+    if ((shot && m_browserShotPending) || (status && m_browserStatusPending)) return;
     m_browserShotPending |= shot;
     m_browserStatusPending |= status;
-    const quint64 generation = m_browserEndpointGeneration;
-    const QString url = QStringLiteral("http://127.0.0.1:%1/browser/%2").arg(m_browserPort).arg(tag);
-    QNetworkRequest req{QUrl(url)};
-    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    req.setRawHeader("Authorization", QByteArray("Bearer ") + m_browserBearer.toUtf8());
-    req.setTransferTimeout(shot || status ? 5000 : 120000);
-    const QByteArray payload = QJsonDocument(QJsonObject::fromVariantMap(body)).toJson(QJsonDocument::Compact);
-    QNetworkReply *reply = m_net->post(req, payload);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, tag, shot, status, generation]() {
-        reply->deleteLater();
-        if (generation != m_browserEndpointGeneration || !browserReady())
-            return;
-        if (shot)
-            m_browserShotPending = false;
-        if (status)
-            m_browserStatusPending = false;
-        const QJsonDocument d = QJsonDocument::fromJson(reply->readAll());
-        if (reply->error() != QNetworkReply::NoError || !d.isObject()) {
-            const QString message = d.object().value(QStringLiteral("detail")).toString(
-                QStringLiteral("Browser unavailable"));
-            emit browserRequestFailed(tag, message);
-            return;
-        }
-        const QJsonObject o = d.object();
-        if (tag == QStringLiteral("screenshot")) {
-            const QString image = o.value(QStringLiteral("image_b64")).toString(
-                o.value(QStringLiteral("screenshot")).toString());
-            if (!image.isEmpty())
-                emit browserShot(image);
+    const QString session = m_sessionId;
+    QVariantMap arguments = body;
+    if (m_browserTabId >= 0 && tag != QStringLiteral("tabs") && tag != QStringLiteral("tab_new") && !arguments.contains(QStringLiteral("tab_id")))
+        arguments.insert(QStringLiteral("tab_id"), m_browserTabId);
+    callWith(QStringLiteral("desktop.browser"),
+             {{QStringLiteral("session_id"), session}, {QStringLiteral("operation"), tag},
+              {QStringLiteral("arguments"), arguments}},
+             [this, session, tag, shot, status](bool ok, const QVariantMap &result, const QString &error) {
+        if (session != m_sessionId) return;
+        if (shot) m_browserShotPending = false;
+        if (status) m_browserStatusPending = false;
+        if (!ok) { emit browserRequestFailed(tag, error); return; }
+        if (shot) {
+            const auto image = result.value(QStringLiteral("image_b64")).toString();
+            if (image.isEmpty()) emit browserRequestFailed(tag, QStringLiteral("The browser returned no image."));
+            else emit browserShot(image);
+        } else if (tag == QStringLiteral("tabs")) {
+            emit browserTabsReady(result.value(QStringLiteral("tabs")).toList());
         } else if (tag == QStringLiteral("snapshot")) {
-            emit browserSnapshotReady(o.value(QStringLiteral("nodes")).toArray().toVariantList());
+            emit browserSnapshotReady(result.value(QStringLiteral("nodes")).toList());
         } else {
-            // navigate/back/forward/reload/click + status all report status fields.
-            emit browserStatusReady(o.value(QStringLiteral("url")).toString(),
-                                    o.value(QStringLiteral("title")).toString(),
-                                    o.value(QStringLiteral("can_back")).toBool(),
-                                    o.value(QStringLiteral("can_forward")).toBool());
-            // A navigation usually changes the page; pull a fresh screenshot.
-            if (tag != QStringLiteral("status"))
-                browserScreenshot();
+            emit browserStatusReady(result.value(QStringLiteral("url")).toString(),
+                result.value(QStringLiteral("title")).toString(),
+                result.value(QStringLiteral("can_back")).toBool(), result.value(QStringLiteral("can_forward")).toBool());
+            if (!status) { browserStatus(); browserScreenshot(); browserOperation(QStringLiteral("tabs")); }
         }
     });
+}
+
+void Bridge::personalDesktopCall(const QString &method, const QString &botId, const QVariantMap &arguments)
+{
+    if (!method.startsWith(QStringLiteral("desktop.takeover.")) && method != QStringLiteral("desktop.input") && method != QStringLiteral("desktop.apps")) return;
+    QVariantMap params = arguments;
+    if (!botId.isEmpty()) params.insert(QStringLiteral("bot_id"), botId);
+    else if (!params.contains(QStringLiteral("session_id"))) params.insert(QStringLiteral("session_id"), m_sessionId);
+    callWith(method, params, [this, method, botId](bool ok, const QVariantMap &result, const QString &error) {
+        emit personalDesktopResult(botId, method, result, ok ? QString() : error);
+    });
+}
+
+void Bridge::browserOperation(const QString &operation, const QVariantMap &arguments)
+{
+    if (operation == QStringLiteral("tab_activate"))
+        m_browserTabId = arguments.value(QStringLiteral("tab_id"), -1).toInt();
+    if (operation == QStringLiteral("tab_close") || operation == QStringLiteral("tab_new")) m_browserTabId = -1;
+    engineBrowserCall(operation, arguments);
 }
 
 void Bridge::browserStatus()
@@ -4072,7 +4077,7 @@ void Bridge::clearMirrorFrame()
 
 void Bridge::refreshRemoteMirror()
 {
-    if (!m_remoteMode || !m_mirroring || !m_connected)
+    if (!m_mirroring || !m_connected)
         return;
     const auto now = QDateTime::currentMSecsSinceEpoch();
     const QString session = remoteMirrorSession();
@@ -4084,8 +4089,12 @@ void Bridge::refreshRemoteMirror()
         m_mirrorRetryAfter = 0;
         clearMirrorFrame();
     }
-    if (m_mirrorLastFrame > 0 && now - m_mirrorLastFrame > 3500)
+    if (m_mirrorLastFrame > 0 && now - m_mirrorLastFrame > 6000) {
+        stopDesktopRelay(m_mirrorRelayWatch);
+        m_mirrorRelayWatch.clear();
+        m_mirrorRetryAfter = now + 1000;
         clearMirrorFrame();
+    }
     if (session.isEmpty() || !m_mirrorRelayWatch.isEmpty() || m_mirrorRelayPending || now < m_mirrorRetryAfter)
         return;
     m_mirrorRelayPending = request(QStringLiteral("desktop.watch"), {{QStringLiteral("session_id"), session},
@@ -4122,24 +4131,7 @@ void Bridge::mirrorStop()
 
 void Bridge::pollFrame()
 {
-    if (m_remoteMode) {
-        refreshRemoteMirror();
-        return;
-    }
-    // Skip if a request is already in flight (avoid pile-up on a slow engine).
-    if (m_frameReply)
-        return;
-    QNetworkRequest req{ QUrl(videoFrameUrl()) };
-    if (!m_videoBearer.isEmpty())
-        req.setRawHeader("Authorization",
-                         QByteArray("Bearer ") + m_videoBearer.toUtf8());
-    req.setTransferTimeout(2000);
-    m_frameReply = m_net->get(req);
-    connect(m_frameReply, &QNetworkReply::finished, this, [this]() {
-        QNetworkReply *r = m_frameReply;
-        m_frameReply = nullptr;
-        onFrameReplyFinished(r);
-    });
+    refreshRemoteMirror();
 }
 
 void Bridge::watchBotDesktop(const QString &botId, bool on, bool wake)
@@ -4204,73 +4196,39 @@ bool Bridge::botDesktopUp(const QString &botId) const
     return it != m_botDesks.constEnd() && it->up;
 }
 
+void Bridge::setBotDesktopQuality(const QString &botId, int width, int fps)
+{
+    auto desk = m_botDesks.find(botId);
+    if (desk == m_botDesks.end()) return;
+    desk->liveWidth = qBound(320, width, 960);
+    desk->liveFps = qBound(1, fps, 4);
+    stopDesktopRelay(desk->relayWatch);
+    desk->relayWatch.clear();
+    desk->idleTicks = 0;
+    botDeskTick(botId);
+}
+
 void Bridge::botDeskTick(const QString &botId)
 {
     auto it = m_botDesks.find(botId);
-    if (it == m_botDesks.end())
-        return;
-    if (m_remoteMode) {
-        if (!m_connected || it->relayPending)
-            return;
-        const bool stale = it->relayLastFrame > 0 &&
-            QDateTime::currentMSecsSinceEpoch() - it->relayLastFrame > 3500;
-        if (it->up && stale) {
-            it->up = false;
-            if (m_frameProvider)
-                m_frameProvider->clearSlot(QStringLiteral("bot/") + botId);
-            emit botDesktopChanged(botId, false);
-        }
-        const bool live = it->wakeRefs > 0;
-        if (!it->relayWatch.isEmpty() && it->relayLive == live && !(live && stale))
-            return;
-        stopDesktopRelay(it->relayWatch);
-        it->relayWatch.clear();
-        if (it->idleTicks++ % 12 != 0)
-            return;
-        it->relayPending = request(QStringLiteral("desktop.watch"),
-                                   {{QStringLiteral("bot_id"), botId},
-                                    {QStringLiteral("mode"), live ? QStringLiteral("live") : QStringLiteral("thumb")}},
-                                   QStringLiteral("__deskbot__:") + botId);
-        return;
+    if (it == m_botDesks.end() || !m_connected || it->relayPending) return;
+    const bool stale = it->relayLastFrame > 0 &&
+        QDateTime::currentMSecsSinceEpoch() - it->relayLastFrame > 6000;
+    if (it->up && stale) {
+        it->up = false;
+        if (m_frameProvider) m_frameProvider->clearSlot(QStringLiteral("bot/") + botId);
+        emit botDesktopChanged(botId, false);
     }
-    if (it->url.isEmpty()) {
-        // Not streaming yet: ask the daemon where this bot's desktop is, every ~5s.
-        if (it->idleTicks++ % 20 != 0 || !m_connected)
-            return;
-        QVariantMap params;
-        params.insert(QStringLiteral("bot_id"), botId);
-        if (it->wakeRefs > 0)
-            params.insert(QStringLiteral("viewing"), true);
-        request(QStringLiteral("agent_desktop.info"), params, QStringLiteral("__botdesk__:") + botId);
-        return;
-    }
-    if (it->reply)
-        return;   // one in flight per bot
-    QNetworkRequest req{ QUrl(it->url) };
-    if (!it->bearer.isEmpty())
-        req.setRawHeader("Authorization", QByteArray("Bearer ") + it->bearer.toUtf8());
-    req.setTransferTimeout(2000);
-    QNetworkReply *r = m_net->get(req);
-    it->reply = r;
-    connect(r, &QNetworkReply::finished, this, [this, botId, r] {
-        r->deleteLater();
-        auto it2 = m_botDesks.find(botId);
-        if (it2 == m_botDesks.end())
-            return;
-        it2->reply = nullptr;
-        if (r->error() != QNetworkReply::NoError) {
-            // The desktop went away: drop the url and re-ask the daemon.
-            if (r->error() != QNetworkReply::OperationCanceledError) {
-                it2->url.clear(); it2->idleTicks = 0;
-                if (it2->up) { it2->up = false; emit botDesktopChanged(botId, false); }
-            }
-            return;
-        }
-        const QByteArray body = r->readAll();
-        if (!body.isEmpty() && m_frameProvider
-            && m_frameProvider->setSlotFrame(QStringLiteral("bot/") + botId, body))
-            emit botFrameReady(botId, ++it2->seq);
-    });
+    const bool live = it->wakeRefs > 0;
+    if (!it->relayWatch.isEmpty() && it->relayLive == live && !stale) return;
+    stopDesktopRelay(it->relayWatch);
+    it->relayWatch.clear();
+    if (it->idleTicks++ % 12 != 0) return;
+    it->relayPending = request(QStringLiteral("desktop.watch"),
+        {{QStringLiteral("bot_id"), botId},
+         {QStringLiteral("mode"), live ? QStringLiteral("live") : QStringLiteral("thumb")},
+         {QStringLiteral("width"), live ? it->liveWidth : 320}, {QStringLiteral("fps"), live ? it->liveFps : 1}},
+        QStringLiteral("__deskbot__:") + botId);
 }
 
 void Bridge::handleDesktopFrame(const QByteArray &payload)
@@ -5279,6 +5237,10 @@ void Bridge::onTextMessageReceived(const QString &message)
             emit policyChanged();
             return;
         }
+        if (evn == QStringLiteral("desktop.changed")) {
+            emit teamChanged();
+            return;
+        }
         if (evn == QStringLiteral("bots.changed") || evn == QStringLiteral("inbox.message")
             || evn == QStringLiteral("inbox.delivered")) {
             emit teamChanged();
@@ -5573,7 +5535,10 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                 desk->relayPending = 0;
                 if (ok) {
                     const bool live = result.value(QStringLiteral("mode")).toString() == QStringLiteral("live");
-                    if ((desk->wakeRefs > 0) == live) {
+                    const bool qualityMatches = !live ||
+                        (result.value(QStringLiteral("width")).toInt() == desk->liveWidth &&
+                         result.value(QStringLiteral("fps")).toInt() == desk->liveFps);
+                    if ((desk->wakeRefs > 0) == live && qualityMatches) {
                         stopDesktopRelay(desk->relayWatch);
                         desk->relayWatch = watch;
                         desk->relayLive = live;
@@ -5594,6 +5559,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                 if (ok) {
                     stopDesktopRelay(m_mirrorRelayWatch);
                     m_mirrorRelayWatch = watch;
+                    m_mirrorLastFrame = QDateTime::currentMSecsSinceEpoch();
                 } else {
                     m_mirrorRetryAfter = QDateTime::currentMSecsSinceEpoch() + 4000;
                 }

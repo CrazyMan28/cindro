@@ -1068,6 +1068,8 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("action.list"), QStringLiteral("action.get"), QStringLiteral("action.cancel"),
         QStringLiteral("device.approval_key.challenge"), QStringLiteral("device.approval_key.register"),
         QStringLiteral("desktop.watch"), QStringLiteral("desktop.unwatch"),
+        QStringLiteral("desktop.browser"), QStringLiteral("desktop.input"), QStringLiteral("desktop.apps"),
+        QStringLiteral("desktop.takeover.begin"), QStringLiteral("desktop.takeover.end"), QStringLiteral("desktop.takeover.status"),
         QStringLiteral("mirror.start"),    QStringLiteral("mirror.stop"),
         // Contract A v3 mirrored to the phone: memory + self-authored skills.
         QStringLiteral("workspace.mobile.roots"), QStringLiteral("workspace.mobile.entries"),
@@ -1251,6 +1253,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         QStringLiteral("workspace.mobile.roots"), QStringLiteral("workspace.mobile.entries"),
         QStringLiteral("workspace.mobile.read"), QStringLiteral("workspace.mobile.upload"),
         QStringLiteral("desktop.watch"), QStringLiteral("desktop.unwatch"),
+        QStringLiteral("desktop.browser"), QStringLiteral("desktop.input"), QStringLiteral("desktop.apps"),
+        QStringLiteral("desktop.takeover.begin"), QStringLiteral("desktop.takeover.end"), QStringLiteral("desktop.takeover.status"),
         QStringLiteral("ping"), QStringLiteral("session.subscribe"),
         QStringLiteral("events.since"), QStringLiteral("phone.event.subscribe"),
         QStringLiteral("device.heartbeat"),
@@ -1419,6 +1423,9 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devWidgetUnpin(c, req);
     } else if (mobileWorkspace) {
         resp = m_control->dispatchMobileWorkspace(req);
+    } else if (ControlServer::isPersonalDesktopMethod(m)) {
+        resp = m_control->dispatchPersonalDesktop(client, req);
+        if (resp.deferred) return;
     } else if (m == QStringLiteral("desktop.watch") || m == QStringLiteral("desktop.unwatch")) {
         resp = m_control->dispatchDesktopRelay(client, req);
     } else if (ControlServer::isUiMethod(m)) {

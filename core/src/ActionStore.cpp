@@ -50,6 +50,8 @@ QJsonObject ActionRow::publicJson() const
 {
     const bool recipe = operation == QStringLiteral("workspace.build.run") ||
         operation == QStringLiteral("workspace.test.run");
+    const bool computer = tool.startsWith(QStringLiteral("computer_use__")) &&
+        !operation.startsWith(QStringLiteral("phone.")) && !operation.startsWith(QStringLiteral("agent."));
     QJsonObject out{
         {QStringLiteral("action_id"), id}, {QStringLiteral("approval_id"), approvalId},
         {QStringLiteral("session_id"), sessionId}, {QStringLiteral("bot_id"), botId},
@@ -64,7 +66,7 @@ QJsonObject ActionRow::publicJson() const
         {QStringLiteral("approval_required"), !approvalId.isEmpty()},
         {QStringLiteral("can_cancel"), status == QStringLiteral("awaiting_approval") ||
                                       status == QStringLiteral("authorized") || status == QStringLiteral("queued") ||
-                                      (recipe && status == QStringLiteral("executing"))},
+                                      ((recipe || computer) && status == QStringLiteral("executing"))},
         {QStringLiteral("error"), error}
     };
     for (const auto &key : {QStringLiteral("label"), QStringLiteral("reason"), QStringLiteral("risk"),
@@ -73,6 +75,9 @@ QJsonObject ActionRow::publicJson() const
                             QStringLiteral("decision_source"), QStringLiteral("authorization_scope")})
         if (details.contains(key))
             out.insert(key, details.value(key));
+    if ((operation == QStringLiteral("bg.start") || operation == QStringLiteral("bg.wait")) &&
+        result.value(QStringLiteral("progress")).isObject())
+        out.insert(QStringLiteral("progress"), result.value(QStringLiteral("progress")));
     if (recipe && result.value(QStringLiteral("passed")).isBool()) {
         const bool passed = result.value(QStringLiteral("passed")).toBool();
         const bool test = operation == QStringLiteral("workspace.test.run");
@@ -337,6 +342,14 @@ bool ActionStore::claim(const ActionRow &a, qint64 now)
         return true;
     db.rollback();
     return false;
+}
+
+bool ActionStore::recordProgress(const QString &id, const QJsonObject &result, qint64 now)
+{
+    QSqlQuery q(m_approvals.m_db);
+    return execute(q, QStringLiteral("UPDATE actions SET result=?,updated_at=MAX(updated_at+1,?)"
+                                     " WHERE id=? AND status='executing' AND execution_owner=?"),
+                   {json(result), now, id, m_executionOwner}) && q.numRowsAffected() == 1;
 }
 
 bool ActionStore::finish(const ActionRow &a, const QString &status, const QJsonObject &result,

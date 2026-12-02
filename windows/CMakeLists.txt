@@ -121,9 +121,11 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/AuthChallengeStore.cpp
     ${CORE_DIR}/src/FcmSender.cpp
     ${SHELL_DIR}/AgentDesktop.cpp            # COPY (nested-Sway -> Windows Sandbox v2)
+    ${CORE_DIR}/src/DesktopLease.cpp
     ${CORE_DIR}/src/WorkspaceRegistry.cpp
     ${CORE_DIR}/src/WorkspaceProcess.cpp
     ${CORE_DIR}/src/WorkspaceRecipe.cpp
+    ${CORE_DIR}/src/DesktopWorkspace.cpp
     ${CORE_DIR}/src/SyncManager.cpp
     ${CORE_DIR}/src/FleetRouter.cpp
     ${RELAY_DIR}/ReverseTunnel.cpp           # v2 gap #2 reverse tunnel (host side)
@@ -263,6 +265,9 @@ target_compile_definitions(jarvis-core PUBLIC
 qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/main.cpp
     ${DAEMON_DIR}/src/ControlServer.cpp
+    ${DAEMON_DIR}/src/ControlServerDesktopGateway.cpp
+    ${DAEMON_DIR}/src/ControlServerDesktopWorkers.cpp
+    ${DAEMON_DIR}/src/ControlServerDesktop.cpp
     ${DAEMON_DIR}/src/ControlServerTeam.cpp
     ${DAEMON_DIR}/src/ControlServerIntel.cpp
     ${DAEMON_DIR}/src/ControlServerProactive.cpp

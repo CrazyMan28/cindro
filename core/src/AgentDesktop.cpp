@@ -34,6 +34,9 @@
 #include <QThread>
 #include <QTemporaryDir>
 #include <QUrl>
+#include <QPointer>
+#include <QStandardPaths>
+#include <sodium.h>
 
 namespace jarvis {
 
@@ -52,6 +55,9 @@ QJsonObject AgentDesktopInfo::toJson() const
     o.insert(QStringLiteral("height"), height);
     o.insert(QStringLiteral("up"), up);
     o.insert(QStringLiteral("suspended"), suspended);
+    o.insert(QStringLiteral("isolated"), isolated);
+    o.insert(QStringLiteral("state"), state);
+    if (!diagnostic.isEmpty()) o.insert(QStringLiteral("diagnostic"), diagnostic);
     // NB: bearer is intentionally omitted (never echoed to clients).
     return o;
 }
@@ -80,6 +86,30 @@ bool privateChild(const QString &parent, const QString &name)
         return false;
     return QFile::setPermissions(child.filePath(), QFileDevice::ReadOwner | QFileDevice::WriteOwner |
                                                 QFileDevice::ExeOwner);
+}
+
+void boundedDiagnostics(QProcess *process)
+{
+    // Descendant application output must never become an unbounded buffer in
+    // Core outside the desktop cgroup, or put manual authentication into logs.
+    process->setStandardOutputFile(QProcess::nullDevice());
+    QObject::connect(process, &QProcess::readyReadStandardError, process, [process] {
+        const QByteArray chunk = process->readAllStandardError();
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now - process->property("stderr_window_at").toLongLong() >= 1000) {
+            process->setProperty("stderr_window_at", now);
+            process->setProperty("stderr_window_bytes", 0);
+        }
+        const qint64 bytes = process->property("stderr_window_bytes").toLongLong() + chunk.size();
+        process->setProperty("stderr_window_bytes", bytes);
+        if (bytes > 1024 * 1024) {
+            process->closeReadChannel(QProcess::StandardError);
+            process->setProperty("desktop_stderr", QByteArray("Desktop diagnostic output exceeded its rate limit"));
+            return;
+        }
+        const QByteArray tail = process->property("desktop_stderr").toByteArray() + chunk;
+        process->setProperty("desktop_stderr", tail.right(3000));
+    });
 }
 
 
@@ -120,10 +150,23 @@ AgentDesktop::AgentDesktop(Options opts, QObject *parent)
         m_opts.engineDir = defaultEngineDir();
     if (m_opts.basePort <= 0)
         m_opts.basePort = 8810;
+    if (m_opts.runtimeAssets.isEmpty())
+        for (const QString &path : qEnvironmentVariable("CINDRO_DESKTOP_RUNTIME_ASSETS").split(QLatin1Char(':'), Qt::SkipEmptyParts))
+            m_opts.runtimeAssets.append(QFileInfo(path).canonicalFilePath());
+    if (m_opts.sandboxRunner.isEmpty()) {
+        const QStringList candidates{
+            QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("cindro-desktop-sandbox")),
+            QStringLiteral("/opt/cindro/bin/cindro-desktop-sandbox"),
+            QDir(m_opts.engineDir).filePath(QStringLiteral("../packaging/cindro-core/desktop-sandbox.py"))};
+        for (const QString &path : candidates)
+            if (QFileInfo(path).isFile()) { m_opts.sandboxRunner = QFileInfo(path).canonicalFilePath(); break; }
+    }
 }
 
 AgentDesktop::~AgentDesktop()
 {
+    m_destroying = true;
+    while (!m_operations.isEmpty()) m_operations.first().destroy();
     teardownAll();
 }
 
@@ -180,6 +223,157 @@ QString AgentDesktop::genBearer()
     return QString::fromLatin1(bytes.toHex());
 }
 
+bool AgentDesktop::wrapSandbox(QProcess &process, const Compositor &compositor,
+                               const QString &configPath, int port,
+                               const QString &engineSocket, QString *error)
+{
+    auto fail = [&](const QString &message) { if (error) *error = message; return false; };
+    if (m_opts.sandboxRunner.isEmpty() || QStandardPaths::findExecutable(QStringLiteral("bwrap")).isEmpty())
+        return fail(QStringLiteral("Install bubblewrap and cindro-desktop-sandbox to start personal computers"));
+    QJsonObject environment;
+    for (const QString &key : process.processEnvironment().keys())
+        environment.insert(key, process.processEnvironment().value(key));
+    QStringList executionPath;
+    QStringList libraries;
+    for (const QString &asset : m_opts.runtimeAssets) {
+        executionPath << asset + QStringLiteral("/bin");
+        libraries << asset + QStringLiteral("/lib") << asset + QStringLiteral("/lib/x86_64-linux-gnu");
+    }
+    executionPath << QStringLiteral("/usr/bin") << QStringLiteral("/bin");
+    environment.insert(QStringLiteral("PATH"), executionPath.join(QLatin1Char(':')));
+    if (!libraries.isEmpty()) environment.insert(QStringLiteral("LD_LIBRARY_PATH"), libraries.join(QLatin1Char(':')));
+    QJsonArray command{process.program()};
+    for (const QString &argument : process.arguments()) command.append(argument);
+    QJsonArray assets;
+    for (const QString &asset : m_opts.runtimeAssets) assets.append(asset);
+    if (!m_opts.engineBinary.isEmpty()) assets.append(QFileInfo(m_opts.engineBinary).absolutePath());
+    else {
+        const QDir source(m_opts.engineDir);
+        for (const QString &part : {QStringLiteral("computer_use_mcp"), QStringLiteral("extension"), QStringLiteral(".venv")})
+            assets.append(QFileInfo(source.filePath(part)).canonicalFilePath());
+        const QFileInfo python(QDir(m_opts.engineDir).filePath(QStringLiteral(".venv/bin/python")));
+        const QString base = QFileInfo(python.canonicalFilePath()).absoluteDir().absoluteFilePath(QStringLiteral(".."));
+        if (!base.isEmpty() && !base.startsWith(QStringLiteral("/usr/"))) assets.append(QDir(base).canonicalPath());
+    }
+    assets.append(compositor.confPath);
+    QJsonArray mounts;
+    for (const QString &path : compositor.storageMounts)
+        mounts.append(QJsonObject{{QStringLiteral("source"), path}, {QStringLiteral("target"), path}});
+    for (auto it = compositor.workspaceMounts.cbegin(); it != compositor.workspaceMounts.cend(); ++it) {
+        const QString source = compositor.workspaceSources.value(it.key());
+        if (source.isEmpty())
+            return fail(QStringLiteral("An authorized private workspace view is missing."));
+        mounts.append(QJsonObject{{QStringLiteral("source"), source}, {QStringLiteral("target"), it.key()},
+                                  {QStringLiteral("readonly"), !it.value()}});
+    }
+    const QString engineConfig = process.processEnvironment().value(QStringLiteral("CU_CONFIG_DIR"));
+    if (!engineConfig.isEmpty()) mounts.append(QJsonObject{{QStringLiteral("source"), engineConfig}});
+    QJsonObject config{{QStringLiteral("runtime_dir"), compositor.runtimeDir},
+                       {QStringLiteral("home_dir"), compositor.homeDir},
+                       {QStringLiteral("command"), command},
+                       {QStringLiteral("environment"), environment},
+                       {QStringLiteral("read_only_paths"), assets},
+                       {QStringLiteral("mounts"), mounts},
+                       {QStringLiteral("policy_file"), compositor.policyFile},
+                       {QStringLiteral("working_directory"), compositor.homeDir}};
+    config.insert(QStringLiteral("diagnostic_file"), compositor.policyFile +
+        (port ? QStringLiteral(".engine%1.blocked.json").arg(port) : QStringLiteral(".sway.blocked.json")));
+    if (port) {
+        config.insert(QStringLiteral("relay_port"), port);
+        config.insert(QStringLiteral("engine_socket"), engineSocket);
+    }
+    QSaveFile file(configPath);
+    const QByteArray bytes = QJsonDocument(config).toJson(QJsonDocument::Compact);
+    if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
+        file.write(bytes) != bytes.size() || !file.commit())
+        return fail(QStringLiteral("cannot write private desktop launch configuration"));
+    process.setProgram(QStringLiteral("/usr/bin/python3"));
+    process.setArguments({m_opts.sandboxRunner, QStringLiteral("--config"), configPath});
+    // The host supervisor needs only system runtime assets, never daemon or provider environment.
+    QProcessEnvironment supervisor;
+    supervisor.insert(QStringLiteral("PATH"), QStringLiteral("/usr/bin:/bin"));
+    supervisor.insert(QStringLiteral("CINDRO_DESKTOP_SCOPE"), QString::fromUtf8(compositor.scope));
+    const QString hostProxy = qEnvironmentVariable("CINDRO_DESKTOP_HOST_PROXY");
+    if (!hostProxy.isEmpty()) supervisor.insert(QStringLiteral("CINDRO_DESKTOP_HOST_PROXY"), hostProxy);
+    process.setProcessEnvironment(supervisor);
+    return true;
+}
+
+bool AgentDesktop::authorizeNetwork(const QString &sessionId, const QUrl &url)
+{
+    const auto desk = m_desks.find(sessionId);
+    if (desk == m_desks.end() || !desk->second->info.isolated ||
+        (url.scheme() != QStringLiteral("http") && url.scheme() != QStringLiteral("https")) ||
+        !url.userInfo().isEmpty() || url.host().isEmpty()) return false;
+    const int port = url.port(url.scheme() == QStringLiteral("https") ? 443 : 80);
+    if (port != 80 && port != 443) return false;
+    const QString path = desk->second->compositor->policyFile;
+    QFile previous(path);
+    QJsonArray destinations;
+    if (previous.open(QIODevice::ReadOnly)) {
+        const auto policy = QJsonDocument::fromJson(previous.readAll()).object();
+        if (policy.value(QStringLiteral("expires_at")).toInteger() > QDateTime::currentMSecsSinceEpoch())
+            destinations = policy.value(QStringLiteral("destinations")).toArray();
+    }
+    const QString host = QString::fromLatin1(QUrl::toAce(url.host())).toLower();
+    const QJsonObject destination{{QStringLiteral("host"), host}, {QStringLiteral("port"), port}};
+    if (!destinations.contains(destination)) {
+        if (destinations.size() >= 64) return false;
+        destinations.append(destination);
+    }
+    QSaveFile file(path);
+    const QByteArray bytes = QJsonDocument(QJsonObject{{QStringLiteral("destinations"), destinations},
+        {QStringLiteral("expires_at"), QDateTime::currentMSecsSinceEpoch() + 15 * 60 * 1000}}).toJson(QJsonDocument::Compact);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
+}
+
+void AgentDesktop::revokeNetwork(const QString &sessionId)
+{
+    const auto desk = m_desks.find(sessionId);
+    if (desk == m_desks.end()) return;
+    QSaveFile file(desk->second->compositor->policyFile);
+    if (file.open(QIODevice::WriteOnly) && file.write("{\"destinations\":[]}") > 0) file.commit();
+}
+
+QJsonObject AgentDesktop::networkDiagnostics(const QString &sessionId) const
+{
+    const auto desk = m_desks.find(sessionId);
+    if (desk == m_desks.end()) return {};
+    const QFileInfo policy(desk->second->compositor->policyFile);
+    QJsonArray blocked;
+    static const QRegularExpression host(QStringLiteral("\\A[A-Za-z0-9._:-]{1,253}\\z"));
+    for (const QString &name : policy.dir().entryList({policy.fileName() + QStringLiteral(".*.blocked.json")}, QDir::Files | QDir::NoSymLinks)) {
+        QFile file(policy.dir().filePath(name));
+        if (!file.open(QIODevice::ReadOnly) || file.size() > 65536) continue;
+        const auto document = QJsonDocument::fromJson(file.readAll());
+        const auto records = document.isArray() ? document.array() : document.object().value(QStringLiteral("blocked")).toArray();
+        for (const auto &entry : records) {
+            const auto record = entry.toObject();
+            if (!host.match(record.value(QStringLiteral("host")).toString()).hasMatch() ||
+                QDateTime::currentMSecsSinceEpoch() - record.value(QStringLiteral("at")).toInteger() > 3600000) continue;
+            blocked.append(QJsonObject{{QStringLiteral("host"), record.value(QStringLiteral("host"))},
+                {QStringLiteral("port"), record.value(QStringLiteral("port"))},
+                {QStringLiteral("reason"), record.value(QStringLiteral("reason"))},
+                {QStringLiteral("at"), record.value(QStringLiteral("at"))}});
+            if (blocked.size() == 64) return {{QStringLiteral("blocked_domains"), blocked}};
+        }
+    }
+    return {{QStringLiteral("blocked_domains"), blocked}};
+}
+
+void AgentDesktop::setWorkspaceMounts(const QString &sessionId, const QMap<QString, bool> &mounts,
+                                     const QMap<QString, QString> &sources)
+{
+    if (m_workspaceMounts.value(sessionId) == mounts && m_workspaceSources.value(sessionId) == sources) return;
+    m_workspaceMounts.insert(sessionId, mounts);
+    m_workspaceSources.insert(sessionId, sources);
+    if (m_startingSessions.contains(sessionId)) m_cancelledStarts.insert(sessionId);
+    const auto current = m_desks.find(sessionId);
+    if (current == m_desks.end() || (current->second->compositor->workspaceMounts == mounts &&
+                                   current->second->compositor->workspaceSources == sources)) return;
+    stopOwner(sessionId);
+}
+
 int AgentDesktop::nextPort() const
 {
     int p = m_opts.basePort;
@@ -234,25 +428,23 @@ void AgentDesktop::killProc(QProcess *p, int graceMs)
     if (!p)
         return;
     p->disconnect();
-    if (p->state() != QProcess::NotRunning) {
-        // Frozen engine launchers can exit before the child that owns the
-        // listening socket. These processes are started in private Unix
-        // sessions. Signal that group as well as waiting on the QProcess.
-        const pid_t pid = pid_t(p->processId());
-        const bool privateGroup = pid > 1 && ::getpgid(pid) == pid;
-        if (privateGroup)
-            ::kill(-pid, SIGTERM);
-        else
-            p->terminate();
-        const bool stopped = p->waitForFinished(graceMs);
-        if (privateGroup)
-            ::kill(-pid, SIGKILL);
-        else if (!stopped)
-            p->kill();
-        if (!stopped)
-            p->waitForFinished(graceMs);
+    if (p->state() == QProcess::NotRunning) {
+        p->deleteLater();
+        return;
     }
-    p->deleteLater();
+    const pid_t pid = pid_t(p->processId());
+    const bool privateGroup = pid > 1 && ::getpgid(pid) == pid;
+    if (privateGroup) ::kill(-pid, SIGTERM);
+    else p->terminate();
+    // Keep shutdown off the daemon thread. The cgroup destructor also kills
+    // hostile/detached descendants; this timer owns only the exact launcher.
+    p->setParent(QCoreApplication::instance());
+    QObject::connect(p, &QProcess::finished, p, &QObject::deleteLater);
+    QTimer::singleShot(qMax(1, graceMs), p, [p, pid, privateGroup] {
+        if (p->state() == QProcess::NotRunning) return;
+        if (privateGroup && pid > 1) ::kill(-pid, SIGKILL);
+        p->kill();
+    });
 }
 
 bool AgentDesktop::Compositor::freeze(bool on)
@@ -305,169 +497,13 @@ bool AgentDesktop::Compositor::writeBrowserPairings() const
 AgentDesktop::Compositor::~Compositor()
 {
     freeze(false);
-    const QString lock = profileDir + QStringLiteral("/SingletonLock");
-    if (!profileDir.isEmpty() && QFileInfo(lock).isSymLink() && process &&
-        process->state() == QProcess::Running && !swaysock.isEmpty()) {
-        // Give applications on this desktop a normal close before disconnecting
-        // the display. Chromium flushes the profile and releases its lock.
-        QProcess close;
-        close.start(QStringLiteral("swaymsg"), {QStringLiteral("-s"), swaysock, QStringLiteral("[all] kill")});
-        if (close.waitForFinished(750) && close.exitCode() == 0) {
-            QElapsedTimer wait;
-            wait.start();
-            while (wait.elapsed() < 1500 && QFileInfo(lock).isSymLink())
-                QThread::msleep(25);
-        }
-    }
     killProc(process);
     if (!runtimeDir.isEmpty())
         QDir(runtimeDir).removeRecursively();
     if (!confPath.isEmpty())
         QFile::remove(confPath);
-}
-
-bool AgentDesktop::discoverSockets(Compositor &c, int timeoutMs)
-{
-    // The nested sway, launched with its OWN isolated XDG_RUNTIME_DIR
-    // (c.runtimeDir), creates wayland-N + wayland-N.lock and
-    // sway-ipc.<uid>.<pid>.sock. The private runtime directory belongs to a
-    // single compositor, even when several session engines use it.
-    QElapsedTimer clock;
-    clock.start();
-    while (clock.elapsed() < timeoutMs) {
-        if (c.process && c.process->state() == QProcess::NotRunning)
-            return false; // sway died during startup
-        QDir rd(c.runtimeDir);
-        const QStringList ipc = rd.entryList({QStringLiteral("sway-ipc.*.sock")},
-                                             QDir::System | QDir::Files);
-        if (!ipc.isEmpty()) {
-            c.swaysock = rd.absoluteFilePath(ipc.first());
-            const QRegularExpression re(QStringLiteral("sway-ipc\\.\\d+\\.(\\d+)\\.sock"));
-            const auto m = re.match(ipc.first());
-            if (m.hasMatch())
-                c.pid = m.captured(1).toLongLong();
-        }
-        // The wayland display socket is wayland-N (skip the .lock companion).
-        const QStringList wl = rd.entryList({QStringLiteral("wayland-*")},
-                                            QDir::System | QDir::Files);
-        for (const QString &name : wl) {
-            if (name.endsWith(QStringLiteral(".lock")))
-                continue;
-            c.waylandDisplay = name;
-        }
-        if (!c.swaysock.isEmpty() && !c.waylandDisplay.isEmpty())
-            return true;
-
-        QEventLoop loop;
-        QTimer::singleShot(150, &loop, &QEventLoop::quit);
-        loop.exec();
-    }
-    return false;
-}
-
-bool AgentDesktop::waitForHeadlessOutput(const Compositor &c, int timeoutMs)
-{
-    QElapsedTimer clock;
-    clock.start();
-    while (clock.elapsed() < timeoutMs) {
-        QProcess sm;
-        sm.setProgram(QStringLiteral("swaymsg"));
-        sm.setArguments({QStringLiteral("-s"), c.swaysock,
-                         QStringLiteral("-t"), QStringLiteral("get_outputs")});
-        sm.start();
-        if (sm.waitForFinished(3000) && sm.exitCode() == 0) {
-            const QByteArray out = sm.readAllStandardOutput();
-            const QJsonDocument doc = QJsonDocument::fromJson(out);
-            for (const QJsonValue &v : doc.array()) {
-                if (v.toObject().value(QStringLiteral("name")).toString()
-                        .compare(QStringLiteral("HEADLESS-1"), Qt::CaseInsensitive) == 0)
-                    return true;
-            }
-        }
-        QEventLoop loop;
-        QTimer::singleShot(200, &loop, &QEventLoop::quit);
-        loop.exec();
-    }
-    return false;
-}
-
-bool AgentDesktop::waitForEngineHealth(const Desk &d, int timeoutMs)
-{
-    QNetworkAccessManager nam;
-    // Build the URL from the desk's own port — the desk is NOT yet registered in
-    // m_desks during ensure(), so engineBase()/info() would return empty here.
-    const QString url =
-        QStringLiteral("http://127.0.0.1:%1/health").arg(d.info.port);
-    QElapsedTimer clock;
-    clock.start();
-    while (clock.elapsed() < timeoutMs) {
-        if (d.engine && d.engine->state() == QProcess::NotRunning)
-            return false; // engine exited early
-        QNetworkRequest rq{QUrl(url)};
-        rq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        QNetworkReply *reply = nam.get(rq);
-        QEventLoop loop;
-        QTimer t;
-        t.setSingleShot(true);
-        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        QObject::connect(&t, &QTimer::timeout, &loop, [&]() {
-            reply->abort();
-            loop.quit();
-        });
-        t.start(1000);
-        loop.exec();
-        const bool ok = reply->isFinished() &&
-                        reply->error() == QNetworkReply::NoError &&
-                        reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
-        reply->deleteLater();
-        if (ok)
-            return true;
-        QEventLoop wait;
-        QTimer::singleShot(300, &wait, &QEventLoop::quit);
-        wait.exec();
-    }
-    return false;
-}
-
-bool AgentDesktop::waitForEngineReady(const Desk &d, int timeoutMs)
-{
-    QNetworkAccessManager nam;
-    const QString url =
-        QStringLiteral("http://127.0.0.1:%1/ready").arg(d.info.port);
-    QElapsedTimer clock;
-    clock.start();
-    while (clock.elapsed() < timeoutMs) {
-        if (d.engine && d.engine->state() == QProcess::NotRunning)
-            return false; // engine exited early
-        QNetworkRequest rq{QUrl(url)};
-        rq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        if (!d.info.bearer.isEmpty())
-            rq.setRawHeader("Authorization", QByteArray("Bearer ") + d.info.bearer.toUtf8());
-        QNetworkReply *reply = nam.get(rq);
-        QEventLoop loop;
-        QTimer t;
-        t.setSingleShot(true);
-        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        QObject::connect(&t, &QTimer::timeout, &loop, [&]() {
-            reply->abort();
-            loop.quit();
-        });
-        // The /ready grab can take a moment on a cold compositor; allow it.
-        t.start(5000);
-        loop.exec();
-        const bool ok = reply->isFinished() &&
-                        reply->error() == QNetworkReply::NoError &&
-                        reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
-        const QJsonObject result = QJsonDocument::fromJson(reply->readAll()).object();
-        reply->deleteLater();
-        if (ok && result.value(QStringLiteral("ready")).toBool() &&
-            result.value(QStringLiteral("session_id")).toString() == d.info.sessionId)
-            return true;
-        QEventLoop wait;
-        QTimer::singleShot(350, &wait, &QEventLoop::quit);
-        wait.exec();
-    }
-    return false;
+    if (!sandboxConfig.isEmpty()) QFile::remove(sandboxConfig);
+    if (!policyFile.isEmpty()) QFile::remove(policyFile);
 }
 
 bool AgentDesktop::changeResourceBudget(const DesktopBudget &budget, QString *error)
@@ -536,6 +572,8 @@ bool AgentDesktop::suspendSession(const QString &sessionId)
         !desk->second->compositor->freeze(true))
         return false;
     m_pool.suspended(owner);
+    for (const auto &[sid, entry] : m_desks)
+        if (entry->info.ownerKey == owner) emit desktopChanged(sid);
     return true;
 }
 
@@ -583,42 +621,122 @@ AgentDesktopInfo AgentDesktop::ensureForBot(const QString &sessionId, const QStr
 AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QString &botId,
                                             const QString &trustDomain, QString *err)
 {
+    AgentDesktopInfo result;
+    QEventLoop wait;
+    bool complete = false;
+    ensureForBotAsync(sessionId, botId, trustDomain, [&](AgentDesktopInfo info, QString error) {
+        result = info;
+        if (err) *err = error;
+        complete = true;
+        wait.quit();
+    });
+    if (!complete) wait.exec();
+    return result;
+}
+
+void AgentDesktop::ensureForBotAsync(const QString &sessionId, const QString &botId,
+                                     const QString &trustDomain, Completion done)
+{
+    if (m_destroying) return;
+    if (!safeSegment(sessionId) || (!botId.isEmpty() && (!safeSegment(botId) || !safeSegment(trustDomain)))) {
+        done({}, QStringLiteral("invalid desktop identity")); return;
+    }
+    if (m_startWaiters.contains(sessionId)) {
+        m_startWaiters[sessionId].append(std::move(done));
+        return;
+    }
+    const QString owner = botId.isEmpty() ? sessionId : botId + QLatin1Char(':') + trustDomain;
+    if (m_startingOwners.contains(owner)) {
+        AgentDesktopInfo waiting = info(sessionId);
+        waiting.sessionId = sessionId;
+        waiting.ownerKey = owner;
+        waiting.state = QStringLiteral("starting");
+        m_status.insert(sessionId, waiting);
+        m_startWaiters[sessionId].append(std::move(done));
+        auto connection = std::make_shared<QMetaObject::Connection>();
+        *connection = connect(this, &AgentDesktop::provisioned, this,
+            [this, connection, owner, sessionId, botId, trustDomain](const QString &key) mutable {
+                if (key != owner) return;
+                disconnect(*connection);
+                const auto callbacks = m_startWaiters.take(sessionId);
+                if (m_cancelledStarts.remove(sessionId)) {
+                    for (const auto &callback : callbacks) callback({}, QStringLiteral("desktop startup canceled"));
+                    return;
+                }
+                ensureForBotAsync(sessionId, botId, trustDomain,
+                    [callbacks](AgentDesktopInfo info, QString error) {
+                        for (const auto &callback : callbacks) callback(info, error);
+                    });
+            });
+        return;
+    }
+    m_cancelledStarts.remove(sessionId);
+    m_startWaiters[sessionId].append(std::move(done));
+    AgentDesktopInfo starting = info(sessionId);
+    starting.sessionId = sessionId;
+    starting.ownerKey = owner;
+    starting.state = QStringLiteral("starting");
+    m_status.insert(sessionId, starting);
+    emit desktopChanged(sessionId);
+    auto task = provisionDesktop(sessionId, botId, trustDomain,
+        [this, sessionId, owner](AgentDesktopInfo info, QString error) {
+            QTimer::singleShot(0, this, [this, sessionId, owner, info, error] {
+                const auto callbacks = m_startWaiters.take(sessionId);
+                emit desktopChanged(sessionId);
+                emit provisioned(owner);
+                for (const auto &callback : callbacks) callback(info, error);
+            });
+        });
+    m_operations.insert(sessionId, task.handle);
+    task.handle.promise().finished = [this, sessionId] { m_operations.remove(sessionId); };
+    task.handle.promise().failed = [this, sessionId] {
+        m_lastError = QStringLiteral("unexpected desktop provisioning failure");
+        const auto callbacks = m_startWaiters.take(sessionId);
+        for (const auto &callback : callbacks) callback({}, m_lastError);
+    };
+    task.handle.resume();
+}
+
+DesktopTask AgentDesktop::provisionDesktop(QString sessionId, QString botId,
+                                            QString trustDomain, Completion done)
+{
+
     m_lastError.clear();
-    if (err)
-        err->clear();
     auto fail = [&](const QString &message) -> AgentDesktopInfo {
         m_lastError = message;
-        if (err)
-            *err = message;
+        AgentDesktopInfo failed;
+        failed.sessionId = sessionId;
+        failed.state = QStringLiteral("failed");
+        failed.diagnostic = message;
+        m_status.insert(sessionId, failed);
+        done({}, message);
         return {};
     };
     if (!safeSegment(sessionId))
-        return fail(QStringLiteral("invalid desktop session id"));
+        { fail(QStringLiteral("invalid desktop session id")); co_return; }
     if (!QDir().mkpath(dataDir()) || !privateChild(dataDir(), QStringLiteral("agent")))
-        return fail(QStringLiteral("cannot create private desktop runtime configuration"));
+        { fail(QStringLiteral("cannot create private desktop runtime configuration")); co_return; }
 
     const bool persistent = !botId.isEmpty();
     const QString ownerKey = persistent ? botId + QLatin1Char(':') + trustDomain : sessionId;
     const AgentDesktopInfo existing = info(sessionId);
     if (existing.up && existing.ownerKey == ownerKey) {
         m_pool.touch(ownerKey);
-        return existing;
+        m_status.remove(sessionId);
+        done(existing, {});
+        co_return;
     }
     if (m_startingSessions.contains(sessionId) || m_startingOwners.contains(ownerKey))
-        return fail(QStringLiteral("desktop_busy: desktop already provisioning"));
-    if (existing.suspended && existing.ownerKey == ownerKey) {
-        if (!reserveActiveSlot(ownerKey))
-            return fail(QStringLiteral("desktop_busy: all desktops are busy or being viewed"));
-        if (!m_desks.at(sessionId)->compositor->freeze(false)) {
-            m_pool.suspended(ownerKey);
-            return fail(QStringLiteral("desktop_busy: could not resume the bot desktop"));
-        }
-        return info(sessionId);
-    }
-    if (m_desks.contains(sessionId))
-        teardown(sessionId);
-    if (!reserveActiveSlot(ownerKey))
-        return fail(QStringLiteral("desktop_busy: all desktops are busy or being viewed"));
+        { fail(QStringLiteral("desktop_busy: desktop already provisioning")); co_return; }
+    const bool resume = existing.suspended && existing.ownerKey == ownerKey &&
+        m_desks.contains(sessionId) && !m_desks.at(sessionId)->compositor->retired &&
+        m_desks.at(sessionId)->compositor->workspaceMounts == m_workspaceMounts.value(sessionId) &&
+        m_desks.at(sessionId)->compositor->workspaceSources == m_workspaceSources.value(sessionId);
+    if (m_desks.contains(sessionId) && !resume) teardown(sessionId);
+    m_cancelledStarts.remove(sessionId);
+    QElapsedTimer startup;
+    startup.start();
+    auto aborted = [&] { return m_cancelledStarts.contains(sessionId) || startup.elapsed() >= m_opts.startupTimeoutMs; };
     m_startingOwners.insert(ownerKey);
     m_startingSessions.insert(sessionId);
     const auto startGuard = qScopeGuard([&] {
@@ -628,10 +746,24 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         const auto it = m_compositors.find(ownerKey);
         if (it == m_compositors.end() || it->second.expired()) {
             m_pool.remove(ownerKey);
-            if (it != m_compositors.end())
-                m_compositors.erase(it);
+            if (it != m_compositors.end()) m_compositors.erase(it);
         }
     });
+    // Waiting for an occupied pool is timer-driven; other bots and RPCs continue.
+    while (!reserveActiveSlot(ownerKey)) {
+        if (aborted()) { fail(QStringLiteral("desktop_busy: active computers remain protected; startup wait timed out or was canceled")); co_return; }
+        co_await DesktopDelay{this, 100};
+    }
+    if (aborted()) { fail(QStringLiteral("desktop startup canceled or timed out")); co_return; }
+    if (resume) {
+        if (!m_desks.contains(sessionId) || !m_desks.at(sessionId)->compositor->freeze(false)) {
+            m_pool.suspended(ownerKey);
+            fail(QStringLiteral("desktop_busy: could not resume the bot desktop")); co_return;
+        }
+        m_status.remove(sessionId);
+        done(info(sessionId), {});
+        co_return;
+    }
 
     QString profileDir;
     QString downloadsDir;
@@ -640,12 +772,12 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
     if (persistent) {
         const QString root = dataDir() + QStringLiteral("/desktops");
         if (!privateChild(dataDir(), QStringLiteral("desktops")) || !privateChild(root, botId))
-            return fail(QStringLiteral("cannot create the bot desktop directory"));
+            { fail(QStringLiteral("cannot create the bot desktop directory")); co_return; }
         const QString botDir = root + QLatin1Char('/') + botId;
         for (const QString &name : {QStringLiteral("profile"), QStringLiteral("downloads"),
                                     QStringLiteral("scratch"), QStringLiteral("state")}) {
             if (!privateChild(botDir, name) || !privateChild(botDir + QLatin1Char('/') + name, trustDomain))
-                return fail(QStringLiteral("cannot create bot desktop storage: ") + name);
+                { fail(QStringLiteral("cannot create bot desktop storage: ") + name); co_return; }
         }
         profileDir = botDir + QStringLiteral("/profile/") + trustDomain;
         downloadsDir = botDir + QStringLiteral("/downloads/") + trustDomain;
@@ -659,7 +791,7 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
     d.info.ownerKey = ownerKey;
     d.info.width = m_opts.width;
     d.info.height = m_opts.height;
-    const QString browserToken = persistent ? genBearer() : QString();
+    const QString browserToken = genBearer();
     auto cleanup = qScopeGuard([&] {
         killProc(d.engine);
         if (!d.configDir.isEmpty())
@@ -680,7 +812,7 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
     if (d.info.port == 0) {
         d.info.port = nextPort();
         if (d.info.port == 0)
-            return fail(QStringLiteral("no free loopback port for the desktop engine"));
+            { fail(QStringLiteral("no free loopback port for the desktop engine")); co_return; }
         d.info.bearer = genBearer();
         m_reserved.emplace(sessionId, std::make_pair(d.info.port, d.info.bearer));
     }
@@ -689,29 +821,84 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
     // Many session engines can share one bot's display. Each still carries a
     // distinct session ID for policy, tool events and the approval registry.
     d.compositor = m_compositors[ownerKey].lock();
+    if (d.compositor && (d.compositor->retired || d.compositor->workspaceMounts != m_workspaceMounts.value(sessionId) ||
+                         d.compositor->workspaceSources != m_workspaceSources.value(sessionId))) {
+        if (d.compositor->process->state() != QProcess::NotRunning ||
+            (d.compositor->resources.active() && !d.compositor->resources.empty())) {
+            fail(QStringLiteral("desktop_busy: the prior desktop is stopping; retry after it has closed")); co_return;
+        }
+        d.compositor.reset();
+    }
     if (d.compositor && !d.compositor->freeze(false)) {
         m_pool.suspended(ownerKey);
-        return fail(QStringLiteral("desktop_busy: could not resume the bot desktop"));
+        { fail(QStringLiteral("desktop_busy: could not resume the bot desktop")); co_return; }
     }
     if (!d.compositor || d.compositor->process->state() == QProcess::NotRunning) {
         d.compositor = std::make_shared<Compositor>();
         Compositor &c = *d.compositor;
         c.profileDir = profileDir;
+        c.workspaceMounts = m_workspaceMounts.value(sessionId);
+        c.workspaceSources = m_workspaceSources.value(sessionId);
+        if (persistent) c.storageMounts = {profileDir, downloadsDir, scratchDir, stateDir};
         const QByteArray digest = QCryptographicHash::hash(ownerKey.toUtf8(), QCryptographicHash::Sha256);
         QTemporaryDir runtime(runtimeRoot() + QStringLiteral("/jarvis-agent-desk-") +
                               QString::fromLatin1(digest.toHex().left(16)) + QStringLiteral("-XXXXXX"));
         if (!runtime.isValid())
-            return fail(QStringLiteral("cannot create a private desktop runtime directory"));
+            { fail(QStringLiteral("cannot create a private desktop runtime directory")); co_return; }
         runtime.setAutoRemove(false);
         c.runtimeDir = runtime.path();
         c.scope = c.runtimeDir.toUtf8();
+        const QString homeParent = persistent ? stateDir : c.runtimeDir;
+        if (!privateChild(homeParent, QStringLiteral("home"))) {
+            fail(QStringLiteral("cannot create private desktop home")); co_return;
+        }
+        c.homeDir = homeParent + QStringLiteral("/home");
+        if (!persistent) {
+            for (const QString &name : {QStringLiteral("profile"), QStringLiteral("downloads"), QStringLiteral("scratch"), QStringLiteral("state")})
+                if (!privateChild(c.runtimeDir, name)) { fail(QStringLiteral("cannot create temporary desktop storage")); co_return; }
+            profileDir = c.runtimeDir + QStringLiteral("/profile");
+            downloadsDir = c.runtimeDir + QStringLiteral("/downloads");
+            scratchDir = c.runtimeDir + QStringLiteral("/scratch");
+            stateDir = c.runtimeDir + QStringLiteral("/state");
+            c.profileDir = profileDir;
+        }
         const QString runtimeId = QFileInfo(c.runtimeDir).fileName().mid(QStringLiteral("jarvis-agent-").size());
+        const QString authority = dataDir() + QStringLiteral("/agent/network-") + runtimeId;
+        c.policyFile = authority + QStringLiteral(".json");
+        QSaveFile policy(c.policyFile);
+        if (!policy.open(QIODevice::WriteOnly) || policy.write("{\"destinations\":[]}") < 0 || !policy.commit()) {
+            fail(QStringLiteral("cannot initialize desktop network policy")); co_return;
+        }
         c.confPath = writeSwayConf(runtimeId, d.info.width, d.info.height);
         if (c.confPath.isEmpty())
-            return fail(QStringLiteral("cannot write nested sway configuration"));
+            { fail(QStringLiteral("cannot write nested sway configuration")); co_return; }
         c.process = new QProcess(this);
+        boundedDiagnostics(c.process);
+        connect(c.process, &QProcess::finished, this, [this, ownerKey, launcher = c.process] {
+            QStringList affected;
+            QString diagnostic = QStringLiteral("The desktop stopped unexpectedly. Reopen it to recover its saved profile and files.");
+            for (const auto &[sid, entry] : m_desks) {
+                if (entry->info.ownerKey != ownerKey || entry->compositor->process != launcher) continue;
+                affected << sid;
+                const auto events = entry->compositor->resources.usage().value(QStringLiteral("memory_events")).toObject();
+                if (events.value(QStringLiteral("oom_kill")).toInteger() > 0)
+                    diagnostic = QStringLiteral("The desktop exceeded its memory budget. Close applications or increase its budget, then reopen it.");
+            }
+            for (const QString &sid : affected) {
+                revokeNetwork(sid);
+                teardown(sid);
+                AgentDesktopInfo failed;
+                failed.sessionId = sid;
+                failed.ownerKey = ownerKey;
+                failed.state = QStringLiteral("failed");
+                failed.diagnostic = diagnostic;
+                m_status.insert(sid, failed);
+                emit desktopChanged(sid);
+            }
+        });
         c.process->setUnixProcessParameters(QProcess::UnixProcessFlag::CreateNewSession);
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        QProcessEnvironment env = m_requireIsolation ? QProcessEnvironment{} : QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("PATH"), QStringLiteral("/usr/bin:/bin"));
         ControlTokens::scrubChildEnvironment(env);
         env.remove(QStringLiteral("PYTHONPATH"));
         env.remove(QStringLiteral("DISPLAY"));
@@ -727,6 +914,7 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         // This is only a compositor-discovery marker. Policy attribution comes
         // from the engine environment and always uses the actual session ID.
         env.insert(QStringLiteral("JARVIS_AGENT_SESSION"), sessionId);
+        if (m_requireIsolation) env.insert(QStringLiteral("CINDRO_DESKTOP_RELAY_WATCH"), QStringLiteral("1"));
         if (persistent) {
             QSaveFile userDirs(stateDir + QStringLiteral("/user-dirs.dirs"));
             QString escaped = downloadsDir;
@@ -735,29 +923,71 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
             const QByteArray contents = QStringLiteral("XDG_DOWNLOAD_DIR=\"%1\"\n").arg(escaped).toUtf8();
             if (!userDirs.open(QIODevice::WriteOnly) || userDirs.write(contents) != contents.size() ||
                 !userDirs.commit())
-                return fail(QStringLiteral("cannot configure the bot downloads directory"));
+                { fail(QStringLiteral("cannot configure the bot downloads directory")); co_return; }
             env.insert(QStringLiteral("XDG_CONFIG_HOME"), stateDir);
             env.insert(QStringLiteral("JARVIS_DESKTOP_SCRATCH_DIR"), scratchDir);
             c.process->setWorkingDirectory(scratchDir);
         }
+        if (m_requireIsolation) {
+            env.insert(QStringLiteral("HOME"), c.homeDir);
+            env.insert(QStringLiteral("XDG_DATA_HOME"), c.homeDir + QStringLiteral("/.local/share"));
+            env.insert(QStringLiteral("XDG_CACHE_HOME"), c.homeDir + QStringLiteral("/.cache"));
+            env.insert(QStringLiteral("SHELL"), QStringLiteral("/bin/bash"));
+        }
         c.process->setProcessEnvironment(env);
-        c.process->setProgram(m_opts.swayProgram);
-        c.process->setArguments({QStringLiteral("-c"), c.confPath});
+        if (m_requireIsolation) {
+            c.process->setProgram(QStringLiteral("/usr/bin/dbus-run-session"));
+            const QString sway = QFileInfo(m_opts.swayProgram).isAbsolute() ? m_opts.swayProgram : QStandardPaths::findExecutable(m_opts.swayProgram);
+            c.process->setArguments({QStringLiteral("--"), sway, QStringLiteral("-c"), c.confPath});
+        } else {
+            c.process->setProgram(m_opts.swayProgram);
+            c.process->setArguments({QStringLiteral("-c"), c.confPath});
+        }
         c.process->setStandardInputFile(QProcess::nullDevice());
+        if (m_requireIsolation) {
+            c.sandboxConfig = dataDir() + QStringLiteral("/agent/sandbox-") + runtimeId + QStringLiteral(".json");
+            QString error;
+            if (!wrapSandbox(*c.process, c, c.sandboxConfig, 0, {}, &error)) { fail(error); co_return; }
+        }
         if (m_requireResources) {
             QString error;
             if (!c.resources.create(QStringLiteral("desktop-") + runtimeId, m_budget, &error) ||
-                !c.resources.attach(*c.process, &error))
-                return fail(error);
+                !(m_requireIsolation ? c.resources.attachIsolated(*c.process, &error) : c.resources.attach(*c.process, &error)))
+                { fail(error); co_return; }
         }
         c.process->start();
-        if (!c.process->waitForStarted(5000))
-            return fail(QStringLiteral("nested sway failed to start: ") + c.process->errorString());
+        while (c.process->state() == QProcess::Starting && !aborted())
+            co_await DesktopDelay{this, 25};
+        if (c.process->state() != QProcess::Running || aborted()) {
+            if (aborted()) { fail(QStringLiteral("desktop startup canceled or timed out")); co_return; }
+            fail(QStringLiteral("nested sway failed to start: ") + c.process->errorString() +
+                 QStringLiteral(": ") + QString::fromUtf8(c.process->property("desktop_stderr").toByteArray())); co_return;
+        }
         m_compositors[ownerKey] = d.compositor;
-        if (!discoverSockets(c, qMin(m_opts.startupTimeoutMs, 10000)))
-            return fail(QStringLiteral("nested sway: could not discover wayland/ipc sockets"));
-        if (!waitForHeadlessOutput(c, qMin(m_opts.startupTimeoutMs, 8000)))
-            return fail(QStringLiteral("nested sway: HEADLESS-1 output never appeared"));
+        while (!aborted() && c.process->state() == QProcess::Running) {
+            const QDir runtime(c.runtimeDir);
+            const auto ipc = runtime.entryList({QStringLiteral("sway-ipc.*.sock")}, QDir::System | QDir::Files);
+            const auto wayland = runtime.entryList({QStringLiteral("wayland-*")}, QDir::System | QDir::Files);
+            if (!ipc.isEmpty()) c.swaysock = runtime.absoluteFilePath(ipc.first());
+            for (const QString &name : wayland)
+                if (!name.endsWith(QStringLiteral(".lock"))) c.waylandDisplay = name;
+            if (!c.swaysock.isEmpty() && !c.waylandDisplay.isEmpty()) break;
+            co_await DesktopDelay{this, 75};
+        }
+        if (aborted() || c.swaysock.isEmpty() || c.waylandDisplay.isEmpty()) {
+            fail(QStringLiteral("nested sway: socket startup timed out or canceled: ") +
+                 QString::fromUtf8(c.process->property("desktop_stderr").toByteArray())); co_return;
+        }
+        c.pid = c.process->processId();
+        // Socket discovery is followed by authenticated /ready's real screenshot.
+        // It proves the output is usable without running blocking swaymsg probes.
+
+    }
+    if (!persistent) {
+        profileDir = d.compositor->runtimeDir + QStringLiteral("/profile");
+        downloadsDir = d.compositor->runtimeDir + QStringLiteral("/downloads");
+        scratchDir = d.compositor->runtimeDir + QStringLiteral("/scratch");
+        stateDir = d.compositor->runtimeDir + QStringLiteral("/state");
     }
     d.info.waylandDisplay = d.compositor->waylandDisplay;
     d.info.swaysock = d.compositor->swaysock;
@@ -770,15 +1000,17 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
     d.configDir = dataDir() + QStringLiteral("/agent/cu-") + sessionId;
     if (!privateChild(dataDir() + QStringLiteral("/agent"), QStringLiteral("cu-") + sessionId)) {
         d.configDir.clear();
-        return fail(QStringLiteral("cannot create a private engine configuration directory"));
+        { fail(QStringLiteral("cannot create a private engine configuration directory")); co_return; }
     }
     d.engine = new QProcess(this);
+    boundedDiagnostics(d.engine);
     d.engine->setUnixProcessParameters(QProcess::UnixProcessFlag::CreateNewSession);
     {
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        ControlTokens::scrubChildEnvironment(env); // E44.01: engine gets the ENGINE token only
+        QProcessEnvironment env = m_requireIsolation ? QProcessEnvironment{} : QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("PATH"), QStringLiteral("/usr/bin:/bin"));
+        ControlTokens::scrubChildEnvironment(env); // no Core credential enters an isolated desktop
         env.remove(QStringLiteral("PYTHONPATH")); // host 3.14 PYTHONPATH breaks the venv
-        if (m_opts.daemonControlPort > 0) {
+        if (!m_requireIsolation && m_opts.daemonControlPort > 0) {
             env.insert(QStringLiteral("JARVIS_CONTROL_HOST"), QStringLiteral("127.0.0.1"));
             env.insert(QStringLiteral("JARVIS_CONTROL_PORT"), QString::number(m_opts.daemonControlPort));
         }
@@ -798,17 +1030,45 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         env.insert(QStringLiteral("WAYLAND_DISPLAY"), d.info.waylandDisplay);
         env.insert(QStringLiteral("SWAYSOCK"), d.info.swaysock);
         // An isolated engine consumes its own credentials and binds loopback.
-        env.insert(QStringLiteral("CU_CONFIG_DIR"), d.configDir);
+        if (m_requireIsolation && !privateChild(d.configDir, QStringLiteral("engine"))) {
+            fail(QStringLiteral("cannot create private engine state")); co_return;
+        }
+        env.insert(QStringLiteral("CU_CONFIG_DIR"), m_requireIsolation ? d.configDir + QStringLiteral("/engine") : d.configDir);
         env.insert(QStringLiteral("COMPUTER_USE_PORT"), QString::number(d.info.port));
         env.insert(QStringLiteral("COMPUTER_USE_BEARER"), d.info.bearer);
+        if (m_requireIsolation) {
+            const QString jobs = QStringLiteral("bg-") + QString::number(d.info.port);
+            if (!privateChild(d.compositor->runtimeDir, jobs)) { fail(QStringLiteral("cannot create private background-job state")); co_return; }
+            env.insert(QStringLiteral("JARVIS_BG_DIR"), d.compositor->runtimeDir + QLatin1Char('/') + jobs);
+        }
         env.remove(QStringLiteral("JARVIS_DESKTOP_PROFILE_DIR"));
         env.remove(QStringLiteral("JARVIS_AGENT_BROWSER_TOKEN"));
-        if (persistent) {
+        if (persistent || m_requireIsolation) {
             env.insert(QStringLiteral("JARVIS_AGENT_BROWSER_TOKEN"), browserToken);
             env.insert(QStringLiteral("JARVIS_DESKTOP_PROFILE_DIR"), profileDir);
             env.insert(QStringLiteral("JARVIS_DESKTOP_DOWNLOADS_DIR"), downloadsDir);
             env.insert(QStringLiteral("JARVIS_DESKTOP_SCRATCH_DIR"), scratchDir);
             env.insert(QStringLiteral("JARVIS_DESKTOP_STATE_DIR"), stateDir);
+            QJsonArray workspaceRoots;
+            for (auto it = d.compositor->workspaceMounts.cbegin(); it != d.compositor->workspaceMounts.cend(); ++it)
+                workspaceRoots.append(it.key());
+            env.insert(QStringLiteral("JARVIS_DESKTOP_WORKSPACE_ROOTS"),
+                QString::fromUtf8(QJsonDocument(workspaceRoots).toJson(QJsonDocument::Compact)));
+        }
+        if (m_requireIsolation) {
+            QByteArray publicKey(crypto_sign_PUBLICKEYBYTES, Qt::Uninitialized);
+            d.info.gatewaySigningKey.resize(crypto_sign_SECRETKEYBYTES);
+            if (sodium_init() < 0 || crypto_sign_keypair(reinterpret_cast<unsigned char *>(publicKey.data()),
+                    reinterpret_cast<unsigned char *>(d.info.gatewaySigningKey.data())) != 0) {
+                fail(QStringLiteral("cannot create desktop execution authority")); co_return;
+            }
+            env.insert(QStringLiteral("CINDRO_DESKTOP_VERIFY_KEY"), QString::fromLatin1(publicKey.toBase64()));
+            env.insert(QStringLiteral("CINDRO_ISOLATED_DESKTOP"), QStringLiteral("1"));
+            env.insert(QStringLiteral("COMPUTER_USE_UDS"), d.compositor->runtimeDir + QStringLiteral("/engine-") + QString::number(d.info.port) + QStringLiteral(".sock"));
+            env.insert(QStringLiteral("HOME"), d.compositor->homeDir);
+            env.insert(QStringLiteral("XDG_CONFIG_HOME"), stateDir.isEmpty() ? d.compositor->homeDir + QStringLiteral("/.config") : stateDir);
+            env.insert(QStringLiteral("XDG_DATA_HOME"), d.compositor->homeDir + QStringLiteral("/.local/share"));
+            env.insert(QStringLiteral("XDG_CACHE_HOME"), d.compositor->homeDir + QStringLiteral("/.cache"));
         }
         d.engine->setProcessEnvironment(env);
     }
@@ -821,44 +1081,63 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
         d.engine->setArguments({QStringLiteral("run"), QStringLiteral("python"),
                                 QStringLiteral("-m"), QStringLiteral("computer_use_mcp.server")});
     }
+    if (m_requireIsolation) {
+        if (m_opts.engineBinary.isEmpty()) {
+            const QString interpreter = QDir(m_opts.engineDir).filePath(QStringLiteral(".venv/bin/python"));
+            if (!QFileInfo(interpreter).isExecutable()) {
+                fail(QStringLiteral("prepare the computer-use virtual environment before starting isolated desktops")); co_return;
+            }
+            d.engine->setProgram(interpreter);
+            d.engine->setArguments({QStringLiteral("-m"), QStringLiteral("computer_use_mcp.server")});
+        }
+        QString error;
+        const QString socket = d.engine->processEnvironment().value(QStringLiteral("COMPUTER_USE_UDS"));
+        if (!wrapSandbox(*d.engine, *d.compositor, d.configDir + QStringLiteral("/sandbox.json"), d.info.port, socket, &error)) {
+            fail(error); co_return;
+        }
+    }
     d.engine->setStandardInputFile(QProcess::nullDevice());
     d.engine->setProcessChannelMode(QProcess::SeparateChannels);
-    // Forward the engine's stderr to the daemon log (prefixed) so launch
-    // failures (venv sync errors, bind clashes) are diagnosable.
-    {
-        QProcess *eng = d.engine;
-        const QString sid = sessionId;
-        QObject::connect(eng, &QProcess::readyReadStandardError, eng, [eng, sid]() {
-            const QByteArray chunk = eng->readAllStandardError();
-            for (const QByteArray &line : chunk.split('\n')) {
-                if (!line.trimmed().isEmpty())
-                    qWarning("jarvisd[agent %s engine] %s",
-                             qPrintable(sid), line.constData());
-            }
-        });
-    }
     if (d.compositor->resources.active()) {
         QString error;
-        if (!d.compositor->resources.attach(*d.engine, &error))
-            return fail(error);
+        if (!(m_requireIsolation ? d.compositor->resources.attachIsolated(*d.engine, &error) : d.compositor->resources.attach(*d.engine, &error)))
+            { fail(error); co_return; }
     }
     d.engine->start();
-    if (!d.engine->waitForStarted(5000))
-        return fail(QStringLiteral("agent engine failed to start: ") + d.engine->errorString());
-    d.info.enginePid = qint64(d.engine->processId());
-    if (!waitForEngineHealth(d, m_opts.startupTimeoutMs))
-        return fail(QStringLiteral("agent engine /health never became ready on port %1").arg(d.info.port));
-    // /ready must perform a live screenshot before the engine can offer tools.
-    if (!waitForEngineReady(d, m_opts.startupTimeoutMs))
-        return fail(QStringLiteral("agent engine /ready never succeeded on port %1").arg(d.info.port));
-    if (m_cancelledStarts.contains(sessionId))
-        return fail(QStringLiteral("agent desktop start cancelled"));
+    while (d.engine->state() == QProcess::Starting && !aborted())
+        co_await DesktopDelay{this, 25};
+    if (d.engine->state() != QProcess::Running || aborted()) {
+        if (aborted()) { fail(QStringLiteral("desktop startup canceled or timed out")); co_return; }
+        fail(QStringLiteral("agent engine failed to start: ") + d.engine->errorString()); co_return;
+    }
+    d.info.enginePid = d.engine->processId();
+    QNetworkAccessManager network;
+    bool ready = false;
+    while (!aborted() && d.engine->state() == QProcess::Running) {
+        QNetworkRequest request{QUrl(QStringLiteral("http://127.0.0.1:%1/ready").arg(d.info.port))};
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        request.setRawHeader("Authorization", QByteArray("Bearer ") + d.info.bearer.toUtf8());
+        request.setTransferTimeout(4000);
+        QNetworkReply *reply = network.get(request);
+        while (!reply->isFinished() && !aborted())
+            co_await DesktopDelay{this, 25};
+        if (!reply->isFinished()) reply->abort();
+        const auto response = QJsonDocument::fromJson(reply->readAll()).object();
+        ready = reply->error() == QNetworkReply::NoError && response.value(QStringLiteral("ready")).toBool()
+            && response.value(QStringLiteral("session_id")).toString() == sessionId;
+        reply->deleteLater();
+        if (ready) break;
+        co_await DesktopDelay{this, 150};
+    }
+    if (!ready || aborted()) {
+        fail(QStringLiteral("agent desktop /ready failed, timed out or was canceled")); co_return;
+    }
 
-    if (persistent) {
+    if (persistent || m_requireIsolation) {
         d.compositor->browserPairings.insert(d.info.port, browserToken);
         if (!d.compositor->writeBrowserPairings()) {
             d.compositor->browserPairings.remove(d.info.port);
-            return fail(QStringLiteral("cannot create private browser bridge pairing"));
+            { fail(QStringLiteral("cannot create private browser bridge pairing")); co_return; }
         }
         const std::weak_ptr<Compositor> owner = d.compositor;
         const int port = d.info.port;
@@ -872,10 +1151,14 @@ AgentDesktopInfo AgentDesktop::ensureDesktop(const QString &sessionId, const QSt
     }
 
     d.info.up = true;
+    d.info.isolated = m_requireIsolation;
+    d.info.state = QStringLiteral("ready");
+    m_status.remove(sessionId);
     AgentDesktopInfo result = d.info;
     cleanup.dismiss();
     m_desks.emplace(sessionId, std::move(desk));
-    return result;
+    done(result, {});
+    co_return;
 }
 
 AgentDesktopInfo AgentDesktop::info(const QString &sessionId) const
@@ -885,11 +1168,18 @@ AgentDesktopInfo AgentDesktop::info(const QString &sessionId) const
         if (d.compositor->process->state() == QProcess::Running && d.engine->state() == QProcess::Running) {
             AgentDesktopInfo active = d.info;
             active.suspended = d.compositor->suspended;
-            active.up = !active.suspended;
+            active.up = !active.suspended && !d.compositor->retired;
+            if (d.compositor->retired) { active.state = QStringLiteral("unavailable"); active.diagnostic = QStringLiteral("The previous computer generation is stopping"); return active; }
+            active.state = active.suspended ? QStringLiteral("suspended") : QStringLiteral("ready");
             return active;
         }
+        AgentDesktopInfo failed = d.info;
+        failed.up = false;
+        failed.state = QStringLiteral("failed");
+        failed.diagnostic = QStringLiteral("The desktop engine is unavailable. Reopen the computer to recover it.");
+        return failed;
     }
-    return {};
+    return m_status.value(sessionId);
 }
 
 QString AgentDesktop::engineBase(const QString &sessionId) const
@@ -906,14 +1196,88 @@ QString AgentDesktop::bearer(const QString &sessionId) const
     return {};
 }
 
+QStringList AgentDesktop::ownerSessions(const QString &sessionId) const
+{
+    const QString owner = info(sessionId).ownerKey;
+    QStringList sessions;
+    for (const auto &[sid, desk] : m_desks)
+        if (!owner.isEmpty() && desk->info.ownerKey == owner) sessions << sid;
+    return sessions;
+}
+
+bool AgentDesktop::stopOwner(const QString &sessionId)
+{
+    auto entry = m_desks.find(sessionId);
+    const QString owner = info(sessionId).ownerKey;
+    // Waking is cancellable before either namespace or cgroup exists. Include
+    // followers, which may otherwise start after the leader emits readiness.
+    if (m_startingSessions.contains(sessionId) || m_startWaiters.contains(sessionId))
+        m_cancelledStarts.insert(sessionId);
+    for (const QString &pending : m_startWaiters.keys())
+        if (!owner.isEmpty() && info(pending).ownerKey == owner)
+            m_cancelledStarts.insert(pending);
+    auto compositor = entry != m_desks.end() ? entry->second->compositor
+        : m_compositors.contains(owner) ? m_compositors.at(owner).lock() : nullptr;
+    if (!compositor) return true;
+    compositor->retired = true;
+    QSaveFile policy(compositor->policyFile);
+    if (policy.open(QIODevice::WriteOnly) && policy.write("{\"destinations\":[]}") > 0) policy.commit();
+    QStringList sessions = ownerSessions(sessionId);
+    QList<pid_t> launchers;
+    if (compositor->process && compositor->process->processId() > 1) launchers << pid_t(compositor->process->processId());
+    for (const QString &sid : sessions) {
+        const auto &desk = m_desks.at(sid);
+        if (desk->engine && desk->engine->processId() > 1) launchers << pid_t(desk->engine->processId());
+    }
+    const bool controlled = compositor->resources.active();
+    bool stopped = controlled && compositor->resources.terminate();
+    for (pid_t pid : launchers) {
+        if (::getpgid(pid) == pid) ::kill(-pid, SIGKILL);
+        ::kill(pid, SIGKILL);
+    }
+    if (!controlled) {
+        // Lab-only supervisors own PID namespaces. SIGKILL cannot leave their
+        // descendants executing after the namespace init has died.
+        QElapsedTimer deadline; deadline.start();
+        do {
+            stopped = true;
+            for (pid_t pid : launchers) {
+                QFile file(QStringLiteral("/proc/%1/stat").arg(pid));
+                if (file.open(QIODevice::ReadOnly)) {
+                    const QByteArray stat = file.readAll();
+                    const QByteArray status = stat.mid(stat.lastIndexOf(')') + 2, 1);
+                    if (!status.isEmpty() && status.front() != 'Z' && status.front() != 'X') stopped = false;
+                }
+            }
+            if (!stopped) ::usleep(1000);
+        } while (!stopped && deadline.elapsed() < 100);
+    }
+    if (!stopped) return false;
+    m_compositors.erase(owner);
+    for (const QString &sid : sessions) teardown(sid);
+    m_pool.remove(owner);
+    return true;
+}
+
+bool AgentDesktop::stopAll()
+{
+    m_cancelledStarts.unite(m_startingSessions);
+    QStringList sessions;
+    for (const auto &[sid, desk] : m_desks) sessions << sid;
+    bool stopped = m_operations.isEmpty();
+    for (const QString &sid : sessions) stopped = stopOwner(sid) && stopped;
+    return stopped;
+}
+
 void AgentDesktop::teardown(const QString &sessionId)
 {
-    if (m_startingSessions.contains(sessionId))
+    if (m_startingSessions.contains(sessionId) || m_startWaiters.contains(sessionId))
         m_cancelledStarts.insert(sessionId);
     auto it = m_desks.find(sessionId);
     if (it == m_desks.end())
         return;
     const QString ownerKey = it->second->info.ownerKey;
+    m_status.remove(sessionId);
     auto desk = std::move(it->second);
     m_desks.erase(it);
     const bool scopeSuspended = desk->compositor->suspended && desk->compositor->resources.active();
@@ -928,7 +1292,23 @@ void AgentDesktop::teardown(const QString &sessionId)
         desk->compositor->writeBrowserPairings();
     if (!desk->configDir.isEmpty())
         QDir(desk->configDir).removeRecursively();
+    const auto compositor = desk->compositor;
+    const QString lock = compositor->profileDir + QStringLiteral("/SingletonLock");
+    const bool lastEngine = compositor.use_count() == 2;
+    const bool wasRetired = compositor->retired;
+    if (lastEngine) compositor->retired = true;
+    if (lastEngine && QFileInfo(lock).isSymLink() && !m_destroying && !wasRetired) {
+        auto *close = new QProcess(this);
+        close->start(QStringLiteral("swaymsg"), {QStringLiteral("-s"), compositor->swaysock, QStringLiteral("[all] kill")});
+        connect(close, &QProcess::finished, close, &QObject::deleteLater);
+        QTimer::singleShot(750, this, [compositor, close = QPointer<QProcess>(close)] {
+            if (close && close->state() != QProcess::NotRunning) close->kill();
+            if (compositor->process && compositor->process->processId() > 1)
+                ::kill(pid_t(compositor->process->processId()), SIGKILL);
+        });
+    }
     desk.reset();
+    emit desktopChanged(sessionId);
     if (const auto owner = m_compositors.find(ownerKey);
         owner != m_compositors.end() && owner->second.expired()) {
         m_compositors.erase(owner);
@@ -940,6 +1320,9 @@ void AgentDesktop::releaseSession(const QString &sessionId)
 {
     teardown(sessionId);
     m_reserved.erase(sessionId);
+    m_status.remove(sessionId);
+    m_workspaceMounts.remove(sessionId);
+    m_workspaceSources.remove(sessionId);
 }
 
 void AgentDesktop::teardownAll()
@@ -950,6 +1333,36 @@ void AgentDesktop::teardownAll()
         ids << id;
     for (const QString &id : ids)
         teardown(id);
+}
+
+void AgentDesktop::shutdownAsync(std::function<void()> done)
+{
+    m_cancelledStarts.unite(m_startingSessions);
+    QStringList locks;
+    for (const auto &[key, weak] : m_compositors) {
+        const auto compositor = weak.lock();
+        if (!compositor) continue;
+        compositor->freeze(false);
+        locks << compositor->profileDir + QStringLiteral("/SingletonLock");
+        auto *close = new QProcess(this);
+        close->start(QStringLiteral("swaymsg"), {QStringLiteral("-s"), compositor->swaysock, QStringLiteral("[all] kill")});
+        connect(close, &QProcess::finished, close, &QObject::deleteLater);
+        QTimer::singleShot(500, close, [close] { if (close->state() != QProcess::NotRunning) close->kill(); });
+    }
+    auto elapsed = std::make_shared<QElapsedTimer>();
+    elapsed->start();
+    auto *timer = new QTimer(this);
+    timer->setInterval(50);
+    connect(timer, &QTimer::timeout, this, [this, locks, elapsed, timer, done = std::move(done)] {
+        bool flushing = false;
+        for (const QString &lock : locks) flushing |= QFileInfo(lock).isSymLink();
+        if ((flushing || !m_operations.isEmpty()) && elapsed->elapsed() < 2000) return;
+        timer->stop();
+        timer->deleteLater();
+        teardownAll();
+        QTimer::singleShot(200, this, done);
+    });
+    timer->start();
 }
 
 namespace {
@@ -1013,6 +1426,17 @@ int AgentDesktop::sweepOrphans()
             tracked.insert(desk->engine->processId());
     }
 
+    QStringList activePaths;
+    for (const auto &[sid, desk] : m_desks)
+        activePaths << desk->compositor->runtimeDir << desk->configDir;
+    auto startTicks = [](qint64 pid) {
+        QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
+        if (!stat.open(QIODevice::ReadOnly)) return QByteArray{};
+        const QByteArray raw = stat.readAll();
+        const auto fields = raw.mid(raw.lastIndexOf(')') + 2).split(' ');
+        return fields.size() > 19 ? fields.at(19) : QByteArray{};
+    };
+    QMap<qint64, QByteArray> identities;
     const QList<qint64> pids = allPids();
 
     auto signalPid = [](qint64 pid, int sig) {
@@ -1030,6 +1454,10 @@ int AgentDesktop::sweepOrphans()
         const QString cmd = procCmdline(pid);
         if (cmd.isEmpty())
             continue;
+        bool active = false;
+        for (const QString &path : activePaths)
+            if (!path.isEmpty() && cmd.contains(path)) { active = true; break; }
+        if (active) continue;
         const bool isAgentSway =
             cmd.contains(QStringLiteral("sway")) && cmd.contains(swayConfMarker);
         const bool isAgentEngine =
@@ -1038,6 +1466,7 @@ int AgentDesktop::sweepOrphans()
             cmd.contains(QStringLiteral("swaybg")) && cmd.contains(agentRuntimeMarker);
         if (isAgentSway || isAgentEngine || isAgentSwaybg) {
             toKill << pid;
+            identities.insert(pid, startTicks(pid));
             if (isAgentSway)
                 ++reaped;
         }
@@ -1053,7 +1482,7 @@ int AgentDesktop::sweepOrphans()
     }
     for (qint64 pid : std::as_const(toKill)) {
         // /proc/<pid> still present => didn't exit on TERM; SIGKILL it.
-        if (QFileInfo::exists(QStringLiteral("/proc/%1").arg(pid)))
+        if (!identities.value(pid).isEmpty() && startTicks(pid) == identities.value(pid))
             signalPid(pid, SIGKILL);
     }
 
@@ -1099,6 +1528,18 @@ int AgentDesktop::sweepOrphans()
             QFile::remove(ad.absoluteFilePath(conf));
             QDir(runtimeDir).removeRecursively();
         }
+    }
+    QDir runtime(runtimeRoot());
+    for (const QFileInfo &broker : runtime.entryInfoList({QStringLiteral("cindro-egress-*")}, QDir::Dirs | QDir::NoSymLinks)) {
+        QFile marker(broker.absoluteFilePath() + QStringLiteral("/owner.json"));
+        if (!marker.open(QIODevice::ReadOnly)) continue;
+        const auto owner = QJsonDocument::fromJson(marker.read(4096)).object();
+        const auto pid = owner.value(QStringLiteral("pid")).toInteger();
+        const QString path = owner.value(QStringLiteral("runtime_dir")).toString();
+        if (pid <= 1 || !path.startsWith(runtimeRoot() + QStringLiteral("/jarvis-agent-")) ||
+            QFileInfo(path).isSymLink() || owner.value(QStringLiteral("start_ticks")).toString().isEmpty()) continue;
+        if (startTicks(pid) != owner.value(QStringLiteral("start_ticks")).toString().toLatin1())
+            QDir(broker.absoluteFilePath()).removeRecursively();
     }
     return reaped;
 }

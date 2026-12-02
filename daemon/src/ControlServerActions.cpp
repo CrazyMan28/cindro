@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QScopedValueRollback>
 #include <QUuid>
+#include <utility>
 
 namespace jarvis {
 namespace {
@@ -110,7 +111,7 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
         {QStringLiteral("decision_source"), decision.layer},
         {QStringLiteral("resource"), canonical.target},
         {QStringLiteral("origin"), canonical.source},
-        {QStringLiteral("verified_routine"), canonical.verifiedNativeScope},
+        {QStringLiteral("verified_routine"), canonical.verifiedNativeScope || canonical.verifiedDesktopScope},
         {QStringLiteral("task_scope"), canonical.source == QStringLiteral("user")
             ? m_actionIntent.value(row.id, m_intents.value(row.id)).toJson() : QJsonObject()},
         {QStringLiteral("private_policy_action"), privateResult ? canonical.toJson() : QJsonObject()},
@@ -242,10 +243,19 @@ Response ControlServer::dispatchActions(const Request &req, const QString &nativ
         announceApprovalResolved({{QStringLiteral("approval_id"), a->approvalId},
             {QStringLiteral("session_id"), a->sessionId}, {QStringLiteral("decision"), QStringLiteral("cancelled")}});
     } else if (a->status == QStringLiteral("queued") || a->status == QStringLiteral("authorized") ||
-               (a->status == QStringLiteral("executing") && a->id == m_runningWorkspaceRecipe)) {
+               (a->status == QStringLiteral("executing") && (a->id == m_runningWorkspaceRecipe || m_desktopCallCancels.contains(a->id) || a->tool == QStringLiteral("computer_use__desktop_wake")))) {
+        const auto cancelDesktop = m_desktopCallCancels.value(a->id);
+        if (a->status == QStringLiteral("executing") && a->operation != QStringLiteral("bg.wait") &&
+            (cancelDesktop || a->tool == QStringLiteral("computer_use__desktop_wake")) &&
+            !m_agentDesktops.stopOwner(a->sessionId))
+            return fail("termination_unconfirmed", QStringLiteral("Core could not confirm that this computer's processes stopped."));
         if (!m_actions.finish(*a, QStringLiteral("canceled"), {}, QStringLiteral("Canceled by request."),
                              QDateTime::currentMSecsSinceEpoch()))
             return fail("stale", QStringLiteral("The action can no longer be canceled."));
+        if (cancelDesktop) {
+            cancelDesktop();
+            // Core confirmed OS process-tree termination before this receipt.
+        }
         if (const auto updated = m_actions.get(a->id))
             publishAction(*updated);
         scheduleActionPump();
@@ -322,6 +332,33 @@ QJsonObject ControlServer::actionForWorker(const ActionRow &a)
                         workspaceRecipeReadPolicyHash());
         }
 #endif
+    } else if (target.startsWith(QStringLiteral("phone:")) && a.operation.startsWith(QStringLiteral("phone."))) {
+        const auto row = m_store.get(a.sessionId);
+        m_phonePolicies.load();
+        accessible = row && nativeCompanionId(*row) == a.botId && m_phoneAuthenticated &&
+            m_phonePolicies.decisionForTool(a.tool.mid(14), a.arguments) != QStringLiteral("deny") &&
+            !m_emergency.isEngaged() && !m_userStopped.contains(a.sessionId);
+    } else if (target.startsWith(QStringLiteral("bot:")) && a.operation.startsWith(QStringLiteral("agent."))) {
+        const auto row = m_store.get(a.sessionId);
+        accessible = row && nativeCompanionId(*row) == a.botId && target.mid(4) == a.botId &&
+            !m_emergency.isEngaged() && !m_userStopped.contains(a.sessionId);
+    } else if (target == QStringLiteral("desktop:agent") && a.tool.startsWith(QStringLiteral("computer_use__"))) {
+        const auto row = m_store.get(a.sessionId);
+        const auto bot = row ? desktopBotForSession(*row) : std::nullopt;
+        accessible = row && bot && !bot->archived && nativeCompanionId(*row) == a.botId &&
+            desktopOwnerForSession(*row) == canonicalObject.value(QStringLiteral("args")).toObject().value(QStringLiteral("desktop_owner")).toString() &&
+            !desktopUserControlled(a.sessionId) && !m_userStopped.contains(a.sessionId) && !m_emergency.isEngaged();
+        dataDomain = bot ? bot->trustDomain : QString();
+        const auto savedScope = canonicalObject.value(QStringLiteral("args")).toObject().value(QStringLiteral("workspace_binding")).toString();
+        if (accessible && !savedScope.isEmpty()) {
+            QJsonArray currentScope;
+            for (const auto &root : m_workspaces.rootsFor(bot->id))
+                currentScope.append(QJsonObject{{QStringLiteral("id"), root.id}, {QStringLiteral("path"), root.serverPath},
+                    {QStringLiteral("read"), m_workspaces.canAccess(root.id, bot->id, WorkspaceAccess::Read)},
+                    {QStringLiteral("write"), m_workspaces.canAccess(root.id, bot->id, WorkspaceAccess::Write)}});
+            const auto workerScope = m_memSettings.value(QStringLiteral("worker_workspaces")).toObject().value(a.sessionId);
+            accessible = savedScope == ActionCanon::hash(QJsonArray{currentScope, workerScope, workspaceRecipeReadPolicyHash()});
+        }
     } else if (target.startsWith(QStringLiteral("connector:")) || target.startsWith(QStringLiteral("repo:"))) {
         const QString scope = target.startsWith(QStringLiteral("repo:")) ? QStringLiteral("github.read") : target.mid(10);
         const auto connection = m_broker.connection(ConnectorBroker::providerOfScope(scope));
@@ -338,6 +375,7 @@ QJsonObject ControlServer::actionForWorker(const ActionRow &a)
         auto canonical = CanonicalAction::fromJson(canonicalObject);
         canonical.verifiedBotId = a.botId;
         canonical.verifiedNativeScope = a.details.value(QStringLiteral("verified_routine")).toBool();
+        canonical.verifiedDesktopScope = a.tool.startsWith(QStringLiteral("computer_use__")) && canonical.verifiedNativeScope;
         canonical.dataDomain = dataDomain;
         canonical.root = a.details.value(QStringLiteral("private_root")).toString();
         canonical.path = a.details.value(QStringLiteral("private_path")).toString();
@@ -380,11 +418,20 @@ void ControlServer::finishAction(const QString &id, const Response &response, in
     const bool unsuccessfulRecipe = response.ok && response.result.value(QStringLiteral("passed")).isBool() &&
         !response.result.value(QStringLiteral("passed")).toBool() &&
         (a->operation == QStringLiteral("workspace.build.run") || a->operation == QStringLiteral("workspace.test.run"));
-    if (unsuccessfulRecipe)
+    const bool unsuccessfulDesktopJob = response.ok &&
+        (a->operation == QStringLiteral("bg.start") || a->operation == QStringLiteral("bg.wait")) &&
+        (response.result.value(QStringLiteral("state")) == QStringLiteral("failed") ||
+         response.result.value(QStringLiteral("state")) == QStringLiteral("stopped") ||
+         (response.result.value(QStringLiteral("exit_code")).isDouble() && response.result.value(QStringLiteral("exit_code")).toInt() != 0));
+    if (unsuccessfulRecipe || unsuccessfulDesktopJob)
         status = QStringLiteral("failed");
     if (response.errorCode == QStringLiteral("uncertain"))
         status = QStringLiteral("uncertain");
-    const QString error = Redactor::redact(response.errorMessage).left(800);
+    QString error = Redactor::redact(response.errorMessage).left(800);
+    if (error.isEmpty() && unsuccessfulDesktopJob)
+        error = response.result.value(QStringLiteral("state")) == QStringLiteral("stopped")
+            ? QStringLiteral("The background job was stopped.")
+            : QStringLiteral("The background command failed with exit code %1.").arg(response.result.value(QStringLiteral("exit_code")).toInt());
     if (!m_actions.finish(*a, status, response.ok ? redactNativeToolResult(response.result) : QJsonObject(),
                           error, QDateTime::currentMSecsSinceEpoch())) {
         qWarning("jarvisd: could not persist result of %s", qPrintable(id));
@@ -495,7 +542,7 @@ bool ControlServer::enqueueStructuredEvent(const QString &sid, const QString &ke
 
 void ControlServer::pumpActions()
 {
-    if (m_actionPumpActive || !m_actions.isOpen())
+    if (m_actionPumpActive || m_shuttingDown || !m_actions.isOpen())
         return;
     QScopedValueRollback<bool> pumping(m_actionPumpActive, true);
     ActorScope actor(this, QStringLiteral("engine"));
@@ -547,13 +594,24 @@ void ControlServer::pumpActions()
     }
     if (m_emergency.isEngaged())
         return;
-    for (const auto &runnable : m_actions.runnable(m_runningWorkspaceRecipe.isEmpty() ? 8 : 128)) {
-        if (m_runningActions.size() >= 4)
-            break;
+    for (const auto &runnable : m_actions.runnable(128)) {
+        int foreground = 0, background = 0;
+        for (const auto &id : std::as_const(m_runningActions)) {
+            const auto running = m_actions.get(id);
+            if (running && (running->operation == QStringLiteral("bg.start") || running->operation == QStringLiteral("bg.wait")))
+                ++background;
+            else
+                ++foreground;
+        }
+        const bool backgroundRequest = runnable.operation == QStringLiteral("bg.start") || runnable.operation == QStringLiteral("bg.wait");
+        if ((backgroundRequest && background >= 8) || (!backgroundRequest && foreground >= 4))
+            continue;
         if (!m_runningWorkspaceRecipe.isEmpty() && (runnable.operation == QStringLiteral("workspace.build.run") ||
             runnable.operation == QStringLiteral("workspace.test.run")))
             continue;
         auto a = runnable;
+        if (a.tool.startsWith(QStringLiteral("computer_use__")) && desktopUserControlled(a.sessionId))
+            continue;
         if (now > a.expiresAt) {
             if (m_actions.finish(a, QStringLiteral("expired"), {}, QStringLiteral("Action authorization expired."), now))
                 if (const auto updated = m_actions.get(a.id))
@@ -577,8 +635,10 @@ void ControlServer::pumpActions()
             continue;
         m_runningActions.insert(a.id);
         loadSessionProfile(*row);
-        const auto result = callNativeTool(*row, a.tool, a.arguments,
-            [this, id = a.id](const Response &r) { finishAction(id, r); }, &a);
+        const auto complete = [this, id = a.id](const Response &r) { finishAction(id, r); };
+        const auto result = a.tool.startsWith(QStringLiteral("computer_use__"))
+            ? callGatewayDesktop(*row, a.tool.mid(14), a.arguments, complete, &a)
+            : callNativeTool(*row, a.tool, a.arguments, complete, &a);
         if (!result.deferred)
             finishAction(a.id, result);
     }

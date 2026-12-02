@@ -27,7 +27,15 @@ MAX_TYPE_CHARS = 20000
 
 
 def _err(exc: Exception) -> list:
-    return [json.dumps({"error": str(exc)})]
+    return [_json({"error": str(exc)})]
+
+
+def _json(value: Any) -> str:
+    # Delayed import avoids the tool-registration cycle. Visual metadata can
+    # contain the same OAuth callback URLs as DOM snapshots.
+    from computer_use_mcp.tools_browser import redact_browser_result
+
+    return json.dumps(redact_browser_result(value))
 
 
 async def _send(method: str, params: dict, timeout: Optional[float] = None) -> Any:
@@ -141,6 +149,8 @@ async def _dispatch(ctx: _Ctx, events: list[dict], *, pointer: Optional[tuple[fl
     tab = res.get("tabId", ctx.tab)
     out = {"ok": True, "tab_id": tab, "dispatched": res.get("dispatched")}
     out.update(summary)
+    if res.get("verificationUnavailable"):
+        out["verification_unavailable"] = str(res["verificationUnavailable"])
     if res.get("html5Drag"):
         # A native HTML5 (draggable) drag the extension is driving: started /
         # dragging (still held, drop targets live) / dropped.
@@ -148,7 +158,7 @@ async def _dispatch(ctx: _Ctx, events: list[dict], *, pointer: Optional[tuple[fl
     if pointer:
         bv.store.last_point[tab] = pointer
     if not verify or not res.get("verify"):
-        return [json.dumps(out)]
+        return [_json(out)]
     v = res["verify"]
     insp = bv.inspection_from_capture(v, tab, params["verify"])
     ratio = v.get("changeRatio")
@@ -160,7 +170,7 @@ async def _dispatch(ctx: _Ctx, events: list[dict], *, pointer: Optional[tuple[fl
         "next": "Coordinates now refer to THIS image. Confirm the intended change is "
                 "visible; if not, re-target and retry.",
     }
-    return [_image(v.get("dataUrl", "")), json.dumps(out)]
+    return [_image(v.get("dataUrl", "")), _json(out)]
 
 
 def _image_point(ctx: _Ctx, cx: float, cy: float) -> Optional[list]:
@@ -287,7 +297,7 @@ def register(mcp: FastMCP) -> None:
                             "w": abs(x1 - x0), "h": abs(y1 - y0)}
             insp, res = await inspect(tab_id, max_width=max_width, max_height=max_height,
                                       clip=clip, grid=grid, fmt=format)
-            return [_image(res.get("dataUrl", "")), json.dumps(_inspect_meta(insp, res))]
+            return [_image(res.get("dataUrl", "")), _json(_inspect_meta(insp, res))]
         except Exception as exc:
             return _err(exc)
 

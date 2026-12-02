@@ -9,7 +9,10 @@ wakes a parent agent when a subagent finishes.
 
 Each job is a DETACHED process tree rooted at a small runner (this module run with
 ``--run`` / ``--monitor`` / ``--sleep``), so it survives the MCP tool call
-returning and even the engine restarting. State + logs live under
+returning. Legacy host jobs can survive an engine restart. Isolated personal
+computer jobs belong to one engine generation and an additional PID namespace;
+they cannot survive that namespace's termination. Core owns their completion
+continuations and the engine has no direct daemon authority. Host state + logs live under
 ``~/.local/share/jarvis/bg_jobs/<id>/`` (``job.json`` + ``out.log``).
 
 The session to wake is taken from the ``JARVIS_AGENT_SESSION`` env (the same one
@@ -19,6 +22,8 @@ The session to wake is taken from the ``JARVIS_AGENT_SESSION`` env (the same one
 from __future__ import annotations
 
 import itertools
+import hashlib
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -26,18 +31,221 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 from computer_use_mcp import anomaly, daemon_client
 
+_PAUSED: dict[str, list[tuple[int, dict]]] = {}
+_PAUSE_LOCK = threading.RLock()
+_RUNNERS: dict[int, subprocess.Popen] = {}
+_ISOLATED_JOBS: dict[str, dict] = {}
+
+
+@contextmanager
+def _bounded_pause_barrier():
+    if not _PAUSE_LOCK.acquire(timeout=4.5):
+        raise TimeoutError("Background launch or cancellation did not settle before takeover")
+    try:
+        yield
+    finally:
+        _PAUSE_LOCK.release()
+
+
+def _isolated() -> bool:
+    return os.environ.get("CINDRO_ISOLATED_DESKTOP") == "1"
+
+
+def _pid_namespace(pid: int | str = "self") -> str:
+    try:
+        return os.readlink(f"/proc/{pid}/ns/pid")
+    except OSError:
+        return ""
+
+
+def _generation() -> str:
+    # Session engines share a bot's persistent HOME but not their PID namespace.
+    # The public key changes on every engine launch; the namespace disambiguates
+    # old process metadata even in a lab without an execution-verification key.
+    frozen = os.environ.get("JARVIS_BG_ENGINE_GENERATION", "")
+    if _isolated() and re.fullmatch(r"[0-9a-f]{32}", frozen):
+        return frozen
+    source = "\0".join((os.environ.get("JARVIS_AGENT_SESSION", ""),
+                        os.environ.get("CINDRO_DESKTOP_VERIFY_KEY", ""), _pid_namespace()))
+    return hashlib.sha256(source.encode()).hexdigest()[:32]
+
+
+def _process_identity(pid) -> dict | None:
+    try:
+        pid = int(pid)
+        if pid <= 1:
+            return None
+        raw = Path(f"/proc/{pid}/stat").read_text()
+        fields = raw[raw.rfind(")") + 2:].split()
+        if len(fields) < 20 or fields[0] in {"Z", "X"}:
+            return None
+        namespace = _pid_namespace(pid)
+        if not namespace:
+            return None
+        return {"namespace": namespace, "start_ticks": fields[19]}
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _owned(meta: dict) -> bool:
+    return not _isolated() or (meta.get("engine_generation") == _generation() and
+                               meta.get("session_id") == os.environ.get("JARVIS_AGENT_SESSION", ""))
+
+
+def _stamp(meta: dict) -> None:
+    if _isolated():
+        meta["engine_generation"] = _generation()
+        meta["completion_delivery"] = "core"
+
+
+def _matching_process(meta: dict, key: str) -> bool:
+    pid = meta.get(key)
+    if not _isolated():
+        return bool(pid and _alive(pid))
+    identity = meta.get(key + "_identity")
+    return bool(_owned(meta) and pid and identity and identity == _process_identity(pid))
+
+
+def _launch_runner(jid: str, arguments: list[str]) -> None:
+    # Cancellation of an asyncio caller does not stop its worker thread. Gate
+    # the actual launch under the same barrier that freezes known jobs.
+    with _PAUSE_LOCK:
+        if _isolated():
+            from computer_use_mcp import desktop_control
+            desktop_control.assert_bot_access()
+        pid = _spawn_runner(arguments)
+        try:
+            _publish_runner(jid, pid)
+        except BaseException:
+            record = _ISOLATED_JOBS.get(jid, {})
+            process = record.get("process") or _RUNNERS.pop(pid, None)
+            if process is not None and process.poll() is None:
+                process.kill()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+            raise
+
+
+def _publish_runner(jid: str, pid: int) -> None:
+    # A fast runner can publish completion before its parent returns from Popen.
+    # Keep that terminal state instead of republishing stale 'running' metadata.
+    with _job_lock(jid):
+        current = _read_meta(jid)
+        current["runner_pid"] = pid
+        if _isolated():
+            current["runner_pid_identity"] = _process_identity(pid)
+            current["pid"] = pid
+            current["pid_identity"] = current["runner_pid_identity"]
+            current["pid_kind"] = "job_namespace_supervisor"
+            _ISOLATED_JOBS[jid] = {
+                "runner_pid": pid, "runner_pid_identity": current["runner_pid_identity"],
+                "engine_generation": _generation(), "session_id": os.environ.get("JARVIS_AGENT_SESSION", ""),
+                "process": _RUNNERS.pop(pid), "kind": current.get("kind", "job"),
+            }
+        if current.get("state") == "starting":
+            current["state"] = "running"
+        _write_meta(jid, current)
+    if _isolated():
+        deadline = time.monotonic() + 3
+        while not _read_meta(jid).get("namespace_ready"):
+            if time.monotonic() >= deadline or not _process_identity(pid):
+                _signal_identity(pid, current.get("runner_pid_identity"), signal.SIGKILL)
+                raise RuntimeError("The background job's isolated process namespace did not become ready")
+            time.sleep(.025)
+        record = _ISOLATED_JOBS[jid]
+        for candidate in _descendants(pid):
+            namespace = _pid_namespace(candidate)
+            if namespace and namespace != _pid_namespace():
+                record["job_namespace"] = namespace
+                break
+        if "job_namespace" not in record:
+            raise RuntimeError("The background job namespace could not be verified")
+        with _job_lock(jid):
+            registered = _read_meta(jid)
+            registered["namespace_registered"] = True
+            _write_meta(jid, registered)
+
+
+def _runner_meta(jid: str) -> dict:
+    if not _isolated():
+        return _read_meta(jid)
+    with _job_lock(jid):
+        meta = _read_meta(jid)
+        if _isolated() and os.environ.get("CINDRO_BG_JOB_CHILD") == "1":
+            meta["namespace_ready"] = True
+            meta["job_namespace"] = _pid_namespace()
+            _write_meta(jid, meta)
+        else:
+            meta["runner_pid"] = os.getpid()
+            meta["runner_pid_identity"] = _process_identity(os.getpid())
+            _write_meta(jid, meta)
+    if os.environ.get("CINDRO_BG_JOB_CHILD") == "1":
+        # Let the engine inspect this live namespace before a fast command can
+        # finish. No user command runs before kernel registration is complete.
+        deadline = time.monotonic() + 4
+        while not _read_meta(jid).get("namespace_registered"):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("The engine did not register this background job namespace")
+            time.sleep(.005)
+    return meta
+
+
+def _controlled_meta(jid: str) -> dict:
+    meta = _read_meta(jid)
+    record = _ISOLATED_JOBS.get(jid) if _isolated() else None
+    if _isolated():
+        # On-disk data belongs to the untrusted command, including entries it
+        # creates itself. Only this engine's private registrations can authorize
+        # process signals or namespace membership scans.
+        for key in ("runner_pid", "runner_pid_identity", "pid", "pid_identity", "job_namespace"):
+            meta.pop(key, None)
+        if not record and meta.get("state") in {"starting", "running", "sleeping", "watching", "stopping"}:
+            meta["state"] = "ended"
+            meta["reason"] = "No supervisor is registered in this engine generation."
+    if record:
+        # Commands can edit their own runtime files. Process identities and
+        # lifecycle come from the engine's private memory/kernel handles.
+        for key in ("runner_pid", "runner_pid_identity", "engine_generation", "session_id", "job_namespace", "kind"):
+            if key in record:
+                meta[key] = record[key]
+        meta["id"] = jid
+        meta["pid"] = record["runner_pid"]
+        meta["pid_identity"] = record["runner_pid_identity"]
+        meta["pid_kind"] = "job_namespace_supervisor"
+        if record.get("terminated"):
+            meta["state"] = "stopped"
+        else:
+            code = record["process"].poll()
+            if code is None:
+                meta["state"] = "running"
+                meta["exit_code"] = None
+            else:
+                meta["state"] = "done" if code == 0 else "failed"
+                meta["exit_code"] = code
+                meta["ended_at"] = meta.get("ended_at") or _now()
+    return meta
+
+
 def _jobs_root() -> Path:
     # Honors $JARVIS_BG_JOBS_DIR (used by tests, and lets ops relocate state).
     # Resolved at call time so the detached runner — which re-execs this module —
     # picks up the same root the parent used (it inherits the env).
-    override = os.environ.get("JARVIS_BG_JOBS_DIR")
-    return Path(override) if override else Path(
-        os.path.expanduser("~/.local/share/jarvis/bg_jobs"))
+    override = os.environ.get("JARVIS_BG_JOBS_DIR") or os.environ.get("JARVIS_BG_DIR")
+    if _isolated():
+        runtime = os.environ.get("JARVIS_AGENT_RUNTIME_DIR") or os.environ.get("XDG_RUNTIME_DIR")
+        if not override and not runtime:
+            raise RuntimeError("The isolated desktop background-job runtime is unavailable")
+        base = Path(override) if override else Path(runtime) / "bg_jobs"
+        return base / _generation()
+    return Path(override) if override else Path(os.path.expanduser("~/.local/share/jarvis/bg_jobs"))
 
 
 def _now() -> float:
@@ -45,6 +253,8 @@ def _now() -> float:
 
 
 def _job_dir(jid: str) -> Path:
+    if not isinstance(jid, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", jid):
+        raise ValueError("Invalid background job ID")
     return _jobs_root() / jid
 
 
@@ -159,8 +369,15 @@ def _write_meta_unless_stopped(jid: str, meta: dict) -> bool:
     when already stopped, so the caller should break out of its loop.
     """
     with _job_lock(jid):
-        if _read_meta(jid).get("state") == "stopped":
+        current = _read_meta(jid)
+        if current.get("state") == "stopped":
             return False
+        if _isolated() and os.environ.get("CINDRO_BG_JOB_CHILD") == "1":
+            # The runner sees inner namespace PIDs. Only its engine publishes
+            # the outer supervisor identity used for status and cancellation.
+            for key in ("runner_pid", "runner_pid_identity", "pid", "pid_identity", "pid_kind"):
+                if key in current:
+                    meta[key] = current[key]
         _write_meta(jid, meta)
         return True
 
@@ -191,7 +408,9 @@ def _session_default(session_id: str = "") -> str:
 
 def _wake(session_id: str, message: str, critical: bool = False) -> None:
     """Best-effort: inject a wake turn into the originating session via jarvisd."""
-    if not session_id:
+    if not session_id or _isolated():
+        # Personal engines deliberately possess no Core token or host network.
+        # Core tracks their signed job receipts and owns continuation delivery.
         return
     try:
         daemon_client.call(
@@ -219,10 +438,9 @@ def start(command: str, cwd: str = "", name: str = "",
         "state": "starting", "pid": None, "runner_pid": None,
         "started_at": _now(), "ended_at": None, "exit_code": None,
     }
+    _stamp(meta)
     _write_meta(jid, meta)
-    meta["runner_pid"] = _spawn_runner(["--run", "--job", jid])
-    meta["state"] = "running"
-    _write_meta(jid, meta)
+    _launch_runner(jid, ["--run", "--job", jid])
     return {"id": jid, "state": "running", "log": str(_log_path(jid)),
             "session_id": meta["session_id"]}
 
@@ -243,9 +461,9 @@ def monitor(command: str, interval_sec: int = 30, until_regex: str = "",
         "notify_on_done": True, "state": "running", "checks": 0,
         "started_at": _now(), "ended_at": None, "matched": False, "runner_pid": None,
     }
+    _stamp(meta)
     _write_meta(jid, meta)
-    meta["runner_pid"] = _spawn_runner(["--monitor", "--job", jid])
-    _write_meta(jid, meta)
+    _launch_runner(jid, ["--monitor", "--job", jid])
     return {"id": jid, "state": "running"}
 
 
@@ -268,9 +486,9 @@ def watch(command: str, interval_sec: int = 60, learn_checks: int = 5,
         "anomalies": 0, "started_at": _now(), "ended_at": None, "runner_pid": None,
         "watch_state": anomaly.new_state(mode, learn_checks, sensitivity),
     }
+    _stamp(meta)
     _write_meta(jid, meta)
-    meta["runner_pid"] = _spawn_runner(["--watch", "--job", jid])
-    _write_meta(jid, meta)
+    _launch_runner(jid, ["--watch", "--job", jid])
     return {"id": jid, "state": "watching",
             "learning_checks": meta["watch_state"]["learn_checks"]}
 
@@ -285,32 +503,82 @@ def sleep_wake(seconds: int, note: str = "", session_id: str = "") -> dict:
         "notify_on_done": False, "state": "sleeping",
         "started_at": _now(), "ended_at": None, "runner_pid": None,
     }
+    _stamp(meta)
     _write_meta(jid, meta)
-    meta["runner_pid"] = _spawn_runner(["--sleep", "--job", jid])
-    _write_meta(jid, meta)
+    _launch_runner(jid, ["--sleep", "--job", jid])
     return {"id": jid, "state": "sleeping", "wake_in_sec": meta["seconds"]}
 
 
 def status(jid: str) -> dict:
-    m = _read_meta(jid)
-    if not m:
+    m = _controlled_meta(jid)
+    if not m or not _owned(m):
         return {"error": f"unknown job {jid}"}
     # If the runner vanished without recording an exit, surface that.
-    if m.get("state") in ("running", "sleeping") and m.get("runner_pid") \
-            and not _alive(m.get("runner_pid")):
+    if m.get("state") in ("starting", "running", "sleeping", "watching") and m.get("runner_pid") \
+            and not _matching_process(m, "runner_pid"):
         m["state"] = "ended"
+        if _isolated():
+            m["ended_at"] = m.get("ended_at") or _now()
+            m["reason"] = "The original background process is no longer available in this engine generation."
+    if _isolated():
+        m["paused"] = jid in _PAUSED
     return m
 
 
 def logs(jid: str, lines: int = 80) -> dict:
     try:
+        if _isolated() and not _owned(_controlled_meta(jid)):
+            return {"error": f"unknown job {jid}"}
         return {"id": jid, "log": _tail(_log_path(jid).read_text(errors="replace"),
                                         int(lines))}
     except Exception as exc:  # noqa: BLE001
         return {"error": str(exc)}
 
 
+def _stop_isolated(jid: str) -> dict:
+    with _PAUSE_LOCK:
+        meta = _controlled_meta(jid)
+        if not meta or not _owned(meta):
+            return {"error": f"unknown job {jid}"}
+        original = {pid: identity for pid in _job_processes(meta)
+                    if (identity := _process_identity(pid)) is not None}
+        paused = jid in _PAUSED
+        # Kill a paused namespace before touching its metadata: a frozen runner
+        # might own job.lock, and resuming it to acquire that lock could compete
+        # with human input. Its PID namespace contains all detached children.
+        _signal_identity(meta.get("runner_pid"), meta.get("runner_pid_identity"),
+                         signal.SIGKILL if paused else signal.SIGTERM)
+        deadline = time.monotonic() + .75
+        while _matching_process(meta, "runner_pid") and time.monotonic() < deadline:
+            time.sleep(.025)
+        if _matching_process(meta, "runner_pid"):
+            _signal_identity(meta.get("runner_pid"), meta.get("runner_pid_identity"), signal.SIGKILL)
+        for pid, identity in original.items():
+            _signal_identity(pid, identity, signal.SIGKILL)
+        deadline = time.monotonic() + 2
+        while any(_process_identity(pid) == identity for pid, identity in original.items()):
+            if time.monotonic() >= deadline:
+                return {"id": jid, "state": "stopping", "error": "Background namespace termination is not yet confirmed"}
+            time.sleep(.025)
+        _PAUSED.pop(jid, None)
+        if jid in _ISOLATED_JOBS:
+            record = _ISOLATED_JOBS[jid]
+            record["process"].poll()  # reap a terminated supervisor immediately
+            record["terminated"] = True
+        # All job-namespace writers are gone. Remove their possible abandoned
+        # file mutex before serializing the exact stopped state.
+        (_job_dir(jid) / "job.lock").unlink(missing_ok=True)
+        with _job_lock(jid):
+            current = _read_meta(jid)
+            current["state"] = "stopped"
+            current["ended_at"] = _now()
+            _write_meta(jid, current)
+        return {"id": jid, "state": "stopped"}
+
+
 def stop(jid: str) -> dict:
+    if _isolated():
+        return _stop_isolated(jid)
     # Hold the same _job_lock that _write_meta_unless_stopped uses: this
     # read-modify-write must land as one unit, or a runner's own "publish
     # running"/"publish done" write can slot into the gap between our read
@@ -318,14 +586,14 @@ def stop(jid: str) -> dict:
     # (test_concurrent_stop_all's CI flake).
     with _job_lock(jid):
         m = _read_meta(jid)
-        if not m:
+        if not m or not _owned(m):
             return {"error": f"unknown job {jid}"}
         m["state"] = "stopped"
         m["ended_at"] = _now()
         _write_meta(jid, m)
     for key in ("pid", "runner_pid"):
         pid = m.get(key)
-        if pid and _alive(pid):
+        if pid and _matching_process(m, key):
             try:
                 os.killpg(os.getpgid(int(pid)), signal.SIGTERM)
             except Exception:
@@ -339,14 +607,163 @@ def stop(jid: str) -> dict:
 def listing() -> dict:
     out = []
     root = _jobs_root()
-    if root.exists():
-        for d in sorted(root.iterdir()):
-            m = _read_meta(d.name)
-            if m:
-                out.append({k: m.get(k) for k in
-                            ("id", "kind", "name", "state", "started_at",
-                             "ended_at", "exit_code")})
+    names = {d.name for d in root.iterdir()} if root.exists() else set()
+    if _isolated():
+        names.update(jid for jid, record in _ISOLATED_JOBS.items() if _owned(record))
+    for name in sorted(names):
+        m = status(name)
+        if m and "error" not in m:
+            out.append({k: m.get(k) for k in
+                        ("id", "kind", "name", "state", "started_at",
+                         "ended_at", "exit_code")})
     return {"jobs": out}
+
+
+def _signal_identity(pid, expected: dict | None, number: int) -> bool:
+    """Signal exactly the inspected process, never a recycled namespace PID."""
+    if not pid or not expected or _process_identity(pid) != expected:
+        return False
+    descriptor = None
+    try:
+        descriptor = os.pidfd_open(int(pid))
+        if _process_identity(pid) != expected:
+            return False
+        signal.pidfd_send_signal(descriptor, number)
+        return True
+    except ProcessLookupError:
+        return False
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def _descendants(root: int) -> list[int]:
+    children = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            text = (entry / "stat").read_text()
+            fields = text[text.rfind(")") + 2:].split()
+            children.setdefault(int(fields[1]), []).append(int(entry.name))
+        except (OSError, ValueError, IndexError):
+            continue
+    result, pending = [], [root]
+    while pending:
+        item = pending.pop()
+        if item in result:
+            continue
+        result.append(item)
+        pending.extend(children.get(item, ()))
+    return result
+
+
+def _job_processes(meta: dict) -> list[int]:
+    roots = set()
+    if _matching_process(meta, "runner_pid"):
+        roots.add(int(meta["runner_pid"]))
+    namespace = meta.get("job_namespace")
+    # Never treat the whole engine namespace as a job. Namespace membership
+    # still finds an inner init/daemon if its outer wrapper has just exited.
+    if namespace and namespace != _pid_namespace():
+        for entry in Path("/proc").iterdir():
+            if entry.name.isdigit() and _pid_namespace(int(entry.name)) == namespace:
+                roots.add(int(entry.name))
+    return list({pid for root in roots for pid in _descendants(root)})
+
+
+def _stopped_or_gone(pid: int, expected: dict) -> bool:
+    if _process_identity(pid) != expected:
+        return True
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+        return text[text.rfind(")") + 2:].split()[0] in {"T", "t"}
+    except (OSError, IndexError):
+        return _process_identity(pid) != expected
+
+
+def pause() -> dict:
+    """Pause this engine's known isolated job trees before human input starts.
+
+    Each job has a nested PID namespace, so daemonized descendants remain below
+    its supervisor. This does not freeze applications separately launched by Sway.
+    """
+    if not _isolated():
+        return {"paused": [], "verified": False}
+    paused = []
+    overall_deadline = time.monotonic() + 4.5
+    with _bounded_pause_barrier():
+        for item in listing()["jobs"]:
+            jid = item["id"]
+            if jid in _PAUSED:
+                paused.append(jid)
+                continue
+            meta = _controlled_meta(jid)
+            if meta.get("state") == "stopping":
+                raise RuntimeError("Background cancellation is not yet confirmed")
+            if meta.get("state") not in {"starting", "running", "sleeping", "watching"}:
+                continue
+            root = meta.get("runner_pid")
+            expected = meta.get("runner_pid_identity")
+            if not root or not expected:
+                raise RuntimeError("A background job has no verified process identity")
+            recorded = {}
+            _PAUSED[jid] = []
+            if _signal_identity(root, expected, signal.SIGSTOP):
+                recorded[int(root)] = expected
+                _PAUSED[jid] = list(recorded.items())
+            deadline = min(overall_deadline, time.monotonic() + 2)
+            while time.monotonic() < deadline:
+                changed = False
+                for pid in _job_processes(meta):
+                    if pid in recorded:
+                        continue
+                    identity = _process_identity(pid)
+                    if identity and _signal_identity(pid, identity, signal.SIGSTOP):
+                        recorded[pid] = identity
+                        _PAUSED[jid] = list(recorded.items())
+                        changed = True
+                # A child may fork before its SIGSTOP is delivered. Confirm
+                # every known process has stopped, then enumerate once more;
+                # only a stable, acknowledged tree permits human input.
+                acknowledged = all(_stopped_or_gone(pid, identity) for pid, identity in recorded.items())
+                if not changed and acknowledged and all(
+                    not (identity := _process_identity(pid)) or recorded.get(pid) == identity
+                    for pid in _job_processes(meta)
+                ):
+                    break
+                time.sleep(.005)
+            else:
+                raise RuntimeError("Background processes did not settle before takeover")
+            _PAUSED[jid] = list(recorded.items())
+            paused.append(jid)
+    return {"paused": paused, "verified": True}
+
+
+def resume() -> dict:
+    """Resume only exact process identities paused by this engine."""
+    resumed = []
+    with _PAUSE_LOCK:
+        for jid, records in list(_PAUSED.items()):
+            for pid, expected in reversed(records):
+                _signal_identity(pid, expected, signal.SIGCONT)
+            _PAUSED.pop(jid, None)
+            resumed.append(jid)
+    return {"resumed": resumed, "verified": _isolated()}
+
+
+def stop_all() -> dict:
+    """Stop known current-generation jobs, requiring namespace termination."""
+    if not _isolated():
+        return {"stopped": [], "verified": False}
+    stopped = []
+    for item in listing()["jobs"]:
+        if item.get("state") in {"starting", "running", "sleeping", "watching", "stopping"} or item["id"] in _PAUSED:
+            result = stop(item["id"])
+            if result.get("error") or result.get("state") != "stopped":
+                raise RuntimeError("A background job did not confirm namespace termination")
+            stopped.append(item["id"])
+    return {"stopped": stopped, "verified": True}
 
 
 # ---- runner (detached child process) ---------------------------------------
@@ -358,20 +775,33 @@ def _spawn_runner(args) -> int:
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
     cmd = [sys.executable, "-m", "computer_use_mcp.bg_jobs", *args]
+    if _isolated():
+        env["JARVIS_BG_ENGINE_GENERATION"] = _generation()
+        env["CINDRO_BG_JOB_CHILD"] = "1"
+        # Retain the engine's already-confined filesystem and network. A
+        # separate PID namespace ensures detached/double-forked children die
+        # when the command runner finishes or Core cancels its supervisor.
+        cmd = ["bwrap", "--unshare-user", "--unshare-pid", "--die-with-parent",
+               "--bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--", *cmd]
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, env=env)
+    if _isolated():
+        _RUNNERS[p.pid] = p
     return p.pid
 
 
-def _run_job(jid: str) -> None:
-    m = _read_meta(jid)
+def _run_job(jid: str) -> int | None:
+    m = _runner_meta(jid)
     log = open(_log_path(jid), "a", buffering=1)
     rc = 127
     try:
         proc = subprocess.Popen(m["command"], shell=True, cwd=m.get("cwd") or None,
                                 stdout=log, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
-        m["pid"] = proc.pid
+        if not (_isolated() and os.environ.get("CINDRO_BG_JOB_CHILD") == "1"):
+            m["pid"] = proc.pid
+        if _isolated() and os.environ.get("CINDRO_BG_JOB_CHILD") != "1":
+            m["pid_identity"] = _process_identity(proc.pid)
         m["state"] = "running"
         # A stop() may have raced us between our initial read and Popen
         # returning — it couldn't signal a pid it didn't know yet (this
@@ -415,10 +845,11 @@ def _run_job(jid: str) -> None:
               f"Command: {m.get('command')}\n"
               f"Last output:\n{tail}\n\nPick the task back up based on this result.",
               critical=(rc != 0))
+    return rc
 
 
 def _run_monitor(jid: str) -> None:
-    m = _read_meta(jid)
+    m = _runner_meta(jid)
     log = open(_log_path(jid), "a", buffering=1)
     rx = re.compile(m["until_regex"]) if m.get("until_regex") else None
     checks = 0
@@ -473,7 +904,7 @@ def _run_monitor(jid: str) -> None:
 
 
 def _run_watch(jid: str) -> None:
-    m = _read_meta(jid)
+    m = _runner_meta(jid)
     log = open(_log_path(jid), "a", buffering=1)
     while True:
         m = _read_meta(jid)
@@ -515,7 +946,7 @@ def _run_watch(jid: str) -> None:
 
 
 def _run_sleep(jid: str) -> None:
-    m = _read_meta(jid)
+    m = _runner_meta(jid)
     time.sleep(m.get("seconds", 1))
     m = _read_meta(jid)
     if m.get("state") == "stopped":
@@ -540,7 +971,9 @@ def _main(argv) -> None:
     ap.add_argument("--job", required=True)
     a = ap.parse_args(argv)
     if a.run:
-        _run_job(a.job)
+        code = _run_job(a.job)
+        if _isolated():
+            raise SystemExit(code)
     elif a.monitor:
         _run_monitor(a.job)
     elif a.watch:

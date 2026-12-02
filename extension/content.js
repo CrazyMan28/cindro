@@ -211,6 +211,12 @@
     return st.visibility !== "hidden" && st.display !== "none";
   }
 
+  function sensitiveField(el) {
+    return el.tagName === "INPUT" && (el.type === "password" ||
+      /(?:username|current-password|new-password|one-time-code|cc-number|cc-csc)/i.test(el.autocomplete || "") ||
+      /(?:username|pass(?:word|wd)?|secret|token|otp|mfa|verification.?code|security.?code)/i.test(`${el.name || ""} ${el.id || ""}`));
+  }
+
   function labelFor(el, includeFormValue = true) {
     const aria = el.getAttribute("aria-label");
     if (aria) return aria;
@@ -219,7 +225,7 @@
     if (ph) return ph;
     const title = el.getAttribute("title");
     if (title) return title;
-    let text = (el.innerText || (includeFormValue ? el.value : "") || "").trim().replace(/\s+/g, " ");
+    let text = (el.innerText || (includeFormValue && !sensitiveField(el) ? el.value : "") || "").trim().replace(/\s+/g, " ");
     if (!text && el.tagName === "INPUT") text = el.name || "";
     return text.slice(0, 80);
   }
@@ -263,6 +269,7 @@
       if (label) bits.push(JSON.stringify(label));
       if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
         if (el.type === "checkbox" || el.type === "radio") bits.push(`checked=${el.checked}`);
+        else if (sensitiveField(el)) bits.push("value=[REDACTED]");
         else if (el.value) bits.push(`value=${JSON.stringify(String(el.value).slice(0, 40))}`);
       }
       if (el.tagName === "SELECT") {

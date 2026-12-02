@@ -17,6 +17,7 @@
 #include "ControlServer.h"
 #include "jarvis/DataPaths.h"
 #include "jarvis/FileBroker.h"
+#include "jarvis/DesktopWorkspace.h"
 #include "jarvis/ActionCanon.h"
 #include "jarvis/PolicyEngine.h"
 #include "jarvis/WorkspaceExcludes.h"
@@ -35,6 +36,7 @@
 #include <QScopedValueRollback>
 #include <QStringDecoder>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QXmlStreamReader>
 #include <QUuid>
 #include <algorithm>
@@ -1153,8 +1155,10 @@ bool ControlServer::applyWorkspaceApproval(const QJsonObject &action, const QStr
         *failure = error;
     }
     broadcastAdminEvent(QStringLiteral("workspace.roots.changed"), event);
-    if (applied && action.value(QStringLiteral("op")).toString() == QStringLiteral("grant"))
+    if (applied && action.value(QStringLiteral("op")).toString() == QStringLiteral("grant")) {
         revalidateWorkerWorkspaces();
+        for (const QString &sid : m_brains.keys()) configureDesktopWorkspaces(sid);
+    }
     return applied;
 }
 
@@ -1868,4 +1872,262 @@ Response ControlServer::dispatchWorkspace(const Request &req, const QString &nat
     }
     return fail(QStringLiteral("unknown_method"), req.method);
 #endif
+}
+
+void ControlServer::configureDesktopWorkspaces(const QString &sid,
+    std::function<void(bool, const QString &)> done)
+{
+#ifdef Q_OS_LINUX
+    const auto row = m_store.get(sid);
+    const auto bot = row ? desktopBotForSession(*row) : std::nullopt;
+    const QString ownerKey = row ? desktopOwnerForSession(*row) : QString();
+    const auto finish = [this, sid, done](bool ok, const QString &error) {
+        if (!ok) m_agentDesktops.setWorkspaceMounts(sid, {}, {});
+        if (done) done(ok, error);
+    };
+    if (!row || !bot || ownerKey.isEmpty() || m_emergency.isEngaged() || !m_workspaces.open()) {
+        finish(false, QStringLiteral("The desktop's workspace identity is unavailable."));
+        return;
+    }
+    // A borrowed computer retains its owner's working view; worker authority is
+    // checked by its exclusive desktop lease, not by replacing shared mounts.
+    const bool worker = row->standingBotId.isEmpty();
+    if (worker && m_memSettings.value(QStringLiteral("worker_desktops")).toObject().value(sid).toObject()
+            .value(QStringLiteral("mode")) == QStringLiteral("borrow")) {
+        if (done) done(true, {});
+        return;
+    }
+    QJsonArray roots;
+    const auto add = [&](const WorkspaceRoot &root, bool writable) {
+        const auto rootOwner = m_team.bot(root.owner);
+        if (!rootOwner || rootOwner->archived || !accessibleWorkspaceRoot(root) ||
+            (bot->kind != QStringLiteral("executive") && bot->trustDomain != rootOwner->trustDomain)) return;
+        QString dataDomain = m_domains.domainOf(QStringLiteral("agent"), root.owner);
+        if (dataDomain.isEmpty()) dataDomain = rootOwner->trustDomain;
+        roots.append(QJsonObject{{QStringLiteral("id"), root.id}, {QStringLiteral("path"), root.serverPath},
+            {QStringLiteral("domain"), dataDomain}, {QStringLiteral("writable"), writable}});
+    };
+    if (worker) {
+        const auto scope = m_workerScopes.value(sid);
+        if (scope.contains(QStringLiteral("files")) || scope.contains(QStringLiteral("workspace"))) {
+            const auto root = nativeWorkerWorkspace(*row, WorkspaceAccess::Read);
+            if (root) add(*root, nativeWorkerWorkspace(*row, WorkspaceAccess::Write).has_value());
+        }
+    } else {
+        for (const auto &root : m_workspaces.rootsFor(bot->id))
+            if (m_workspaces.canAccess(root.id, bot->id, WorkspaceAccess::Read))
+                add(root, m_workspaces.canAccess(root.id, bot->id, WorkspaceAccess::Write));
+    }
+    const QString policyHash = workspaceRecipeReadPolicyHash();
+    auto read = nativeToolAction(*row, QStringLiteral("workspace.read"), {});
+    read.task = m_actionTasks.value(sid, m_intents.value(sid).intentId);
+    read.actorDomain = agentDesktopDomain(sid);
+    read.actorKind = worker ? QStringLiteral("worker") : QStringLiteral("agent");
+    read.stage = bot->stage;
+    auto context = buildPolicyContext();
+    bool taskPolicy = false;
+    for (const auto &rule : context.rules)
+        taskPolicy |= rule.scope == QStringLiteral("task") && !rule.task.isEmpty();
+    const QString binding = ActionCanon::hash(QJsonObject{{QStringLiteral("owner"), ownerKey},
+        {QStringLiteral("policy"), policyHash}, {QStringLiteral("roots"), roots},
+        {QStringLiteral("domain"), bot->trustDomain}, {QStringLiteral("stage"), bot->stage},
+        {QStringLiteral("read_task"), taskPolicy ? read.task : QString()},
+        {QStringLiteral("worker_scope"), QJsonArray::fromStringList(m_workerScopes.value(sid))}});
+    const auto install = [this, sid, ownerKey, binding, finish](bool success, const QString &error) {
+        const auto current = m_store.get(sid);
+        const auto record = m_memSettings.value(QStringLiteral("desktop_workspace_views")).toObject().value(ownerKey).toObject();
+        if (!success || !current || desktopOwnerForSession(*current) != ownerKey ||
+            record.value(QStringLiteral("binding")) != binding || m_emergency.isEngaged()) {
+            finish(false, error.isEmpty() ? QStringLiteral("Workspace authorization changed during startup.") : error);
+            return;
+        }
+        QMap<QString, bool> mounts;
+        QMap<QString, QString> sources;
+        for (const auto &item : record.value(QStringLiteral("roots")).toArray()) {
+            const auto root = item.toObject();
+            const QString path = root.value(QStringLiteral("path")).toString();
+            const QString source = root.value(QStringLiteral("source")).toString();
+            if (QFileInfo(source).canonicalFilePath() != source || !QFileInfo(source).isDir()) {
+                finish(false, QStringLiteral("A private workspace working copy is unavailable."));
+                return;
+            }
+            mounts.insert(path, root.value(QStringLiteral("writable")).toBool());
+            sources.insert(path, source);
+        }
+        m_agentDesktops.setWorkspaceMounts(sid, mounts, sources);
+        finish(true, {});
+    };
+    const auto cached = m_memSettings.value(QStringLiteral("desktop_workspace_views")).toObject().value(ownerKey).toObject();
+    if (cached.value(QStringLiteral("binding")) == binding) {
+        install(true, {}); // Keep application edits, including after Core restarts.
+        return;
+    }
+    // Revoke the owner's old generation before any slow capture begins, even
+    // when this session has never installed mounts but a sibling uses it.
+    bool revoked = true;
+    for (const auto &session : m_store.list()) {
+        const auto desktop = m_agentDesktops.info(session.id);
+        if (desktop.ownerKey != ownerKey) continue;
+        if (desktop.state == QStringLiteral("starting")) m_agentDesktops.teardown(session.id);
+        revoked = m_agentDesktops.stopOwner(session.id) && revoked;
+    }
+    m_agentDesktops.setWorkspaceMounts(sid, {}, {});
+    if (!revoked) {
+        finish(false, QStringLiteral("The previous workspace generation is still stopping. Retry after its processes exit."));
+        return;
+    }
+    if (m_desktopWorkspaceWaiters.contains(ownerKey)) {
+        m_desktopWorkspaceWaiters[ownerKey].append(install);
+        return;
+    }
+    m_desktopWorkspaceWaiters.insert(ownerKey, {install});
+    const QString base = dataDir() + QStringLiteral("/desktop-workspaces");
+    if (!QDir().mkpath(base) || QFileInfo(base).canonicalFilePath() != base) {
+        const auto waiters = m_desktopWorkspaceWaiters.take(ownerKey);
+        for (const auto &callback : waiters) callback(false, QStringLiteral("The private workspace store is unsafe or unavailable."));
+        return;
+    }
+    QFile::setPermissions(base, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    struct Capture { QJsonArray roots; QString error; };
+    const auto captured = std::make_shared<Capture>();
+    // The worker uses only deterministic copied policy. A classifier closure
+    // may reference Core's network objects and must never cross threads.
+    context.classifier = {};
+    context.classifierAvailable = false;
+    auto parentRead = read;
+    parentRead.actor = worker ? sessionBot(row->parentSessionId) : read.actor;
+    parentRead.actorKind = QStringLiteral("agent");
+    parentRead.verifiedBotId = bot->id;
+    parentRead.actorDomain = worker ? agentDesktopDomain(row->parentSessionId) : read.actorDomain;
+    const QString destination = base + QLatin1Char('/') + ActionCanon::hash(QJsonObject{{QStringLiteral("owner"), ownerKey}})
+        + QLatin1Char('/') + binding;
+    auto *thread = QThread::create([captured, context, read, parentRead, worker, roots, destination] {
+        if (!QDir().mkpath(destination) || QFileInfo(destination).canonicalFilePath() != destination) {
+            captured->error = QStringLiteral("Could not create a private workspace generation.");
+            return;
+        }
+        QFile::setPermissions(destination, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        for (const auto &item : roots) {
+            auto root = item.toObject();
+            const QString id = root.value(QStringLiteral("id")).toString();
+            const QString path = root.value(QStringLiteral("path")).toString();
+            const QString target = destination + QLatin1Char('/') + ActionCanon::hash(QJsonObject{{QStringLiteral("root"), id}});
+            // A failed partial generation is retained for diagnosis, never
+            // overwritten. Each retry receives a fresh private directory.
+            QTemporaryDir temporary(destination + QStringLiteral("/capture-XXXXXX"));
+            if (!temporary.isValid()) { captured->error = QStringLiteral("Could not stage a private workspace."); return; }
+            const auto mayRead = [&](const QString &relative) {
+                auto action = read;
+                action.path = relative;
+                action.root = path;
+                action.target = QStringLiteral("workspace:") + id;
+                action.dataDomain = root.value(QStringLiteral("domain")).toString();
+                action.args = {{QStringLiteral("root_id"), id}, {QStringLiteral("path"), relative}};
+                if (PolicyEngine::decide(action, context).decision != QStringLiteral("allow")) return false;
+                if (!worker) return true;
+                auto parent = parentRead;
+                parent.path = action.path;
+                parent.root = action.root;
+                parent.target = action.target;
+                parent.dataDomain = action.dataDomain;
+                parent.args = action.args;
+                return PolicyEngine::decide(parent, context).decision == QStringLiteral("allow");
+            };
+            const auto copy = DesktopWorkspace::capture(path, temporary.path(), id, mayRead);
+            if (copy.directory.isEmpty()) { captured->error = copy.error; return; }
+            QString finalPath = target;
+            if (QFileInfo::exists(finalPath)) finalPath += QLatin1Char('-') + QUuid::createUuid().toString(QUuid::WithoutBraces);
+            if (!QDir().rename(temporary.path(), finalPath)) { captured->error = QStringLiteral("Could not retain the private workspace."); return; }
+            temporary.setAutoRemove(false);
+            root.insert(QStringLiteral("source"), finalPath);
+            root.insert(QStringLiteral("captured_at"), QDateTime::currentMSecsSinceEpoch());
+            root.insert(QStringLiteral("baseline_revisions"), copy.revisions);
+            captured->roots.append(root);
+        }
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    connect(thread, &QThread::finished, this, [this, sid, ownerKey, binding, policyHash, roots, captured,
+        actorDomain = read.actorDomain, stage = bot->stage, readTask = read.task, taskPolicy,
+        workerScope = m_workerScopes.value(sid)] {
+        QString error = captured->error;
+        const auto current = m_store.get(sid);
+        const auto bot = current ? desktopBotForSession(*current) : std::nullopt;
+        if (!current || !bot || desktopOwnerForSession(*current) != ownerKey ||
+            policyHash != workspaceRecipeReadPolicyHash() || m_emergency.isEngaged() ||
+            actorDomain != agentDesktopDomain(sid) || (bot && bot->stage != stage) ||
+            workerScope != m_workerScopes.value(sid) ||
+            (taskPolicy && readTask != m_actionTasks.value(sid, m_intents.value(sid).intentId)))
+            error = QStringLiteral("Workspace authorization changed during capture. Retry the desktop operation.");
+        const bool worker = current && current->standingBotId.isEmpty();
+        const auto workerRead = worker && current ? nativeWorkerWorkspace(*current, WorkspaceAccess::Read) : std::nullopt;
+        const auto workerWrite = worker && current ? nativeWorkerWorkspace(*current, WorkspaceAccess::Write) : std::nullopt;
+        const auto scope = m_workerScopes.value(sid);
+        QSet<QString> currentRoots, capturedRoots;
+        const auto includeCurrent = [&](const WorkspaceRoot &root) {
+            const auto owner = m_team.bot(root.owner);
+            if (bot && owner && !owner->archived && accessibleWorkspaceRoot(root) &&
+                m_workspaces.canAccess(root.id, bot->id, WorkspaceAccess::Read) &&
+                (bot->kind == QStringLiteral("executive") || bot->trustDomain == owner->trustDomain))
+                currentRoots.insert(root.id);
+        };
+        if (worker) {
+            if (workerRead && (scope.contains(QStringLiteral("files")) || scope.contains(QStringLiteral("workspace"))))
+                includeCurrent(*workerRead);
+        } else if (bot) {
+            for (const auto &root : m_workspaces.rootsFor(bot->id)) includeCurrent(root);
+        }
+        for (const auto &item : roots) {
+            const auto root = item.toObject();
+            const auto record = m_workspaces.root(root.value(QStringLiteral("id")).toString());
+            const auto owner = record ? m_team.bot(record->owner) : std::nullopt;
+            capturedRoots.insert(root.value(QStringLiteral("id")).toString());
+            QString dataDomain = record ? m_domains.domainOf(QStringLiteral("agent"), record->owner) : QString();
+            if (dataDomain.isEmpty() && owner) dataDomain = owner->trustDomain;
+            if (!bot || !record || !owner || owner->archived || !accessibleWorkspaceRoot(*record) ||
+                record->serverPath != root.value(QStringLiteral("path")) ||
+                dataDomain != root.value(QStringLiteral("domain")) ||
+                !m_workspaces.canAccess(record->id, bot->id, WorkspaceAccess::Read) ||
+                (bot->kind != QStringLiteral("executive") && bot->trustDomain != owner->trustDomain) ||
+                (worker ? (!workerRead || workerRead->id != record->id ||
+                    (!scope.contains(QStringLiteral("files")) && !scope.contains(QStringLiteral("workspace"))) ||
+                    workerWrite.has_value() != root.value(QStringLiteral("writable")).toBool()) :
+                    m_workspaces.canAccess(record->id, bot->id, WorkspaceAccess::Write) != root.value(QStringLiteral("writable")).toBool()))
+                error = QStringLiteral("Workspace access changed during capture. Retry the desktop operation.");
+        }
+        if (currentRoots != capturedRoots)
+            error = QStringLiteral("Workspace scope changed during capture. Retry the desktop operation.");
+        if (error.isEmpty()) {
+            auto views = m_memSettings.value(QStringLiteral("desktop_workspace_views")).toObject();
+            views.insert(ownerKey, QJsonObject{{QStringLiteral("binding"), binding}, {QStringLiteral("roots"), captured->roots}});
+            m_memSettings.insert(QStringLiteral("desktop_workspace_views"), views);
+            saveMemorySettings();
+        }
+        const auto waiters = m_desktopWorkspaceWaiters.take(ownerKey);
+        for (const auto &callback : waiters) callback(error.isEmpty(), error);
+    });
+    thread->start();
+#else
+    Q_UNUSED(sid)
+    if (done) done(true, {});
+#endif
+}
+
+QJsonArray ControlServer::desktopWorkspaceStatus(const QString &sid)
+{
+    QJsonArray result;
+    const auto row = m_store.get(sid);
+    if (!row) return result;
+    const auto record = m_memSettings.value(QStringLiteral("desktop_workspace_views")).toObject()
+        .value(desktopOwnerForSession(*row)).toObject();
+    for (const auto &item : record.value(QStringLiteral("roots")).toArray()) {
+        const auto root = item.toObject();
+        result.append(QJsonObject{{QStringLiteral("root_id"), root.value(QStringLiteral("id"))},
+            {QStringLiteral("path"), root.value(QStringLiteral("path"))},
+            {QStringLiteral("mode"), QStringLiteral("private_working_copy")},
+            {QStringLiteral("writable"), root.value(QStringLiteral("writable"))},
+            {QStringLiteral("captured_at"), root.value(QStringLiteral("captured_at"))},
+            {QStringLiteral("baseline_file"), root.value(QStringLiteral("path")).toString() + QStringLiteral("/.cindro-workspace.json")},
+            {QStringLiteral("publish_tool"), QStringLiteral("native__workspace_write")}});
+    }
+    return result;
 }

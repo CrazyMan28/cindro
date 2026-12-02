@@ -308,3 +308,32 @@ KWin 6 and native Sway (wlroots).
   (`~/.local/share/jarvis/saved_widgets.json` on GUI/TUI) falls back to
   `localStorage` there instead — see `web/README.md`'s "Known differences"
   section for this and other browser-specific trade-offs.
+
+## Personal bot computers on Core
+
+Server personal desktops use the isolation boundary in
+[ADR 0006](adr/0006-personal-desktop-isolation.md). A private display alone is
+not that boundary. `AgentDesktop` runs headless Sway, session engines, Chromium
+and applications through the rootless desktop sandbox runner, with private
+Linux namespaces, curated readonly runtime files and only the owning bot's
+home, browser state and authorized workspaces mounted. Persistent storage
+continues to use bot ID and trust domain; runtime sockets and session grants
+are ephemeral.
+
+Applications have no host network or management sockets. A destination-filtered
+Unix-socket proxy provides authorized public HTTP/HTTPS access. The host MCP
+gateway relays requests to the selected engine's Unix socket and authorizes
+exact operations through Core policy and the durable Action Manager. The
+desktop receives only a public execution-verification key and desktop-local
+bearers; it receives no Core signing key, provider credentials, admin token or
+global engine authority. Browser-only pairings connect the visible Chromium
+instance to its own engine through namespace-local relays.
+
+Delegated cgroup v2 limits cover the complete desktop process tree. Provisioning,
+streaming, input leases and suspension remain Core-owned lifecycle operations.
+Paired clients view the daemon relay and never receive engine credentials or
+private engine addresses. User control of a bot's computer is distinct from
+permission for a bot to control the user's physical screen.
+
+The ADR records verified runner/Chromium checks separately from integrated
+Sway, extension, model, production-resource and physical-device acceptance.

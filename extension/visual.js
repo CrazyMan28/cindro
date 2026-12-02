@@ -479,7 +479,25 @@ async function viewportOf(tabId) {
 
 // ---------------------------------------------------------------- input
 
+function visualCommandCheck(p) {
+  if (p.__command?.canceled) throw new Error("Computer operation canceled before the next input event");
+}
+
+async function visualCommandSleep(p, milliseconds) {
+  visualCommandCheck(p);
+  if (p.__command?.sleep) await p.__command.sleep(milliseconds);
+  else await visualSleep(milliseconds);
+  visualCommandCheck(p);
+}
+
+async function visualCommandValidate(p) {
+  visualCommandCheck(p);
+  if (p.__command?.validate) await p.__command.validate();
+  visualCommandCheck(p);
+}
+
 async function visualInput(p) {
+  visualCommandCheck(p);
   const tab = await targetTab(p);
   checkScriptable(tab);
   const events = Array.isArray(p.events) ? p.events : [];
@@ -489,6 +507,8 @@ async function visualInput(p) {
     }
   }
   return await withTabLock(tab.id, async () => {
+    await visualCommandValidate(p);
+    if (p.expectedTabId != null) await targetTab(p);
     await visualAttach(tab.id);
     if (p.focus !== false) await visualFocus(tab.id);
     const vp = await viewportOf(tab.id);
@@ -520,8 +540,14 @@ async function visualInput(p) {
     try {
       for (const ev of events) {
         const d = Math.min(Math.max(Number(ev.delayMs) || 0, 0), 10000);
-        if (d) await visualSleep(d);
+        if (d) await visualCommandSleep(p, d);
+        const releasing = ev.method === "Input.dispatchKeyEvent" && ev.params?.type === "keyUp" ||
+          ev.method === "Input.dispatchMouseEvent" && ev.params?.type === "mouseReleased";
+        if (releasing) visualCommandCheck(p);
+        else await visualCommandValidate(p);
+        if (!releasing && p.expectedTabId != null) await targetTab(p);
         const how = await dispatchInput(tab.id, ev);
+        if (p.__command?.record) p.__command.record(tab.id, ev);
         if (how === "heldmove") heldMove = true;
         else if (how === "drop") html5 = "dropped";
         n++;
@@ -530,8 +556,12 @@ async function visualInput(p) {
     } catch (e) {
       await cancelNativeDrag(tab.id);
       for (const rel of (p.releaseOnError || [])) {
-        try { await chrome.debugger.sendCommand({ tabId: tab.id }, rel.method, rel.params || {}); } catch (_) {}
+        try {
+          await chrome.debugger.sendCommand({ tabId: tab.id }, rel.method, rel.params || {});
+          if (p.__command?.record) p.__command.record(tab.id, rel);
+        } catch (_) {}
       }
+      if (p.__command?.release) await p.__command.release().catch(() => {});
       throw new Error(`input failed after ${n}/${events.length} events: ${e && e.message || e} ` +
         "(held buttons/keys were released)");
     }
@@ -539,9 +569,23 @@ async function visualInput(p) {
     if (!html5 && nativeDrags.has(tab.id)) html5 = dragBefore ? "dragging" : "started";
     if (html5) out.html5Drag = html5;
     if (p.verify) {
-      await visualSleep(Math.min(Math.max(Number(p.verify.settleMs) || 0, 0), 10000));
+      await visualCommandSleep(p, Math.min(Math.max(Number(p.verify.settleMs) || 0, 0), 10000));
+      if (p.expectedTabId != null) {
+        try { await targetTab(p); }
+        catch (_) {
+          out.verificationUnavailable = "The action changed browser context; request fresh authorization to inspect the result";
+          return out;
+        }
+      }
       const frames = await visualFrames(tab.id);
       const after = await captureView(tab, p.verify, frames);
+      if (p.expectedTabId != null) {
+        try { await targetTab(p); }
+        catch (_) {
+          out.verificationUnavailable = "Browser context changed during verification; request fresh authorization to inspect the result";
+          return out;
+        }
+      }
       after.changeRatio = changeRatio(before._thumb, after._thumb);
       delete after._thumb;
       after.frames = frames;

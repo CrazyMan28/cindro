@@ -97,6 +97,16 @@ def test_all_graphical_tools_registered():
         assert t in names
 
 
+def test_navigation_after_input_reports_dispatched_action_without_unscoped_capture(lab):
+    lab.call("browser_visual_inspect", tab_id=11)
+    lab.replies["input.sequence"] = lambda _: {"tabId": 11, "dispatched": 3,
+                                               "verificationUnavailable": "Browser context changed; obtain fresh authorization"}
+    result, blocks = lab.call("browser_click_xy", x=100, y=100, verify=True)
+    assert result["ok"] is True and result["dispatched"] == 3
+    assert "fresh authorization" in result["verification_unavailable"]
+    assert not any(block.__class__.__name__ == "Image" for block in blocks)
+
+
 def test_inspect_returns_image_and_metadata(lab):
     meta, out = lab.call("browser_visual_inspect", tab_id=11)
     assert out[0].__class__.__name__ == "Image"

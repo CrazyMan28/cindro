@@ -37,7 +37,7 @@ bool WorkspaceRecipe::available()
 }
 
 QString WorkspaceRecipe::capture(const QString &root, const QString &destination, QString *error,
-                                 const std::function<bool(const QString &)> &mayRead)
+                                 const std::function<bool(const QString &)> &mayRead, bool skipDeniedFiles)
 {
 #ifdef Q_OS_LINUX
     constexpr qint64 fileLimit = 4 * 1024 * 1024;
@@ -68,6 +68,8 @@ QString WorkspaceRecipe::capture(const QString &root, const QString &destination
                 }
                 const QString path = directory.isEmpty() ? entry.name : directory + QLatin1Char('/') + entry.name;
                 const QString copy = destination.isEmpty() ? QString() : QDir(destination).filePath(path);
+                if (entry.directory && skipDeniedFiles && mayRead && !mayRead(path))
+                    continue;
                 if (entry.directory) {
                     if (path.count(QLatin1Char('/')) >= 24) {
                         *error = QStringLiteral("This workspace exceeds the snapshot depth limit.");
@@ -82,6 +84,8 @@ QString WorkspaceRecipe::capture(const QString &root, const QString &destination
                     continue;
                 }
                 if (mayRead && !mayRead(path)) {
+                    if (skipDeniedFiles)
+                        continue;
                     *error = QStringLiteral("A workspace file is outside the current read permissions.");
                     return {};
                 }
@@ -92,6 +96,7 @@ QString WorkspaceRecipe::capture(const QString &root, const QString &destination
                 }
                 const QString content = QString::fromUtf8(file.contents);
                 if (MemoryStore::looksLikeCredential(content)) {
+                    if (skipDeniedFiles) continue;
                     *error = QStringLiteral("Credential material was found in the workspace snapshot.");
                     return {};
                 }
@@ -118,6 +123,7 @@ QString WorkspaceRecipe::capture(const QString &root, const QString &destination
     Q_UNUSED(root)
     Q_UNUSED(destination)
     Q_UNUSED(mayRead)
+    Q_UNUSED(skipDeniedFiles)
     *error = QStringLiteral("Workspace recipes require Linux sandbox support.");
     return {};
 #endif

@@ -1,4 +1,6 @@
 #include "ControlServer.h"
+#include "jarvis/DesktopNetworkPolicy.h"
+#include "DesktopToolCatalog.h"
 #include "jarvis/WidgetSpec.h"
 #include "jarvis/FleetRouter.h"
 
@@ -230,16 +232,42 @@ ControlServer::~ControlServer()
     m_agentDesktops.teardownAll();
 }
 
+void ControlServer::beginShutdown(std::function<void()> done)
+{
+    if (m_shuttingDown) return;
+    m_shuttingDown = true;
+    m_scheduler.setPaused(true);
+    for (auto *brain : m_brains) if (brain) brain->cancel();
+#ifdef Q_OS_LINUX
+    m_agentDesktops.shutdownAsync(std::move(done));
+#else
+    done();
+#endif
+}
+
 bool ControlServer::start()
 {
 #ifdef Q_OS_LINUX
+    connect(&m_agentDesktops, &AgentDesktop::desktopChanged, this, [this](const QString &sid) {
+        const auto desktop = m_agentDesktops.info(sid);
+        const auto bot = botRowOf(sid);
+        broadcastAdminEvent(QStringLiteral("desktop.changed"), {
+            {QStringLiteral("session_id"), sid}, {QStringLiteral("bot_id"), bot ? bot->id : QString()},
+            {QStringLiteral("desk_id"), desktop.ownerKey}, {QStringLiteral("state"), desktop.state},
+            {QStringLiteral("up"), desktop.up}, {QStringLiteral("diagnostic"), desktop.diagnostic}});
+        notifyGatewayToolsChanged(sid);
+    });
     if (m_config.isServer()) {
-        m_agentDesktops.setActiveLimit(2); // E00.11: reserve CPU until the physical footprint is measured.
-        if (qEnvironmentVariable("CINDRO_DESKTOP_BUDGETS") == QStringLiteral("delegated"))
+        m_agentDesktops.setActiveLimit(2);
+        m_agentDesktops.requireIsolation();
+        if (qEnvironmentVariable("CINDRO_DESKTOP_ALLOW_UNMANAGED_LAB") != QStringLiteral("1"))
             m_agentDesktops.requireResourceControl();
         QFile saved(dataDir() + QStringLiteral("/desktop_budget.json"));
         if (saved.open(QIODevice::ReadOnly)) {
-            const auto budget = DesktopBudget::fromJson(QJsonDocument::fromJson(saved.read(4096)).object());
+            const auto savedBudget = QJsonDocument::fromJson(saved.read(4096)).object();
+            const int cap = savedBudget.value(QStringLiteral("active_cap")).toInt(2);
+            if (cap >= 1 && cap <= 3) m_agentDesktops.setActiveLimit(cap);
+            const auto budget = DesktopBudget::fromJson(savedBudget);
             if (budget)
                 m_agentDesktops.changeResourceBudget(*budget);
             else
@@ -834,6 +862,8 @@ void ControlServer::handleRequest(QWebSocket *client, const Request &req)
 // caller's socket (control or device channel) for the few socket-scoped methods.
 Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
 {
+    if (m_shuttingDown)
+        return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("Core is shutting down"));
     Response resp;
     const QString &m = req.method;
     // E43.04: a blocking Outpost/Proxmox flow is already waiting — queue this one
@@ -1019,6 +1049,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handleDevicesList(req);
     else if (m == QStringLiteral("devices.revoke"))
         resp = handleDevicesRevoke(req);
+    else if (isPersonalDesktopMethod(m))
+        resp = dispatchPersonalDesktop(client, req);
     else if (m == QStringLiteral("desktop.watch") || m == QStringLiteral("desktop.unwatch"))
         resp = dispatchDesktopRelay(client, req);
     else if (m == QStringLiteral("desktop.list") || m == QStringLiteral("desktop.budget.get") ||
@@ -3275,7 +3307,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         if (useGateway) {
             // Codex hands this one server's calls to Cindro. Gateway policy,
             // engine policy, and signed user approvals decide what runs.
-            opts.configOverrides << QStringLiteral("mcp_servers.cindro_gateway.url=\"%1\"").arg(mcpUrl)
+            opts.configOverrides << QStringLiteral("features.mcp_tool_list_changed=true")
+                                 << QStringLiteral("mcp_servers.cindro_gateway.url=\"%1\"").arg(mcpUrl)
                                  << QStringLiteral("mcp_servers.cindro_gateway.bearer_token_env_var=\"CINDRO_GATEWAY_TOKEN\"")
                                  << QStringLiteral("mcp_servers.cindro_gateway.default_tools_approval_mode=\"approve\"")
                                  << QStringLiteral("mcp_servers.cindro_gateway.startup_timeout_sec=30")
@@ -3352,6 +3385,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             }).toJson(QJsonDocument::Compact));
             opts.permissionMode = QStringLiteral("bypassPermissions");
         }
+        if (m_config.isServer()) opts.conversationOnly = true; // MCP-only: no native host file or process tools
         if (m_config.isServer() || planMode || isExecutiveSetup(row)) {
             opts.disallowedTools = {QStringLiteral("Write"), QStringLiteral("Edit"),
                                     QStringLiteral("NotebookEdit"), QStringLiteral("Bash"),
@@ -3519,20 +3553,32 @@ AgentDesktopInfo ControlServer::ensureAgentDesktop(const QString &sessionId, QSt
 #ifdef Q_OS_LINUX
     if (m_config.isServer()) {
         updateDesktopProtection();
+        const auto current = m_agentDesktops.info(sessionId);
         const QString domain = agentDesktopDomain(sessionId);
         const QString bot = persistentDesktopBot(sessionId, domain);
-        const auto desktop = bot.isEmpty() ? m_agentDesktops.ensure(sessionId, err)
-                                           : m_agentDesktops.ensureForBot(sessionId, bot, domain, err);
-        const QString currentDomain = agentDesktopDomain(sessionId);
-        if (desktop.up && (currentDomain != domain || persistentDesktopBot(sessionId, currentDomain) != bot)) {
-            m_agentDesktops.teardown(sessionId);
-            if (err)
-                *err = QStringLiteral("desktop_busy: desktop trust settings changed during startup");
-            return {};
-        }
-        if (desktop.up)
-            m_deskLastActive.insert(sessionId, QDateTime::currentMSecsSinceEpoch());
-        return desktop;
+        configureDesktopWorkspaces(sessionId,
+            [this, sessionId, bot, domain](bool configured, const QString &failure) {
+                const auto row = m_store.get(sessionId);
+                if (!configured || !row || m_emergency.isEngaged() || m_userStopped.contains(sessionId) ||
+                    m_shuttingDown || agentDesktopDomain(sessionId) != domain || persistentDesktopBot(sessionId, domain) != bot) {
+                    if (!failure.isEmpty()) qWarning("jarvisd: private workspace unavailable: %s", qPrintable(failure));
+                    return;
+                }
+                m_agentDesktops.ensureForBotAsync(sessionId, bot, domain,
+                    [this, sessionId, bot, domain](const AgentDesktopInfo &desktop, const QString &error) {
+                        const auto row = m_store.get(sessionId);
+                        if (!row || m_emergency.isEngaged() || m_userStopped.contains(sessionId) ||
+                            agentDesktopDomain(sessionId) != domain || persistentDesktopBot(sessionId, domain) != bot) {
+                            m_agentDesktops.teardown(sessionId);
+                            return;
+                        }
+                        if (desktop.up) m_deskLastActive.insert(sessionId, QDateTime::currentMSecsSinceEpoch());
+                        else qWarning("jarvisd: private desktop unavailable: %s", qPrintable(error));
+                    });
+            });
+        if (current.up) return m_agentDesktops.info(sessionId);
+        if (err) *err = QStringLiteral("desktop_busy: personal desktop is starting asynchronously");
+        return m_agentDesktops.info(sessionId);
     }
 #endif
     return m_agentDesktops.ensure(sessionId, err);
@@ -3543,7 +3589,8 @@ void ControlServer::revalidateAgentDesktopBindings()
 #ifdef Q_OS_LINUX
     if (!m_config.isServer())
         return;
-    for (const QString &sid : m_brains.keys()) {
+    for (const auto &record : m_store.list()) {
+        const QString sid = record.id;
         const AgentDesktopInfo desktop = m_agentDesktops.info(sid);
         if (!desktop.up && !desktop.suspended)
             continue;
@@ -3637,6 +3684,14 @@ void ControlServer::updateDesktopProtection()
 #ifdef Q_OS_LINUX
     const QString botPrefix = QStringLiteral("desktop-bot:");
     QStringList protectedSessions = m_deviceDesktopViewers.keys();
+    for (const QString &sid : m_desktopCallSessions) protectedSessions << sid;
+    for (const QString &sid : m_workerDesktopReleasing) protectedSessions << sid;
+    for (const QString &sid : m_memSettings.value(QStringLiteral("worker_desktops")).toObject().keys()) {
+        const auto row = m_store.get(sid);
+        if (!row) continue;
+        const auto lease = m_workerDesktopLeases.lease(desktopOwnerForSession(*row));
+        if (lease && lease->holder == sid) protectedSessions << sid;
+    }
     for (const QString &scope : desktopViewerScopes()) {
         if (scope.startsWith(botPrefix))
             protectedSessions.append(botViewingSession(scope.mid(botPrefix.size())));
@@ -4305,6 +4360,7 @@ void ControlServer::wakeParentForSubagent(const QString &childSid)
              {QStringLiteral("continuation_failed"), continuationFailed}}))
             return;
         m_subagentPendingWake.remove(childSid);
+        releaseWorkerDesktop(childSid);
         if (const auto worker = botRowOf(childSid))
             m_team.setArchived(worker->id, true);
         m_activeNativeWorkers.remove(childSid);
@@ -4314,6 +4370,7 @@ void ControlServer::wakeParentForSubagent(const QString &childSid)
             {QStringLiteral("stop_reason"), status}}, row->agent);
         return;
     }
+    releaseWorkerDesktop(childSid);
     // E13.02: a worker lives for its task; done = archived (memory stays).
     if (const auto w = botRowOf(childSid); w && w->kind == QStringLiteral("worker"))
         m_team.setArchived(w->id, true);
@@ -4354,6 +4411,15 @@ void ControlServer::wakeParentForSubagent(const QString &childSid)
 
 void ControlServer::onTurnFinished(const QString &sessionId)
 {
+#ifdef Q_OS_LINUX
+    if (!m_actions.hasWaiting(sessionId)) {
+        const auto row = m_store.get(sessionId);
+        if (row && desktopControlRefusal(*row).isEmpty()) {
+            m_agentDesktops.revokeNetwork(sessionId);
+            m_desktopTaskOrigins.remove(sessionId);
+        }
+    }
+#endif
     finishStructuredTurn(sessionId);
     scheduleActionPump();
     // The user hit Stop: this turn-end is the cancellation itself, not completion.
@@ -4636,6 +4702,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                                   const QString &turnSource, const QString &scheduleId, bool setupRetry,
                                   const QString &messageId, const QString &clientTimeZone)
 {
+    if (m_shuttingDown) { if (err) *err = QStringLiteral("Core is shutting down"); return false; }
     if (!messageId.isEmpty() && m_store.hasUserMessage(sessionId, messageId))
         return true;
     const bool workspaceConflictPrompt = turnSource == QStringLiteral("event") && isWorkspaceConflictPrompt(text);
@@ -5480,6 +5547,10 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     // and onTurnFinished would otherwise replay the held turn / fire goal
     // auto-continue (the bug where "stopped" sessions kept working).
     m_userStopped.insert(sessionId);
+    releaseWorkerDesktop(sessionId);
+#ifdef Q_OS_LINUX
+    m_agentDesktops.revokeNetwork(sessionId);
+#endif
     if (!m_emergency.isEngaged())
         cancelActionTask(sessionId);
     m_pendingTurns.remove(sessionId);
@@ -5547,13 +5618,19 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     // of the chat. Keep the lighter teardown() (keeps the reservation) and
     // KEEP tracking it here instead, same as an idle-teardown.
     if (m_autoComputerSessions.contains(sessionId) || m_explicitServerDesktops.contains(sessionId)) {
-        m_agentDesktops.teardown(sessionId);
+        if (!m_workerDesktopReleasing.contains(sessionId)) {
+#ifdef Q_OS_LINUX
+            m_agentDesktops.stopOwner(sessionId);
+#else
+            m_agentDesktops.teardown(sessionId);
+#endif
+        }
     } else {
         // For a coworker+agent session, cancel IS the session's "release" signal
         // (Contract A has no separate session.close): tear down the nested desktop +
         // its bound engine so we don't leak a compositor/engine per session. A fresh
         // desktop is spun up if the session is recreated.
-        m_agentDesktops.releaseSession(sessionId);   // drop the desktop + its reservation
+        if (!m_workerDesktopReleasing.contains(sessionId)) m_agentDesktops.releaseSession(sessionId);   // drop the desktop + its reservation
         m_autoGlobalEngineSessions.remove(sessionId);
         m_pendingComputerUseRebind.remove(sessionId);
     }
@@ -5619,7 +5696,7 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     }
     // 3) Tear down the nested agent desktop (compositor + per-session engine) and
     //    drop its port/bearer reservation — the session is gone for good.
-    m_agentDesktops.releaseSession(sessionId);
+    if (!m_workerDesktopReleasing.contains(sessionId)) m_agentDesktops.releaseSession(sessionId);
     m_explicitServerDesktops.remove(sessionId);
     m_autoComputerSessions.remove(sessionId);
     m_autoGlobalEngineSessions.remove(sessionId);
@@ -7096,6 +7173,12 @@ bool ControlServer::validateStandingGrant(StandingGrant &grant, QString *error)
             calendar->created <= 0 || !m_broker.refusal(bot->id, QStringLiteral("calendar.write")).isEmpty())
             return refuse(QStringLiteral("First grant this bot access to the connected primary calendar."));
         grant.arguments = {{QStringLiteral("account"), calendar->account}, {QStringLiteral("connection_since"), calendar->created}};
+    } else if (grant.tool == QStringLiteral("browser.origin.access")) {
+        const QUrl origin(grant.target.startsWith(QStringLiteral("origin:")) ? grant.target.mid(7) : QString());
+        const auto exact = desktopNetworkOrigin(origin);
+        if (exact.isEmpty() || !origin.path().isEmpty() || origin.hasQuery() || origin.hasFragment() ||
+            grant.target != QStringLiteral("origin:") + exact)
+            return refuse(QStringLiteral("Choose one exact public HTTP(S) origin, for example origin:https://accounts.google.com. Paths, wildcards, IP addresses and private hosts are unavailable."));
     } else if (grant.tool == QStringLiteral("workspace.write")) {
         const auto root = grant.target.startsWith(QStringLiteral("workspace:")) && m_workspaces.open()
             ? m_workspaces.root(grant.target.mid(10)) : std::nullopt;
@@ -8505,7 +8588,7 @@ AgentDesktopInfo ControlServer::agentDesktopFor(const QString &sessionId) const
 AgentDesktopInfo ControlServer::wakeDesktopForViewer(const QString &sessionId, QString *error)
 {
     const auto desktop = m_agentDesktops.info(sessionId);
-    if (desktop.suspended && !m_emergency.isEngaged())
+    if (!desktop.up && !m_emergency.isEngaged())
         return ensureAgentDesktop(sessionId, error);
     return desktop;
 }
@@ -8546,12 +8629,28 @@ Response ControlServer::handleDesktopBudget(const Request &req)
     if (req.method == QStringLiteral("desktop.budget.set")) {
         if (!managed)
             return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("Desktop budgets need the Cindro Core service"));
+        const int cap = req.params.value(QStringLiteral("active_cap")).toInt(m_agentDesktops.activeLimit());
+        if (cap < 1 || cap > 3)
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Choose one to three active desktops"));
+        if (cap < m_agentDesktops.activeLimit())
+            for (const auto &session : m_store.list())
+                if (m_agentDesktops.info(session.id).state == QStringLiteral("starting"))
+                    return Response::failure(req.id, QStringLiteral("desktop_busy"),
+                        QStringLiteral("Wait for computer startup to finish before lowering the active limit"));
+        int awake = 0;
+        for (const auto &entry : m_agentDesktops.resourceUsage())
+            if (entry.toObject().value(QStringLiteral("state")) == QStringLiteral("awake")) ++awake;
+        if (awake > cap)
+            return Response::failure(req.id, QStringLiteral("desktop_busy"),
+                QStringLiteral("Suspend or close computers before lowering the active limit below %1 awake desktops").arg(awake));
         const auto budget = DesktopBudget::fromJson(req.params);
         if (!budget)
             return Response::failure(req.id, QStringLiteral("bad_request"),
                                      QStringLiteral("Desktop budgets allow 25–100% CPU and 512–4096 MiB of memory"));
         QSaveFile file(dataDir() + QStringLiteral("/desktop_budget.json"));
-        const QByteArray data = QJsonDocument(budget->toJson()).toJson(QJsonDocument::Compact);
+        QJsonObject persisted = budget->toJson();
+        persisted.insert(QStringLiteral("active_cap"), cap);
+        const QByteArray data = QJsonDocument(persisted).toJson(QJsonDocument::Compact);
         if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size())
             return Response::failure(req.id, QStringLiteral("desktop_budget_failed"), QStringLiteral("Could not save the desktop budget"));
         const auto previous = m_agentDesktops.resourceBudget();
@@ -8562,13 +8661,34 @@ Response ControlServer::handleDesktopBudget(const Request &req)
             m_agentDesktops.changeResourceBudget(previous);
             return Response::failure(req.id, QStringLiteral("desktop_budget_failed"), QStringLiteral("Could not save the desktop budget"));
         }
+        m_agentDesktops.setActiveLimit(cap);
         m_audit.record(req.method, true, QStringLiteral("medium"), QString::fromUtf8(data));
     }
-    if (req.method == QStringLiteral("desktop.list"))
-        return Response::success(req.id, {{QStringLiteral("desktops"), m_agentDesktops.resourceUsage()}});
+    if (req.method == QStringLiteral("desktop.list")) {
+        QJsonArray computers;
+        const auto usage = m_agentDesktops.resourceUsage();
+        for (const auto &bot : m_team.bots(false, false)) {
+            const QString sid = m_store.standingSession(bot.id);
+            const auto desktop = m_agentDesktops.info(sid);
+            QJsonObject computer;
+            for (const auto &entry : usage)
+                if (entry.toObject().value(QStringLiteral("desk_id")) == desktop.ownerKey) computer = entry.toObject();
+            computer.insert(QStringLiteral("bot_id"), bot.id);
+            computer.insert(QStringLiteral("bot_name"), bot.name);
+            computer.insert(QStringLiteral("session_id"), sid);
+            computer.insert(QStringLiteral("desk_id"), desktop.ownerKey);
+            computer.insert(QStringLiteral("state"), desktopUserControlled(sid) ? QStringLiteral("user_control") :
+                desktop.up && m_brains.value(sid) && m_brains.value(sid)->isBusy() ? QStringLiteral("working") : desktop.state);
+            computer.insert(QStringLiteral("up"), desktop.up);
+            computer.insert(QStringLiteral("location"), m_config.isServer() ? QStringLiteral("cindro-core") : QStringLiteral("local"));
+            computer.insert(QStringLiteral("diagnostic"), desktop.diagnostic);
+            computers.append(computer);
+        }
+        return Response::success(req.id, {{QStringLiteral("desktops"), computers}});
+    }
     QJsonObject result = m_agentDesktops.resourceBudget().toJson();
     result.insert(QStringLiteral("enforced"), managed);
-    result.insert(QStringLiteral("active_cap"), m_config.isServer() ? 2 : 0);
+    result.insert(QStringLiteral("active_cap"), m_config.isServer() ? m_agentDesktops.activeLimit() : 0);
     return Response::success(req.id, result);
 #else
     return Response::failure(req.id, QStringLiteral("unavailable"), QStringLiteral("Desktop budgets need Cindro Core"));
@@ -8683,29 +8803,13 @@ Response ControlServer::handleAgentDesktopInfo(const Request &req)
     const auto desk = viewing ? wakeDesktopForViewer(sessionId, &error) : m_agentDesktops.info(sessionId);
     if (error.startsWith(QStringLiteral("desktop_busy:")))
         return Response::failure(req.id, QStringLiteral("desktop_busy"), error);
-    if (!desk.up)
-        return Response::failure(req.id, QStringLiteral("no_agent_desktop"),
-                                 QStringLiteral("no nested agent desktop for session: ") +
-                                     sessionId);
-    if (currentActor() != QStringLiteral("admin"))
-        return Response::success(req.id, {{QStringLiteral("up"), true}, {QStringLiteral("session_id"), sessionId},
-                                          {QStringLiteral("bot_id"), botId}, {QStringLiteral("desk_id"), desk.ownerKey},
-                                          {QStringLiteral("width"), desk.width},
-                                          {QStringLiteral("height"), desk.height}});
-    QJsonObject result = desk.toJson();
-    // Convenience: the local single-JPEG + MJPEG endpoints for the desktop
-    // "Computer" preview. The per-session engine authenticates with its OWN
-    // bearer (NOT the global :8794 one), so include it — without it the live
-    // preview poll gets 401 and the peek hangs on "waiting for the agent". The
-    // engine binds 127.0.0.1 only and this rides the already-authenticated
-    // control/device channel, so the token is useless off-box.
-    const QString base = m_agentDesktops.engineBase(sessionId);
-    result.insert(QStringLiteral("video_frame"), base + QStringLiteral("/video/frame"));
-    result.insert(QStringLiteral("video_mjpeg"), base + QStringLiteral("/video/mjpeg"));
-    result.insert(QStringLiteral("bearer"), desk.bearer);
-    result.insert(QStringLiteral("session_id"), sessionId);
-    if (!botId.isEmpty())
-        result.insert(QStringLiteral("bot_id"), botId);
+    QJsonObject result{{QStringLiteral("up"), desk.up}, {QStringLiteral("session_id"), sessionId},
+        {QStringLiteral("bot_id"), botId}, {QStringLiteral("desk_id"), desk.ownerKey},
+        {QStringLiteral("width"), desk.width}, {QStringLiteral("height"), desk.height},
+        {QStringLiteral("state"), desktopUserControlled(sessionId) ? QStringLiteral("user_control") : desk.state},
+        {QStringLiteral("isolated"), desk.isolated}, {QStringLiteral("suspended"), desk.suspended},
+        {QStringLiteral("location"), m_config.isServer() ? QStringLiteral("cindro-core") : QStringLiteral("local")},
+        {QStringLiteral("diagnostic"), desk.diagnostic}};
     return Response::success(req.id, result);
 }
 
@@ -9983,6 +10087,11 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
         m_workerScopes.insert(sid, scope);
     } else if (m_workerScopes.contains(parent)) {
         m_workerScopes.insert(sid, m_workerScopes.value(parent)); // never wider than its parent
+    }
+    if (!configureWorkerDesktop(sid, p.value(QStringLiteral("desktop_mode")).toString(),
+            m_workerScopes.value(sid), p.value(QStringLiteral("cwd")).toString(), &err)) {
+        cancelSession(sid, nullptr);
+        return Response::failure(req.id, QStringLiteral("dispatch_failed"), err);
     }
     // Every subagent MUST end with a summary so the parent can act on its result.
     const QString taskWithSummary = task +
@@ -15800,7 +15909,18 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
         if (desktop.up || desktop.suspended)
             ++desktops;
     }
+#ifdef Q_OS_LINUX
+    const bool desktopsStopped = m_agentDesktops.stopAll();
+    report.insert(QStringLiteral("desktop_termination_confirmed"), desktopsStopped);
+#else
     m_agentDesktops.teardownAll();
+#endif
+    for (const auto &control : std::as_const(m_personalDesktopControl)) {
+        setDeviceDesktopViewing(control.sessionId, false);
+        m_sessionDiagnostics[control.sessionId].remove(QStringLiteral("_desktop_handback"));
+    }
+    m_personalDesktopControl.clear();
+    for (const QString &sid : m_activeNativeWorkers) releaseWorkerDesktop(sid);
     int revokedGrants = 0;
     for (const StandingGrant &g : m_policy.standing())
         if ((g.until > 0 || !g.task.isEmpty()) && m_policy.revokeGrant(g.id))
@@ -16555,6 +16675,15 @@ Response ControlServer::handlePolicyConsume(const Request &req)
 
 void ControlServer::onPolicyChanged(const QString &reason)
 {
+    notifyGatewayToolsChanged();
+#ifdef Q_OS_LINUX
+    for (const QString &sid : m_brains.keys()) m_agentDesktops.revokeNetwork(sid);
+    const QString change = reason.toLower();
+    if (change.contains(QStringLiteral("revok")) || change.contains(QStringLiteral("expired")) ||
+        change.startsWith(QStringLiteral("policy.")) || change == QStringLiteral("grants.set_agent"))
+        m_agentDesktops.stopAll();
+#endif
+    sweepWorkerDesktopLeases();
     // E08.07: a policy change rechecks every pending bound ask. One the policy
     // now DENIES is withdrawn (the user can no longer approve it by accident).
     broadcastAdminEvent(QStringLiteral("policy.changed"),
@@ -18194,6 +18323,30 @@ void ControlServer::startGateway()
     connect(m_gatewayServer, &QTcpServer::newConnection, this, &ControlServer::onGatewayConnection);
 }
 
+void ControlServer::notifyGatewayToolsChanged(const QString &sessionId)
+{
+    const QByteArray event = "event: message\ndata: " + QJsonDocument(QJsonObject{
+        {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+        {QStringLiteral("method"), QStringLiteral("notifications/tools/list_changed")}}).toJson(QJsonDocument::Compact) + "\n\n";
+    const auto scopes = sessionId.isEmpty() ? m_gatewaySubscribers.keys() : QStringList{sessionId};
+    for (const auto &sid : scopes) {
+        const auto row = m_store.get(sid);
+        const auto bot = row ? botRowOf(sid) : std::nullopt;
+        const auto token = m_gatewayTokenBySession.value(sid);
+        const bool valid = row && (!bot || !bot->archived) && !m_shuttingDown && !token.isEmpty() &&
+            m_gatewayTokens.value(token) == sid;
+        for (const auto &socket : m_gatewaySubscribers.value(sid)) {
+            if (!socket)
+                continue;
+            if (!valid || socket->bytesToWrite() > 64 * 1024) {
+                socket->disconnectFromHost();
+                continue;
+            }
+            socket->write(event);
+        }
+    }
+}
+
 void ControlServer::onGatewayConnection()
 {
     while (QTcpSocket *sock = m_gatewayServer->nextPendingConnection()) {
@@ -18259,8 +18412,48 @@ void ControlServer::onGatewayConnection()
                                QStringLiteral("gateway call refused for session %1 (wrong / foreign token)").arg(sid));
                 return reply(401, R"({"error":"unauthorized"})");
             }
+            if (reqLine.value(0) == "GET") {
+                const auto row = m_store.get(sid);
+                const auto bot = row ? botRowOf(sid) : std::nullopt;
+                if (!row || (bot && bot->archived) || m_shuttingDown)
+                    return reply(401, R"({"error":"unauthorized"})");
+                // Streamable HTTP catalog notifications share the same exact
+                // session audience as POST. No engine address is exposed.
+                auto &subscribers = m_gatewaySubscribers[sid];
+                subscribers.removeIf([](const auto &subscriber) { return subscriber.isNull(); });
+                if (subscribers.size() >= 8)
+                    return reply(400, R"({"error":"too_many_catalog_streams"})");
+                subscribers.append(guard);
+                sock->setReadBufferSize(4096);
+                connect(sock, &QTcpSocket::readyRead, sock, [guard] { if (guard) guard->readAll(); });
+                sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: cindro catalog\n\n");
+                connect(sock, &QTcpSocket::disconnected, this, [this, sid, guard] {
+                    auto found = m_gatewaySubscribers.find(sid);
+                    if (found == m_gatewaySubscribers.end())
+                        return;
+                    found->removeIf([guard](const auto &subscriber) { return subscriber.isNull() || subscriber == guard; });
+                    if (found->isEmpty())
+                        m_gatewaySubscribers.erase(found);
+                });
+                auto *heartbeat = new QTimer(sock);
+                heartbeat->setInterval(20000);
+                connect(heartbeat, &QTimer::timeout, sock, [this, sid, tok, guard] {
+                    if (!guard)
+                        return;
+                    const auto current = m_store.get(sid);
+                    const auto owner = current ? botRowOf(sid) : std::nullopt;
+                    if (m_gatewayTokens.value(tok) != sid || !current || (owner && owner->archived) ||
+                        m_shuttingDown || guard->bytesToWrite() > 64 * 1024) {
+                        guard->disconnectFromHost();
+                        return;
+                    }
+                    guard->write(": heartbeat\n\n");
+                });
+                heartbeat->start();
+                return;
+            }
             if (reqLine.value(0) != "POST")
-                return reply(405, "{}", "Allow: POST\r\n");
+                return reply(405, "{}", "Allow: POST, GET\r\n");
             const QJsonObject rpc = QJsonDocument::fromJson(body).object();
             if (!rpc.contains(QStringLiteral("id")))
                 return reply(202, "{}"); // notification
@@ -18409,7 +18602,7 @@ Response ControlServer::renderChatWidget(const SessionRow &row, const QJsonObjec
     return Response::success(0, ack);
 }
 
-Response ControlServer::shareDesktopScreenshot(const SessionRow &row, const QJsonObject &args)
+Response ControlServer::shareDesktopScreenshot(const SessionRow &row, const QJsonObject &args, const McpCallResult *providedCapture)
 {
     const auto failed = [](const QString &message) {
         return Response::failure(0, QStringLiteral("screenshot_unavailable"), message);
@@ -18420,6 +18613,8 @@ Response ControlServer::shareDesktopScreenshot(const SessionRow &row, const QJso
         (!captionArg.isUndefined() && !captionArg.isString()) || caption.size() > 160 ||
         caption.contains(QChar::Null) || Redactor::redact(caption) != caption || MemoryStore::looksLikeCredential(caption))
         return failed(QStringLiteral("Use a short screenshot caption without private credentials."));
+    if (desktopUserControlled(row.id))
+        return failed(QStringLiteral("You control this desktop; screen sharing by the bot is paused."));
     const auto owner = m_team.bot(row.standingBotId);
     if (!owner || owner->archived || owner->kind == QStringLiteral("worker") || m_userStopped.contains(row.id) ||
         row.id.isEmpty() || safeSessionSegment(row.id) != row.id)
@@ -18440,7 +18635,7 @@ Response ControlServer::shareDesktopScreenshot(const SessionRow &row, const QJso
     screenshot.dataDomain = agentDesktopDomain(row.id);
     if (decideAction(screenshot, row.id).decision != QStringLiteral("allow"))
         return failed(QStringLiteral("Cindro's current permissions block this screen capture."));
-    const McpCallResult capture = McpRegistry::callTool(*desktop, QStringLiteral("desktop_screenshot"),
+    const McpCallResult capture = providedCapture ? *providedCapture : McpRegistry::callTool(*desktop, QStringLiteral("desktop_screenshot"),
         {{QStringLiteral("session_name"), QStringLiteral("agent")}, {QStringLiteral("max_width"), 1536}}, 15000);
     const auto currentDesk = privateDesk();
     const auto currentRow = m_store.get(row.id);
@@ -18507,10 +18702,9 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
     if (!row || (isExecutiveConversation(*row) && row->standingBotId != QStringLiteral("exec")) ||
         m_emergency.isEngaged())
         return out;
-    if (isManagedNativeWorker(*row))
-        return nativeToolsForSession(*row);
     const auto standingBot = m_team.bot(row->standingBotId);
     const bool standing = standingBot && !standingBot->archived && standingBot->kind != QStringLiteral("worker");
+    const bool personalComputer = standing || desktopBotForSession(*row).has_value();
     if (standing)
         out.append(WidgetSpec::renderTool());
     if (gatewayTeamAllowed(*row)) {
@@ -18552,8 +18746,45 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             out.append(tool);
         }
     }
-    const bool canShareScreenshot = standing && m_agentDesktops.info(sessionId).up &&
-        gatewayDesktop(sessionId, QStringLiteral("computer_use")).has_value();
+    if (m_config.isServer() && personalComputer) {
+        out.append(gatewayTool(QStringLiteral("computer_use__desktop_wake"),
+            QStringLiteral("Wake or provision your own persistent isolated Linux computer. Computer and browser tools also wake it automatically.")));
+        for (const auto &entry : QJsonDocument::fromJson(kDesktopToolCatalog).array()) {
+            auto tool = entry.toObject();
+            const auto name = tool.value(QStringLiteral("name")).toString();
+            if (!desktopWorkerToolRefusal(*row, name).isEmpty())
+                continue;
+            static const QSet<QString> phoneProxyNames{QStringLiteral("call_user"), QStringLiteral("twilio_call_and_wait"),
+                QStringLiteral("device_sms"), QStringLiteral("twilio_sms"), QStringLiteral("notify_user")};
+            if (phoneProxyNames.contains(name) && (!m_phoneAuthenticated || row->standingBotId.isEmpty()))
+                continue;
+            auto preview = nativeToolAction(*row, QString(name).replace(name.indexOf(QLatin1Char('_')), 1, QStringLiteral(".")), {});
+            preview.target = QStringLiteral("desktop:agent");
+            preview.dataDomain = agentDesktopDomain(sessionId);
+            if (decideAction(preview, sessionId, true).decision == QStringLiteral("deny"))
+                continue;
+            tool.insert(QStringLiteral("name"), QStringLiteral("computer_use__") +
+                (name == QStringLiteral("desktop_screenshot") ? QStringLiteral("inspect_desktop") : name));
+            auto schema = tool.value(QStringLiteral("inputSchema")).toObject();
+            auto properties = schema.value(QStringLiteral("properties")).toObject();
+            if (!name.startsWith(QStringLiteral("agent_")))
+                properties.insert(QStringLiteral("continuation"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                    {QStringLiteral("enum"), QJsonArray{QStringLiteral("wait"), QStringLiteral("notify"), QStringLiteral("silent")}}});
+            schema.insert(QStringLiteral("properties"), properties);
+            tool.insert(QStringLiteral("inputSchema"), schema);
+            QString availability;
+#ifdef Q_OS_LINUX
+            if (!name.startsWith(QStringLiteral("agent_")) && !phoneProxyNames.contains(name) &&
+                m_agentDesktops.requiresResourceControl() && !DesktopResources::supported())
+                availability = QStringLiteral("Currently unavailable: Core needs delegated cgroup v2 CPU and RAM controls. ");
+#endif
+            tool.insert(QStringLiteral("description"), availability + tool.value(QStringLiteral("description")).toString() +
+                QStringLiteral(" Operates only your own Core computer; wakes it automatically. Sensitive operations use Core actions with wait, notify or silent continuation."));
+            out.append(tool);
+        }
+    }
+    const bool canShareScreenshot = standing && (m_config.isServer() || m_agentDesktops.info(sessionId).up) &&
+        (m_config.isServer() || gatewayDesktop(sessionId, QStringLiteral("computer_use")).has_value());
     if (canShareScreenshot) {
         out.append(gatewayTool(QStringLiteral("computer_use__share_desktop_screenshot"),
             QStringLiteral("Show the user a screenshot inline in this chat. Call this directly when the user asks to see "
@@ -18578,6 +18809,8 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
     }
     const bool phoneOnline = m_phoneAuthenticated && !readPhoneEnv().agentToken.isEmpty();
     for (const QString &key : {QStringLiteral("computer_use"), QStringLiteral("real_screen")}) {
+        if (m_config.isServer() && (personalComputer || isManagedNativeWorker(*row)))
+            continue; // stable built-in catalog; actual capabilities checked at execution
         if (const auto desktop = gatewayDesktop(sessionId, key)) {
             const auto catalog = McpRegistry::test(*desktop, 8000);
             m_sessionDiagnostics[sessionId].insert(key + QStringLiteral("_upstream"),
@@ -18603,7 +18836,7 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             }
         }
     }
-    if (!m_mcp)
+    if (!m_mcp || isManagedNativeWorker(*row))
         return out;
     bool pinsChanged = false;
     for (const McpServerRow &srv : m_mcp->list()) {
@@ -18693,12 +18926,12 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         loadSessionProfile(*row);
     const auto bot = row ? botRowOf(sessionId) : std::nullopt;
     if (!row || (isExecutiveConversation(*row) && row->standingBotId != QStringLiteral("exec")) ||
-        m_emergency.isEngaged() || (bot && bot->archived) || m_sessionProfile.value(sessionId).chatOnly)
+        m_emergency.isEngaged() || m_shuttingDown || (bot && bot->archived) || m_sessionProfile.value(sessionId).chatOnly)
         return toolText(QStringLiteral("Cindro tools are unavailable in this conversation."), true);
     if (method == QStringLiteral("initialize")) {
         m_sessionDiagnostics[sessionId].insert(QStringLiteral("mcp"), QStringLiteral("initialized"));
         return ok(QJsonObject{{QStringLiteral("protocolVersion"), QStringLiteral("2025-03-26")},
-                              {QStringLiteral("capabilities"), QJsonObject{{QStringLiteral("tools"), QJsonObject{}}}},
+                              {QStringLiteral("capabilities"), QJsonObject{{QStringLiteral("tools"), QJsonObject{{QStringLiteral("listChanged"), true}}}}},
                               {QStringLiteral("serverInfo"), QJsonObject{{QStringLiteral("name"), QStringLiteral("cindro-gateway")},
                                                                          {QStringLiteral("version"), QStringLiteral("1")}}}});
     }
@@ -18723,8 +18956,31 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     const QJsonObject params = rpc.value(QStringLiteral("params")).toObject();
     const QString full = params.value(QStringLiteral("name")).toString();
     const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
-    if (isManagedNativeWorker(*row) && !full.startsWith(QStringLiteral("native__")))
+    if (isManagedNativeWorker(*row) && !full.startsWith(QStringLiteral("native__")) &&
+        !(full.startsWith(QStringLiteral("computer_use__")) && desktopBotForSession(*row)))
         return toolText(QStringLiteral("This worker can only use its assigned native tools."), true);
+    if (m_config.isServer() && full == QStringLiteral("computer_use__share_desktop_screenshot")) {
+        const auto encode = [toolText](const Response &result) {
+            return toolText(result.ok ? QString::fromUtf8(QJsonDocument(result.result).toJson(QJsonDocument::Compact))
+                                     : result.errorMessage, !result.ok);
+        };
+        const auto finish = [this, sid = row->id, args, reply, encode](const Response &result) {
+            const auto current = m_store.get(sid);
+            if (!result.ok || !current) {
+                reply(encode(result));
+                return;
+            }
+            McpCallResult capture;
+            capture.ok = true;
+            capture.items = result.result.value(QStringLiteral("content")).toArray();
+            reply(encode(shareDesktopScreenshot(*current, args, &capture)));
+        };
+        const auto result = callGatewayDesktop(*row, QStringLiteral("desktop_screenshot"),
+            {{QStringLiteral("session_name"), QStringLiteral("agent")}, {QStringLiteral("max_width"), 1536}}, finish);
+        if (!result.deferred)
+            finish(result);
+        return {};
+    }
     if (full == QStringLiteral("render_widget") || full == QStringLiteral("computer_use__share_desktop_screenshot")) {
         if (params.contains(QStringLiteral("arguments")) && !params.value(QStringLiteral("arguments")).isObject())
             return toolText(QStringLiteral("Tool arguments must be an object."), true);
@@ -18812,7 +19068,22 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         return toolText(response.ok ? QString::fromUtf8(QJsonDocument(response.result).toJson(QJsonDocument::Compact))
                                     : response.errorMessage, !response.ok);
     }
+    if (m_config.isServer() && serverKey == QStringLiteral("computer_use")) {
+        if (params.contains(QStringLiteral("arguments")) && !params.value(QStringLiteral("arguments")).isObject())
+            return toolText(QStringLiteral("Tool arguments must be an object."), true);
+        const auto encode = [ok, toolText](const Response &response) {
+            return response.ok ? ok(response.result.contains(QStringLiteral("content")) ? response.result :
+                QJsonObject{{QStringLiteral("content"), QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                    {QStringLiteral("text"), QString::fromUtf8(QJsonDocument(response.result).toJson(QJsonDocument::Compact))}}}}})
+                : toolText(response.errorCode + QStringLiteral(": ") + response.errorMessage, true);
+        };
+        const auto result = callGatewayDesktop(*row, tool == QStringLiteral("inspect_desktop") ? QStringLiteral("desktop_screenshot") : tool,
+            args, [reply, encode](const Response &result) { reply(encode(result)); });
+        return result.deferred ? QJsonObject{} : encode(result);
+    }
     if (serverKey == QStringLiteral("computer_use") || serverKey == QStringLiteral("real_screen")) {
+        if (desktopUserControlled(sessionId))
+            return toolText(QStringLiteral("user_control: You control this computer; bot tools are paused."), true);
         const auto desktop = gatewayDesktop(sessionId, serverKey);
         const bool phoneOnline = m_phoneAuthenticated && !readPhoneEnv().agentToken.isEmpty();
         const bool privateInspection = tool == QStringLiteral("inspect_desktop");
@@ -19030,7 +19301,12 @@ Response ControlServer::dispatchGateway(const Request &req)
         return Response::success(req.id, QJsonObject{{QStringLiteral("ok"), true}});
     }
     if (m == QStringLiteral("mcp.studio.native"))
-        return Response::success(req.id, {{QStringLiteral("native_tools"), nativeToolMatrix()}});
+        {
+        auto native = nativeToolMatrix();
+        for (const auto &tool : desktopToolMatrix())
+            native.append(tool);
+        return Response::success(req.id, {{QStringLiteral("native_tools"), native}});
+    }
     if (m == QStringLiteral("mcp.studio.matrix")) {
         // E24.07: per server -> tools with pin state, schema, and the decision the
         // policy would make for the executive right now (permission preview).
@@ -19067,7 +19343,7 @@ Response ControlServer::dispatchGateway(const Request &req)
                                        {QStringLiteral("tools"), tools}});
         }
         return Response::success(req.id, QJsonObject{{QStringLiteral("servers"), servers},
-                                                     {QStringLiteral("native_tools"), nativeToolMatrix()},
+                                                     {QStringLiteral("native_tools"), [this] { auto tools = nativeToolMatrix(); for (const auto &tool : desktopToolMatrix()) tools.append(tool); return tools; }()},
                                                      {QStringLiteral("gateway_port"), m_gatewayPort}});
     }
     return Response::failure(req.id, QStringLiteral("unknown_method"), m);

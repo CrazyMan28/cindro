@@ -23,6 +23,99 @@ setBadge(false);
 const attached = new Set();          // tabIds with debugger attached
 const consoleBuffers = new Map();    // tabId -> [{ts, level, text}]
 const CONSOLE_RING = 500;
+let userControl = false;
+const connectionWork = new WeakMap();
+const commandConnections = new Set();
+
+function connectionState(sock) {
+  if (!connectionWork.has(sock)) connectionWork.set(sock, { active: new Map(), inputs: new Map() });
+  commandConnections.add(sock);
+  return connectionWork.get(sock);
+}
+
+function targetRequest(tool, args, point = null) {
+  const elementTools = new Set(["browser_click", "browser_type", "browser_select", "browser_scroll", "browser_upload",
+    "page.click", "page.type", "page.select", "page.scroll", "page.upload"]);
+  const visualTools = /^(browser_(?:click_xy|move_xy|drag_xy|scroll_xy|mouse_|key_press|type_trusted)|input\.sequence|mouse_click|mouse_drag|key_press|type_text)/;
+  if (elementTools.has(tool)) return { ref: args.ref, selector: args.selector };
+  if (point || visualTools.test(tool)) return { point: point || args.pointer || null };
+  return { selection: "document" };
+}
+
+async function targetDescription(tab, tool, args, point = null, nativeWindow = null, endPoint = null) {
+  if (tool === "input.sequence") {
+    const mouse = (args.events || []).filter(event => event.method === "Input.dispatchMouseEvent");
+    const pressed = mouse.find(event => event.params?.type === "mousePressed")?.params;
+    const released = [...mouse].reverse().find(event => event.params?.type === "mouseReleased")?.params;
+    if (pressed) {
+      point = { x: pressed.x, y: pressed.y };
+      if (released && (released.x !== pressed.x || released.y !== pressed.y)) endPoint = { x: released.x, y: released.y };
+    }
+  }
+  let target;
+  if (/^(?:https?):/.test(tab.url || "")) {
+    target = await contentCall(tab, { type: "context", ...targetRequest(tool, args, point) });
+    if (endPoint) target.destination = await contentCall(tab, { type: "context", point: endPoint });
+  } else {
+    target = { kind: "document", unknown: true, tag: "", type: "", role: "", label: "",
+      document_id: `internal:${tab.url || ""}`, target_id: "" };
+  }
+  if (nativeWindow) target.native_window = nativeWindow;
+  const bytes = new TextEncoder().encode(JSON.stringify(target));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return { target, target_fingerprint: [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("") };
+}
+
+function recordSocketInput(connection, tabId, event) {
+  if (!connection.inputs.has(tabId)) connection.inputs.set(tabId, { keys: new Map(), buttons: new Map(), x: 0, y: 0 });
+  const held = connection.inputs.get(tabId), p = event.params || {};
+  if (event.method === "Input.dispatchKeyEvent") {
+    const key = p.code || p.key || p.windowsVirtualKeyCode;
+    if (["keyDown", "rawKeyDown"].includes(p.type)) held.keys.set(key, p);
+    if (p.type === "keyUp") held.keys.delete(key);
+  } else if (event.method === "Input.dispatchMouseEvent") {
+    if (typeof p.x === "number") held.x = p.x;
+    if (typeof p.y === "number") held.y = p.y;
+    if (p.type === "mousePressed") held.buttons.set(p.button, p);
+    if (p.type === "mouseReleased") held.buttons.delete(p.button);
+  }
+}
+
+async function releaseSocketInputs(connection) {
+  for (const [tabId, held] of connection.inputs) {
+    if (!held.keys.size && !held.buttons.size) continue;
+    await cancelNativeDrag(tabId);
+    for (const key of held.keys.values())
+      await chrome.debugger.sendCommand({ tabId }, "Input.dispatchKeyEvent", { ...key, type: "keyUp", text: "", unmodifiedText: "" });
+    for (const button of held.buttons.keys())
+      await chrome.debugger.sendCommand({ tabId }, "Input.dispatchMouseEvent",
+        { type: "mouseReleased", button, x: held.x, y: held.y, clickCount: 1 });
+    held.keys.clear(); held.buttons.clear();
+  }
+}
+
+async function cancelSocketCommands(sock, commandId = null) {
+  const connection = connectionState(sock);
+  const commands = [...connection.active.values()].filter(command => commandId == null || command.id === commandId);
+  for (const command of commands) {
+    command.canceled = true;
+    for (const reject of command.sleepers) reject(new Error("Computer operation canceled before the next input event"));
+    command.sleepers.clear();
+    if (command.tabId != null && ["page.eval", "page.upload", "cdp.send"].includes(command.method))
+      chrome.debugger.sendCommand({ tabId: command.tabId }, "Runtime.terminateExecution").catch(() => {});
+  }
+  let timer;
+  const settled = await Promise.race([
+    Promise.all(commands.map(command => command.done)).then(() => true),
+    new Promise(resolve => { timer = setTimeout(() => resolve(false), 2500); }),
+  ]);
+  clearTimeout(timer);
+  if (!settled) return { quiescent: false, canceled: commands.length };
+  try { await releaseSocketInputs(connection); }
+  catch (_) { return { quiescent: false, canceled: commands.length }; }
+  if (sock.readyState === 3) commandConnections.delete(sock);
+  return { quiescent: true, canceled: commands.length };
+}
 
 // ---------------------------------------------------------------- connection
 
@@ -62,6 +155,7 @@ async function ensureConnected() {
     };
     sock.onmessage = (ev) => onCommand(sock, ev.data);
     sock.onclose = (ev) => {
+      cancelSocketCommands(sock).catch(() => {});
       if (ws !== sock) return;
       ws = null;
       lastCloseCode = ev.code;
@@ -121,24 +215,79 @@ async function onCommand(sock, raw) {
   let msg;
   try { msg = JSON.parse(raw); } catch (e) { return; }
   if (!msg.id || !msg.method) return;
+  const respond = response => { try { sock.send(JSON.stringify(response)); } catch (_) {} };
+  if (msg.method === "control.cancel") {
+    const result = await cancelSocketCommands(sock, msg.params?.command_id || null);
+    respond({ id: msg.id, result });
+    return;
+  }
+  if (msg.method === "control.user") {
+    // Do not register this control barrier among the operations it must await.
+    try { respond({ id: msg.id, result: await HANDLERS["control.user"](msg.params || {}) }); }
+    catch (error) { respond({ id: msg.id, error: { message: String(error?.message || error) } }); }
+    return;
+  }
+  const connection = connectionState(sock);
+  let finish;
+  const state = { id: msg.id, method: msg.method, canceled: false, sleepers: new Set(),
+    done: new Promise(resolve => { finish = resolve; }),
+    record: (tabId, event) => recordSocketInput(connection, tabId, event),
+    release: () => releaseSocketInputs(connection) };
+  state.sleep = milliseconds => new Promise((resolve, reject) => {
+    if (state.canceled) { reject(new Error("Computer operation canceled")); return; }
+    let timer;
+    const interrupted = error => { clearTimeout(timer); state.sleepers.delete(interrupted); reject(error); };
+    state.sleepers.add(interrupted);
+    timer = setTimeout(() => { state.sleepers.delete(interrupted); resolve(); }, milliseconds);
+  });
+  connection.active.set(msg.id, state);
   try {
     const handler = HANDLERS[msg.method];
     if (!handler) throw new Error(`unknown method ${msg.method}`);
-    const result = await handler(msg.params || {});
-    sock.send(JSON.stringify({ id: msg.id, result: result === undefined ? null : result }));
+    const params = { ...(msg.params || {}), __command: state };
+    if (userControl && params.expectedTabId != null)
+      throw new Error("user_control: Human input is active; bot browser commands are paused");
+    if (params.expectedTabId != null || params.tabId != null ||
+        msg.method.startsWith("page.") || msg.method.startsWith("input.") || msg.method.startsWith("console."))
+      state.tabId = (await targetTab(params)).id;
+    state.validate = async () => {
+      if (!params.expectedTargetFingerprint) return;
+      const tab = await targetTab(params);
+      const description = await targetDescription(tab, msg.method, params, params.pointer || null);
+      if (description.target_fingerprint !== params.expectedTargetFingerprint)
+        throw new Error("The target control changed after Core authorized it; request a fresh action decision");
+    };
+    await state.validate();
+    if (state.canceled) throw new Error("Computer operation canceled");
+    const result = await handler(params);
+    if (state.canceled) throw new Error("Computer operation canceled; earlier events may already have been applied");
+    respond({ id: msg.id, result: result === undefined ? null : result });
   } catch (e) {
-    sock.send(JSON.stringify({ id: msg.id, error: { message: String(e && e.message || e) } }));
+    respond({ id: msg.id, error: { message: String(e && e.message || e) } });
+  } finally {
+    connection.active.delete(msg.id);
+    finish();
   }
 }
 
 // ---------------------------------------------------------------- helpers
 
 async function targetTab(params) {
+  let tab;
   if (params && params.tabId != null) {
-    return await chrome.tabs.get(params.tabId);
+    tab = await chrome.tabs.get(params.tabId);
+  } else if (params?.expectedTabId != null) {
+    tab = await chrome.tabs.get(params.expectedTabId);
+  } else {
+    [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   }
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tab) throw new Error("no active tab");
+  if (params?.expectedTabId != null) {
+    let origin = "";
+    try { const parsed = new URL(tab.url); if (["http:", "https:"].includes(parsed.protocol)) origin = parsed.origin; } catch (_) {}
+    if (tab.id !== params.expectedTabId || origin !== params.expectedOrigin)
+      throw new Error("Browser context changed after Core authorized the action; request a fresh policy decision");
+  }
   return tab;
 }
 
@@ -151,21 +300,28 @@ function checkScriptable(tab) {
 
 async function contentCall(tab, payload) {
   checkScriptable(tab);
+  let result;
   try {
-    return await chrome.tabs.sendMessage(tab.id, payload);
+    result = await chrome.tabs.sendMessage(tab.id, payload);
   } catch (e) {
     // Content script not there (tab opened before install / discarded) — inject and retry.
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
-    return await chrome.tabs.sendMessage(tab.id, payload);
+    result = await chrome.tabs.sendMessage(tab.id, payload);
   }
+  if (!result || typeof result !== "object") throw new Error("The page returned no action result");
+  if (result.error) throw new Error(String(result.error));
+  return result;
 }
 
 function waitForLoad(tabId, timeoutMs = 25000) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let done = false;
-    const finish = () => { if (!done) { done = true; cleanup(); resolve(); } };
-    const listener = (id, info) => { if (id === tabId && info.status === "complete") finish(); };
-    const removed = (id) => { if (id === tabId) finish(); };
+    const finish = (error) => { if (!done) { done = true; cleanup(); error ? reject(error) : resolve(); } };
+    const listener = (id, info, tab) => {
+      if (id !== tabId || info.status !== "complete") return;
+      finish(tab?.url?.startsWith("chrome-error://") ? new Error("The browser failed to load the page") : null);
+    };
+    const removed = (id) => { if (id === tabId) finish(new Error("The tab closed while loading")); };
     const cleanup = () => {
       chrome.tabs.onUpdated.removeListener(listener);
       chrome.tabs.onRemoved.removeListener(removed);
@@ -173,9 +329,11 @@ function waitForLoad(tabId, timeoutMs = 25000) {
     };
     chrome.tabs.onUpdated.addListener(listener);
     chrome.tabs.onRemoved.addListener(removed);
-    const timer = setTimeout(finish, timeoutMs);
+    const timer = setTimeout(() => finish(new Error("The page did not finish loading before the timeout")), timeoutMs);
     // Already complete?
-    chrome.tabs.get(tabId).then((t) => { if (t.status === "complete") finish(); }).catch(finish);
+    chrome.tabs.get(tabId).then((t) => {
+      if (t.status === "complete") finish(t.url?.startsWith("chrome-error://") ? new Error("The browser failed to load the page") : null);
+    }).catch(finish);
   });
 }
 
@@ -210,6 +368,7 @@ function pushConsole(tabId, entry) {
 }
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (userControl) return; // manual authentication must not become model logs
   const tabId = source.tabId;
   if (tabId == null) return;
   if (method === "Runtime.consoleAPICalled") {
@@ -245,6 +404,17 @@ async function cdp(tabId, method, params) {
 // ---------------------------------------------------------------- handlers
 
 const HANDLERS = {
+  async "control.user"(p) {
+    if (typeof p.held !== "boolean") throw new Error("Invalid desktop control state");
+    userControl = p.held;
+    consoleBuffers.clear();
+    if (userControl) {
+      const stopped = await Promise.all([...commandConnections].map(sock => cancelSocketCommands(sock)));
+      if (stopped.some(result => !result.quiescent))
+        throw new Error("Browser input could not be confirmed stopped; keep the desktop paused");
+    }
+    return { user_control: userControl, quiescent: true };
+  },
   async ping() {
     lastPingTs = Date.now();
     return { ok: true, ts: lastPingTs, attachedTabs: [...attached], visual: CINDRO_VISUAL_VERSION };
@@ -285,6 +455,11 @@ const HANDLERS = {
     return status;
   },
 
+  async "page.context"(p) {
+    const tab = await targetTab(p);
+    return { ...tabInfo(tab), ...await targetDescription(tab, p.tool || "", p.arguments || {}, p.point || null, p.native_window || null, p.end_point || null) };
+  },
+
   async "nav.reload"(p) {
     const tab = await targetTab(p);
     await chrome.tabs.reload(tab.id);
@@ -311,7 +486,8 @@ const HANDLERS = {
       }
     } else {
       const url = /^[a-z][a-z0-9+.-]*:/i.test(p.url) ? p.url : `https://${p.url}`;
-      await chrome.tabs.update(tab.id, { url });
+      const navigation = await cdp(tab.id, "Page.navigate", { url });
+      if (navigation.errorText) throw new Error(`Navigation failed: ${navigation.errorText}`);
     }
     await waitForLoad(tab.id);
     return tabInfo(await chrome.tabs.get(tab.id));
@@ -372,26 +548,8 @@ const HANDLERS = {
   async "page.eval"(p) {
     const tab = await targetTab(p);
     checkScriptable(tab);
-    // Prefer MAIN-world injection (no debugger banner); page CSP can block
-    // eval there, in which case fall back to CDP Runtime.evaluate.
-    try {
-      const [res] = await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        world: "MAIN",
-        func: (code) => {
-          try { return { ok: true, value: window.eval(code) }; }
-          catch (e) { return { ok: false, error: String(e) }; }
-        },
-        args: [p.js],
-      });
-      const r = res && res.result;
-      if (r && r.ok) return { value: r.value === undefined ? null : r.value, method: "main-world" };
-      if (r && !/EvalError|unsafe-eval|CSP|Content Security Policy/i.test(r.error || "")) {
-        throw new Error(r.error);
-      }
-    } catch (e) {
-      // fall through to CDP
-    }
+    // One evaluation only: a failed script may already have changed the page.
+    // CDP also awaits promises and reports JavaScript exceptions truthfully.
     const out = await cdp(tab.id, "Runtime.evaluate", { expression: p.js, returnByValue: true, awaitPromise: true });
     if (out.exceptionDetails) {
       throw new Error(out.exceptionDetails.exception?.description || out.exceptionDetails.text);
@@ -409,8 +567,69 @@ const HANDLERS = {
 
   async "cdp.send"(p) {
     const tab = await targetTab(p);
+    if (chrome.runtime.getManifest().name === "Cindro Desktop Browser" && !new Set([
+      "Page.captureScreenshot", "Page.getLayoutMetrics", "Page.getNavigationHistory",
+      "Page.navigateToHistoryEntry", "Page.navigate", "Page.reload", "Page.getFrameTree",
+      "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.getProperties", "Runtime.releaseObject",
+      "Runtime.enable", "DOM.getDocument", "DOM.querySelector", "DOM.querySelectorAll",
+      "DOM.describeNode", "DOM.getBoxModel", "DOM.getOuterHTML", "DOM.resolveNode",
+      "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText",
+      "Accessibility.getFullAXTree", "Accessibility.getPartialAXTree", "Log.enable",
+    ]).has(p.method)) throw new Error("This CDP method is unavailable in a personal browser");
     return await cdp(tab.id, p.method, p.params);
   },
+
+  async "downloads.start"(p) {
+    const url = new URL(p.url);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
+      throw new Error("Downloads require an HTTP or HTTPS URL");
+    const id = await chrome.downloads.download({ url: url.href, ...(p.filename ? { filename: p.filename } : {}),
+      saveAs: false, conflictAction: "uniquify" });
+    const [item] = await chrome.downloads.search({ id });
+    if (!item) throw new Error("The browser did not record the requested download");
+    return downloadInfo(item);
+  },
+
+  async "downloads.list"(p) {
+    const items = await chrome.downloads.search(p.id == null ? { limit: 100, orderBy: ["-startTime"] } : { id: p.id });
+    return items.map(downloadInfo);
+  },
+
+  async "page.upload"(p) {
+    const tab = await targetTab(p);
+    checkScriptable(tab);
+    if (typeof p.selector !== "string" || !p.selector || !Array.isArray(p.files) || !p.files.length)
+      throw new Error("Choose desktop files and an input[type=file] selector");
+    const [selection] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: (selector, files) => {
+        const input = document.querySelector(selector);
+        if (!input || input.tagName !== "INPUT" || input.type !== "file")
+          throw new Error("The selected element is not an input[type=file]");
+        if (files.length > 1 && !input.multiple) throw new Error("The file input accepts one file");
+        const transfer = new DataTransfer();
+        for (const file of files) {
+          if (typeof file.name !== "string" || /[/\\]/.test(file.name) || typeof file.base64 !== "string")
+            throw new Error("Invalid desktop upload snapshot");
+          const bytes = Uint8Array.from(atob(file.base64), char => char.charCodeAt(0));
+          transfer.items.add(new File([bytes], file.name, { type: file.type || "application/octet-stream" }));
+        }
+        input.files = transfer.files;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        return { selected: input.files.length };
+      },
+      args: [p.selector, p.files],
+    });
+    if (selection?.result?.selected !== p.files.length) throw new Error("The browser did not select every authorized file");
+    return { selected: p.files.length, tabId: tab.id, submission: "site-controlled" };
+  },
 };
+
+function downloadInfo(item) {
+  return { id: item.id, url: item.finalUrl || item.url, filename: item.filename, state: item.state,
+    bytes_received: item.bytesReceived, total_bytes: item.totalBytes, error: item.error || null,
+    exists: item.exists, danger: item.danger };
+}
 
 Object.assign(HANDLERS, VISUAL_HANDLERS);

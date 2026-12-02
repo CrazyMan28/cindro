@@ -126,3 +126,47 @@ async def test_browser_launch_failure_is_shared_and_retried_after_cooldown(confi
     with pytest.raises(RuntimeError, match="browser unavailable"):
         await bridge.send_command("tabs.list")
     assert starts == 2
+
+
+def test_browser_profile_lock_is_resolved_in_compositor_pid_namespace(configured_browser, monkeypatch):
+    extension, _ = configured_browser
+    profile = extension.parent / "profile"
+    profile.mkdir()
+    # Deliberately absent in the engine's /proc. Sway reports its own namespace.
+    (profile / "SingletonLock").symlink_to("desktop-2147483000")
+
+    def run(command, **kwargs):
+        assert command[-2:] == ["-t", "get_tree"]
+        return managed_browser.subprocess.CompletedProcess(command, 0, json.dumps({"nodes": [
+            {"pid": 2147483000, "app_id": "chromium", "nodes": []}]}))
+
+    monkeypatch.setattr(managed_browser.subprocess, "run", run)
+    assert managed_browser._already_running()
+
+
+@pytest.mark.anyio
+async def test_command_timeout_confirms_extension_cancellation(monkeypatch):
+    monkeypatch.setattr(managed_browser, "enabled", lambda: True)
+    bridge = browser_bridge.ExtensionBridge()
+    methods = []
+
+    class Socket:
+        async def send_text(self, raw):
+            message = json.loads(raw)
+            methods.append(message["method"])
+            if message["method"] == "control.cancel":
+                bridge._pending[message["id"]].set_result({"id": message["id"], "result": {"quiescent": True, "canceled": 1}})
+
+    bridge._ws = Socket()
+    with pytest.raises(RuntimeError, match="pending input was canceled"):
+        await bridge.send_command("input.sequence", {}, timeout=.01)
+    assert methods == ["input.sequence", "control.cancel"]
+    assert not bridge._pending
+    bridge._ws = None
+    assert (await bridge.quiesce())["quiescent"] is False
+
+
+@pytest.mark.anyio
+async def test_never_used_browser_can_quiesce_without_starting_chromium():
+    bridge = browser_bridge.ExtensionBridge()
+    assert (await bridge.quiesce())["quiescent"] is True

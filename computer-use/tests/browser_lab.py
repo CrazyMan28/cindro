@@ -311,7 +311,10 @@ class Lab:
         # runs a real browser window: native HTML5 drags then go through the
         # platform drag loop the way they do in the user's Chrome.
         headless = [] if os.environ.get("CINDRO_LAB_HEADFUL") else ["--headless=new"]
-        args = [chromium, *headless, "--no-sandbox", "--disable-gpu",
+        # The default lab is a browser-behaviour fixture, never isolation proof.
+        # Real desktop acceptance requires the browser sandbox to remain active.
+        sandbox = [] if os.environ.get("CINDRO_LAB_REQUIRE_SANDBOX") == "1" else ["--no-sandbox"]
+        args = [chromium, *headless, *sandbox, "--disable-gpu",
                 "--disable-dev-shm-usage",  # CI containers have a tiny /dev/shm
                 "--no-first-run", "--no-default-browser-check", "--disable-search-engine-choice-screen",
                 f"--user-data-dir={prof}", f"--load-extension={extension}",
@@ -398,12 +401,22 @@ class Lab:
             # A stopped worker restarts on attach; evaluating before its context
             # exists lands in a bare scope ("chrome is not defined").
             await call("Runtime.enable", {}, sid)
+            context_ready = False
             for _ in range(50):
-                probe = await call("Runtime.evaluate", {"expression": "globalThis.chrome?.runtime?.id",
+                probe = await call("Runtime.evaluate", {"expression": "({id:globalThis.chrome?.runtime?.id,storage:!!globalThis.chrome?.storage?.local})",
                                                         "returnByValue": True}, sid)
-                if probe["result"].get("value") == EXTENSION_ID:
+                context = probe["result"].get("value") or {}
+                if context.get("id") == EXTENSION_ID and context.get("storage"):
+                    context_ready = True
                     break
                 await asyncio.sleep(0.1)
+            if not context_ready:
+                raise RuntimeError(
+                    "the requested unpacked extension has no usable extension context "
+                    "(runtime identity/storage unavailable); Chromium enterprise policy "
+                    "may block unpacked extensions. Use the disposable isolated desktop "
+                    "acceptance environment; do not change host browser policy. "
+                    "CINDRO_REQUIRE_BROWSER_LAB=1 makes this a test failure")
             res = await call("Runtime.evaluate", {"expression": expression, "awaitPromise": True,
                                                   "returnByValue": True}, sid)
             if res.get("exceptionDetails"):

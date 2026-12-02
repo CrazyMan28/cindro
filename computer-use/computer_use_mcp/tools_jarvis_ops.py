@@ -946,7 +946,8 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def agent_start(name: str, task: str, brain: str = "", model: str = "",
-                    system_prompt: str = "", scope: list[str] | None = None) -> str:
+                    system_prompt: str = "", scope: list[str] | None = None,
+                    desktop_mode: str = "none") -> str:
         """DISPATCH a sub-task to a SUBAGENT — spawns a child session that runs the
         `task` on its own and reports back (shows under this session in the
         sub-agent tree). Returns {session_id} — pass it to agent_stop to cancel.
@@ -972,7 +973,15 @@ def register(mcp: FastMCP) -> None:
 
         `scope` (optional) narrows what the subagent may touch to these tool
         groups, e.g. ["github", "files"]. Its permissions are then YOUR grant
-        intersected with that scope — it can never do more than you can."""
+        intersected with that scope — it can never do more than you can.
+
+        `desktop_mode` is none, throwaway or borrow. Computer workers require
+        explicit scope ["desktop", "browser"] (add terminal/files only when
+        needed). Throwaway gives the worker a private temporary computer. Borrow
+        grants the parent's entire desktop resource, including its browser state,
+        under an exclusive input lease; the parent waits for hand-back. A narrow
+        workspace must use throwaway. Direct shell, file, clipboard, upload and
+        browser-script tools are unavailable while borrowing."""
         try:
             params = {"agent": name, "task": task}
             if brain:
@@ -983,6 +992,8 @@ def register(mcp: FastMCP) -> None:
                 params["system_prompt"] = system_prompt
             if scope is not None:
                 params["scope"] = [str(g) for g in scope]
+            if desktop_mode != "none":
+                params["desktop_mode"] = desktop_mode
             parent = os.environ.get("JARVIS_AGENT_SESSION")
             if parent:
                 params["parent_session_id"] = parent

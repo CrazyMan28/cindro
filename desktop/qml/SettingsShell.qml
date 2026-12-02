@@ -694,6 +694,7 @@ Item {
                         dk.budget = result
                         cpuBudget.value = result.cpu_percent
                         memBudget.value = result.memory_mib
+                        activeBudget.value = result.active_cap
                     }
                 }
             }
@@ -723,7 +724,11 @@ Item {
                         font.family: Theme.fontSans
                         font.pixelSize: 13
                     }
-                    Text { text: dk.budget.active_cap || ""; color: Tokens.mut; font.family: Theme.fontSans }
+                    CindroSpinBox {
+                        id: activeBudget; from: 1; to: 3; stepSize: 1; editable: true
+                        enabled: !dk.savingBudget
+                        Accessible.name: qsTr("Maximum active desktops")
+                    }
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -770,13 +775,13 @@ Item {
                     highlighted: true
                     text: dk.savingBudget ? qsTr("Saving…") : qsTr("Save limits")
                     enabled: !dk.savingBudget && bridge.connected &&
-                        (cpuBudget.value !== dk.budget.cpu_percent || memBudget.value !== dk.budget.memory_mib)
+                        (cpuBudget.value !== dk.budget.cpu_percent || memBudget.value !== dk.budget.memory_mib || activeBudget.value !== dk.budget.active_cap)
                     onActiveFocusChanged: if (activeFocus) set.revealControl(dk, saveBudget)
                     onClicked: {
                         dk.budgetError = ""
                         dk.savingBudget = true
                         bridge.desktopBudgetCall("desktop.budget.set",
-                            { cpu_percent: cpuBudget.value, memory_mib: memBudget.value })
+                            { cpu_percent: cpuBudget.value, memory_mib: memBudget.value, active_cap: activeBudget.value })
                     }
                 }
                 Text {
@@ -817,7 +822,7 @@ Item {
                                     BotFace { size: 20; bodyName: idn.body || "blob"; color: idn.colour || "#f4f4f5" }
                                     Text { text: idn.name || modelData.id; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
                                     Item { Layout.fillWidth: true }
-                                    Chip { text: th.live ? "streaming" : "asleep"; kind: th.live ? "ok" : "" }
+                                    Chip { text: th.live ? "Live" : (dk.usage[modelData.id] || {}).state || "No preview"; kind: th.live ? "ok" : "" }
                                 }
                                 Text {
                                     Layout.fillWidth: true

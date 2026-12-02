@@ -29,8 +29,15 @@ def nested_sway(tmp_path):
     """Spin a nested headless Sway (output HEADLESS-1) and yield a dict with its
     WAYLAND_DISPLAY / SWAYSOCK. Skips the test if sway/grim are unavailable or
     the compositor never comes up (e.g. no wlroots headless backend in CI)."""
+    def unavailable(message):
+        if os.environ.get("CINDRO_REQUIRE_DESKTOP_STACK") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
+
     if not (_have("sway") and _have("grim") and _have("swaymsg")):
-        pytest.skip("sway/grim/swaymsg not installed — headless video test skipped")
+        unavailable("sway/grim/swaymsg not installed — headless video test skipped")
+    runtime = tmp_path / "runtime"
+    runtime.mkdir(mode=0o700)
 
     conf = tmp_path / "sway_headless.conf"
     conf.write_text(_SWAY_CONF)
@@ -39,9 +46,10 @@ def nested_sway(tmp_path):
     env.pop("PYTHONPATH", None)
     env["WLR_BACKENDS"] = "headless"
     env["WLR_LIBINPUT_NO_DEVICES"] = "1"
-    env["XDG_RUNTIME_DIR"] = RUNTIME_DIR
+    env["XDG_RUNTIME_DIR"] = str(runtime)
+    env["WLR_RENDERER"] = "pixman"
 
-    before = set(_sway_socks())
+    before = set(_sway_socks(runtime))
     proc = subprocess.Popen(
         ["sway", "-c", str(conf)],
         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -52,8 +60,8 @@ def nested_sway(tmp_path):
     deadline = time.time() + 8
     while time.time() < deadline:
         if proc.poll() is not None:
-            pytest.skip("nested sway exited immediately — no headless backend here")
-        new = set(_sway_socks()) - before
+            unavailable("nested sway exited immediately — no headless backend here")
+        new = set(_sway_socks(runtime)) - before
         cand = sorted(new, key=lambda p: os.path.getmtime(p), reverse=True)
         for c in cand:
             rc = subprocess.run(
@@ -69,30 +77,30 @@ def nested_sway(tmp_path):
 
     if sock is None:
         _kill(proc)
-        pytest.skip("nested sway IPC socket never appeared")
+        unavailable("nested sway IPC socket never appeared")
 
     # Resolve this sway's WAYLAND_DISPLAY: the newest wayland-* socket.
     wl = _newest_wayland_display(env, sock)
     if wl is None:
         _kill(proc)
-        pytest.skip("could not resolve nested WAYLAND_DISPLAY")
+        unavailable("could not resolve nested WAYLAND_DISPLAY")
 
     try:
-        yield {"swaysock": sock, "wayland_display": wl, "runtime_dir": RUNTIME_DIR}
+        yield {"swaysock": sock, "wayland_display": wl, "runtime_dir": str(runtime)}
     finally:
         _kill(proc)
 
 
-def _sway_socks() -> list[str]:
+def _sway_socks(runtime_dir=RUNTIME_DIR) -> list[str]:
     import glob
-    return glob.glob(f"{RUNTIME_DIR}/sway-ipc.{UID}.*.sock")
+    return glob.glob(f"{runtime_dir}/sway-ipc.{UID}.*.sock")
 
 
 def _newest_wayland_display(env: dict, sock: str) -> str | None:
     """Find the WAYLAND_DISPLAY whose grim can see HEADLESS-1 on this sway."""
     import glob
     socks = [
-        p for p in glob.glob(f"{RUNTIME_DIR}/wayland-*")
+        p for p in glob.glob(f"{env['XDG_RUNTIME_DIR']}/wayland-*")
         if not p.endswith(".lock")
     ]
     socks.sort(key=lambda p: os.path.getmtime(p), reverse=True)

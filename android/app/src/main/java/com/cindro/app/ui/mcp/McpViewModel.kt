@@ -34,7 +34,17 @@ class McpViewModel(private val repo: JarvisRepository) : ViewModel() {
     private val _uiState = MutableStateFlow(McpUiState())
     val uiState: StateFlow<McpUiState> = _uiState.asStateFlow()
 
-    init { refresh() }
+    init {
+        refresh()
+        viewModelScope.launch {
+            repo.policyGeneration.collect { if (_uiState.value.nativeTools.isNotEmpty()) refreshNativeTools() }
+        }
+        viewModelScope.launch {
+            repo.modelEvents.collect { (event, _) ->
+                if (event in setOf("desktop.changed", "bots.changed") && _uiState.value.nativeTools.isNotEmpty()) refreshNativeTools()
+            }
+        }
+    }
 
     fun refresh() {
         _uiState.update { it.copy(loading = true, error = null) }

@@ -31,10 +31,26 @@
 #include <QRegularExpression>
 
 #include <cstdio>
+#ifdef Q_OS_LINUX
+#include <QSocketNotifier>
+#include <csignal>
+#include <fcntl.h>
+#include <cerrno>
+#include <unistd.h>
+#endif
 
 namespace {
 
 #ifdef Q_OS_LINUX
+volatile sig_atomic_t shutdownWriteFd = -1;
+void requestShutdown(int number)
+{
+    const int savedErrno = errno;
+    const unsigned char value = static_cast<unsigned char>(number);
+    if (shutdownWriteFd >= 0) { const auto ignored = ::write(shutdownWriteFd, &value, 1); (void)ignored; }
+    errno = savedErrno;
+}
+
 void removeBundledLibraryPath()
 {
     const QDir appDir(QCoreApplication::applicationDirPath() + QStringLiteral("/../.."));
@@ -121,6 +137,20 @@ int runAuditCli(const QStringList &args)
 
 int main(int argc, char **argv)
 {
+#ifdef Q_OS_LINUX
+    // A self-pipe turns async POSIX signals into an event-loop operation.
+    // Signal masks remain normal in spawned provider/application processes.
+    int shutdownPipe[2] = {-1, -1};
+    if (::pipe2(shutdownPipe, O_CLOEXEC | O_NONBLOCK) == 0) {
+        shutdownWriteFd = shutdownPipe[1];
+        struct sigaction action{};
+        action.sa_handler = requestShutdown;
+        sigemptyset(&action.sa_mask);
+        action.sa_flags = SA_RESTART;
+        ::sigaction(SIGTERM, &action, nullptr);
+        ::sigaction(SIGINT, &action, nullptr);
+    }
+#endif
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("jarvisd"));
     QCoreApplication::setOrganizationName(QStringLiteral("jarvis"));
@@ -188,6 +218,25 @@ int main(int argc, char **argv)
                      static_cast<long long>(notifier->intervalMs()));
     QObject::connect(&app, &QCoreApplication::aboutToQuit, notifier,
                      [notifier] { notifier->stopping(); });
+
+#ifdef Q_OS_LINUX
+    if (shutdownPipe[0] >= 0) {
+        const int signalFd = shutdownPipe[0];
+        auto *terminationNotifier = new QSocketNotifier(signalFd, QSocketNotifier::Read, &app);
+        QObject::connect(terminationNotifier, &QSocketNotifier::activated, server, [&, server, notifier, signalFd, terminationNotifier] {
+            unsigned char event;
+            if (::read(signalFd, &event, sizeof(event)) != sizeof(event)) return;
+            terminationNotifier->setEnabled(false);
+            notifier->stopping();
+            server->beginShutdown([&app] { app.quit(); });
+        });
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [signalFd, writeFd = shutdownPipe[1]] {
+            shutdownWriteFd = -1;
+            ::close(signalFd);
+            ::close(writeFd);
+        });
+    }
+#endif
 
     return app.exec();
 }

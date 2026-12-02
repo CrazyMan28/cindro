@@ -68,6 +68,27 @@ def test_switch_requires_name_or_num(monkeypatch):
         workspaces.switch_workspace(which="sway")
 
 
+@pytest.mark.parametrize("name", ['x"; exec touch /tmp/not-authorized', 'x; exec foot',
+                                   'x, exec foot', 'x\\"', 'x\nexec foot', 'x\r', '$term', '[all]', '\x00', ''])
+@pytest.mark.parametrize("operation", ["create", "switch", "rename", "rename_old"])
+def test_workspace_names_cannot_inject_sway_commands(monkeypatch, name, operation):
+    info = _fake_session("agent")
+    monkeypatch.setattr(workspaces, "_sway_run_command", lambda *a: pytest.fail("invalid name reached Sway IPC"))
+    with pytest.raises(ValueError, match="workspace name"):
+        if operation == "create":
+            workspaces._sway_create(info, name)
+        elif operation == "switch":
+            workspaces._sway_switch(info, name, None)
+        elif operation == "rename":
+            workspaces._sway_rename(info, name, "safe")
+        else:
+            workspaces._sway_rename(info, "safe", name)
+
+
+def test_workspace_name_preserves_normal_unicode_and_spaces():
+    assert workspaces._sway_workspace_name("Research – Δ 2026") == '"Research – Δ 2026"'
+
+
 # -- live sway smoke test -----------------------------------------------------
 
 
@@ -122,3 +143,14 @@ def test_sway_list_via_public_api(nested_sway):
         sess.get_session = orig
     assert out["compositor"] == "agent"
     assert isinstance(out["workspaces"], list) and out["workspaces"]
+
+
+def test_sway_workspace_payload_cannot_launch_a_process(nested_sway, tmp_path):
+    info = _agent_info(nested_sway)
+    marker = tmp_path / "unexpected-workspace-exec"
+    payload = f'x"; exec touch {marker}; workspace "x'
+    with pytest.raises(ValueError, match="workspace name"):
+        workspaces._sway_create(info, payload)
+    assert not marker.exists(), "routine workspace operation executed an injected process"
+    workspaces._sway_create(info, "Research – Δ 2026")
+    assert any(row["name"] == "Research – Δ 2026" for row in workspaces._sway_list(info))

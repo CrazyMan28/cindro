@@ -10,6 +10,14 @@ Rectangle {
     property bool wakeOnView: false
     property bool waking: false
     readonly property bool live: img.status === Image.Ready && seq > 0 && up
+    readonly property real imageWidth: img.sourceSize.width
+    readonly property real imageHeight: img.sourceSize.height
+    function desktopPoint(x, y) {
+        var w = img.paintedWidth, h = img.paintedHeight
+        var dx = (width - w) / 2, dy = (height - h) / 2
+        if (w <= 0 || h <= 0 || x < dx || x > dx + w || y < dy || y > dy + h) return null
+        return {nx: (x - dx) / w, ny: (y - dy) / h}
+    }
     property int seq: 0
     property bool up: false
     radius: 8
@@ -54,9 +62,9 @@ Rectangle {
     Text {
         anchors.centerIn: parent
         visible: !th.live
-        text: "z z"
+        text: !bridge.connected ? "Offline" : th.wakeOnView ? "Waiting for desktop" : "No live preview"
         color: Tokens.faint
         font.family: Theme.fontSans
-        font.pixelSize: Math.max(10, Math.round(th.height / 6))
+        font.pixelSize: Math.min(14, Math.max(10, Math.round(th.height / 8)))
     }
 }
