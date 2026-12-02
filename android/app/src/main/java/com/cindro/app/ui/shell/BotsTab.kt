@@ -295,9 +295,70 @@ private fun BotPanelSheet(
             }
         }
         if (tab == "activity") {
+            if (b.kind != "worker") CompanionCommunication(repo, b.id)
             BotVoicePicker(repo, b.id) {
                 p = repo.rpc("bots.panel", JsonObject().apply { addProperty("id", b.id) })
             }
+        }
+    }
+}
+
+@Composable
+private fun CompanionCommunication(repo: JarvisRepository, botId: String) {
+    var prefs by remember(botId) { mutableStateOf<JsonObject?>(null) }
+    var error by remember(botId) { mutableStateOf<String?>(null) }
+    var saving by remember(botId) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(botId) {
+        suspend fun refresh() {
+            runCatching { withContext(Dispatchers.IO) {
+                repo.rpc("bots.preferences.get", JsonObject().apply { addProperty("id", botId) })
+            } }.onSuccess { prefs = it.o("preferences"); error = null }
+                .onFailure { error = it.message ?: "Couldn’t load preferences." }
+        }
+        refresh()
+        repo.modelEvents.collect { (event, data) ->
+            if (event == "bots.changed" && !saving && (data.s("id").isEmpty() || data.s("id") == botId)) refresh()
+        }
+    }
+    fun setPreference(key: String, value: String) {
+        if (saving) return
+        saving = true
+        error = null
+        scope.launch {
+            val params = JsonObject().apply {
+                addProperty("id", botId)
+                add("preferences", JsonObject().apply { addProperty(key, value) })
+            }
+            runCatching { withContext(Dispatchers.IO) { repo.rpc("bots.preferences.set", params) } }
+                .onSuccess { prefs = it.o("preferences") }
+                .onFailure { error = it.message ?: "Couldn’t save preferences." }
+            saving = false
+        }
+    }
+    SectionLabel("Communication")
+    val current = prefs
+    if (current != null) {
+        CommunicationChoices("Progress updates", current.s("progress"),
+            listOf("minimal" to "Minimal", "milestones" to "Milestones", "frequent" to "Frequent"), saving) { setPreference("progress", it) }
+        CommunicationChoices("Style", current.s("style"),
+            listOf("natural" to "Natural", "concise" to "Concise", "technical" to "Technical", "casual" to "Casual"), saving) { setPreference("style", it) }
+    } else if (error == null) {
+        Text("Loading…", color = JarvisPalette.TextFaint, fontSize = 12.sp)
+    }
+    error?.let { Text(it, color = JarvisPalette.Error, fontSize = 12.sp) }
+}
+
+@Composable
+private fun CommunicationChoices(label: String, value: String, choices: List<Pair<String, String>>,
+                                 saving: Boolean, onSelect: (String) -> Unit) {
+    Text(label, color = JarvisPalette.TextSecondary, fontSize = 12.sp)
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        choices.forEach { (key, title) ->
+            Text(title, color = if (value == key) JarvisPalette.OnAccent else JarvisPalette.TextSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.background(if (value == key) JarvisPalette.Accent else JarvisPalette.Surface, RoundedCornerShape(99.dp))
+                    .clickable(enabled = !saving) { onSelect(key) }.padding(horizontal = 12.dp, vertical = 7.dp))
         }
     }
 }
