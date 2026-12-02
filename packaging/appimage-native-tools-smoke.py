@@ -29,6 +29,8 @@ class Model:
         self.requests = []
         self.exec_mode = False
         self.validate_catalog = True
+        self.search_calls = 0
+        self.active_searches = set()
         model = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -80,24 +82,49 @@ class Model:
     def next_item(self, request):
         self.requests.append(request)
         tools = {}
-        for tool in request.get("tools", []):
+        can_search = False
+        descriptors = [(tool, False) for tool in request.get("tools", [])]
+        for item in request.get("input", []):
+            if item.get("type") == "tool_search_output" and item.get("call_id") in self.active_searches:
+                assert item.get("execution") == "client" and item.get("status") == "completed", item
+                descriptors.extend((tool, True) for tool in item["tools"])
+        for tool, discovered in descriptors:
             name = tool.get("name", tool["type"])
             if tool["type"] == "namespace":
                 assert name == "mcp__cindro_gateway__", name
                 tools.update({entry["name"]: (name, entry["name"]) for entry in tool["tools"]})
             elif name.startswith("mcp__cindro_gateway__"):
                 tools[name.removeprefix("mcp__cindro_gateway__")] = ("", name)
+            elif discovered:
+                raise AssertionError(("tool search exposed a non-Core capability", name))
+            elif tool["type"] == "tool_search":
+                assert tool.get("execution") == "client", tool
+                can_search = True
             elif self.validate_catalog:
                 # These helpers only target Cindro's configured MCP server.
                 builtin = {"request_user_input", "update_plan", "list_mcp_resources",
-                           "list_mcp_resource_templates", "read_mcp_resource"}
+                           "list_mcp_resource_templates", "read_mcp_resource", "tool_search"}
                 if self.exec_mode:
                     builtin.update({"apply_patch", "view_image"})  # CLI sandbox stays read-only
                 assert name in builtin, name
         self.catalog = set(tools)
+        self.read_outputs(request)
+        # Codex 0.133 defers large MCP catalogs and exposes only tool_search
+        # initially. Exercise the CLI's actual local discovery protocol instead
+        # of pretending the deferred tools were supplied to the model.
+        if can_search and (not tools or (self.expected and self.expected[0][0] not in tools)):
+            self.search_calls += 1
+            assert self.search_calls <= 32, ("Core tool discovery did not expose the requested capability", self.expected[:1], sorted(tools))
+            query = "setup card propose specialist inspect desktop share screenshot list bots"
+            if self.expected:
+                query += " " + self.expected[0][0] + " " + self.expected[0][0].replace("_", " ")
+            call_id = f"call_search_{len(self.requests)}"
+            self.active_searches.add(call_id)
+            return {"type": "tool_search_call", "id": f"search_{len(self.requests)}",
+                    "call_id": call_id, "execution": "client",
+                    "arguments": {"query": query, "limit": 256}, "status": "completed"}
         if self.expected:
             name, args = self.expected.pop(0)
-            self.read_outputs(request)
             assert "Cindro" in request["instructions"], request["instructions"][-500:]
             assert name in tools, (name, sorted(tools))
             namespace, function = tools[name]
@@ -106,7 +133,7 @@ class Model:
             if namespace:
                 item["namespace"] = namespace
             return item
-        self.read_outputs(request)
+        self.active_searches.clear()
         return {"type": "message", "id": f"msg_{len(self.requests)}", "role": "assistant", "status": "completed",
                 "content": [{"type": "output_text", "text": "Native tools probe finished.", "annotations": []}]}
 
