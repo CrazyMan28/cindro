@@ -185,9 +185,12 @@ jobs:
         image: ["debian:trixie", "fedora:44"]
     container:
       image: ${{ matrix.image }}
-      # Fedora's Sway executable carries cap_sys_nice. Keep it in the test
-      # container's bounding set while denying privilege elevation as in the unit.
-      options: --cap-add SYS_NICE --security-opt no-new-privileges
+      # Exercise real rootless bubblewrap inside this disposable outer container.
+      # Docker's default seccomp/AppArmor profiles deny nested user-namespace
+      # setup. No host SYS_ADMIN capability is granted; the desktop still drops
+      # capabilities, isolates its mounts/network and retains Chromium's sandbox.
+      # Fedora Sway's file capability also needs SYS_NICE in the bounding set.
+      options: --cap-add SYS_NICE --security-opt no-new-privileges --security-opt seccomp=unconfined --security-opt apparmor=unconfined
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

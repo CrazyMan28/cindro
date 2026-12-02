@@ -152,7 +152,11 @@ async def main(args, model):
     daemon = Daemon(str(app / "usr/bin/jarvisd"), ".cindro-native-tools-", home_parent=Path.home(),
                     fake_codex=model.command(args.codex.resolve()),
                     extra_config="let_jarvis_use_computer = true\n",
+                    # This disposable distro container has no delegated systemd
+                    # service. Keep the real namespace boundary; resource-limit
+                    # acceptance belongs to the installed Fedora service.
                     extra_env={"JARVIS_ROLE": "server", "SHELL": "/bin/bash",
+                               "CINDRO_DESKTOP_ALLOW_UNMANAGED_LAB": "1",
                                "OPENAI_API_KEY": "cindro-test-key", "QT_FORCE_STDERR_LOGGING": "1"})
     if not args.system_libraries:
         daemon.extra_env["LD_LIBRARY_PATH"] = str(app / "usr/lib")
@@ -176,8 +180,11 @@ async def main(args, model):
                                 XDG_RUNTIME_DIR=runtime.name)
         async with running(daemon) as ctl:
             mcp = await ctl.call("mcp.test", {"id": "computer-use"}, timeout=60)
-            assert mcp.get("ok") and mcp["tools_count"] > 0, mcp
-            print("PASS Settings starts an isolated packaged desktop and completes MCP discovery", flush=True)
+            assert (mcp.get("ok") and mcp["tools_count"] > 0
+                    and mcp.get("status") == "catalog_available"
+                    and mcp.get("scope") == "builtin_gateway"
+                    and mcp.get("execution_checked") is False), mcp
+            print("PASS Settings discovers Core's built-in computer catalog before onboarding without fabricating a desktop", flush=True)
 
             state = await ctl.call("onboarding.get")
             for _ in range(80):

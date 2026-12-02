@@ -7797,26 +7797,34 @@ Response ControlServer::handleMcpTest(const Request &req)
         return Response::failure(req.id, QStringLiteral("no_server"),
                                  QStringLiteral("unknown server: ") + id);
 
-    // Cindro Core has no host-screen engine. Probe the same private engine
-    // launcher used by bot desktops, then immediately release the diagnostic desk.
-    QString probeId;
-    if (m_config.isServer() && id == McpRegistry::builtinId() && AgentDesktop::nestedDesktopSupported()) {
-        probeId = genSessionId();
-        QString error;
-        const AgentDesktopInfo desk = ensureAgentDesktop(probeId, &error);
-        m_deskLastActive.remove(probeId);
-        if (!desk.up) {
-            m_agentDesktops.releaseSession(probeId);
-            return Response::success(req.id, {{QStringLiteral("ok"), false}, {QStringLiteral("tools_count"), 0},
-                {QStringLiteral("error"), error}});
+    if (m_config.isServer() && id == McpRegistry::builtinId()) {
+        // Core's built-in MCP is a server-authoritative gateway, available even
+        // before onboarding creates the first standing conversation. Testing
+        // Settings must neither fabricate a bot identity nor wake a computer.
+        // Actual per-bot isolation and execution are checked by the gateway
+        // when an authorized conversation uses its computer.
+        const auto document = QJsonDocument::fromJson(kDesktopToolCatalog);
+        QSet<QString> names;
+        bool valid = document.isArray() && !document.array().isEmpty();
+        for (const auto &entry : document.array()) {
+            const auto tool = entry.toObject();
+            const QString name = tool.value(QStringLiteral("name")).toString();
+            valid &= !name.isEmpty() && !names.contains(name) && tool.value(QStringLiteral("inputSchema")).isObject();
+            names.insert(name);
         }
-        srv->endpoint = desk.mcpUrl;
-        srv->token = desk.bearer;
+        names.insert(QStringLiteral("desktop_wake"));
+        names.insert(QStringLiteral("share_desktop_screenshot"));
+        QJsonObject result{{QStringLiteral("ok"), valid},
+            {QStringLiteral("tools_count"), valid ? names.size() : 0},
+            {QStringLiteral("status"), valid ? QStringLiteral("catalog_available") : QStringLiteral("catalog_unavailable")},
+            {QStringLiteral("scope"), QStringLiteral("builtin_gateway")},
+            {QStringLiteral("execution_checked"), false},
+            {QStringLiteral("message"), QStringLiteral("Core's built-in computer tool catalog is available. Computer startup and tool authorization are checked separately for each bot when used.")}};
+        if (!valid) result.insert(QStringLiteral("error"), QStringLiteral("The built-in computer tool catalog is invalid."));
+        return Response::success(req.id, result);
     }
-    // Real MCP initialize + tools/list over http or stdio with a 5s timeout.
+    // Other MCP servers still require a real initialize + tools/list probe.
     const McpTestResult tr = McpRegistry::test(resolveMcpUpstream(*srv), /*timeoutMs=*/5000);
-    if (!probeId.isEmpty())
-        m_agentDesktops.releaseSession(probeId);
 
     QJsonObject result;
     result.insert(QStringLiteral("ok"), tr.ok);
