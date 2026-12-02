@@ -82,8 +82,9 @@ TLS verification and Chromium sandboxing were not disabled.
 - Strict real Chromium/extension suite in the actual namespace boundary:
   50 passed, four intentional laptop-extension skips; sandbox enabled. Final
   window/geometry changes also passed focused real Sway/Chromium checks.
-- Namespace packaging/security checks: 55 passed; complete packaging run
-  112 passed, 11 environment/optional skips.
+- Namespace packaging/security checks: 55 passed; final complete packaging
+  run with real namespaces/Chromium enabled: 121 passed, 11 skips because
+  the Cloud host lacks age/age-keygen and ShellCheck.
 - Real Sway window regression verifies activation, movement, resize,
   fullscreen/restore, close and stale-ID refusal. Real pointer regression
   verifies focus goes to the clicked application.
@@ -94,6 +95,12 @@ TLS verification and Chromium sandboxing were not disabled.
   absent from every Core role, MCP screenshot pixels retained, and the existing
   exec thread resumed through the MCP-only app-server with the same ID/history.
   The endpoint was a disposable protocol fixture, not a remote model.
+  A separate actual pinned-CLI probe confirmed project-local foreign MCP
+  configuration stays disabled with Core's isolated, untrusted configuration.
+- The final worker run passed all seven checks on a fresh sequential retry
+  after one disposable engine readiness timeout. Earlier worker acceptance
+  against the same isolation fixes also passed; the timeout is retained in
+  the test evidence rather than counted as a pass.
 - Actual daemon MCP/SSE smoke passed live catalog revocation/rediscovery,
   signed actions, schema quarantine and audit checks.
 - Static acceptance/trace/design checks passed. The broad redesign suite

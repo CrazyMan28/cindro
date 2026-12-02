@@ -78,8 +78,14 @@ without following symlinks; bubblewrap receives pinned file descriptors, so
 replacing a validated path cannot redirect a mount.
 
 Chromium retains its own sandbox. Nested user namespaces remain available;
-the runner does not use `--disable-userns`, `--no-sandbox` or a browser sandbox
-recovery switch.
+the runner does not use `--disable-userns` or `--no-sandbox`. Isolated managed
+Chromium explicitly selects its unprivileged namespace backend with
+`--disable-setuid-sandbox`: host root is unmapped and privilege elevation is
+forbidden, so the legacy root-owned setuid helper is unusable. Chromium must
+fail if its namespace sandbox cannot start. Required acceptance checks inspect
+`chrome://sandbox` for namespace, PID/network and seccomp protections; local
+kernel inspection also verified deeper renderer PID namespaces, an additional
+seccomp filter, no effective capabilities and `NoNewPrivs=1`.
 
 ### Network boundary and relays
 

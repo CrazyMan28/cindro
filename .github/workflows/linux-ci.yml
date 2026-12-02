@@ -82,6 +82,13 @@ jobs:
       - name: Built-in desktop tool catalog is current
         run: env -u PYTHONPATH python3 scripts/generate_desktop_catalog.py --check
 
+      - name: Verify real desktop isolation and Chromium before building
+        env:
+          PYTHONPATH: ""
+        run: |
+          runuser -u cindro-test -- env CINDRO_TEST_REAL_DESKTOP_SANDBOX=1 \
+            python3 -m pytest packaging/tests/test_desktop_sandbox.py -q -p no:cacheprovider
+
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
@@ -136,8 +143,6 @@ jobs:
         run: |
           runuser -u cindro-test -- env CINDRO_REQUIRE_DESKTOP_STACK=1 \
             python3 -m pytest computer-use/tests/test_video_source.py computer-use/tests/test_workspaces.py computer-use/tests/test_personal_window_controls.py -q -p no:cacheprovider
-          runuser -u cindro-test -- env CINDRO_TEST_REAL_DESKTOP_SANDBOX=1 \
-            python3 -m pytest packaging/tests/test_desktop_sandbox.py -q -p no:cacheprovider
 
   # ---------------------------------------------------------------------------
   # Redesign gates (E01/E02). Small, independent jobs; the build-test job above is unchanged.

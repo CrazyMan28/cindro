@@ -27,23 +27,62 @@ from smoke_lib import Daemon, control, free_port, pair_device, wait_for
 # the npm Codex launcher. Only the model's response is synthetic.
 CODEX = """#!/usr/bin/env node
 const fs = require("node:fs");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
+const readline = require("node:readline");
 const args = process.argv.slice(2);
 if (process.env.LD_LIBRARY_PATH !== process.env.CINDRO_TEST_HOST_LIBS) {
     console.error("Unexpected child LD_LIBRARY_PATH:", process.env.LD_LIBRARY_PATH);
     process.exit(1);
 }
-if (args[0] !== "exec") {
+if (args.includes("app-server")) {
+    // Keep real npm Codex startup, initialization and account queries. Only
+    // the known smoke turn's model response is synthetic, as in exec below.
+    const child = spawn(process.env.CINDRO_TEST_CODEX, args,
+                        { stdio: ["pipe", "pipe", "inherit"] });
+    const send = item => process.stdout.write(JSON.stringify(item) + "\\n");
+    readline.createInterface({ input: child.stdout }).on("line", line =>
+        process.stdout.write(line + "\\n"));
+    readline.createInterface({ input: process.stdin }).on("line", line => {
+        const item = JSON.parse(line);
+        const { id, method, params = {} } = item;
+        if (method === "thread/start" || method === "thread/resume") {
+            send({ id, result: { thread: { id: params.threadId || "appimage-test" } } });
+        } else if (method === "turn/start") {
+            const text = (params.input || []).filter(input => input.type === "text")
+                .map(input => input.text).join("\\n");
+            if (!Array.isArray(params.environments) || params.environments.length !== 0 ||
+                    !text.includes("Packaged server probe")) {
+                send({ id, error: { code: -32602,
+                    message: "Fixture requires the MCP-only environment and packaged probe input" } });
+                return;
+            }
+            const threadId = params.threadId;
+            const turn = { id: "fixture-turn", status: "inProgress" };
+            send({ id, result: { turn } });
+            send({ method: "turn/started", params: { threadId, turn } });
+            send({ method: "item/completed", params: { threadId, item: {
+                id: "reply", type: "agentMessage", text: "Host Node ran the Codex turn"
+            } } });
+            send({ method: "turn/completed", params: { threadId, turn: { ...turn, status: "completed" } } });
+        } else {
+            child.stdin.write(line + "\\n");
+        }
+    }).on("close", () => child.stdin.end());
+    child.on("error", error => { console.error(error.message); process.exit(1); });
+    child.on("close", code => process.exit(code ?? 1));
+    process.on("exit", () => child.kill());
+} else if (args[0] !== "exec") {
     const result = spawnSync(process.env.CINDRO_TEST_CODEX, args, { stdio: "inherit" });
     process.exit(result.status ?? 1);
+} else {
+    if (!fs.readFileSync(0, "utf8").includes("Packaged server probe"))
+        process.exit(2);
+    console.log(JSON.stringify({type: "thread.started", thread_id: "appimage-test"}));
+    console.log(JSON.stringify({type: "item.completed", item: {
+        id: "reply", type: "agent_message", text: "Host Node ran the Codex turn"
+    }}));
+    console.log(JSON.stringify({type: "turn.completed", usage: {input_tokens: 1, output_tokens: 1}}));
 }
-if (!fs.readFileSync(0, "utf8").includes("Packaged server probe"))
-    process.exit(2);
-console.log(JSON.stringify({type: "thread.started", thread_id: "appimage-test"}));
-console.log(JSON.stringify({type: "item.completed", item: {
-    id: "reply", type: "agent_message", text: "Host Node ran the Codex turn"
-}}));
-console.log(JSON.stringify({type: "turn.completed", usage: {input_tokens: 1, output_tokens: 1}}));
 """
 
 
@@ -200,7 +239,7 @@ async def check_codex_turn(remote):
     assert any(ev["kind"] == "message" and ev.get("text") == "Host Node ran the Codex turn"
                for ev in events), events
     assert not any(ev["kind"] == "error" for ev in events), events
-    print("PASS a remote session launched a host Node Codex turn with clean library paths", flush=True)
+    print("PASS a remote session completed the host Node fixture turn with clean library paths and no local provider environment", flush=True)
 
 
 def main(image, codex):
