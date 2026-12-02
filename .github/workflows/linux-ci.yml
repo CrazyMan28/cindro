@@ -143,7 +143,8 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install -e ./computer-use
-          python3 -m pytest computer-use/tests -q
+          # The advanced input suite runs as the unprivileged desktop user below.
+          python3 -m pytest computer-use/tests --ignore=computer-use/tests/test_advanced_input.py -q
 
       - name: Real Sway capture and input (required, unprivileged compositor)
         env:
