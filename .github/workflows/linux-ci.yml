@@ -36,7 +36,11 @@ jobs:
   build-test:
     # GitHub-hosted (switched from the self-hosted fleet on 2026-10-04; the
     # self-hosted version is kept in .github/workflows-selfhosted/).
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04's host AppArmor stacks unpriv_bwrap/unprivileged_userns
+    # profiles even with an unconfined Docker profile, denying Chromium's
+    # nested ID mappings. Keep Fedora and all sandbox checks unchanged on
+    # the supported 22.04 host; never disable the production sandbox to pass.
+    runs-on: ubuntu-22.04
     timeout-minutes: 90
     container:
       image: fedora:44

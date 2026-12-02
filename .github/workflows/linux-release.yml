@@ -177,7 +177,9 @@ jobs:
   # (the Proxmox host, glibc 2.41) and current Fedora (the cindro-core VM).
   appimage-distro-smoke:
     needs: appimage
-    runs-on: ubuntu-latest
+    # Match Linux isolation CI: Ubuntu 24.04's host AppArmor denies nested
+    # Chromium ID mappings even inside an unconfined Docker container.
+    runs-on: ubuntu-22.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
