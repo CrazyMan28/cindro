@@ -1,18 +1,5 @@
-# Builds the Android app: assembleDebug + unit tests on every PR into main,
-# and attaches a debug-signed APK to the GitHub Release on a version tag —
-# same shape as windows-build.yml / linux-release.yml (PR validation + tag
-# release-attach in one workflow). Runs on the self-hosted Proxmox Linux fleet
-# (`pve-ubuntu-runner-*`, same as linux-ci.yml/linux-release.yml) — moved off
-# GitHub-hosted ubuntu-latest once GitHub-hosted minutes ran out; the Android
-# SDK isn't baked into the fleet's image, so android-actions/setup-android
-# provisions cmdline-tools + the platform/build-tools this build needs on
-# every run (JDK/Gradle already work fine self-hosted via their own actions).
-#
-# NOTE: no release signing config exists yet in android/app/build.gradle.kts
-# (no signingConfigs block) — the attached APK is debug-signed (installable via
-# `adb install` / sideloading, but not eligible for Play Store distribution).
-# Add a keystore secret + signingConfigs.release block to switch this to
-# assembleRelease when real distribution signing is set up.
+# Tests the debug and sideload builds on PRs into main and publishes a signed
+# sideload APK on version tags. See docs/ANDROID_RELEASE.md for key setup.
 name: android-build
 
 on:
@@ -75,7 +62,7 @@ jobs:
           # The action's default ("tools platform-tools") asks for the legacy
           # 'tools' package, which the SDK repository no longer serves:
           # sdkmanager exits 1 ("Failed to find package 'tools'").
-          packages: 'platform-tools'
+          packages: 'platform-tools build-tools;36.0.0'
 
       # Gradle wrapper + dependency caching (GitHub cache: a hosted VM starts empty).
       - name: Set up Gradle
@@ -109,14 +96,33 @@ jobs:
             echo "version=0.1.0-${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build debug APK + run unit tests
+      - name: Build APKs and run unit tests
         working-directory: android
         run: |
-          gradle_args=()
+          gradle_args=(assembleRelease testDebugUnitTest -PgithubSideload)
           if [ "$GITHUB_REF_TYPE" != "tag" ]; then
-            gradle_args+=(-PincludeEmulatorAbi)
+            gradle_args+=(assembleDebug -PincludeEmulatorAbi)
           fi
-          ./gradlew assembleDebug testDebugUnitTest --stacktrace "${gradle_args[@]}"
+          ./gradlew --stacktrace "${gradle_args[@]}"
+
+      - name: Verify sideload signing with a disposable key
+        if: github.ref_type != 'tag'
+        run: |
+          signing_dir=$(mktemp -d)
+          trap 'rm -rf -- "$signing_dir"' EXIT
+          export ANDROID_APK_KEYSTORE_PASSWORD
+          ANDROID_APK_KEYSTORE_PASSWORD=$(openssl rand -hex 32)
+          keytool -genkeypair -keystore "$signing_dir/test.p12" -storetype PKCS12 \
+            -storepass:env ANDROID_APK_KEYSTORE_PASSWORD -alias cindro-test \
+            -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Cindro CI Test'
+          keytool -exportcert -keystore "$signing_dir/test.p12" -storetype PKCS12 \
+            -storepass:env ANDROID_APK_KEYSTORE_PASSWORD -alias cindro-test \
+            -file "$signing_dir/test.der"
+          export ANDROID_APK_CERT_SHA256 ANDROID_APK_KEYSTORE_BASE64
+          ANDROID_APK_CERT_SHA256=$(sha256sum "$signing_dir/test.der" | cut -d ' ' -f 1)
+          ANDROID_APK_KEYSTORE_BASE64=$(base64 -w 0 "$signing_dir/test.p12")
+          bash scripts/sign_android_release_apk.sh "$ANDROID_HOME/build-tools/36.0.0" \
+            android/app/build/outputs/apk/release/app-release-unsigned.apk "$signing_dir/signed.apk"
 
       - name: Upload test report
         if: always()
@@ -129,6 +135,7 @@ jobs:
           retention-days: 7
 
       - name: Upload APK artifact
+        if: github.ref_type != 'tag'
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -139,11 +146,17 @@ jobs:
 
       # On a version tag, attach the APK to the Release (same pattern as
       # windows-build.yml's Cindro-Setup.exe / linux-release.yml's AppImage).
-      - name: Rename APK for release
+      - name: Sign and verify APK for release
         if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          ANDROID_APK_KEYSTORE_BASE64: ${{ secrets.ANDROID_APK_KEYSTORE_BASE64 }}
+          ANDROID_APK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_APK_KEYSTORE_PASSWORD }}
+          ANDROID_APK_CERT_SHA256: ${{ vars.ANDROID_APK_CERT_SHA256 }}
+          APK_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           mkdir -p release-out
-          cp android/app/build/outputs/apk/debug/*.apk "release-out/Cindro-${{ steps.ver.outputs.version }}.apk"
+          bash scripts/sign_android_release_apk.sh "$ANDROID_HOME/build-tools/36.0.0" \
+            android/app/build/outputs/apk/release/app-release-unsigned.apk "release-out/Cindro-$APK_VERSION.apk"
 
       - name: Attach to Release
         if: startsWith(github.ref, 'refs/tags/v')
