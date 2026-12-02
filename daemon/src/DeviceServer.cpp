@@ -1662,8 +1662,10 @@ Response DeviceServer::devSessionSend(Conn &c, const Request &req)
         result.insert(QStringLiteral("message_id"), messageId);
     // The transcript may have committed before the separate ACK cache, for
     // example when the daemon restarted while replying to an Android outbox send.
-    if (m_control->store().hasUserMessage(sessionId, messageId))
+    if (!messageId.isEmpty() && m_control->store().hasUserMessage(sessionId, messageId)) {
+        result.insert(QStringLiteral("disposition"), QStringLiteral("already_recorded"));
         return Response::success(req.id, result);
+    }
 
     // images: [{mime,b64}] -> store + forward as on-disk paths.
     const QStringList images =
@@ -1677,9 +1679,12 @@ Response DeviceServer::devSessionSend(Conn &c, const Request &req)
     // Subscribe before sending because canonical user messages are broadcast
     // synchronously. Do not use the connection reference after dispatch.
     c.subscribedSessions.insert(sessionId);
+    QString disposition;
     if (!m_control->sendToSession(sessionId, text, images, &err, QStringLiteral("user"), {}, false, messageId,
-                                  req.params.value(QStringLiteral("time_zone")).toString()))
+                                  req.params.value(QStringLiteral("time_zone")).toString(), &disposition))
         return Response::failure(req.id, QStringLiteral("no_session"), err);
+
+    result.insert(QStringLiteral("disposition"), disposition);
 
     return Response::success(req.id, result);
 }

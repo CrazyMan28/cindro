@@ -4773,11 +4773,15 @@ void ControlServer::generateSessionTitle(const QString &sessionId, const QString
 bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                                   const QStringList &images, QString *err,
                                   const QString &turnSource, const QString &scheduleId, bool setupRetry,
-                                  const QString &messageId, const QString &clientTimeZone)
+                                  const QString &messageId, const QString &clientTimeZone, QString *disposition)
 {
+    if (disposition)
+        *disposition = QStringLiteral("started");
     if (m_shuttingDown) { if (err) *err = QStringLiteral("Core is shutting down"); return false; }
-    if (!messageId.isEmpty() && m_store.hasUserMessage(sessionId, messageId))
+    if (!messageId.isEmpty() && m_store.hasUserMessage(sessionId, messageId)) {
+        if (disposition) *disposition = QStringLiteral("already_recorded");
         return true;
+    }
     const bool workspaceConflictPrompt = turnSource == QStringLiteral("event") && isWorkspaceConflictPrompt(text);
     const bool structured = turnSource == QStringLiteral("event") && m_structuredTurnEvents.contains(sessionId);
     const QString turnZone = turnSource == QStringLiteral("user") && clientTimeZone.size() <= 80
@@ -5029,11 +5033,13 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
 
     // If the brain is mid-turn (or winding down after the `final` event), QUEUE
     // this turn and flush it on turnFinished — never reject the user's message.
-    // Only the newest queued turn is kept (a rapid double-send coalesces).
+    // Never overwrite a queued user turn; tell the sender to retry later.
     if (brain->isBusy()) {
         if (structured)
             return false;
-        if (onboarding || (canonical && m_pendingTurns.contains(sessionId))) {
+        if (onboarding || (m_pendingTurns.contains(sessionId) &&
+            (canonical || turnSource == QStringLiteral("user") ||
+             m_pendingTurns.value(sessionId).source == QStringLiteral("user")))) {
             if (err)
                 *err = QStringLiteral("This conversation already has a queued message.");
             return false;
@@ -5041,6 +5047,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         m_pendingTurns.insert(sessionId, HeldTurn{text, images, turnSource, scheduleId, messageId, turnZone});
         if (canonical)
             syncHeldQueues();
+        if (disposition) *disposition = QStringLiteral("queued");
         return true;
     }
 
@@ -5080,6 +5087,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         // Blocked: hold the turn (text+images) until the approval flips it
         // through via approval.respond("inject-<id>").
         m_injectionHeld.insert(sessionId, HeldTurn{text, images, turnSource, scheduleId, messageId, turnZone});
+        if (disposition) *disposition = QStringLiteral("awaiting_approval");
         if (err)
             *err = QStringLiteral("blocked pending injection approval");
         // Not an error to the caller — the approval card carries the next step.
@@ -6330,10 +6338,10 @@ Response ControlServer::handleSessionSend(const Request &req)
     if (const auto row = m_store.get(sessionId); row && isExecutiveSetup(*row)) {
         if (text.trimmed().isEmpty() || req.params.value(QStringLiteral("images")).toArray().size() > 0)
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Send a text message in executive setup."));
-        QString error;
-        if (!sendToSession(sessionId, text, {}, &error, QStringLiteral("user"), {}, false, {}, clientTimeZone))
+        QString error, disposition;
+        if (!sendToSession(sessionId, text, {}, &error, QStringLiteral("user"), {}, false, {}, clientTimeZone, &disposition))
             return Response::failure(req.id, QStringLiteral("turn_failed"), error);
-        return Response::success(req.id, {{QStringLiteral("accepted"), true}});
+        return Response::success(req.id, {{QStringLiteral("accepted"), true}, {QStringLiteral("disposition"), disposition}});
     }
 
     const QStringList images = decodeSendImages(
@@ -6352,15 +6360,17 @@ Response ControlServer::handleSessionSend(const Request &req)
                                                 "emergency.resume first"));
     if (human && m_store.standingBot(sessionId).isEmpty())
         noteIntent(sessionId, text, QStringLiteral("user"));
+    QString disposition;
     if (!sendToSession(sessionId, text, images, &err, human ? QStringLiteral("user") :
                        workerParent ? QStringLiteral("worker") : QString(), {}, false, {},
-                       human ? clientTimeZone : QString()))
+                       human ? clientTimeZone : QString(), &disposition))
         return Response::failure(req.id, err.startsWith(QStringLiteral("desktop_busy:"))
                                              ? QStringLiteral("desktop_busy") : QStringLiteral("no_session"),
                                  err);
 
     QJsonObject result;
     result.insert(QStringLiteral("accepted"), true);
+    result.insert(QStringLiteral("disposition"), disposition);
     return Response::success(req.id, result);
 }
 

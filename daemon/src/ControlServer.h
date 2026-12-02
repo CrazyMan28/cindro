@@ -336,7 +336,8 @@ public:
     bool sendToSession(const QString &sessionId, const QString &text,
                        const QStringList &images, QString *err,
                        const QString &turnSource = {}, const QString &scheduleId = {},
-                       bool setupRetry = false, const QString &messageId = {}, const QString &clientTimeZone = {});
+                       bool setupRetry = false, const QString &messageId = {}, const QString &clientTimeZone = {},
+                       QString *disposition = nullptr);
     bool cancelSession(const QString &sessionId, QString *err);
     // Permanently delete a session: cancel/tear down its live brain + nested
     // desktop first, then drop the row + its event stream from the store.
