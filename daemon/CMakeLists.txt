@@ -47,6 +47,7 @@ add_executable(jarvisd
     src/ControlServerCoding.cpp
     src/ControlServerGitHubCoding.cpp
     src/ControlServerActions.cpp
+    src/ControlServerDeviceProvider.cpp
     src/DeviceServer.cpp
 )
 

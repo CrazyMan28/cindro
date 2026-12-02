@@ -81,6 +81,7 @@ add_library(jarvis-core STATIC
     src/PhonePolicyStore.cpp
     src/AgentStore.cpp
     src/DeviceRegistry.cpp
+    src/DeviceProvider.cpp
     src/PairingManager.cpp
     src/AuthChallengeStore.cpp
     src/FcmSender.cpp

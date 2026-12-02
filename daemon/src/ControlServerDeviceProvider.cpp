@@ -1,0 +1,661 @@
+#include "ControlServer.h"
+#include "jarvis/ActionCanon.h"
+#include "jarvis/DeviceProvider.h"
+#include "jarvis/InjectionGuard.h"
+#include "jarvis/Redactor.h"
+
+#include <QJsonDocument>
+#include <QRegularExpression>
+#include <QUuid>
+#include <algorithm>
+
+namespace jarvis {
+namespace {
+
+const auto remotePrefix = QStringLiteral("remote__");
+const auto operationName = QStringLiteral("device.execute");
+
+QString pinKey(const QString &deviceId)
+{
+    return QStringLiteral("device:") + deviceId + QStringLiteral("/*");
+}
+
+QString deviceGroup(const QString &deviceId)
+{
+    return QStringLiteral("device.") + deviceId;
+}
+
+QJsonObject field(const char *type)
+{
+    return {{QStringLiteral("type"), QLatin1String(type)}};
+}
+
+QJsonObject gatewaySchema(const QString &name, const QString &description, const QJsonObject &properties,
+                          const QStringList &required = {})
+{
+    return {{QStringLiteral("name"), name}, {QStringLiteral("description"), description},
+        {QStringLiteral("inputSchema"), QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+            {QStringLiteral("properties"), properties}, {QStringLiteral("required"), QJsonArray::fromStringList(required)},
+            {QStringLiteral("additionalProperties"), false}}}};
+}
+
+Response remoteError(const char *code, const char *message)
+{
+    return Response::failure(0, QLatin1String(code), QLatin1String(message));
+}
+
+Response uncertain()
+{
+    return remoteError("uncertain", "The device could not confirm the outcome. Check the device before attempting this operation again.");
+}
+
+bool lendAllows(const DeviceLend &lend, const QJsonObject &environment, bool computerAllowed)
+{
+    // V1 currently admits native and isolated providers only. Real-screen
+    // dispatch requires a local visible ownership and takeover barrier.
+    const auto type = environment.value(QStringLiteral("type")).toString();
+    const auto mode = lend.providerEnvironments.value(environment.value(QStringLiteral("id")).toString()).toString();
+    return !lend.paused && ((type == QStringLiteral("isolated") && lend.desktop && computerAllowed) ||
+        (type == QStringLiteral("native") && (mode == QStringLiteral("on") || mode == QStringLiteral("ask"))));
+}
+
+QJsonValue modelSchema(const QJsonValue &value)
+{
+    if (value.isArray()) {
+        QJsonArray array;
+        for (const auto &item : value.toArray())
+            array.append(modelSchema(item));
+        return array;
+    }
+    if (!value.isObject())
+        return value;
+    const auto object = value.toObject();
+    QJsonObject result;
+    static const QSet<QString> annotations{QStringLiteral("title"), QStringLiteral("description"), QStringLiteral("default"),
+        QStringLiteral("examples"), QStringLiteral("$comment"), QStringLiteral("$id"), QStringLiteral("$schema")};
+    for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+        if (annotations.contains(it.key()))
+            continue;
+        if (it.key() == QStringLiteral("properties") || it.key() == QStringLiteral("$defs") ||
+            it.key() == QStringLiteral("patternProperties") || it.key() == QStringLiteral("definitions")) {
+            QJsonObject fields;
+            const auto propertyMap = it.value().toObject();
+            for (auto field = propertyMap.constBegin(); field != propertyMap.constEnd(); ++field)
+                fields.insert(field.key(), modelSchema(field.value()));
+            result.insert(it.key(), fields);
+        } else if (it.key() == QStringLiteral("$ref")) {
+            result.insert(it.key(), QStringLiteral("#/properties/arguments/") + it.value().toString().mid(2));
+        } else {
+            result.insert(it.key(), modelSchema(it.value()));
+        }
+    }
+    return result;
+}
+
+QJsonObject findTool(const QJsonObject &environment, const QString &name)
+{
+    for (const auto &entry : environment.value(QStringLiteral("tools")).toArray())
+        if (entry.toObject().value(QStringLiteral("name")) == name)
+            return entry.toObject();
+    return {};
+}
+
+} // namespace
+
+bool ControlServer::consumeProviderPairCode(const QString &code)
+{
+    if (!m_config.isServer() || m_emergency.isEngaged() ||
+        !m_pairing.consume(code, providerPairCode(code)))
+        return false;
+    m_pairCodeRole.remove(code);
+    return true;
+}
+
+QString ControlServer::connectDeviceProvider(const QString &deviceId, std::function<bool(const QJsonObject &)> send,
+                                             std::function<void()> close)
+{
+    const auto device = m_deviceReg.get(deviceId);
+    if (!m_config.isServer() || m_emergency.isEngaged() || m_shuttingDown ||
+        !device || device->role != QStringLiteral("provider") || !allowsLauncherPreview(deviceId))
+        return {};
+    const QString generation = QUuid::createUuid().toString(QUuid::Id128);
+    if (const auto previous = m_deviceProviders.value(deviceId); previous.close) {
+        revokeRemoteCalls(deviceId);
+        m_deviceProviders.remove(deviceId);
+        previous.close();
+    }
+    if (!device->machineId.isEmpty()) {
+        for (const auto &other : m_deviceReg.list()) {
+            if (other.id == deviceId || other.role != QStringLiteral("provider") || other.machineId != device->machineId)
+                continue;
+            const auto sibling = m_deviceProviders.value(other.id);
+            if (sibling.close) {
+                revokeRemoteCalls(other.id);
+                disconnectDeviceProvider(other.id, sibling.generation);
+                sibling.close();
+            }
+        }
+    }
+    m_deviceProviders.insert(deviceId, {generation, {}, QDateTime::currentMSecsSinceEpoch(), std::move(send), std::move(close)});
+    remoteDeviceChanged(deviceId);
+    return generation;
+}
+
+void ControlServer::disconnectDeviceProvider(const QString &deviceId, const QString &generation)
+{
+    const auto provider = m_deviceProviders.constFind(deviceId);
+    if (provider == m_deviceProviders.cend() || generation != provider->generation)
+        return;
+    m_deviceProviders.remove(deviceId);
+    revokeRemoteCalls(deviceId);
+    remoteDeviceChanged(deviceId);
+}
+
+void ControlServer::remoteDeviceChanged(const QString &deviceId)
+{
+    const auto provider = m_deviceProviders.constFind(deviceId);
+    announceDevicesChanged(deviceId, provider == m_deviceProviders.cend() ? QStringLiteral("offline") :
+                           provider->report.isEmpty() ? QStringLiteral("connecting") : QStringLiteral("online"));
+    notifyGatewayToolsChanged();
+    scheduleActionPump();
+}
+
+bool ControlServer::deviceProviderFrame(const QString &deviceId, const QString &generation, const QJsonObject &frame)
+{
+    auto provider = m_deviceProviders.find(deviceId);
+    if (provider == m_deviceProviders.end() || provider->generation != generation || !allowsLauncherPreview(deviceId) ||
+        m_emergency.isEngaged() || !m_deviceReg.get(deviceId))
+        return false;
+    const QString type = frame.value(QStringLiteral("type")).toString();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    provider->lastSeen = now;
+    if (type == QStringLiteral("report")) {
+        if (now - provider->lastReport < 200)
+            return false;
+        provider->lastReport = now;
+        const auto report = deviceProviderReport(frame.value(QStringLiteral("report")).toObject());
+        if (!report || !m_deviceReg.setProviderReport(deviceId, *report, now))
+            return false;
+        if (*report != provider->report) {
+            provider->report = *report;
+            revokeRemoteCalls(deviceId);
+            remoteDeviceChanged(deviceId);
+        }
+        return true;
+    }
+    if (type == QStringLiteral("heartbeat")) {
+        if (provider->report.isEmpty())
+            return false;
+        return m_deviceReg.setProviderReport(deviceId, provider->report, now) &&
+            provider->send({{QStringLiteral("type"), QStringLiteral("heartbeat")}});
+    }
+    if (type == QStringLiteral("receipts")) {
+        const auto receipts = frame.value(QStringLiteral("receipts")).toArray();
+        if (provider->report.isEmpty() || provider->receiptsReceived || receipts.size() > 64)
+            return false;
+        provider->receiptsReceived = true;
+        for (const auto &value : receipts) {
+            const auto receipt = value.toObject();
+            const auto action = m_actions.get(receipt.value(QStringLiteral("operation_id")).toString());
+            if (!action || action->status != QStringLiteral("uncertain") || !remoteDeviceResultAllowed(*action))
+                continue;
+            const auto dispatched = action->details.value(QStringLiteral("remote_dispatch")).toObject();
+            const auto status = receipt.value(QStringLiteral("status")).toString();
+            if (dispatched.value(QStringLiteral("device_id")) != deviceId ||
+                dispatched.value(QStringLiteral("digest")) != receipt.value(QStringLiteral("digest")) ||
+                dispatched.value(QStringLiteral("generation")) != receipt.value(QStringLiteral("generation")) ||
+                (status != QStringLiteral("completed") && status != QStringLiteral("failed") && status != QStringLiteral("canceled")))
+                continue;
+            const QJsonObject result{{QStringLiteral("receipt_confirmed"), true}, {QStringLiteral("result_available"), false}};
+            if (m_actions.finish(*action, status, result, {}, now))
+                if (const auto updated = m_actions.get(action->id))
+                    publishAction(*updated);
+        }
+        scheduleActionPump();
+        return true;
+    }
+    if (type != QStringLiteral("result") && type != QStringLiteral("progress"))
+        return false;
+    const QString id = frame.value(QStringLiteral("operation_id")).toString();
+    const auto pending = m_remoteCalls.value(id);
+    if (!pending.complete || pending.deviceId != deviceId || pending.generation != generation ||
+        pending.digest != frame.value(QStringLiteral("digest")).toString())
+        return true; // late, duplicate or mismatched receipt
+    const auto action = m_actions.get(id);
+    if (!action || !remoteDeviceResultAllowed(*action)) {
+        m_remoteCalls.remove(id);
+        pending.complete(uncertain());
+        return true;
+    }
+    if (type == QStringLiteral("progress")) {
+        const auto progress = frame.value(QStringLiteral("progress")).toObject();
+        if (now - pending.lastProgress >= 250 && !progress.isEmpty() &&
+            QJsonDocument(progress).toJson(QJsonDocument::Compact).size() <= 4096) {
+            m_remoteCalls[id].lastProgress = now;
+            m_actions.recordProgress(id, {{QStringLiteral("progress"), redactNativeToolResult(progress)}}, now);
+        }
+        return true;
+    }
+    m_remoteCalls.remove(id);
+    const auto status = frame.value(QStringLiteral("status")).toString();
+    const auto result = frame.value(QStringLiteral("result"));
+    const auto encoded = QJsonDocument(result.toObject()).toJson(QJsonDocument::Compact);
+    if (status == QStringLiteral("completed") && result.isObject() && encoded.size() <= 180000) {
+        const auto payload = InjectionGuard::shouldGate(InjectionGuard::scanText(QString::fromUtf8(encoded)))
+            ? QJsonObject{{QStringLiteral("content_withheld"), true}} : result.toObject();
+        pending.complete(Response::success(0, {{QStringLiteral("provenance"), QStringLiteral("untrusted_device_result")},
+            {QStringLiteral("device_id"), deviceId}, {QStringLiteral("data"), payload}}));
+    } else if (status == QStringLiteral("failed")) {
+        pending.complete(remoteError("device_failure", "The device reported that the operation failed. Check for partial effects before retrying."));
+    } else if (status == QStringLiteral("canceled")) {
+        pending.complete(remoteError("remote_canceled", "The provider confirmed cancellation."));
+    } else {
+        pending.complete(uncertain());
+    }
+    return true;
+}
+
+bool ControlServer::sendRemoteCancel(const QString &actionId)
+{
+    const auto pending = m_remoteCalls.value(actionId);
+    const auto provider = m_deviceProviders.value(pending.deviceId);
+    return pending.complete && provider.send && provider.generation == pending.generation &&
+        provider.send({{QStringLiteral("type"), QStringLiteral("cancel")}, {QStringLiteral("operation_id"), actionId},
+                       {QStringLiteral("digest"), pending.digest}});
+}
+
+void ControlServer::revokeRemoteCalls(const QString &deviceId, const QString &sessionId)
+{
+    for (const auto &id : m_remoteCalls.keys()) {
+        const auto call = m_remoteCalls.value(id);
+        if (!deviceId.isEmpty() && call.deviceId != deviceId)
+            continue;
+        if (!sessionId.isEmpty()) {
+            const auto action = m_actions.get(id);
+            if (!action || action->sessionId != sessionId)
+                continue;
+        }
+        sendRemoteCancel(id);
+        m_remoteCalls.remove(id);
+        call.complete(uncertain());
+    }
+}
+
+QString ControlServer::remoteDeviceGrant(const SessionRow &row, const QString &deviceId)
+{
+    const auto bot = m_team.bot(row.standingBotId);
+    if (!bot || bot->archived || bot->kind == QStringLiteral("worker") || isManagedNativeWorker(row) ||
+        !m_config.isServer() || m_policy.corrupt() || m_emergency.isEngaged() || m_shuttingDown ||
+        m_userStopped.contains(row.id) || !allowsLauncherPreview(deviceId) || !m_deviceReg.get(deviceId) ||
+        m_sessionProfile.value(row.id).chatOnly)
+        return {};
+    const auto group = deviceGroup(deviceId);
+    if (m_policy.revoked().contains(bot->id + QLatin1Char(':') + group) ||
+        m_policy.revoked().contains(bot->id + QStringLiteral(":*")))
+        return {};
+    const auto allowed = m_policy.grants().value(bot->id).value(group);
+    if (allowed != QStringLiteral("y") && allowed != QStringLiteral("a"))
+        return {};
+    auto access = nativeToolAction(row, QStringLiteral("device.status.read"), {});
+    access.target = QStringLiteral("device:") + deviceId;
+    return decideAction(access, row.id, true).decision == QStringLiteral("deny") ? QString() : allowed;
+}
+
+QJsonObject ControlServer::remoteDeviceEnvironment(const QJsonObject &report, const QString &environment) const
+{
+    for (const auto &entry : report.value(QStringLiteral("environments")).toArray())
+        if (entry.toObject().value(QStringLiteral("id")) == environment)
+            return entry.toObject();
+    return {};
+}
+
+QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
+{
+    QJsonArray inventory;
+    for (const auto &device : m_deviceReg.list()) {
+        const auto id = device.id;
+        const bool providerDevice = device.role == QStringLiteral("provider");
+        const auto live = m_deviceProviders.value(id);
+        const auto report = live.report.isEmpty() ? device.providerReport : live.report;
+        const auto hash = report.isEmpty() ? QString() : deviceProviderManifestHash(report);
+        const auto pin = m_toolPins.value(pinKey(id)).toObject();
+        const bool pinned = !hash.isEmpty() && pin.value(QStringLiteral("schema_hash")) == hash;
+        const auto grant = row ? remoteDeviceGrant(*row, id) : QString();
+        if (row && grant.isEmpty())
+            continue;
+        const auto lend = m_lend.get(id);
+        const bool connected = !live.generation.isEmpty();
+        const bool healthy = providerDevice ? connected : m_deviceLive.value(id).online;
+        QJsonArray environments;
+        int readyTools = 0;
+        for (const auto &entry : report.value(QStringLiteral("environments")).toArray()) {
+            auto environment = entry.toObject();
+            const bool lent = lendAllows(lend, environment, m_settings.letJarvisUseComputer());
+            QJsonArray tools;
+            for (const auto &item : environment.value(QStringLiteral("tools")).toArray()) {
+                auto tool = item.toObject();
+                const bool ready = connected && !live.report.isEmpty() && pinned && lent &&
+                    !m_emergency.isEngaged() && allowsLauncherPreview(id) && tool.value(QStringLiteral("available")).toBool();
+                readyTools += ready;
+                tool.insert(QStringLiteral("schema_hash"), deviceProviderToolHash(tool));
+                tool.insert(QStringLiteral("state"), !healthy ? QStringLiteral("offline") : !pinned ? QStringLiteral("quarantined") :
+                    !lent ? QStringLiteral("denied") : ready ? QStringLiteral("ready") : QStringLiteral("unavailable"));
+                if (row) {
+                    tool.remove(QStringLiteral("description"));
+                    tool.remove(QStringLiteral("inputSchema"));
+                    tool.remove(QStringLiteral("outputSchema"));
+                    tool.remove(QStringLiteral("dependencies"));
+                    tool.remove(QStringLiteral("permissions"));
+                    tool.remove(QStringLiteral("constraints"));
+                }
+                tools.append(tool);
+            }
+            environment.insert(QStringLiteral("tools"), tools);
+            environments.append(environment);
+        }
+        QJsonObject info{{QStringLiteral("device_id"), id}, {QStringLiteral("name"), Redactor::redact(device.name)},
+            {QStringLiteral("platform"), device.platform}, {QStringLiteral("kind"), device.kind},
+            {QStringLiteral("physical_id"), device.machineId}, {QStringLiteral("provider"), report.value(QStringLiteral("provider"))},
+            {QStringLiteral("provider_version"), report.value(QStringLiteral("version"))}, {QStringLiteral("protocol_version"), providerDevice ? 1 : 0},
+            {QStringLiteral("online"), healthy}, {QStringLiteral("state"), healthy ?
+                (providerDevice && live.report.isEmpty() ? QStringLiteral("connecting") : QStringLiteral("online")) : QStringLiteral("offline")},
+            {QStringLiteral("last_seen"), qMax(qMax(live.lastSeen, device.providerSeen), device.lastSeen)},
+            {QStringLiteral("ready_tools"), readyTools}, {QStringLiteral("environments"), environments}};
+        if (!row && providerDevice) {
+            info.insert(QStringLiteral("manifest_hash"), hash);
+            info.insert(QStringLiteral("pinned"), pinned);
+            info.insert(QStringLiteral("grant_group"), deviceGroup(id));
+            info.insert(QStringLiteral("lend"), lend.toJson());
+            QJsonArray running;
+            for (auto it = m_remoteCalls.cbegin(); it != m_remoteCalls.cend(); ++it)
+                if (it->deviceId == id)
+                    running.append(it.key());
+            info.insert(QStringLiteral("running_operations"), running);
+            QJsonObject grants;
+            const auto all = m_policy.grants();
+            for (auto it = all.cbegin(); it != all.cend(); ++it)
+                if (it.value().contains(deviceGroup(id)))
+                    grants.insert(it.key(), it.value().value(deviceGroup(id)));
+            info.insert(QStringLiteral("grants"), grants);
+        }
+        inventory.append(info);
+    }
+    return inventory;
+}
+
+Response ControlServer::approveDeviceProvider(const Request &req)
+{
+    const auto fail = [&req](const char *code, const char *message) {
+        return Response::failure(req.id, QLatin1String(code), QLatin1String(message));
+    };
+    if (currentActor() != QStringLiteral("admin"))
+        return fail("forbidden", "Use the Core administrator to approve a device catalog.");
+    const auto id = req.params.value(QStringLiteral("device_id")).toString();
+    const auto report = m_deviceProviders.value(id).report;
+    const auto hash = req.params.value(QStringLiteral("manifest_hash")).toString();
+    if (report.isEmpty() || hash != deviceProviderManifestHash(report) || !allowsLauncherPreview(id))
+        return fail("catalog_changed", "Review the current online device catalog before approving.");
+    const auto key = pinKey(id);
+    const auto previous = m_toolPins.value(key);
+    if (previous.toObject().value(QStringLiteral("schema_hash")) == hash)
+        return Response::success(req.id);
+    m_toolPins.insert(key, QJsonObject{{QStringLiteral("schema_hash"), hash}, {QStringLiteral("state"), QStringLiteral("approved")},
+        {QStringLiteral("approved_at"), QDateTime::currentMSecsSinceEpoch()}});
+    if (!saveToolPins()) {
+        if (previous.isUndefined())
+            m_toolPins.remove(key);
+        else
+            m_toolPins.insert(key, previous);
+        return fail("store_error", "Core could not save the device tool pin.");
+    }
+    m_audit.record(QStringLiteral("mcp.provider.approve"), true, QStringLiteral("high"), id + QLatin1Char(' ') + hash);
+    remoteDeviceChanged(id);
+    return Response::success(req.id);
+}
+
+QJsonArray ControlServer::remoteDeviceTools(const SessionRow &row)
+{
+    const auto bot = m_team.bot(row.standingBotId);
+    if (!m_config.isServer() || !bot || bot->archived || bot->kind == QStringLiteral("worker") ||
+        isManagedNativeWorker(row) || m_sessionProfile.value(row.id).chatOnly || m_emergency.isEngaged() || m_userStopped.contains(row.id))
+        return {};
+    QJsonArray tools{
+        gatewaySchema(remotePrefix + QStringLiteral("list_devices"),
+            QStringLiteral("List your authorized devices and available remote tools, including known offline devices. Your personal Core computer uses computer_use tools."), {}),
+        gatewaySchema(remotePrefix + QStringLiteral("wait_for_device"),
+            QStringLiteral("Wait for an enrolled device environment without using model inference. Core resumes this task when it is ready or the wait expires."),
+            {{QStringLiteral("device_id"), field("string")}, {QStringLiteral("environment"), field("string")}},
+            {QStringLiteral("device_id"), QStringLiteral("environment")}),
+        gatewaySchema(remotePrefix + QStringLiteral("select_target"),
+            QStringLiteral("Select the exact authorized device and environment for subsequent remote tools. Your personal Core computer remains available separately."),
+            {{QStringLiteral("device_id"), field("string")}, {QStringLiteral("environment"), field("string")}},
+            {QStringLiteral("device_id"), QStringLiteral("environment")})};
+    const auto selected = m_remoteTargets.value(row.id);
+    const auto id = selected.value(QStringLiteral("device_id")).toString();
+    const auto environmentId = selected.value(QStringLiteral("environment")).toString();
+    const auto report = m_deviceProviders.value(id).report;
+    const auto environment = remoteDeviceEnvironment(report, environmentId);
+    const auto hash = report.isEmpty() ? QString() : deviceProviderManifestHash(report);
+    if (environment.isEmpty() || remoteDeviceGrant(row, id).isEmpty() || !lendAllows(m_lend.get(id), environment, m_settings.letJarvisUseComputer()) ||
+        m_toolPins.value(pinKey(id)).toObject().value(QStringLiteral("schema_hash")) != hash)
+        return tools;
+    for (const auto &entry : environment.value(QStringLiteral("tools")).toArray()) {
+        const auto tool = entry.toObject();
+        const auto name = tool.value(QStringLiteral("name")).toString();
+        if (!tool.value(QStringLiteral("available")).toBool() || name == QStringLiteral("list_devices") || name == QStringLiteral("select_target") || name == QStringLiteral("wait_for_device"))
+            continue;
+        auto preview = nativeToolAction(row, operationName, {{QStringLiteral("tool"), name}});
+        preview.target = QStringLiteral("device:") + id + QLatin1Char('/') + environmentId;
+        if (decideAction(preview, row.id, true).decision == QStringLiteral("deny"))
+            continue;
+        // The provider validates the full schema locally. Model-facing schemas
+        // omit descriptive metadata supplied by the device.
+        const auto input = modelSchema(tool.value(QStringLiteral("inputSchema"))).toObject();
+        const auto bind = [](const QString &value) {
+            return QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("enum"), QJsonArray{value}}};
+        };
+        tools.append(gatewaySchema(remotePrefix + name,
+            QStringLiteral("Run %1 on the selected device environment. Keep the returned Action ID. Use a new operation_key for each intentional invocation and reuse it only for a retry.")
+                .arg(QString(name).replace(QLatin1Char('_'), QLatin1Char(' '))),
+            {{QStringLiteral("device_id"), bind(id)}, {QStringLiteral("environment"), bind(environmentId)},
+             {QStringLiteral("schema_hash"), bind(deviceProviderToolHash(tool))}, {QStringLiteral("arguments"), input},
+             {QStringLiteral("operation_key"), field("string")}, {QStringLiteral("continuation"), QJsonObject{
+                 {QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("enum"), QJsonArray{QStringLiteral("wait"),
+                     QStringLiteral("notify"), QStringLiteral("silent")}}}}},
+            {QStringLiteral("device_id"), QStringLiteral("environment"), QStringLiteral("schema_hash"),
+             QStringLiteral("operation_key"), QStringLiteral("arguments")}));
+    }
+    return tools;
+}
+
+Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &tool, QJsonObject args, const ActionRow *execution)
+{
+    const auto bot = m_team.bot(row.standingBotId);
+    if (!m_config.isServer() || !bot || bot->archived || bot->kind == QStringLiteral("worker") ||
+        isManagedNativeWorker(row) || m_sessionProfile.value(row.id).chatOnly || m_emergency.isEngaged() || m_shuttingDown ||
+        m_userStopped.contains(row.id))
+        return remoteError("forbidden", "Remote devices are unavailable for this conversation.");
+    if (tool == QStringLiteral("list_devices")) {
+        if (!args.isEmpty())
+            return remoteError("bad_arguments", "Listing devices takes no arguments.");
+        return Response::success(0, {{QStringLiteral("devices"), remoteDeviceInventory(&row)},
+            {QStringLiteral("selected"), m_remoteTargets.value(row.id)},
+            {QStringLiteral("personal_core"), QJsonObject{{QStringLiteral("tools"), QStringLiteral("computer_use")},
+             {QStringLiteral("state"), m_settings.letJarvisUseComputer() ? QStringLiteral("available") : QStringLiteral("denied")}}}});
+    }
+    const auto id = args.value(QStringLiteral("device_id")).toString();
+    const auto environmentId = args.value(QStringLiteral("environment")).toString();
+    const auto grant = remoteDeviceGrant(row, id);
+    const auto device = m_deviceReg.get(id);
+    if (grant.isEmpty() || !device || device->role != QStringLiteral("provider"))
+        return remoteError("permission_denied", "This device is outside this bot's grants.");
+    const auto live = m_deviceProviders.value(id);
+    const auto report = live.report.isEmpty() ? device->providerReport : live.report;
+    const auto environment = remoteDeviceEnvironment(report, environmentId);
+    const auto lend = m_lend.get(id);
+    if (environment.isEmpty() || !lendAllows(lend, environment, m_settings.letJarvisUseComputer()))
+        return remoteError("not_lent", "This device environment is unavailable under the lending settings.");
+    const QJsonObject target{{QStringLiteral("device_id"), id}, {QStringLiteral("environment"), environmentId}};
+    auto access = nativeToolAction(row, QStringLiteral("device.status.read"), {});
+    access.target = QStringLiteral("device:") + id + QLatin1Char('/') + environmentId;
+    if (decideAction(access, row.id, true).decision == QStringLiteral("deny"))
+        return remoteError("permission_denied", "This environment is outside this bot's policy.");
+    const auto tools = environment.value(QStringLiteral("tools")).toArray();
+    const bool ready = !live.report.isEmpty() && std::any_of(tools.begin(), tools.end(), [](const auto &entry) {
+        return entry.toObject().value(QStringLiteral("available")).toBool();
+    });
+    if (tool == QStringLiteral("select_target")) {
+        if (args != target)
+            return remoteError("bad_arguments", "Select a device ID and environment ID.");
+        m_remoteTargets.insert(row.id, target);
+        notifyGatewayToolsChanged(row.id);
+        auto result = target;
+        result.insert(QStringLiteral("state"), live.report.isEmpty() ? QStringLiteral("offline") :
+                      ready ? QStringLiteral("ready") : QStringLiteral("unavailable"));
+        return Response::success(0, result);
+    }
+    if (tool == QStringLiteral("wait_for_device")) {
+        if (args != target)
+            return remoteError("bad_arguments", "Choose a device ID and environment ID.");
+        const QString task = m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
+        if ((!execution && task.isEmpty()) || (execution && !task.isEmpty() && execution->taskId != task))
+            return remoteError("authorization_changed", "This wait requires the original task to remain active.");
+        const auto pin = m_toolPins.value(pinKey(id)).toObject();
+        if (pin.value(QStringLiteral("schema_hash")) != deviceProviderManifestHash(report))
+            return remoteError("catalog_changed", "The device catalog is awaiting review.");
+        auto action = nativeToolAction(row, QStringLiteral("device.status.read"), target);
+        action.target = QStringLiteral("device:") + id + QLatin1Char('/') + environmentId;
+        action.task = execution ? execution->taskId : task;
+        action.args.insert(QStringLiteral("lending_revision"), lend.revision);
+        action.args.insert(QStringLiteral("pin_revision"), pin.value(QStringLiteral("approved_at")));
+        if (execution)
+            action.source = execution->details.value(QStringLiteral("origin")).toString();
+        const auto decision = decideAction(action, row.id, true);
+        if (decision.decision != QStringLiteral("allow"))
+            return remoteError("policy_denied", "The current policy does not allow waiting for this device.");
+        if (!execution && ready)
+            return Response::success(0, {{QStringLiteral("state"), QStringLiteral("ready")}});
+        if (!execution)
+            return requestNativeAction(row, remotePrefix + tool, QStringLiteral("Wait for %1").arg(Redactor::redact(device->name)),
+                args, action, decision, QStringLiteral("wait"), false, {}, false, ActionCanon::hash(action.args));
+        if (execution->hash != action.hash() || execution->policyRev != decision.policyRev)
+            return remoteError("authorization_changed", "The device authorization changed during the wait.");
+        if (!ready)
+            return Response::deferredReply(0);
+        if (!claimNativeAction(*execution))
+            return remoteError("authorization_changed", "Core could not claim this wait action.");
+        return Response::success(0, {{QStringLiteral("state"), QStringLiteral("ready")}, {QStringLiteral("target"), target}});
+    }
+    const auto continuation = args.take(QStringLiteral("continuation"));
+    const QString mode = continuation.toString(QStringLiteral("wait"));
+    const auto key = args.value(QStringLiteral("operation_key")).toString();
+    static const QRegularExpression keyPattern(QStringLiteral("\\A[A-Za-z0-9_-]{12,96}\\z"));
+    if (args.size() != 5 || !args.value(QStringLiteral("arguments")).isObject() || !keyPattern.match(key).hasMatch() ||
+        (!continuation.isUndefined() && !continuation.isString()) ||
+        (mode != QStringLiteral("wait") && mode != QStringLiteral("notify") && mode != QStringLiteral("silent")) ||
+        QJsonDocument(args).toJson(QJsonDocument::Compact).size() > 64 * 1024)
+        return remoteError("bad_arguments", "Supply the pinned schema, exact target, arguments and a unique operation key.");
+    if (!execution && m_remoteTargets.value(row.id) != target)
+        return remoteError("target_changed", "Select this exact remote target before continuing.");
+    const auto descriptor = findTool(environment, tool);
+    const auto pin = m_toolPins.value(pinKey(id)).toObject();
+    if (descriptor.isEmpty() || pin.value(QStringLiteral("schema_hash")) != deviceProviderManifestHash(report) ||
+        args.value(QStringLiteral("schema_hash")) != deviceProviderToolHash(descriptor))
+        return remoteError("catalog_changed", "The tool does not match the current approved device catalog.");
+    if (!live.report.isEmpty() && !descriptor.value(QStringLiteral("available")).toBool())
+        return remoteError("unavailable", "The device reports that this tool is unavailable.");
+
+    const QString currentTask = m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
+    if ((!execution && currentTask.isEmpty()) || (execution && !currentTask.isEmpty() && execution->taskId != currentTask))
+        return remoteError("authorization_changed", "This device operation requires the original task to remain active.");
+    const auto supplied = QString::fromUtf8(QJsonDocument(args.value(QStringLiteral("arguments")).toObject()).toJson(QJsonDocument::Compact));
+    if (Redactor::redact(supplied) != supplied || MemoryStore::looksLikeCredential(supplied))
+        return remoteError("credential_refused", "Remote device arguments cannot contain credentials.");
+    auto action = nativeToolAction(row, operationName, args);
+    action.target = QStringLiteral("device:") + id + QLatin1Char('/') + environmentId;
+    action.task = execution ? execution->taskId : currentTask;
+    action.args.insert(QStringLiteral("tool"), tool);
+    action.args.insert(QStringLiteral("provider"), report.value(QStringLiteral("provider")));
+    action.args.insert(QStringLiteral("lending_revision"), lend.revision);
+    action.args.insert(QStringLiteral("local_permission_revision"), environment.value(QStringLiteral("permission_revision")));
+    action.args.insert(QStringLiteral("manifest_hash"), pin.value(QStringLiteral("schema_hash")));
+    action.args.insert(QStringLiteral("pin_revision"), pin.value(QStringLiteral("approved_at")));
+    if (execution)
+        action.source = execution->details.value(QStringLiteral("origin")).toString();
+    auto decision = decideAction(action, row.id, execution != nullptr);
+    if (decision.decision == QStringLiteral("deny"))
+        return Response::failure(0, QStringLiteral("policy_denied"), decision.reason);
+    // A provider's self-described capabilities cannot qualify as routine. Until
+    // Core can verify local OS isolation and resource policy, require approval.
+    if (!execution) {
+        decision.decision = QStringLiteral("ask");
+        decision.reason = QStringLiteral("This operation runs on an enrolled remote device and needs signed authorization.");
+        return requestNativeAction(row, remotePrefix + tool,
+            QStringLiteral("Use %1 on %2 (%3)").arg(QString(tool).replace(QLatin1Char('_'), QLatin1Char(' ')),
+                Redactor::redact(device->name), environmentId), args, action, decision, mode, true,
+            {{QStringLiteral("device"), id}, {QStringLiteral("environment"), environmentId},
+             {QStringLiteral("tool"), tool}, {QStringLiteral("arguments"), redactNativeToolResult(args.value(QStringLiteral("arguments")).toObject())}},
+            true, ActionCanon::hash(QJsonArray{remotePrefix + tool, id, environmentId, key}));
+    }
+    if (execution->hash != action.hash() || execution->policyRev != decision.policyRev || execution->approvalId.isEmpty())
+        return remoteError("authorization_changed", "The device schema, permission or task changed before execution.");
+    if (live.report.isEmpty() || std::any_of(m_remoteCalls.cbegin(), m_remoteCalls.cend(), [&id](const auto &call) {
+            return call.deviceId == id;
+        }))
+        return Response::deferredReply(0); // neither offline nor busy work holds a runner slot
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QJsonObject invocation{{QStringLiteral("type"), QStringLiteral("invoke")},
+        {QStringLiteral("operation_id"), execution->id}, {QStringLiteral("device_id"), id},
+        {QStringLiteral("generation"), live.generation}, {QStringLiteral("authorization"), action.toJson()},
+        {QStringLiteral("bot_id"), execution->botId}, {QStringLiteral("session_id"), execution->sessionId},
+        {QStringLiteral("policy_revision"), decision.policyRev}, {QStringLiteral("issued"), now},
+        {QStringLiteral("expires"), qMin(execution->expiresAt, now + 30000)}};
+    const auto bytes = ActionCanon::canonicalize(invocation);
+    const auto signature = m_deviceReg.signWithIdentity(QByteArrayLiteral("cindro-provider-invoke-v1") + bytes);
+    const auto digest = ActionCanon::hash(invocation);
+    const QJsonObject dispatchBinding{{QStringLiteral("device_id"), id}, {QStringLiteral("generation"), live.generation},
+                                     {QStringLiteral("digest"), digest}};
+    if (signature.isEmpty() || !claimNativeAction(*execution, dispatchBinding))
+        return remoteError("authorization_changed", "Core could not claim this exact authorization.");
+    const auto actionId = execution->id;
+    m_remoteCalls.insert(actionId, {id, live.generation, digest,
+        [this, actionId](const Response &result) { finishAction(actionId, result); }});
+    if (!live.send({{QStringLiteral("type"), QStringLiteral("invoke")},
+            {QStringLiteral("payload"), QString::fromLatin1(bytes.toBase64())},
+            {QStringLiteral("signature"), QString::fromLatin1(signature.toBase64())}})) {
+        m_remoteCalls.remove(actionId);
+        return uncertain();
+    }
+    QTimer::singleShot(120000, this, [this, actionId] {
+        if (const auto timedOut = m_remoteCalls.value(actionId); timedOut.complete) {
+            sendRemoteCancel(actionId);
+            m_remoteCalls.remove(actionId);
+            timedOut.complete(uncertain());
+        }
+    });
+    return Response::deferredReply(0);
+}
+
+bool ControlServer::remoteDeviceResultAllowed(const ActionRow &action)
+{
+    const auto row = m_store.get(action.sessionId);
+    const auto saved = action.details.value(QStringLiteral("private_policy_action")).toObject();
+    const auto args = saved.value(QStringLiteral("args")).toObject();
+    const auto id = args.value(QStringLiteral("device_id")).toString();
+    const auto environmentId = args.value(QStringLiteral("environment")).toString();
+    const auto report = m_deviceProviders.value(id).report;
+    const auto environment = remoteDeviceEnvironment(report, environmentId);
+    const auto lend = m_lend.get(id);
+    const auto pin = m_toolPins.value(pinKey(id)).toObject();
+    auto canonical = CanonicalAction::fromJson(saved);
+    canonical.verifiedBotId = action.botId;
+    canonical.source = action.details.value(QStringLiteral("origin")).toString();
+    return row && nativeCompanionId(*row) == action.botId && !remoteDeviceGrant(*row, id).isEmpty() &&
+        !environment.isEmpty() && lendAllows(lend, environment, m_settings.letJarvisUseComputer()) && args.value(QStringLiteral("lending_revision")).toInteger() == lend.revision &&
+        args.value(QStringLiteral("local_permission_revision")) == environment.value(QStringLiteral("permission_revision")) &&
+        pin.value(QStringLiteral("schema_hash")) == deviceProviderManifestHash(report) && args.value(QStringLiteral("manifest_hash")) == pin.value(QStringLiteral("schema_hash")) &&
+        args.value(QStringLiteral("pin_revision")) == pin.value(QStringLiteral("approved_at")) && action.policyRev == m_policy.rev() &&
+        decideAction(canonical, row->id, true).decision != QStringLiteral("deny");
+}
+
+} // namespace jarvis

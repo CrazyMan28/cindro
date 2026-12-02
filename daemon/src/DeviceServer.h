@@ -28,6 +28,7 @@
 // pairing/devices/push) so the phone and the desktop share one session world.
 
 #include "jarvis/Config.h"
+#include "jarvis/DeviceProvider.h"
 #include "jarvis/Protocol.h"
 
 #include <QHash>
@@ -92,6 +93,10 @@ private:
 
     struct Conn {
         bool authed = false;
+        bool providerPair = false;
+        QString providerGeneration;
+        std::optional<DeviceProviderChannel> providerChannel;
+        qint64 providerSeen = 0;
         bool phoneEvents = true; // Existing device clients receive call events by default.
         QString deviceId;        // set once paired/verified
         QByteArray pubkey;       // raw ed25519 (during handshake)
@@ -109,6 +114,9 @@ private:
     };
 
     void handleHello(QWebSocket *client, Conn &c, const QJsonObject &obj);
+    void handleProviderHello(QWebSocket *client, Conn &c, const QJsonObject &obj);
+    void handleProviderProof(QWebSocket *client, Conn &c, const QJsonObject &obj);
+    bool sendProvider(QWebSocket *client, const QJsonObject &obj);
     // E04.01/E04.02/E04.09: a device finished authenticating — record what it
     // is, mark it online, take any dual-boot sibling offline.
     void onDeviceAuthed(QWebSocket *client, Conn &c);

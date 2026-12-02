@@ -1308,8 +1308,12 @@ void ApiBrain::runGatedToolCall(const QJsonObject &tc, int gateDecision)
         if (output.isEmpty())
             output = QStringLiteral("[image returned for model inspection only]");
     }
+    if (ok && name == QStringLiteral("remote__select_target")) {
+        m_toolsFetched = false; // the next model request in this turn uses the selected target's schemas
+        m_toolsCatalog = {};
+    }
     if (ok && m_opts.coreNativeGateway && (name.startsWith(QStringLiteral("native__")) ||
-        name.startsWith(QStringLiteral("computer_use__")))) {
+        name.startsWith(QStringLiteral("computer_use__")) || name.startsWith(QStringLiteral("remote__")))) {
         const auto action = QJsonDocument::fromJson(output.toUtf8()).object();
         const auto status = action.value(QStringLiteral("status")).toString();
         if (action.value(QStringLiteral("action_id")).toString().startsWith(QStringLiteral("act_")) &&

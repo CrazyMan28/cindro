@@ -41,7 +41,7 @@ public:
     bool isValid(const QString &code);
 
     // Single-use: validate AND remove the code. Returns true if it was valid.
-    bool consume(const QString &code);
+    bool consume(const QString &code, bool acceptedChannel = true);
 
     // Render any payload string to an inline SVG QR (libqrencode). Public so
     // tests can exercise it directly. Returns an empty string on failure.

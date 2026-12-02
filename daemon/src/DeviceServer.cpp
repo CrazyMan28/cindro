@@ -446,6 +446,8 @@ void DeviceServer::onNewConnection()
             client->deleteLater();
             continue;
         }
+        client->setMaxAllowedIncomingMessageSize(32 * 1024);
+        client->setMaxAllowedIncomingFrameSize(32 * 1024);
         connect(client, &QWebSocket::textMessageReceived,
                 this, &DeviceServer::onTextMessage);
         connect(client, &QWebSocket::disconnected,
@@ -462,6 +464,12 @@ void DeviceServer::onSocketDisconnected()
     // Release live-widget leases and all video subscriptions on this socket.
     if (auto it = m_conns.find(client); it != m_conns.end()) {
         const QString deviceId = it.value().deviceId;
+        if (m_control && !it->providerGeneration.isEmpty()) {
+            m_control->disconnectDeviceProvider(deviceId, it->providerGeneration);
+            m_conns.remove(client);
+            client->deleteLater();
+            return;
+        }
         if (!deviceId.isEmpty() && m_control) {
             m_control->widgetLeases().clearSource(QStringLiteral("phone:") + deviceId);
             m_control->widgetLeases().clearSource(QStringLiteral("pin:") + deviceId);
@@ -509,7 +517,25 @@ void DeviceServer::onTextMessage(const QString &message)
     }
     const QJsonObject obj = doc.object();
 
+    if (!c.providerGeneration.isEmpty()) {
+        const auto frame = c.providerChannel->open(obj);
+        if (!frame || !m_control->deviceProviderFrame(c.deviceId, c.providerGeneration, *frame)) {
+            m_control->disconnectDeviceProvider(c.deviceId, c.providerGeneration);
+            client->close(QWebSocketProtocol::CloseCodePolicyViolated, QStringLiteral("invalid provider frame"));
+            return;
+        }
+        c.providerSeen = QDateTime::currentMSecsSinceEpoch();
+        return;
+    }
+    if (c.providerChannel) {
+        handleProviderProof(client, c, obj);
+        return;
+    }
     if (!c.authed) {
+        if (obj.contains(QStringLiteral("provider_protocol"))) {
+            handleProviderHello(client, c, obj);
+            return;
+        }
         // Handshake frames are not Contract A requests; route by shape.
         if (obj.contains(QStringLiteral("hello"))) {
             handleHello(client, c, obj);
@@ -554,9 +580,14 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
     c.helloInfo = info;
 
     const QString pairCode = obj.value(QStringLiteral("pair_code")).toString();
+    const auto existing = m_control->devices().get(DeviceRegistry::fingerprintFor(pubkey));
+    if (existing && existing->role == QStringLiteral("provider")) {
+        client->close(QWebSocketProtocol::CloseCodePolicyViolated, QStringLiteral("provider protocol required"));
+        return;
+    }
     if (!pairCode.isEmpty()) {
         // Pairing path: code must match an active devices.pair_start code.
-        if (!m_control->pairing().consume(pairCode)) {
+        if (!m_control->pairing().consume(pairCode, !m_control->providerPairCode(pairCode))) {
             sendResponse(client, Response::failure(
                 0, QStringLiteral("bad_pair_code"),
                 QStringLiteral("invalid or expired pairing code")));
@@ -566,6 +597,8 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
         }
         const DeviceRow row = m_control->devices().pair(pubkey, c.name);
         c.authed = true;
+        client->setMaxAllowedIncomingMessageSize(QWebSocket::maxIncomingMessageSize());
+        client->setMaxAllowedIncomingFrameSize(QWebSocket::maxIncomingFrameSize());
         c.deviceId = row.id;
         // E43.01: the role comes from the code the admin minted, never from hello.
         const QString pairedRole = m_control->takePairRole(pairCode);
@@ -646,6 +679,8 @@ void DeviceServer::handleChallengeResponse(QWebSocket *client, Conn &c, const QJ
     }
 
     c.authed = true;
+    client->setMaxAllowedIncomingMessageSize(QWebSocket::maxIncomingMessageSize());
+    client->setMaxAllowedIncomingFrameSize(QWebSocket::maxIncomingFrameSize());
     m_control->devices().touch(c.deviceId);
 
     QJsonObject ack;
@@ -677,6 +712,101 @@ void DeviceServer::handleChallengeResponse(QWebSocket *client, Conn &c, const QJ
                           {QStringLiteral("data"), n}, {QStringLiteral("replay"), true}};
         client->sendTextMessage(QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact)));
     }
+}
+
+void DeviceServer::handleProviderHello(QWebSocket *client, Conn &c, const QJsonObject &obj)
+{
+    const auto decode = [&obj](const QString &key) { return QByteArray::fromBase64(obj.value(key).toString().toLatin1()); };
+    const auto pk = decode(QStringLiteral("device_pubkey"));
+    const auto deviceId = DeviceRegistry::fingerprintFor(pk);
+    const auto row = m_control->devices().get(deviceId);
+    const bool pair = obj.value(QStringLiteral("pair")).toBool();
+    if (obj.value(QStringLiteral("provider_protocol")).toInt() != 1 || pk.size() != crypto_sign_PUBLICKEYBYTES ||
+        (pair ? row.has_value() : !row || row->role != QStringLiteral("provider") || row->pubkey != pk) ||
+        !m_control->allowsLauncherPreview(deviceId)) {
+        client->close(QWebSocketProtocol::CloseCodePolicyViolated, QStringLiteral("provider enrollment required"));
+        return;
+    }
+    const auto challenge = makeNonce();
+    auto channel = DeviceProviderChannel::accept(decode(QStringLiteral("ephemeral")), decode(QStringLiteral("client_nonce")), challenge);
+    if (!channel) {
+        client->close(QWebSocketProtocol::CloseCodePolicyViolated, QStringLiteral("invalid provider key exchange"));
+        return;
+    }
+    c.providerPair = pair;
+    c.deviceId = deviceId;
+    c.pubkey = pk;
+    c.providerChannel = std::move(channel);
+    c.providerSeen = QDateTime::currentMSecsSinceEpoch();
+    const QByteArray signature = m_control->devices().signWithIdentity(
+        QByteArrayLiteral("cindro-provider-core-v1") + pk + c.providerChannel->transcript());
+    sendJson(client, {{QStringLiteral("challenge"), QString::fromLatin1(challenge.toBase64())},
+                      {QStringLiteral("ephemeral"), QString::fromLatin1(c.providerChannel->publicKey().toBase64())},
+                      {QStringLiteral("server_pk"), m_control->devices().identityPublicKeyB64()},
+                      {QStringLiteral("server_sig"), QString::fromLatin1(signature.toBase64())}});
+}
+
+void DeviceServer::handleProviderProof(QWebSocket *client, Conn &c, const QJsonObject &obj)
+{
+    const auto proof = c.providerChannel->open(obj);
+    const QByteArray sig = proof ? QByteArray::fromBase64(proof->value(QStringLiteral("sig")).toString().toLatin1()) : QByteArray();
+    const QByteArray message = QByteArrayLiteral("cindro-provider-device-v1") + c.pubkey + c.providerChannel->transcript();
+    const auto reject = [client] {
+        client->close(QWebSocketProtocol::CloseCodePolicyViolated, QStringLiteral("invalid provider proof"));
+    };
+    if (sig.size() != crypto_sign_BYTES || crypto_sign_verify_detached(
+            reinterpret_cast<const unsigned char *>(sig.constData()), reinterpret_cast<const unsigned char *>(message.constData()),
+            static_cast<unsigned long long>(message.size()), reinterpret_cast<const unsigned char *>(c.pubkey.constData())) != 0 ||
+        !m_control->allowsLauncherPreview(c.deviceId)) {
+        reject();
+        return;
+    }
+    if (c.providerPair) {
+        if (m_control->devices().get(c.deviceId) ||
+            !m_control->consumeProviderPairCode(proof->value(QStringLiteral("pair_code")).toString())) {
+            reject();
+            return;
+        }
+        const auto name = proof->value(QStringLiteral("name")).toString().simplified().left(80);
+        if (!m_control->devices().pairProvider(c.pubkey, name, proof->value(QStringLiteral("kind")).toString(),
+                proof->value(QStringLiteral("platform")).toString())) {
+            reject();
+            return;
+        }
+        m_control->audit().record(QStringLiteral("devices.pair_provider"), true, QStringLiteral("high"), c.deviceId, {}, true);
+    } else {
+        const auto row = m_control->devices().get(c.deviceId);
+        if (!row || row->role != QStringLiteral("provider") || row->pubkey != c.pubkey) {
+            reject();
+            return;
+        }
+    }
+    const QPointer<QWebSocket> socket(client);
+    const QString deviceId = c.deviceId;
+    const auto generation = m_control->connectDeviceProvider(deviceId,
+        [this, socket](const QJsonObject &frame) { return socket && sendProvider(socket, frame); },
+        [socket] { if (socket) socket->close(QWebSocketProtocol::CloseCodePolicyViolated, QStringLiteral("provider superseded")); });
+    if (!socket || !m_conns.contains(socket))
+        return;
+    m_conns[socket].providerGeneration = generation;
+    socket->setMaxAllowedIncomingMessageSize(3 * 1024 * 1024);
+    socket->setMaxAllowedIncomingFrameSize(3 * 1024 * 1024);
+    if (generation.isEmpty() || !sendProvider(socket, {{QStringLiteral("type"), QStringLiteral("accepted")},
+            {QStringLiteral("device_id"), deviceId}, {QStringLiteral("generation"), generation},
+            {QStringLiteral("heartbeat_ms"), heartbeatMs()}}))
+        reject();
+}
+
+bool DeviceServer::sendProvider(QWebSocket *client, const QJsonObject &obj)
+{
+    auto it = m_conns.find(client);
+    if (it == m_conns.end() || !it->providerChannel || client->state() != QAbstractSocket::ConnectedState ||
+        client->bytesToWrite() > 2 * 1024 * 1024)
+        return false;
+    const auto sealed = it->providerChannel->seal(obj);
+    if (sealed.isEmpty())
+        return false;
+    return client->sendTextMessage(QString::fromUtf8(QJsonDocument(sealed).toJson(QJsonDocument::Compact))) > 0;
 }
 
 // --- E04.01 / E04.02 / E04.09 device liveness -------------------------------
@@ -765,6 +895,15 @@ void DeviceServer::sweepOffline()
 {
     // E04.02: three missed heartbeats => offline (and its tools are withdrawn).
     const qint64 cutoff = QDateTime::currentMSecsSinceEpoch() - heartbeatMs() * kMissedBeforeOffline;
+    QList<QWebSocket *> staleProviders;
+    for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it)
+        if (it->providerChannel && it->providerSeen < cutoff)
+            staleProviders.append(it.key());
+    for (auto *socket : staleProviders) {
+        const auto &conn = m_conns[socket];
+        m_control->disconnectDeviceProvider(conn.deviceId, conn.providerGeneration);
+        socket->close(QWebSocketProtocol::CloseCodeGoingAway, QStringLiteral("missed provider heartbeat"));
+    }
     const auto live = m_control->deviceLive();
     for (auto it = live.cbegin(); it != live.cend(); ++it) {
         if (it.value().online && it.value().heartbeats && it.value().lastHeartbeat < cutoff) {
@@ -781,7 +920,10 @@ void DeviceServer::closeDeviceSockets(const QString &deviceId, const QString &wh
         if (it.value().deviceId == deviceId)
             victims << it.key();
     for (QWebSocket *ws : victims) {
-        m_conns[ws].authed = false; // nothing more is served on it, even before close lands
+        auto &conn = m_conns[ws];
+        conn.authed = false; // nothing more is served on it, even before close lands
+        if (!conn.providerGeneration.isEmpty())
+            m_control->disconnectDeviceProvider(deviceId, conn.providerGeneration);
         ws->close(QWebSocketProtocol::CloseCodePolicyViolated, why.left(120));
     }
 }
@@ -882,7 +1024,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("settings.get") ||
         method == QStringLiteral("model.list") ||
         method == QStringLiteral("mcp.list") ||
-        method == QStringLiteral("mcp.studio.native") ||
+        method == QStringLiteral("mcp.studio.native") || method == QStringLiteral("mcp.studio.devices") ||
         method == QStringLiteral("plugins.catalog") ||
         method == QStringLiteral("devices.list") ||
         method == QStringLiteral("agent_desktop.info") ||
@@ -1169,7 +1311,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("settings.get"),    QStringLiteral("settings.set"),
         QStringLiteral("model.list"),
         QStringLiteral("mcp.list"),        QStringLiteral("mcp.add"),
-        QStringLiteral("mcp.studio.native"),
+        QStringLiteral("mcp.studio.native"), QStringLiteral("mcp.studio.devices"),
         QStringLiteral("mcp.remove"),      QStringLiteral("mcp.set_enabled"),
         QStringLiteral("mcp.test"),
         QStringLiteral("plugins.catalog"), QStringLiteral("plugins.install"),
@@ -1396,8 +1538,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = m_control->dispatchRequest(nullptr, req);
     } else if (m == QStringLiteral("approval.pending")) {
         resp = m_control->dispatchRequest(nullptr, req);
-    } else if (m == QStringLiteral("mcp.studio.native")) {
-        resp = selfRow && selfRow->role == QStringLiteral("phone")
+    } else if (m == QStringLiteral("mcp.studio.native") || m == QStringLiteral("mcp.studio.devices")) {
+        resp = selfRow && (selfRow->role == QStringLiteral("phone") || selfRow->role == QStringLiteral("client"))
             ? m_control->dispatchRequest(nullptr, req)
             : Response::failure(req.id, QStringLiteral("forbidden"),
                                 QStringLiteral("Tool access is available on your paired apps."));

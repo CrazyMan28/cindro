@@ -342,3 +342,11 @@ permission for a bot to control the user's physical screen.
 The [E23 acceptance report](E23_ACCEPTANCE.md) records actual Sway, extension,
 MCP, persistence, worker and resource evidence separately from remaining
 authenticated-provider, installed-resource and physical-device acceptance.
+
+### Paired device capability providers
+
+Core's session MCP gateway can discover a separately enrolled provider on the existing
+DeviceServer socket. The provider protocol binds encrypted reverse RPC to the paired
+identity and current connection generation. The tool pin, explicit bot and lending grants,
+policy review, and durable Action Manager gate execution. See [Paired device capability
+providers](DEVICE_PROVIDERS.md) for the wire contract, adapter interface and Windows scope.

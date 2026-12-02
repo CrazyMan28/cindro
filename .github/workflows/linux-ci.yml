@@ -112,6 +112,7 @@ jobs:
           python3 scripts/action_continuation_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/connector_actions_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/mcp_gateway_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/device_provider_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/reminder_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/video_review_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/judge_smoke.py --jarvisd build/daemon/jarvisd

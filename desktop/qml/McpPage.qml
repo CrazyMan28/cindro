@@ -266,6 +266,178 @@ Item {
             }
         }
 
+        Card {
+            id: deviceStudio
+            Layout.fillWidth: true
+            title: qsTr("Device providers")
+            property bool expanded: false
+            property var devices: []
+            property var bots: []
+            property bool canApprove: false
+            property string error: ""
+
+            function refresh() { bridge.policyCall("mcp.studio.devices", {}) }
+
+            Connections {
+                target: bridge
+                function onDevicesChanged() {
+                    if (deviceStudio.expanded && bridge.connected) deviceStudio.refresh()
+                }
+                function onPolicyChanged() {
+                    if (deviceStudio.expanded && bridge.connected) deviceStudio.refresh()
+                }
+                function onPolicyResult(method, result, error) {
+                    if (method === "mcp.studio.devices") {
+                        deviceStudio.devices = (result.devices || []).filter(device => device.protocol_version > 0)
+                        deviceStudio.bots = result.bots || []
+                        deviceStudio.canApprove = result.can_approve === true
+                        deviceStudio.error = error
+                    } else if (method === "mcp.provider.approve") {
+                        if (error) deviceStudio.error = error
+                        else deviceStudio.refresh()
+                    }
+                }
+            }
+
+            Btn {
+                text: deviceStudio.expanded ? qsTr("Hide providers") : qsTr("Browse providers")
+                enabledBtn: bridge.connected
+                onClicked: {
+                    deviceStudio.expanded = !deviceStudio.expanded
+                    if (deviceStudio.expanded) deviceStudio.refresh()
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: deviceStudio.expanded && (deviceStudio.error.length > 0 || deviceStudio.devices.length === 0)
+                text: deviceStudio.error || qsTr("No capability providers are enrolled.")
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: Tokens.mut
+            }
+            ScrollView {
+                id: deviceScroll
+                visible: deviceStudio.expanded && deviceStudio.devices.length > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(265, deviceRows.implicitHeight + 8)
+                contentWidth: availableWidth
+                clip: true
+                ColumnLayout {
+                    id: deviceRows
+                    width: deviceScroll.availableWidth
+                    Repeater {
+                        model: deviceStudio.devices
+                        delegate: ColumnLayout {
+                            id: deviceRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            property bool details: false
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: qsTr("%1 · %2 · %3 · %4 ready").arg(deviceRow.modelData.name)
+                                          .arg(deviceRow.modelData.platform).arg(deviceRow.modelData.state)
+                                          .arg(deviceRow.modelData.ready_tools)
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WordWrap
+                                    color: Tokens.fg
+                                    font.family: Theme.fontSans
+                                }
+                                Btn {
+                                    text: deviceRow.details ? qsTr("Hide inventory") : qsTr("View inventory")
+                                    onClicked: deviceRow.details = !deviceRow.details
+                                }
+                            }
+                            Text {
+                                visible: deviceRow.details
+                                Layout.fillWidth: true
+                                text: qsTr("%1 %2 · Last seen %3").arg(deviceRow.modelData.kind)
+                                      .arg(deviceRow.modelData.provider_version || "")
+                                      .arg(deviceRow.modelData.last_seen > 0
+                                          ? new Date(deviceRow.modelData.last_seen).toLocaleString() : qsTr("never"))
+                                textFormat: Text.PlainText
+                                color: Tokens.mut
+                                wrapMode: Text.WordWrap
+                            }
+                            RowLayout {
+                                visible: deviceRow.details
+                                Btn {
+                                    text: qsTr("Approve catalog")
+                                    visible: deviceStudio.canApprove && !deviceRow.modelData.pinned
+                                    enabledBtn: deviceRow.modelData.online && !!deviceRow.modelData.manifest_hash
+                                    onClicked: bridge.policyCall("mcp.provider.approve", {device_id: deviceRow.modelData.device_id,
+                                                              manifest_hash: deviceRow.modelData.manifest_hash})
+                                }
+                                Btn {
+                                    text: deviceRow.modelData.lend && deviceRow.modelData.lend.paused ? qsTr("Resume lending") : qsTr("Pause lending")
+                                    onClicked: bridge.lendSet(deviceRow.modelData.device_id,
+                                                {paused: !deviceRow.modelData.lend.paused})
+                                }
+                            }
+                            Repeater {
+                                model: deviceRow.details ? deviceStudio.bots : []
+                                delegate: RowLayout {
+                                    id: permissionRow
+                                    required property var modelData
+                                    Text {
+                                        text: permissionRow.modelData.name
+                                        textFormat: Text.PlainText
+                                        color: Tokens.fg
+                                    }
+                                    Btn {
+                                        readonly property bool granted: ["a", "y"].includes((deviceRow.modelData.grants || {})[permissionRow.modelData.id])
+                                        text: granted ? qsTr("Revoke access") : qsTr("Grant access with approval")
+                                        onClicked: bridge.policyCall("grants.set_agent", {agent: permissionRow.modelData.id,
+                                                                    group: deviceRow.modelData.grant_group, mode: granted ? "n" : "a"})
+                                    }
+                                }
+                            }
+                            Repeater {
+                                model: deviceRow.details ? (deviceRow.modelData.environments || []) : []
+                                delegate: ColumnLayout {
+                                    id: deviceEnvironment
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    RowLayout {
+                                        Text {
+                                            text: deviceEnvironment.modelData.id + " · " + deviceEnvironment.modelData.type
+                                            textFormat: Text.PlainText
+                                            color: Tokens.fg
+                                            font.weight: Font.DemiBold
+                                        }
+                                        Btn {
+                                            visible: deviceEnvironment.modelData.type === "native"
+                                            readonly property var environments: deviceRow.modelData.lend.provider_environments || ({})
+                                            readonly property bool lent: ["ask", "on"].includes(environments[deviceEnvironment.modelData.id])
+                                            text: lent ? qsTr("Stop lending") : qsTr("Lend with approval")
+                                            onClicked: {
+                                                const next = Object.assign({}, environments)
+                                                next[deviceEnvironment.modelData.id] = lent ? "off" : "ask"
+                                                bridge.lendSet(deviceRow.modelData.device_id, {provider_environments: next})
+                                            }
+                                        }
+                                    }
+                                    Repeater {
+                                        model: deviceEnvironment.modelData.tools || []
+                                        delegate: Text {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            text: modelData.name + " · " + modelData.state + " — " + modelData.description
+                                            textFormat: Text.PlainText
+                                            color: Tokens.mut
+                                            wrapMode: Text.WordWrap
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // ---- E24.07 MCP Studio: everything goes through the gateway -----------
         ColumnLayout {
             id: studio

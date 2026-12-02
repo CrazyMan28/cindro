@@ -19,9 +19,11 @@ QJsonObject DeviceLend::toJson() const
     o.insert(QStringLiteral("exec"), exec);
     o.insert(QStringLiteral("real"), real);
     o.insert(QStringLiteral("paused"), paused);
+    o.insert(QStringLiteral("revision"), revision);
     o.insert(QStringLiteral("apps"), QJsonArray::fromStringList(apps));
     o.insert(QStringLiteral("approved_dirs"), QJsonArray::fromStringList(approvedDirs));
     o.insert(QStringLiteral("phone"), phone);
+    o.insert(QStringLiteral("provider_environments"), providerEnvironments);
     return o;
 }
 
@@ -45,9 +47,11 @@ DeviceLend DeviceLend::fromJson(const QJsonObject &o)
                  ? QStringLiteral("ask")
                  : QStringLiteral("never");
     d.paused = o.value(QStringLiteral("paused")).toBool(false);
+    d.revision = o.value(QStringLiteral("revision")).toInteger();
     d.apps = strList(o.value(QStringLiteral("apps")));
     d.approvedDirs = strList(o.value(QStringLiteral("approved_dirs")));
     d.phone = o.value(QStringLiteral("phone")).toObject();
+    d.providerEnvironments = o.value(QStringLiteral("provider_environments")).toObject();
     return d;
 }
 
@@ -136,14 +140,19 @@ bool LendPolicyStore::set(const QString &deviceId, const QJsonObject &patch, QSt
                 return false;
             }
             cur.insert(k, v);
-        } else if (k == QStringLiteral("phone")) {
+        } else if (k == QStringLiteral("phone") || k == QStringLiteral("provider_environments")) {
+            if (!it.value().isObject() || it.value().toObject().size() > 48) {
+                if (err)
+                    *err = k + QStringLiteral(" must be an object with at most 48 categories");
+                return false;
+            }
             QJsonObject ph;
             const QJsonObject in = it.value().toObject();
             for (auto p = in.constBegin(); p != in.constEnd(); ++p) {
                 const QString v = p.value().toString();
                 if (v != QStringLiteral("off") && v != QStringLiteral("ask") && v != QStringLiteral("on")) {
                     if (err)
-                        *err = QStringLiteral("phone categories take off, ask or on");
+                        *err = k + QStringLiteral(" categories take off, ask or on");
                     return false;
                 }
                 ph.insert(p.key(), v);
@@ -155,8 +164,18 @@ bool LendPolicyStore::set(const QString &deviceId, const QJsonObject &patch, QSt
             return false;
         }
     }
+    const auto previous = m_devices.value(deviceId);
+    if (cur == get(deviceId).toJson())
+        return true;
+    cur.insert(QStringLiteral("revision"), get(deviceId).revision + 1);
     m_devices.insert(deviceId, DeviceLend::fromJson(cur).toJson());
-    return save();
+    if (save())
+        return true;
+    if (previous.isUndefined())
+        m_devices.remove(deviceId);
+    else
+        m_devices.insert(deviceId, previous);
+    return false;
 }
 
 void LendPolicyStore::remove(const QString &deviceId)

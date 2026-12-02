@@ -691,7 +691,7 @@ void ControlServer::onNewConnection()
         if (url.path() == QStringLiteral("/control/pair")) {
             const QString code = query.queryItemValue(QStringLiteral("code"));
             QJsonObject rsp;
-            if (!code.isEmpty() && m_pairing.consume(code)) {
+            if (!code.isEmpty() && m_pairing.consume(code, !providerPairCode(code))) {
                 rsp.insert(QStringLiteral("ok"), true);
                 rsp.insert(QStringLiteral("bearer"), McpRegistry::computerUseBearer());
                 rsp.insert(QStringLiteral("bearer_port"),
@@ -1964,12 +1964,18 @@ Response ControlServer::handleSettingsSet(const Request &req)
             m_agentDesktops.teardownAll();
 #endif
             m_desktopTaskOrigins.clear();
+            revokeRemoteCalls();
             // Global permission revocation invalidates existing authority, not
             // merely today's engine. A later off/on must never revive a signed
             // desktop command or an approved desktop-worker dispatch.
             QHash<QString, ActionRow> computerActions;
             const auto collect = [&computerActions](const ActionRow &action) {
-                if (action.terminal() || !action.tool.startsWith(QStringLiteral("computer_use__"))) return;
+                if (action.terminal()) return;
+                if (action.tool.startsWith(QStringLiteral("remote__"))) {
+                    computerActions.insert(action.id, action);
+                    return;
+                }
+                if (!action.tool.startsWith(QStringLiteral("computer_use__"))) return;
                 const QString tool = action.tool.mid(14);
                 static const QSet<QString> independentPhoneTools{QStringLiteral("call_user"),
                     QStringLiteral("twilio_call_and_wait"), QStringLiteral("notify_user"),
@@ -5620,6 +5626,7 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     // and onTurnFinished would otherwise replay the held turn / fire goal
     // auto-continue (the bug where "stopped" sessions kept working).
     m_userStopped.insert(sessionId);
+    revokeRemoteCalls({}, sessionId);
     releaseWorkerDesktop(sessionId);
 #ifdef Q_OS_LINUX
     m_agentDesktops.revokeNetwork(sessionId);
@@ -5775,6 +5782,8 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     m_autoGlobalEngineSessions.remove(sessionId);
     m_pendingComputerUseRebind.remove(sessionId);
     m_sessionDiagnostics.remove(sessionId);
+    m_remoteTargets.remove(sessionId);
+    revokeRemoteCalls({}, sessionId);
     m_actionTasks.remove(sessionId);
     m_actionObjectives.remove(sessionId);
     m_actionOrigins.remove(sessionId);
@@ -7071,14 +7080,20 @@ Response ControlServer::lendResponse(const Request &req)
                                      QStringLiteral("a device can only change what it lends itself"));
     }
     QString err;
+    const auto previousLend = m_lend.get(id).revision;
     if (!m_lend.set(id, req.params.value(QStringLiteral("patch")).toObject(), &err))
         return Response::failure(req.id, QStringLiteral("bad_request"),
                                  err.isEmpty() ? m_lend.lastError() : err);
     m_audit.record(QStringLiteral("devices.lend.set"), true, QStringLiteral("medium"),
                    QStringLiteral("%1 lend -> %2").arg(id, QString::fromUtf8(QJsonDocument(
                        req.params.value(QStringLiteral("patch")).toObject()).toJson(QJsonDocument::Compact))));
+    if (m_lend.get(id).revision != previousLend) {
+        revokeRemoteCalls(id);
+        if (m_deviceReg.get(id)->role == QStringLiteral("provider"))
+            remoteDeviceChanged(id);
+    }
     rerouteWaitingTasks();
-    announceDevicesChanged(id, m_deviceLive.value(id).online ? QStringLiteral("online")
+    announceDevicesChanged(id, (m_deviceLive.value(id).online || m_deviceProviders.contains(id)) ? QStringLiteral("online")
                                                             : QStringLiteral("offline"));
     QJsonObject r;
     r.insert(QStringLiteral("lend"), m_lend.get(id).toJson());
@@ -8572,10 +8587,10 @@ Response ControlServer::handleDevicesPairStart(const Request &req)
     // that drives the full Contract A surface remotely — so ONLY the local admin
     // app may mint a client code (a phone or a client cannot mint one).
     const QString role = req.params.value(QStringLiteral("role")).toString(QStringLiteral("phone"));
-    if (role != QStringLiteral("phone") && role != QStringLiteral("client"))
+    if (role != QStringLiteral("phone") && role != QStringLiteral("client") && role != QStringLiteral("provider"))
         return Response::failure(req.id, QStringLiteral("bad_request"),
-                                 QStringLiteral("role must be phone or client"));
-    if (role == QStringLiteral("client") && currentActor() != QStringLiteral("admin"))
+                                 QStringLiteral("role must be phone, client or provider"));
+    if (role != QStringLiteral("phone") && currentActor() != QStringLiteral("admin"))
         return Response::failure(req.id, QStringLiteral("forbidden"),
                                  QStringLiteral("only the desktop app on the server can pair a client"));
     const PairingCode pc = m_pairing.start(host, fp);
@@ -8585,6 +8600,9 @@ Response ControlServer::handleDevicesPairStart(const Request &req)
     m_pairCodeRole.insert(pc.code, role);
     QJsonObject out = pc.toJson();
     out.insert(QStringLiteral("role"), role);
+    if (role == QStringLiteral("provider"))
+        out.insert(QStringLiteral("provider_fingerprint"), QString::fromLatin1(
+            QCryptographicHash::hash(m_deviceReg.identityPublicKey(), QCryptographicHash::Sha256).toHex()));
     return Response::success(req.id, out);
 }
 
@@ -8636,6 +8654,16 @@ Response ControlServer::handleDevicesRevoke(const Request &req)
     noteDeviceOffline(id);
     m_deviceLive.remove(id);
     m_lend.remove(id);
+    const auto grants = m_policy.grants();
+    const auto providerGroup = QStringLiteral("device.") + id;
+    for (auto it = grants.cbegin(); it != grants.cend(); ++it)
+        if (it.value().contains(providerGroup))
+            m_policy.revokeAgentGroup(it.key(), providerGroup);
+    if (m_toolPins.contains(QStringLiteral("device:") + id + QStringLiteral("/*"))) {
+        m_toolPins.remove(QStringLiteral("device:") + id + QStringLiteral("/*"));
+        saveToolPins();
+    }
+    notifyGatewayToolsChanged();
     for (auto it = m_pendingApprovals.begin(); it != m_pendingApprovals.end();) {
         if (it->payload.value(QStringLiteral("device_id")).toString() == id) {
             if (m_approvalStore.isOpen())
@@ -11697,8 +11725,11 @@ QJsonObject ControlServer::devicesOverview()
     for (const DeviceRow &row : m_deviceReg.list()) {
         QJsonObject o = row.toJson();
         const DeviceLive live = m_deviceLive.value(row.id);
-        o.insert(QStringLiteral("online"), live.online);
-        o.insert(QStringLiteral("state"), live.online ? QStringLiteral("online") : QStringLiteral("offline"));
+        const auto provider = m_deviceProviders.value(row.id);
+        const bool connected = live.online || !provider.generation.isEmpty();
+        o.insert(QStringLiteral("online"), connected);
+        o.insert(QStringLiteral("state"), !connected ? QStringLiteral("offline") :
+                 !provider.generation.isEmpty() && provider.report.isEmpty() ? QStringLiteral("connecting") : QStringLiteral("online"));
         if (live.lastHeartbeat > 0)
             o.insert(QStringLiteral("last_heartbeat"), live.lastHeartbeat);
         if (!live.resources.isEmpty())
@@ -15878,6 +15909,13 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
     // subagent wake, queue dispatch) all go through sendToSession, which now
     // refuses. The scheduler is paused before anything else can tick.
     m_emergency.engage(reason, origin, QJsonObject{});
+    revokeRemoteCalls();
+    for (const auto &id : m_deviceProviders.keys()) {
+        const auto provider = m_deviceProviders.value(id);
+        disconnectDeviceProvider(id, provider.generation);
+        if (provider.close)
+            provider.close();
+    }
     m_scheduler.setPaused(true);
 
     QJsonArray stoppedSessions;
@@ -16756,6 +16794,7 @@ Response ControlServer::handlePolicyConsume(const Request &req)
 
 void ControlServer::onPolicyChanged(const QString &reason)
 {
+    revokeRemoteCalls();
     notifyGatewayToolsChanged();
 #ifdef Q_OS_LINUX
     for (const QString &sid : m_brains.keys()) m_agentDesktops.revokeNetwork(sid);
@@ -18351,7 +18390,8 @@ Response ControlServer::dispatchJudge(const Request &req)
 // E24: the per-session MCP gateway.
 bool ControlServer::isGatewayMethod(const QString &m)
 {
-    return m.startsWith(QStringLiteral("mcp.gateway.")) || m.startsWith(QStringLiteral("mcp.pins."))
+    return m.startsWith(QStringLiteral("mcp.gateway.")) || m.startsWith(QStringLiteral("mcp.pins.")) ||
+           m.startsWith(QStringLiteral("mcp.provider.")) || m == QStringLiteral("mcp.studio.devices")
            || m == QStringLiteral("mcp.studio.matrix") || m == QStringLiteral("mcp.studio.native");
 }
 
@@ -18381,14 +18421,15 @@ void ControlServer::loadToolPins()
         m_toolPins = QJsonDocument::fromJson(f.readAll()).object();
 }
 
-void ControlServer::saveToolPins()
+bool ControlServer::saveToolPins()
 {
     QSaveFile f(Config::configDir() + QStringLiteral("/mcp_tool_pins.json"));
     if (f.open(QIODevice::WriteOnly)) {
         f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-        f.write(QJsonDocument(m_toolPins).toJson(QJsonDocument::Indented));
-        f.commit();
+        const auto data = QJsonDocument(m_toolPins).toJson(QJsonDocument::Indented);
+        return f.write(data) == data.size() && f.commit();
     }
+    return false;
 }
 
 void ControlServer::startGateway()
@@ -18923,6 +18964,8 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             }
         }
     }
+    for (const auto &tool : remoteDeviceTools(*row))
+        out.append(tool);
     if (!m_mcp || isManagedNativeWorker(*row))
         return out;
     bool pinsChanged = false;
@@ -18936,7 +18979,7 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
         const McpTestResult t = McpRegistry::test(resolveMcpUpstream(srv), 8000);
         const QString key = McpRegistry::codexKey(srv);
         if (key == QStringLiteral("team") || key == QStringLiteral("native") || key == QStringLiteral("fleet") ||
-            key == QStringLiteral("computer_use") || key == QStringLiteral("real_screen"))
+            key == QStringLiteral("computer_use") || key == QStringLiteral("real_screen") || key == QStringLiteral("remote"))
             continue;
         const bool firstListing = !m_toolPins.contains(srv.id + QStringLiteral("/*"));
         for (const QJsonValue &v : t.tools) {
@@ -19028,7 +19071,8 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         for (const auto &tool : tools) {
             const QString name = tool.toObject().value(QStringLiteral("name")).toString();
             if (name == QStringLiteral("render_widget") || name.startsWith(QStringLiteral("team__")) || name.startsWith(QStringLiteral("computer_use__")) ||
-                name.startsWith(QStringLiteral("real_screen__")) || name.startsWith(QStringLiteral("native__")))
+                name.startsWith(QStringLiteral("real_screen__")) || name.startsWith(QStringLiteral("native__")) ||
+                name.startsWith(QStringLiteral("remote__")))
                 native.append(name);
         }
         auto &diagnostics = m_sessionDiagnostics[sessionId];
@@ -19095,6 +19139,13 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
             reply(encode(result));
         });
         return result.deferred ? QJsonObject{} : encode(result);
+    }
+    if (full.startsWith(QStringLiteral("remote__"))) {
+        if (params.contains(QStringLiteral("arguments")) && !params.value(QStringLiteral("arguments")).isObject())
+            return toolText(QStringLiteral("Tool arguments must be an object."), true);
+        const auto response = callRemoteDevice(*row, full.mid(8), args);
+        return toolText(response.ok ? QString::fromUtf8(QJsonDocument(response.result).toJson(QJsonDocument::Compact))
+                                     : response.errorCode + QStringLiteral(": ") + response.errorMessage, !response.ok);
     }
     const QString serverKey = full.section(QStringLiteral("__"), 0, 0);
     const QString tool = full.section(QStringLiteral("__"), 1);
@@ -19370,10 +19421,39 @@ Response ControlServer::dispatchGateway(const Request &req)
         return Response::success(req.id, QJsonObject{{QStringLiteral("url"), gatewayUrl(sid)},
                                                      {QStringLiteral("token"), gatewayToken(sid)}});
     }
+    if (m == QStringLiteral("mcp.studio.devices")) {
+        QJsonArray bots;
+        for (const auto &bot : m_team.bots(false, false))
+            bots.append(QJsonObject{{QStringLiteral("id"), bot.id}, {QStringLiteral("name"), bot.name}});
+        return Response::success(req.id, {{QStringLiteral("devices"), remoteDeviceInventory()},
+            {QStringLiteral("bots"), bots}, {QStringLiteral("can_approve"), actor == QStringLiteral("admin")}});
+    }
+    if (m == QStringLiteral("mcp.provider.approve"))
+        return approveDeviceProvider(req);
+    if (m == QStringLiteral("mcp.provider.group")) {
+        const auto id = p.value(QStringLiteral("device_id")).toString();
+        const auto physical = p.value(QStringLiteral("physical_id"));
+        static const QRegularExpression valid(QStringLiteral("\\A[a-zA-Z0-9_-]{0,48}\\z"));
+        if (actor != QStringLiteral("admin"))
+            return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Use Core administration to group physical devices."));
+        if (!physical.isString() || !valid.match(physical.toString()).hasMatch() ||
+            !m_deviceReg.setProviderPhysicalId(id, physical.toString()))
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Use a valid provider ID and physical device label."));
+        const auto live = m_deviceProviders.value(id);
+        if (live.close) {
+            revokeRemoteCalls(id);
+            disconnectDeviceProvider(id, live.generation);
+            live.close();
+        }
+        m_audit.record(m, true, QStringLiteral("medium"), id + QLatin1Char(' ') + physical.toString());
+        return Response::success(req.id);
+    }
     if (m == QStringLiteral("mcp.pins.list"))
         return Response::success(req.id, QJsonObject{{QStringLiteral("pins"), m_toolPins}});
     if (m == QStringLiteral("mcp.pins.approve")) {
         const QString key = p.value(QStringLiteral("server_id")).toString() + QLatin1Char('/') + p.value(QStringLiteral("tool")).toString();
+        if (key.startsWith(QStringLiteral("device:")))
+            return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Approve the live device catalog in MCP Studio."));
         QJsonObject pin = m_toolPins.value(key).toObject();
         if (pin.isEmpty())
             return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such tool pin"));
