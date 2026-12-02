@@ -660,6 +660,8 @@ void AgentDesktop::ensureForBotAsync(const QString &sessionId, const QString &bo
                 disconnect(*connection);
                 const auto callbacks = m_startWaiters.take(sessionId);
                 if (m_cancelledStarts.remove(sessionId)) {
+                    m_status.remove(sessionId);
+                    emit desktopChanged(sessionId);
                     for (const auto &callback : callbacks) callback({}, QStringLiteral("desktop startup canceled"));
                     return;
                 }
@@ -847,6 +849,9 @@ DesktopTask AgentDesktop::provisionDesktop(QString sessionId, QString botId,
             { fail(QStringLiteral("cannot create a private desktop runtime directory")); co_return; }
         runtime.setAutoRemove(false);
         c.runtimeDir = runtime.path();
+        if (m_requireIsolation && !privateChild(c.runtimeDir, QStringLiteral(".e"))) {
+            fail(QStringLiteral("cannot create protected engine endpoint directory")); co_return;
+        }
         c.scope = c.runtimeDir.toUtf8();
         const QString homeParent = persistent ? stateDir : c.runtimeDir;
         if (!privateChild(homeParent, QStringLiteral("home"))) {
@@ -1037,6 +1042,10 @@ DesktopTask AgentDesktop::provisionDesktop(QString sessionId, QString botId,
         env.insert(QStringLiteral("COMPUTER_USE_PORT"), QString::number(d.info.port));
         env.insert(QStringLiteral("COMPUTER_USE_BEARER"), d.info.bearer);
         if (m_requireIsolation) {
+            const QString endpoints = d.compositor->runtimeDir + QStringLiteral("/.e");
+            if (!privateChild(endpoints, QString::number(d.info.port))) {
+                fail(QStringLiteral("cannot create private engine endpoint directory")); co_return;
+            }
             const QString jobs = QStringLiteral("bg-") + QString::number(d.info.port);
             if (!privateChild(d.compositor->runtimeDir, jobs)) { fail(QStringLiteral("cannot create private background-job state")); co_return; }
             env.insert(QStringLiteral("JARVIS_BG_DIR"), d.compositor->runtimeDir + QLatin1Char('/') + jobs);
@@ -1064,7 +1073,7 @@ DesktopTask AgentDesktop::provisionDesktop(QString sessionId, QString botId,
             }
             env.insert(QStringLiteral("CINDRO_DESKTOP_VERIFY_KEY"), QString::fromLatin1(publicKey.toBase64()));
             env.insert(QStringLiteral("CINDRO_ISOLATED_DESKTOP"), QStringLiteral("1"));
-            env.insert(QStringLiteral("COMPUTER_USE_UDS"), d.compositor->runtimeDir + QStringLiteral("/engine-") + QString::number(d.info.port) + QStringLiteral(".sock"));
+            env.insert(QStringLiteral("COMPUTER_USE_UDS"), d.compositor->runtimeDir + QStringLiteral("/.e/") + QString::number(d.info.port) + QStringLiteral("/s"));
             env.insert(QStringLiteral("HOME"), d.compositor->homeDir);
             env.insert(QStringLiteral("XDG_CONFIG_HOME"), stateDir.isEmpty() ? d.compositor->homeDir + QStringLiteral("/.config") : stateDir);
             env.insert(QStringLiteral("XDG_DATA_HOME"), d.compositor->homeDir + QStringLiteral("/.local/share"));

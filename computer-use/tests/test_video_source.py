@@ -83,3 +83,31 @@ def test_real_terminal_receives_nested_keyboard_and_wheel(agent_env, tmp_path, t
     while not marker.exists() and time.monotonic() < deadline:
         time.sleep(.05)
     assert marker.read_text() == text
+
+
+def test_real_pointer_click_changes_application_focus(agent_env, tmp_path):
+    """Headless Sway needs a real pointer device before clients receive clicks."""
+    if not shutil.which("foot"):
+        if os.environ.get("CINDRO_REQUIRE_DESKTOP_STACK") == "1":
+            pytest.fail("foot is required for actual pointer acceptance")
+        pytest.skip("foot not installed")
+    import shlex
+    from computer_use_mcp import apps, input as desktop_input, windows
+    first = tmp_path / "first.txt"
+    second = tmp_path / "second.txt"
+    for title, marker in (("Pointer-first", first), ("Pointer-second", second)):
+        command = "IFS= read -r line; printf '%s' \"$line\" > " + shlex.quote(str(marker))
+        result = apps.launch("foot --title " + title + " sh -c " + shlex.quote(command), which="agent")
+        assert result.get("new_windows"), result
+    window = next(window for window in windows.list_windows("agent") if window["title"] == "Pointer-first")
+    rectangle = window["rect"]
+    desktop_input.click(rectangle["x"] + rectangle["w"] // 2,
+                        rectangle["y"] + rectangle["h"] // 2,
+                        coord_space="desktop", which="agent")
+    desktop_input.type_text("ACTUAL_POINTER_FOCUS")
+    desktop_input.key_press("enter")
+    deadline = time.monotonic() + 3
+    while not first.exists() and time.monotonic() < deadline:
+        time.sleep(.05)
+    assert first.read_text() == "ACTUAL_POINTER_FOCUS"
+    assert not second.exists(), "Input went to the previous active application"

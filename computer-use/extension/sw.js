@@ -54,8 +54,8 @@ async function targetDescription(tab, tool, args, point = null, nativeWindow = n
   }
   let target;
   if (/^(?:https?):/.test(tab.url || "")) {
-    target = await contentCall(tab, { type: "context", ...targetRequest(tool, args, point) });
-    if (endPoint) target.destination = await contentCall(tab, { type: "context", point: endPoint });
+    target = await contentCall(tab, { type: "context", ...targetRequest(tool, args, point), native_window: nativeWindow });
+    if (endPoint) target.destination = await contentCall(tab, { type: "context", point: endPoint, native_window: nativeWindow });
   } else {
     target = { kind: "document", unknown: true, tag: "", type: "", role: "", label: "",
       document_id: `internal:${tab.url || ""}`, target_id: "" };

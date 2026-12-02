@@ -85,6 +85,7 @@ def _sway_windows(info: session.SessionInfo) -> list[dict]:
         if is_window:
             props = node.get("window_properties") or {}
             rect = node.get("rect") or {}
+            client = node.get("window_rect") or {}
             out.append({
                 "id": f"sway:{node['id']}",
                 "title": node.get("name"),
@@ -92,6 +93,13 @@ def _sway_windows(info: session.SessionInfo) -> list[dict]:
                 "pid": node.get("pid"),
                 "rect": {"x": rect.get("x"), "y": rect.get("y"),
                          "w": rect.get("width"), "h": rect.get("height")},
+                # Unlike Chromium screenX/Y and outerHeight on Wayland, this
+                # is the compositor's actual application surface, excluding
+                # server-side borders and title bars.
+                "client_rect": {"x": rect.get("x", 0) + client.get("x", 0),
+                                "y": rect.get("y", 0) + client.get("y", 0),
+                                "w": client.get("width", rect.get("width")),
+                                "h": client.get("height", rect.get("height"))},
                 "active": bool(node.get("focused")),
                 "minimized": False,
                 "output": output if output != "__i3" else None,
@@ -131,6 +139,19 @@ def _split_id(window_id: str) -> tuple[str, str]:
     return kind, rest
 
 
+def _sway_session() -> session.SessionInfo:
+    # Agent desktops retain sway:<con_id> window IDs. Their compositor is
+    # explicitly bound as 'agent', never the separately discovered host Sway.
+    return session.get_session("agent" if session.compositor_hint() == "agent" else "sway")
+
+
+def _sway_command(info: session.SessionInfo, *args: str) -> None:
+    replies = json.loads(_swaymsg(info, *args))
+    if not isinstance(replies, list) or not replies or any(
+            not isinstance(reply, dict) or reply.get("success") is not True for reply in replies):
+        raise RuntimeError(f"The desktop refused the window operation: {replies}")
+
+
 def activate(window_id: str) -> dict:
     kind, ident = _split_id(window_id)
     if kind == "kwin":
@@ -138,8 +159,8 @@ def activate(window_id: str) -> dict:
         if not found:
             raise RuntimeError(f"KWin window {ident} not found (stale id? re-run window_list)")
     else:
-        info = session.get_session("sway")
-        _swaymsg(info, f"[con_id={int(ident)}]", "focus")
+        info = _sway_session()
+        _sway_command(info, f"[con_id={int(ident)}]", "focus")
     return {"activated": window_id}
 
 
@@ -174,22 +195,25 @@ def set_state(window_id: str, action: str,
         if not _kwin_by_id(ident, js):
             raise RuntimeError(f"KWin window {ident} not found (stale id? re-run window_list)")
     else:
-        info = session.get_session("sway")
+        info = _sway_session()
         crit = f"[con_id={int(ident)}]"
         if action == "move_resize":
-            if x is not None and y is not None:
-                _swaymsg(info, crit, "floating", "enable")
-                _swaymsg(info, crit, "move", "position", str(x), str(y))
+            if x is not None and y is not None or w is not None and h is not None:
+                _sway_command(info, crit, "floating", "enable")
             if w is not None and h is not None:
-                _swaymsg(info, crit, "resize", "set", str(w), str(h))
+                _sway_command(info, crit, "resize", "set", str(w), str(h))
+            # Sway resizes floating windows around their centre. Position
+            # after resize so the requested origin survives that operation.
+            if x is not None and y is not None:
+                _sway_command(info, crit, "move", "absolute", "position", str(x), str(y))
         elif action == "minimize":
-            _swaymsg(info, crit, "move", "scratchpad")  # sway's closest equivalent
+            _sway_command(info, crit, "move", "scratchpad")  # sway's closest equivalent
         elif action == "unminimize":
-            _swaymsg(info, crit, "scratchpad", "show")
+            _sway_command(info, crit, "scratchpad", "show")
         elif action in ("maximize", "fullscreen"):
-            _swaymsg(info, crit, "fullscreen", "enable")
+            _sway_command(info, crit, "fullscreen", "enable")
         else:  # restore
-            _swaymsg(info, crit, "fullscreen", "disable")
+            _sway_command(info, crit, "fullscreen", "disable")
     return {"window": window_id, "action": action}
 
 
@@ -200,6 +224,6 @@ def close(window_id: str) -> dict:
         if not found:
             raise RuntimeError(f"KWin window {ident} not found (stale id? re-run window_list)")
     else:
-        info = session.get_session("sway")
-        _swaymsg(info, f"[con_id={int(ident)}]", "kill")
+        info = _sway_session()
+        _sway_command(info, f"[con_id={int(ident)}]", "kill")
     return {"closed": window_id, "note": "apps with unsaved changes may show a confirm dialog"}

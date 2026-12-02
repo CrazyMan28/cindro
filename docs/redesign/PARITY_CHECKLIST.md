@@ -164,3 +164,12 @@ panels (`ui-settings.js` `SETS`, `LSettings`, `SetPane`). On Android the rows li
 | N2 | Notifications: approvals on their own channel, briefing, alerts; faces as notification icons | `finger`, `april` scenarios | [ ] |
 | N3 | Home-screen widget shows live bot state | E01/E19 | [ ] |
 | N4 | Phone tools page: capability toggles, OS permission status, active-use indicator, emergency stop | `SPhone`; `phone2` scenario | [ ] |
+
+## E23 verification evidence
+
+[Personal computer acceptance](../E23_ACCEPTANCE.md) records actual isolated
+Sway/Chromium/extension/MCP workflows, selected-bot streaming, native input,
+worker leases, hand-back, restart persistence and authorization revocation.
+Qt page builds/offscreen checks and Android APK/unit tests pass. Physical
+Windows/Linux/Android viewing, touch and MFA interaction still require device
+acceptance, so P6/V1 and related physical-surface cells remain unticked.

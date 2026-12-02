@@ -446,7 +446,9 @@ class RelayHandler(socketserver.BaseRequestHandler):
         remote = socket.socket(socket.AF_UNIX)
         try:
             remote.settimeout(5)
-            # The runtime is writable by desktop applications. Never follow a
+            # Most runtime files are writable by desktop applications. Engine
+            # endpoint directories are separate read-only mounts for apps.
+            # Never follow a
             # replacement symlink to a host management socket as Core's UID.
             # Connecting through this O_PATH descriptor pins the exact socket
             # inode even if the sandbox renames or replaces its directory entry.
@@ -478,7 +480,7 @@ def serve(server):
 def watch_desktop_relays(runtime, stopped, reserved=()):
     """Mirror daemon-created engine pairings into the compositor net namespace.
 
-    The file may only select localhost ports and the fixed engine-<port>.sock
+    The file may only select localhost ports and the fixed engine endpoint
     names inside this desktop. It cannot supply paths or host destinations.
     """
     servers = {}
@@ -507,7 +509,7 @@ def watch_desktop_relays(runtime, stopped, reserved=()):
             for port in wanted - set(servers):
                 try:
                     server = ThreadedTCPServer(("127.0.0.1", port), RelayHandler)
-                    server.destination = str(Path(runtime) / f"engine-{port}.sock")
+                    server.destination = str(Path(runtime) / ".e" / str(port) / "s")
                     servers[port] = serve(server)
                 except OSError:
                     # Retry on the next tick; never reroute to another listener.
@@ -560,6 +562,7 @@ def pinned_path(path):
 def sandbox_plan(config, broker_socket, script, config_path, mount_fds=None):
     runtime = real_directory(config["runtime_dir"])
     home = real_directory(config["home_dir"])
+    endpoints = real_directory(str(Path(runtime) / ".e"))
     policy = str(Path(config["policy_file"]).resolve(strict=True))
     protected = [policy, str(Path(config_path).resolve(strict=True))]
     if config.get("diagnostic_file") or config.get("blocked_domains_file"):
@@ -574,7 +577,14 @@ def sandbox_plan(config, broker_socket, script, config_path, mount_fds=None):
         if source.exists() and any(inside(secret, str(source.resolve(strict=True))) for secret in protected):
             raise ValueError("host desktop authority or diagnostics exposed by a system runtime mount")
     mounts = [{"source": runtime, "target": runtime}, {"source": home, "target": home}]
-    mounts.extend(config.get("mounts", []))
+    extra_mounts = config.get("mounts", [])
+    for mount in extra_mounts:
+        source = real_directory(mount["source"])
+        target = mount.get("target", source)
+        if (inside(endpoints, source) or inside(source, endpoints)
+                or inside(target, endpoints) or inside(endpoints, target)):
+            raise ValueError("engine endpoint directory exposed by an alternate mount")
+    mounts.extend(extra_mounts)
     for mount in mounts:
         source = real_directory(mount["source"])
         target = mount.get("target", source)
@@ -635,6 +645,18 @@ def sandbox_plan(config, broker_socket, script, config_path, mount_fds=None):
         bind(canonical, str(path))
     for mount in mounts:
         bind(mount["source"], mount.get("target", mount["source"]), bool(mount.get("readonly")))
+    # Mountpoints cannot be unlinked/renamed through the writable runtime
+    # parent. Apps may connect to engines but cannot impersonate one by replacing
+    # its Unix socket. A session engine can publish only its own endpoint.
+    bind(endpoints, endpoints)
+    if config.get("relay_port") is not None:
+        port = config["relay_port"]
+        expected = str(Path(endpoints) / str(port) / "s")
+        if (not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535
+                or config.get("engine_socket") != expected or env.get("COMPUTER_USE_UDS") != expected):
+            raise ValueError("invalid private engine endpoint")
+        own_endpoint = real_directory(str(Path(endpoints) / str(port)))
+        bind(own_endpoint, own_endpoint, False)
     bind(broker_socket, "/run/cindro-egress.sock")
     bind(script, "/run/cindro-desktop-sandbox.py")
     for key, value in sorted(env.items()):
@@ -704,8 +726,6 @@ def run(config_path):
             args = sandbox_plan(config, broker_path, str(Path(__file__).resolve()), config_path, mount_fds)
             if config.get("relay_port") is not None:
                 destination = str(Path(config["engine_socket"]))
-                if not inside(destination, runtime) or Path(destination).parent != Path(runtime):
-                    raise ValueError("engine socket must be directly inside the private runtime")
                 relay = ThreadedTCPServer(("127.0.0.1", int(config["relay_port"])), RelayHandler)
                 relay.destination = destination
                 servers.append(serve(relay))

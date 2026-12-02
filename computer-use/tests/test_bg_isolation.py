@@ -21,6 +21,11 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_AGENT_SESSION", "computer-session-a")
     monkeypatch.setenv("CINDRO_DESKTOP_VERIFY_KEY", "disposable-public-verifier-a")
     monkeypatch.setenv("JARVIS_BG_DIR", str(tmp_path / "jobs"))
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("COMPUTER_USE_UDS", raising=False)
+    monkeypatch.delenv("CU_CONFIG_DIR", raising=False)
     monkeypatch.delenv("JARVIS_BG_JOBS_DIR", raising=False)
     monkeypatch.delenv("JARVIS_BG_ENGINE_GENERATION", raising=False)
     monkeypatch.delenv("CINDRO_BG_JOB_CHILD", raising=False)
@@ -129,6 +134,42 @@ def test_real_nonzero_exit_is_not_reported_as_success(isolated):
     meta = wait_state(result["id"], {"done", "failed"})
     assert meta["state"] == "failed"
     assert meta["exit_code"] == 23
+
+
+def test_isolated_command_defaults_to_private_home(isolated):
+    require_namespace()
+    result = bg_jobs.start("printf private > marker", notify_on_done=False)
+    assert wait_state(result["id"], {"done", "failed"})["state"] == "done"
+    assert (Path.home() / "marker").read_text() == "private"
+
+
+def test_terminal_cannot_replace_engine_endpoints_or_config(isolated, monkeypatch):
+    require_namespace()
+    endpoints = isolated / "engine-sockets"
+    own = endpoints / "12345"
+    other = endpoints / "12346"
+    own.mkdir(parents=True)
+    other.mkdir()
+    config = isolated / "engine-config"
+    config.mkdir()
+    targets = [own / "engine.sock", other / "engine.sock", config / "credentials"]
+    for path in targets:
+        path.write_text("original")
+    monkeypatch.setenv("COMPUTER_USE_UDS", str(targets[0]))
+    monkeypatch.setenv("CU_CONFIG_DIR", str(config))
+    probe = isolated / "replace.py"
+    probe.write_text("""from pathlib import Path
+import sys
+for name in sys.argv[1:]:
+ p=Path(name)
+ for operation in (p.unlink, lambda: p.write_text('forged')):
+  try: operation()
+  except OSError: pass
+  else: raise RuntimeError('engine authority was writable')
+""")
+    result = bg_jobs.start(shlex.join([sys.executable, str(probe), *map(str, targets)]), notify_on_done=False)
+    assert wait_state(result["id"], {"done", "failed"})["state"] == "done"
+    assert all(path.read_text() == "original" for path in targets)
 
 
 def test_untrusted_metadata_cannot_hide_live_job_from_takeover(isolated):

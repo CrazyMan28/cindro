@@ -57,6 +57,36 @@ callback({type:'snapshot',maxNodes:50},{},result=>console.log(JSON.stringify(res
     assert text.count("value=[REDACTED]") == 5
 
 
+@pytest.mark.parametrize("pixel_ratio,output_scale", [(1, 1), (1.25, 1), (2.5, 2)])
+def test_native_control_mapping_uses_actual_compositor_surface(pixel_ratio, output_scale):
+    # Chromium's Wayland outerHeight/screenY can include a nonexistent 21px
+    # title bar. The policy must resolve the actual pixel hit by native input,
+    # including page zoom and scaled outputs, rather than the adjacent control.
+    result = javascript(r'''
+const vm=require('vm'),fs=require('fs'); let callback,points=[];
+const field={tagName:'INPUT',type:'text',labels:[],id:'name',name:'',
+  getAttribute:()=>null,hasAttribute:()=>false,closest:()=>field};
+const scope={window:{screenY:21,outerHeight:1021,devicePixelRatio:RATIO},
+  innerWidth:1600/SCALE,innerHeight:853/SCALE,
+  document:{elementFromPoint:(x,y)=>{points.push([x,y]);return x>=0&&y>=0?field:null},
+    documentElement:{},body:{}},location:{href:'https://fixture.test'},
+  crypto:require('crypto').webcrypto,
+  chrome:{runtime:{onMessage:{addListener:fn=>callback=fn}}}};
+vm.runInNewContext(fs.readFileSync(SCRIPT,'utf8'),scope);
+let mapped,unknown;
+callback({type:'context',point:{x:681,y:312,desktop:true},
+  native_window:{client_rect:{x:0,y:0,w:1600,h:1000},output_scale:OUTPUT}}, {},r=>mapped=r);
+callback({type:'context',point:{x:681,y:312,desktop:true}}, {},r=>unknown=r);
+console.log(JSON.stringify({points,mapped,unknown}));
+'''.replace("SCRIPT", json.dumps(str(REPO / "computer-use/extension/content.js")))
+        .replace("RATIO", str(pixel_ratio)).replace("OUTPUT", str(output_scale))
+        .replace("SCALE", str(pixel_ratio / output_scale)))
+    assert result["points"][0] == pytest.approx([681 / (pixel_ratio / output_scale), 165 / (pixel_ratio / output_scale)])
+    assert result["mapped"]["tag"] == "input"
+    assert result["mapped"]["coordinate_source"] == "compositor_client"
+    assert result["unknown"]["unknown"] is True
+
+
 WORKER_HARNESS = r'''
 const vm = require('vm'), fs = require('fs');
 const event=()=>({addListener:()=>{},removeListener:()=>{}});
@@ -251,6 +281,12 @@ def test_download_paths_and_missing_results_fail_truthfully():
         tools_browser._j({"error": "stale"})
 
 
+def test_personal_upload_fails_closed_without_linux_descriptor_gateway(monkeypatch):
+    monkeypatch.setattr(tools_browser.sys, "platform", "win32")
+    with pytest.raises(PermissionError, match="isolated Linux desktop file gateway"):
+        tools_browser.upload_payload(["C:/Users/test/report.txt"])
+
+
 def test_oauth_callback_credentials_are_withheld_from_browser_outputs():
     output = tools_browser._j({"url": "https://fixture.test/callback?code=private-code&state=private-state&view=report",
                                "text": "URL: https://fixture.test/?SAMLResponse=private-assertion"})
@@ -287,6 +323,20 @@ async def test_native_context_does_not_start_browser_when_terminal_is_focused(mo
     result = await tools_browser.browser_context(None, "key_press", {"combo": "Return"})
     assert result["origin"] == "" and result["target"]["unknown"] is True
     assert len(result["target_fingerprint"]) == 64
+
+
+@pytest.mark.anyio
+async def test_native_click_into_unfocused_browser_does_not_inherit_another_windows_target(monkeypatch):
+    monkeypatch.setattr(tools_browser, "_native_window_context", lambda *_: (
+        {"id": "sway:other", "app": "chromium", "rect": {}, "active": False, "pointer_unknown": False},
+        {"x": 100, "y": 200, "desktop": True}))
+
+    async def forbidden(*_, **__):
+        raise AssertionError("The focused browser tab cannot describe an unfocused window's control")
+
+    monkeypatch.setattr(tools_browser.bridge, "send_command", forbidden)
+    result = await tools_browser.browser_context(None, "mouse_click", {"x": 100, "y": 200})
+    assert result["tab_id"] is None and result["target"]["unknown"] is True
 
 
 @pytest.mark.anyio

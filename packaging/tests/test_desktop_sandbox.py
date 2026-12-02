@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -35,6 +36,7 @@ def restore_process_umask():
 def config(tmp_path):
     for name in ("runtime", "home", "workspace"):
         (tmp_path / name).mkdir()
+    (tmp_path / "runtime" / ".e").mkdir()
     policy = tmp_path / "policy.json"
     policy.write_text(json.dumps({"domains": ["example.com"], "ports": [80, 443]}))
     config_path = tmp_path / "config.json"
@@ -54,6 +56,31 @@ def test_private_root_and_no_inherited_authority(config):
     assert "CINDRO_DESKTOP_ISOLATED" in args
     assert "HOME" in args and value["home_dir"] in args
     assert "JARVIS_CONTROL_TOKEN" not in args
+    endpoints = str(Path(value["runtime_dir"]) / ".e")
+    assert ["--ro-bind", endpoints, endpoints] in [args[i:i+3] for i in range(len(args))]
+
+
+def test_engine_can_publish_only_its_own_endpoint(config):
+    value, filename = config
+    endpoints = Path(value["runtime_dir"]) / ".e"
+    own = endpoints / "12345"
+    own.mkdir()
+    value.update(relay_port=12345, engine_socket=str(own / "s"),
+                 environment={"COMPUTER_USE_UDS": str(own / "s")})
+    args = sandbox.sandbox_plan(value, "/tmp/broker", str(SCRIPT), str(filename))
+    bindings = [args[i:i+3] for i in range(len(args))]
+    assert ["--ro-bind", str(endpoints), str(endpoints)] in bindings
+    assert ["--bind", str(own), str(own)] in bindings
+    value["engine_socket"] = str(endpoints / "12346" / "s")
+    with pytest.raises(ValueError, match="engine endpoint"):
+        sandbox.sandbox_plan(value, "/tmp/broker", str(SCRIPT), str(filename))
+
+
+def test_engine_endpoints_have_no_writable_mount_alias(config):
+    value, filename = config
+    value["mounts"] = [{"source": value["runtime_dir"], "target": "/other-runtime"}]
+    with pytest.raises(ValueError, match="alternate mount"):
+        sandbox.sandbox_plan(value, "/tmp/broker", str(SCRIPT), str(filename))
 
 
 @pytest.mark.parametrize("name", ["policy_file", "config_file"])
@@ -325,7 +352,9 @@ def test_compositor_dynamic_engine_relays(tmp_path):
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
-    upstream = sandbox.ThreadedUnixServer(str(tmp_path / f"engine-{port}.sock"), Echo)
+    endpoint = tmp_path / ".e" / str(port)
+    endpoint.mkdir(parents=True)
+    upstream = sandbox.ThreadedUnixServer(str(endpoint / "s"), Echo)
     sandbox.serve(upstream)
     pairings = tmp_path / "desktop-browser"
     pairings.mkdir()
@@ -375,7 +404,7 @@ def test_host_engine_relay_never_follows_management_socket_symlink(tmp_path):
     sandbox.serve(management)
     runtime = tmp_path / "runtime"
     runtime.mkdir()
-    impostor = runtime / "engine.sock"
+    impostor = runtime / "s"
     impostor.symlink_to(management_path)
     relay = sandbox.ThreadedTCPServer(("127.0.0.1", 0), sandbox.RelayHandler)
     relay.destination = str(impostor)
@@ -428,6 +457,47 @@ def test_quiet_tunnel_stops_after_revocation():
         for item in (left, peer_left, right, peer_right):
             item.close()
         thread.join(timeout=1)
+
+
+@pytest.mark.skipif(os.environ.get("CINDRO_TEST_REAL_DESKTOP_SANDBOX") != "1",
+                    reason="requires Linux user namespaces outside restricted command sandboxes")
+def test_real_compositor_app_cannot_impersonate_engine(config):
+    value, filename = config
+    # Keep the real Unix endpoint comfortably below Linux's 108-byte limit.
+    with tempfile.TemporaryDirectory(prefix="cindro-uds-", dir="/tmp") as directory:
+        runtime = Path(directory) / "runtime"
+        endpoint = runtime / ".e" / "12345"
+        endpoint.mkdir(parents=True)
+        destination = endpoint / "s"
+        class Echo(sandbox.socketserver.BaseRequestHandler):
+            def handle(self):
+                self.request.sendall(b"trusted-engine")
+        server = sandbox.ThreadedUnixServer(str(destination), Echo)
+        sandbox.serve(server)
+        try:
+            value["runtime_dir"] = str(runtime)
+            value["command"] = ["/usr/bin/python3", "-c", f"""import os,socket
+from pathlib import Path
+p=Path({str(destination)!r})
+for operation in (p.unlink, lambda: (p.parent/'forged').write_text('bad'),
+                  lambda: p.parent.rename(p.parent.with_name('replaced')),
+                  lambda: p.parent.parent.rename(p.parent.parent.with_name('replaced'))):
+ try: operation()
+ except OSError: pass
+ else: raise RuntimeError('application could replace engine endpoint')
+s=socket.socket(socket.AF_UNIX); s.connect(str(p))
+assert s.recv(100)==b'trusted-engine'
+print('engine-endpoint-readonly-and-connectable')
+"""]
+            filename.write_text(json.dumps(value))
+            result = subprocess.run(["/usr/bin/python3", str(SCRIPT), "--config", str(filename)],
+                                    capture_output=True, text=True, timeout=20)
+            assert result.returncode == 0, result.stderr
+            assert "engine-endpoint-readonly-and-connectable" in result.stdout
+            assert destination.exists()
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 @pytest.mark.skipif(os.environ.get("CINDRO_TEST_REAL_DESKTOP_SANDBOX") != "1",

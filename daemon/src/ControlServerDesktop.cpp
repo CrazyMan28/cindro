@@ -405,7 +405,8 @@ Response ControlServer::dispatchPersonalDesktop(QWebSocket *client, const Reques
             const auto data = QJsonDocument::fromJson(reply->readAll());
             const auto result = data.object();
             const bool valid = reply->error() == QNetworkReply::NoError && data.isObject() &&
-                !result.contains(QStringLiteral("error")) && result.value(QStringLiteral("ok")) != QJsonValue(false);
+                (!result.contains(QStringLiteral("error")) || result.value(QStringLiteral("error")).isNull()) &&
+                result.value(QStringLiteral("ok")) != QJsonValue(false);
             reply->deleteLater();
             received(target, engine, valid, result);
         });

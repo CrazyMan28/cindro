@@ -135,8 +135,16 @@ path. The
 engine namespace also exposes its own local TCP-to-Unix relay for its browser.
 The compositor watches daemon-created browser pairings and exposes only the
 matching namespace-local ports, each mapped to the fixed
-`runtime/engine-<port>.sock` path. This lets the visible browser reach the
+`runtime/.e/<port>/s` path. This lets the visible browser reach the
 correct session engine without joining the host network.
+
+The endpoint tree is mounted readonly in compositor/application namespaces.
+Each trusted engine receives a writable bind of only its own endpoint directory;
+siblings stay readonly. Nested background-command namespaces remount both the
+endpoint tree and engine configuration readonly. Writable mount aliases that
+could expose the endpoint tree are rejected. Pinning a socket inode prevents
+symlink races; readonly application mounts additionally prevent replacing it
+with a different real socket to impersonate the engine's policy context.
 
 ### Authorization and trust
 
@@ -223,7 +231,7 @@ outer cgroup filesystem is not a substitute.
 
 ## Verification
 
-`packaging/tests/test_desktop_sandbox.py` passed **52 checks** in the cloud Linux
+`packaging/tests/test_desktop_sandbox.py` passed **55 checks** in the cloud Linux
 lab with `CINDRO_TEST_REAL_DESKTOP_SANDBOX=1`, running outside the command tool's
 own restricted namespace. These include actual bubblewrap execution proving
 host file/process/environment and direct-network isolation, persistent private
@@ -248,8 +256,8 @@ fetch `https://example.com`, receiving HTTP 200. This demonstrates that upstream
 proxy routing works without delegating target DNS to the proxy. It is not an
 authenticated account or model-session test.
 
-At the time of this decision, full daemon + Sway + extension + MCP/model
-acceptance, production delegated-cgroup tests, R710 measurements and physical
-Windows/Android viewing remain separate verification work. Their results must
-be recorded in E23's acceptance report rather than inferred from these helper
-checks.
+Real daemon + Sway + extension + MCP fixture workflows, worker leases,
+workspace publication and cloud resource measurements are recorded in the
+[E23 acceptance report](../E23_ACCEPTANCE.md). Authenticated-provider execution,
+production delegated-cgroup tests, R710 measurements and physical Windows/Android
+viewing remain separate requirements; helper checks do not prove them.

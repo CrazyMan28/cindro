@@ -12,6 +12,7 @@ import mimetypes
 import os
 import re
 import stat
+import sys
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
@@ -79,7 +80,7 @@ VISUAL_INPUT_TOOLS = frozenset({"browser_click_xy", "browser_move_xy", "browser_
 
 
 def _native_window_context(tool: str, arguments: dict) -> tuple[dict, dict | None]:
-    from computer_use_mcp import screen, windows
+    from computer_use_mcp import screen, session, windows
 
     point = None
     if tool in {"mouse_click", "mouse_drag"}:
@@ -97,8 +98,18 @@ def _native_window_context(tool: str, arguments: dict) -> tuple[dict, dict | Non
         selected = next((window for window in reversed(entries) if
             (rect := window.get("rect", {})).get("x", 0) <= point["x"] < rect.get("x", 0) + rect.get("w", 0) and
             rect.get("y", 0) <= point["y"] < rect.get("y", 0) + rect.get("h", 0)), {})
+    rect = selected.get("client_rect") or selected.get("rect", {})
+    output_scale = 1.0
+    if rect:
+        outputs = session.get_session("agent").outputs
+        output = next((item for item in outputs if item.contains(
+            rect.get("x", 0) + rect.get("w", 0) / 2, rect.get("y", 0) + rect.get("h", 0) / 2)), None)
+        if output:
+            output_scale = output.scale
     return {"id": selected.get("id", ""), "app": selected.get("app", ""),
-            "rect": selected.get("rect", {}), "pointer_unknown": tool.startswith("mouse_") and point is None}, point
+            "rect": selected.get("rect", {}), "client_rect": rect, "output_scale": output_scale,
+            "active": bool(selected.get("active")),
+            "pointer_unknown": tool.startswith("mouse_") and point is None}, point
 
 
 async def browser_context(tab_id: Optional[int] = None, tool: str = "", arguments: dict | None = None) -> dict:
@@ -114,7 +125,11 @@ async def browser_context(tab_id: Optional[int] = None, tool: str = "", argument
         native_window, point = await asyncio.to_thread(_native_window_context, tool, arguments)
         if point:
             end_point = point.pop("end_point", None)
-        if not re.search(r"chrom(?:e|ium)", str(native_window["app"]), re.IGNORECASE) or native_window["pointer_unknown"]:
+        if (not re.search(r"chrom(?:e|ium)", str(native_window["app"]), re.IGNORECASE) or
+                native_window["pointer_unknown"] or point and not native_window.get("active")):
+            # The extension's active tab belongs to the focused browser window.
+            # A click into another window must not inherit that tab's harmless
+            # control semantics before the compositor actually focuses it.
             target = {"kind": "native", "unknown": True, "native_window": native_window,
                       "label": "", "tag": "", "type": "", "role": "", "form_method": "", "form_action": ""}
             fingerprint = hashlib.sha256(json.dumps(target, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -206,6 +221,8 @@ def upload_payload(paths: list[str]) -> list[dict]:
     component with O_NOFOLLOW and passing immutable bytes prevents a later
     symlink replacement from turning an authorized upload into a profile read.
     """
+    if sys.platform != "linux":
+        raise PermissionError("Personal desktop uploads require the isolated Linux desktop file gateway")
     files = upload_files(paths)
     remaining = 16 * 1024 * 1024
     payload = []

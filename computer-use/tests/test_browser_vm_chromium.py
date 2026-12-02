@@ -13,6 +13,7 @@ import json
 import urllib.error
 import urllib.request
 import os
+import sys
 import time
 
 import pytest
@@ -566,7 +567,14 @@ def test_personal_browser_actual_download_and_upload_snapshots(lab, monkeypatch)
         source.write_text("IMMUTABLE_AUTHORIZED_UPLOAD")
         lab.eval("document.body.insertAdjacentHTML('beforeend','<input id=upload type=file>')", tab)
         uploaded = lab.call("browser_upload", paths=[str(source)], selector="#upload", tab_id=tab)
-        assert uploaded["selected"] == 1, uploaded
+        if sys.platform != "linux":
+            # Paired Windows clients view Linux Core desktops; Windows itself
+            # cannot provide the Linux descriptor-bound file gateway. Keep
+            # actual download coverage above and prove uploads fail closed.
+            assert "isolated Linux desktop file gateway" in uploaded.get("error", ""), uploaded
+            assert lab.eval("document.querySelector('#upload').files.length", tab) == 0
+            return
+        assert uploaded.get("selected") == 1, uploaded
         source.write_text("CHANGED_AFTER_SELECTION")
         assert lab.eval("document.querySelector('#upload').files[0].name", tab) == "safe-report.txt"
         assert lab.eval("document.querySelector('#upload').files[0].text()", tab) == "IMMUTABLE_AUTHORIZED_UPLOAD"
@@ -591,6 +599,18 @@ def test_personal_browser_binds_sensitive_controls_without_exposing_values(lab):
         assert target["form_method"] == "POST" and target["submit_control"] is True
         assert "NEVER_RETURN_THIS" not in json.dumps(context)
         assert target["form_action"] == "https://fixture.test/send"
+        geometry = lab.eval("""(()=>{const r=document.querySelector('#send').getBoundingClientRect();
+          return {x:r.x+r.width/2,y:r.y+r.height/2,w:innerWidth,h:innerHeight,dpr:devicePixelRatio}})()""", tab)
+        scale = geometry["dpr"]
+        native_context = lab.run(lab.bridge.send_command("page.context", {
+            "tabId": tab, "tool": "mouse_click", "arguments": {},
+            "point": {"x": geometry["x"] * scale, "y": 146 + geometry["y"] * scale, "desktop": True},
+            "native_window": {"client_rect": {"x": 0, "y": 0, "w": geometry["w"] * scale,
+                                              "h": geometry["h"] * scale + 146}, "output_scale": 1},
+        }))
+        assert native_context["target"]["target_id"] == target["target_id"]
+        assert native_context["target"]["label"] == "Send message"
+        assert native_context["target"]["submit_control"] is True
         origin = lab.origin_a
         bound = {"tabId": tab, "selector": "#send", "expectedTabId": tab,
                  "expectedOrigin": origin, "expectedTargetFingerprint": context["target_fingerprint"]}

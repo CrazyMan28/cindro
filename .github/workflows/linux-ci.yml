@@ -128,7 +128,7 @@ jobs:
         run: |
           useradd --create-home cindro-test
           runuser -u cindro-test -- env CINDRO_REQUIRE_DESKTOP_STACK=1 \
-            python3 -m pytest computer-use/tests/test_video_source.py computer-use/tests/test_workspaces.py -q -p no:cacheprovider
+            python3 -m pytest computer-use/tests/test_video_source.py computer-use/tests/test_workspaces.py computer-use/tests/test_personal_window_controls.py -q -p no:cacheprovider
           runuser -u cindro-test -- env CINDRO_TEST_REAL_DESKTOP_SANDBOX=1 \
             python3 -m pytest packaging/tests/test_desktop_sandbox.py -q -p no:cacheprovider
 

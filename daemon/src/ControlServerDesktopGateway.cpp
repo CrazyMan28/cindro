@@ -15,7 +15,6 @@
 #include <QNetworkRequest>
 #include <QPointer>
 #include <QTimer>
-#include <QUrlQuery>
 #include <QUuid>
 #include <sodium.h>
 
@@ -133,7 +132,7 @@ bool ControlServer::authorizeDesktopNetwork(const QString &sid, const QUrl &url,
     const auto primary = desktopNetworkOrigin(url);
     const auto row = m_store.get(sid);
     const auto desktop = m_agentDesktops.info(sid);
-    if (primary.isEmpty() || !row || !desktop.up || !desktop.isolated ||
+    if (!m_settings.letJarvisUseComputer() || primary.isEmpty() || !row || !desktop.up || !desktop.isolated ||
         desktop.ownerKey != desktopOwnerForSession(*row))
         return false;
     QStringList origins{primary};
@@ -204,6 +203,10 @@ bool ControlServer::authorizeDesktopNetwork(const QString &sid, const QUrl &url,
 void ControlServer::ensureGatewayDesktopAsync(const QString &sid, std::function<void(bool, const QString &)> done)
 {
 #ifdef Q_OS_LINUX
+    if (!m_settings.letJarvisUseComputer()) {
+        done(false, QStringLiteral("Computer use is disabled in Settings."));
+        return;
+    }
     const auto row = m_store.get(sid);
     if (row && isManagedNativeWorker(*row)) {
         ensureWorkerDesktopAsync(*row, std::move(done));
@@ -217,7 +220,7 @@ void ControlServer::ensureGatewayDesktopAsync(const QString &sid, std::function<
     }
     updateDesktopProtection();
     configureDesktopWorkspaces(sid, [this, sid, done = std::move(done)](bool ready, const QString &error) mutable {
-        if (!ready || m_shuttingDown || m_emergency.isEngaged() || m_userStopped.contains(sid)) {
+        if (!ready || !m_settings.letJarvisUseComputer() || m_shuttingDown || m_emergency.isEngaged() || m_userStopped.contains(sid)) {
             done(false, error.isEmpty() ? QStringLiteral("Desktop workspace authorization changed during preparation.") : error);
             return;
         }
@@ -226,7 +229,7 @@ void ControlServer::ensureGatewayDesktopAsync(const QString &sid, std::function<
         m_agentDesktops.ensureForBotAsync(sid, ownerBot, domain,
             [this, sid, domain, ownerBot, done = std::move(done)](const AgentDesktopInfo &desktop, const QString &error) {
                 const auto row = m_store.get(sid);
-                const bool authorized = row && desktopBotForSession(*row) && !m_shuttingDown && !m_emergency.isEngaged() &&
+                const bool authorized = row && desktopBotForSession(*row) && m_settings.letJarvisUseComputer() && !m_shuttingDown && !m_emergency.isEngaged() &&
                     !m_userStopped.contains(sid) && agentDesktopDomain(sid) == domain && persistentDesktopBot(sid, domain) == ownerBot;
                 if (!authorized) {
                     m_agentDesktops.stopOwner(sid);
@@ -267,6 +270,10 @@ QJsonArray ControlServer::desktopToolMatrix()
                     reason = QStringLiteral("A Linux Core hosts personal bot computers.");
                 else if (m_emergency.isEngaged())
                     reason = QStringLiteral("Emergency stop is active.");
+                else if (!m_settings.letJarvisUseComputer() && !name.startsWith(QStringLiteral("agent_")) && !gatewayPhoneTool(name)) {
+                    status = QStringLiteral("blocked");
+                    reason = QStringLiteral("Computer use is disabled in Settings.");
+                }
                 else if (!name.startsWith(QStringLiteral("agent_")) && !gatewayPhoneTool(name) && desktopUserControlled(row->id))
                     reason = QStringLiteral("You control this desktop. Return control to resume bot tools.");
 #ifdef Q_OS_LINUX
@@ -312,8 +319,9 @@ QJsonArray ControlServer::desktopToolMatrix()
             access.append(QJsonObject{{QStringLiteral("bot"), bot.name}, {QStringLiteral("bot_id"), bot.id},
                 {QStringLiteral("status"), status}, {QStringLiteral("reason"), reason}});
         }
-        result.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("computer_use__") + name},
-            {QStringLiteral("label"), QString(name).replace(QLatin1Char('_'), QLatin1Char(' '))},
+        const auto exposedName = name == QStringLiteral("desktop_screenshot") ? QStringLiteral("inspect_desktop") : name;
+        result.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("computer_use__") + exposedName},
+            {QStringLiteral("label"), QString(exposedName).replace(QLatin1Char('_'), QLatin1Char(' '))},
             {QStringLiteral("category"), gatewayPhoneTool(name) ? QStringLiteral("Phone") : name.startsWith(QStringLiteral("agent_")) ?
                 QStringLiteral("Workers") : name.startsWith(QStringLiteral("browser_")) ? QStringLiteral("Browser") : QStringLiteral("Computer")},
             {QStringLiteral("description"), tool.value(QStringLiteral("description"))}, {QStringLiteral("access"), access}});
@@ -335,6 +343,8 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
         return callGatewayWorkerTool(row, tool, args, execution);
     if (gatewayPhoneTool(tool))
         return callGatewayPhoneTool(row, tool, args, execution);
+    if (!m_settings.letJarvisUseComputer())
+        return failed("permission_denied", QStringLiteral("Computer use is disabled in Settings."));
     if (tool == QStringLiteral("desktop_wake")) {
         if (!args.isEmpty())
             return failed("bad_arguments", QStringLiteral("Wake takes no arguments."));
@@ -362,14 +372,14 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
         // cannot create a computer after cancellation was acknowledged.
         configureDesktopWorkspaces(row.id, [this, sid = row.id, actionId, complete](bool prepared, const QString &failure) {
             const auto current = actionId.isEmpty() ? std::nullopt : m_actions.get(actionId);
-            if (!prepared || (!actionId.isEmpty() && (!current || current->status != QStringLiteral("executing")))) {
+            if (!prepared || !m_settings.letJarvisUseComputer() || (!actionId.isEmpty() && (!current || current->status != QStringLiteral("executing")))) {
                 complete(failed(prepared ? "canceled" : "desktop_unavailable", prepared
                     ? QStringLiteral("Desktop wake was canceled during preparation.") : failure));
                 return;
             }
             ensureGatewayDesktopAsync(sid, [this, sid, actionId, complete](bool up, const QString &error) {
                 const auto current = actionId.isEmpty() ? std::nullopt : m_actions.get(actionId);
-                if (!actionId.isEmpty() && (!current || current->status != QStringLiteral("executing"))) {
+                if (!m_settings.letJarvisUseComputer() || (!actionId.isEmpty() && (!current || current->status != QStringLiteral("executing")))) {
                     m_agentDesktops.stopOwner(sid);
                     complete(failed("canceled", QStringLiteral("Desktop wake was canceled.")));
                     return;
@@ -441,12 +451,21 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
         const QJsonObject contextArgs{{QStringLiteral("tab_id"), args.contains(QStringLiteral("tab_id"))
             ? args.value(QStringLiteral("tab_id")) : QJsonValue(QJsonValue::Null)},
             {QStringLiteral("tool"), tool}, {QStringLiteral("arguments"), args}};
-        QUrlQuery query;
+        // FastAPI decodes query fields using form semantics: a literal '+' is
+        // a space. QUrlQuery follows RFC 3986 and leaves '+' unescaped, so use
+        // percent-encoded UTF-8 key/value fields rather than serializing it.
+        // This also preserves literal percent escapes, ampersands and Unicode
+        // in the exact arguments covered by the execution signature.
+        QByteArray query;
+        const auto field = [&query](const QString &key, const QString &value) {
+            if (!query.isEmpty()) query += '&';
+            query += QUrl::toPercentEncoding(key) + '=' + QUrl::toPercentEncoding(value);
+        };
         if (args.contains(QStringLiteral("tab_id")) && !args.value(QStringLiteral("tab_id")).isNull())
-            query.addQueryItem(QStringLiteral("tab_id"), QString::number(args.value(QStringLiteral("tab_id")).toInt()));
-        query.addQueryItem(QStringLiteral("tool"), tool);
-        query.addQueryItem(QStringLiteral("arguments"), QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)));
-        url.setQuery(query);
+            field(QStringLiteral("tab_id"), QString::number(args.value(QStringLiteral("tab_id")).toInt()));
+        field(QStringLiteral("tool"), tool);
+        field(QStringLiteral("arguments"), QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)));
+        url.setQuery(QString::fromLatin1(query), QUrl::StrictMode);
         QNetworkRequest request(url);
         request.setRawHeader("Authorization", "Bearer " + desktop.bearer.toUtf8());
         request.setRawHeader("X-Cindro-Desktop-Grant", desktopGrant(desktop, QStringLiteral("browser_context"), contextArgs));
@@ -616,8 +635,10 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
     bool inheritedUserTask = false;
     if (const auto parent = nativeWorkerParent(row)) {
         const auto parentIntent = m_actionIntent.value(row.parentSessionId, m_intents.value(row.parentSessionId));
+        const QString assignedIntent = m_memSettings.value(QStringLiteral("worker_desktops")).toObject()
+            .value(row.id).toObject().value(QStringLiteral("parent_intent_id")).toString();
         inheritedUserTask = parentIntent.trigger == QStringLiteral("user") && !parentIntent.intentId.isEmpty() &&
-            parentIntent.expiresAt > QDateTime::currentMSecsSinceEpoch();
+            assignedIntent == parentIntent.intentId && parentIntent.expiresAt > QDateTime::currentMSecsSinceEpoch();
         const auto parentOrigins = m_desktopTaskOrigins.value(row.parentSessionId);
         if (!originAuthorized && inheritedUserTask &&
             parentOrigins.value(QStringLiteral("intent")).toString() == parentIntent.intentId)
@@ -807,7 +828,7 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
                 return;
             }
             const auto current = m_agentDesktops.info(sid);
-            if (m_shuttingDown || m_emergency.isEngaged() || m_userStopped.contains(sid) || !current.up ||
+            if (!m_settings.letJarvisUseComputer() || m_shuttingDown || m_emergency.isEngaged() || m_userStopped.contains(sid) || !current.up ||
                 !current.isolated || current.ownerKey != monitor->desktop.ownerKey ||
                 current.bearer != monitor->desktop.bearer || m_policy.rev() != monitor->action.policyRev) {
                 if (!waitOnly && current.up && current.bearer == monitor->desktop.bearer)
@@ -949,6 +970,10 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
 void ControlServer::gatewayDesktopRpc(const QString &sid, const QString &tool, const QJsonObject &args,
     const QString &actionId, const std::function<void(const Response &)> &complete, const QJsonObject &browserContext)
 {
+    if (!m_settings.letJarvisUseComputer()) {
+        complete(failed("authorization_changed", QStringLiteral("Computer use is disabled in Settings.")));
+        return;
+    }
     struct Call {
         QString session;
         QPointer<QNetworkReply> reply;
@@ -1015,7 +1040,7 @@ void ControlServer::gatewayDesktopRpc(const QString &sid, const QString &tool, c
         const auto row = m_store.get(call->session);
         const auto bot = row ? desktopBotForSession(*row) : std::nullopt;
         const auto current = m_agentDesktops.info(call->session);
-        if (!row || !bot || bot->archived || m_emergency.isEngaged() || m_userStopped.contains(call->session) ||
+        if (!row || !bot || bot->archived || !m_settings.letJarvisUseComputer() || m_emergency.isEngaged() || m_userStopped.contains(call->session) ||
             desktopUserControlled(call->session) || (tool != QStringLiteral("bg_list") && !desktopControlRefusal(*row).isEmpty()) || !current.up || !current.isolated ||
             current.bearer != call->desktop.bearer || current.ownerKey != call->desktop.ownerKey ||
             m_policy.rev() != call->revision)
@@ -1033,6 +1058,10 @@ void ControlServer::gatewayDesktopRpc(const QString &sid, const QString &tool, c
     *post = [this, call, tool, args, finish, weakPost, sid, browserContext](int phase) {
         if (call->finished)
             return;
+        if (!m_settings.letJarvisUseComputer()) {
+            finish(failed("authorization_changed", QStringLiteral("Computer use was disabled in Settings.")));
+            return;
+        }
         call->phase = phase;
         QJsonObject rpc{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), phase + 1}};
         if (phase == 0) {
@@ -1067,6 +1096,11 @@ void ControlServer::gatewayDesktopRpc(const QString &sid, const QString &tool, c
         });
         call->reply = reply;
         connect(reply, &QNetworkReply::finished, this, [this, call, tool, phase, reply, finish, post = weakPost.lock(), sid, browserContext] {
+            if (!m_settings.letJarvisUseComputer()) {
+                reply->deleteLater();
+                finish(failed("authorization_changed", QStringLiteral("Computer use was disabled in Settings.")));
+                return;
+            }
             const auto raw = reply->readAll();
             const auto result = rpcResult(raw);
             const bool ok = reply->error() == QNetworkReply::NoError;
@@ -1076,8 +1110,22 @@ void ControlServer::gatewayDesktopRpc(const QString &sid, const QString &tool, c
             reply->deleteLater();
             if (call->finished)
                 return;
-            if (!ok || result.contains(QStringLiteral("error"))) {
-                finish(failed("engine_error", QStringLiteral("The isolated computer engine could not complete the operation.")));
+            if (!ok || (result.contains(QStringLiteral("error")) && !result.value(QStringLiteral("error")).isNull())) {
+                const auto remote = result.value(QStringLiteral("error")).toObject();
+                QString detail = Redactor::redact(remote.value(QStringLiteral("message")).toString()).left(600);
+                static const QRegularExpression endpoint(QStringLiteral(
+                    R"endpoint((?:https?|wss?)://(?:127\.0\.0\.1|localhost|\[::1\])[^\s<>"']*)endpoint"),
+                    QRegularExpression::CaseInsensitiveOption);
+                detail.replace(endpoint, QStringLiteral("private computer engine"));
+                detail.replace(QRegularExpression(QStringLiteral(R"((?:127\.0\.0\.1|localhost|\[::1\]):[0-9]+)"),
+                    QRegularExpression::CaseInsensitiveOption), QStringLiteral("private computer engine"));
+                const QString rpcCode = remote.value(QStringLiteral("code")).isDouble()
+                    ? QString::number(remote.value(QStringLiteral("code")).toInt()) : QStringLiteral("none");
+                const QString stage = QStringList{QStringLiteral("initialize"), QStringLiteral("initialized"),
+                    QStringLiteral("discover"), QStringLiteral("execute")}.value(phase, QStringLiteral("unknown"));
+                finish(failed("engine_error", QStringLiteral("The isolated computer engine request failed (stage %1, HTTP %2, transport %3, RPC %4).%5")
+                    .arg(stage).arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt())
+                    .arg(int(reply->error())).arg(rpcCode, detail.isEmpty() ? QString() : QLatin1Char(' ') + detail)));
                 return;
             }
             if (phase == 2) {
@@ -1119,7 +1167,7 @@ void ControlServer::gatewayDesktopRpc(const QString &sid, const QString &tool, c
                 if (item.value(QStringLiteral("type")) == QStringLiteral("text")) {
                     const auto text = item.value(QStringLiteral("text")).toString();
                     const auto structured = QJsonDocument::fromJson(text.toUtf8()).object();
-                    error |= structured.contains(QStringLiteral("error")) ||
+                    error |= (structured.contains(QStringLiteral("error")) && !structured.value(QStringLiteral("error")).isNull()) ||
                         (structured.value(QStringLiteral("ok")).isBool() && !structured.value(QStringLiteral("ok")).toBool());
                     item.insert(QStringLiteral("text"), Redactor::redact(text));
                 }
@@ -1152,6 +1200,10 @@ void ControlServer::gatewayDesktopRpc(const QString &sid, const QString &tool, c
 }
 Response ControlServer::callGatewayWorkerTool(const SessionRow &row, const QString &tool, const QJsonObject &args, const ActionRow *execution)
 {
+    const auto desktopMode = args.value(QStringLiteral("desktop_mode")).toString(QStringLiteral("none"));
+    if (tool == QStringLiteral("agent_start") && !desktopMode.isEmpty() && desktopMode != QStringLiteral("none") &&
+        !m_settings.letJarvisUseComputer())
+        return failed("computer_disabled", QStringLiteral("Computer use is disabled in Settings."));
     const auto bot = desktopBotForSession(row);
     if (!bot || bot->kind == QStringLiteral("worker") || row.standingBotId.isEmpty() ||
         m_emergency.isEngaged() || m_userStopped.contains(row.id))
@@ -1193,7 +1245,22 @@ Response ControlServer::callGatewayWorkerTool(const SessionRow &row, const QStri
         QJsonObject params = args;
         params.insert(QStringLiteral("agent"), params.take(QStringLiteral("name")));
         params.insert(QStringLiteral("parent_session_id"), row.id);
-        return handleAgentsDispatch({0, QStringLiteral("agents.dispatch"), params});
+        const auto response = handleAgentsDispatch({0, QStringLiteral("agents.dispatch"), params});
+        if (response.ok) {
+            const auto sid = response.result.value(QStringLiteral("session_id")).toString();
+            auto requests = m_memSettings.value(QStringLiteral("worker_desktops")).toObject();
+            if (requests.contains(sid)) {
+                auto request = requests.value(sid).toObject();
+                // A delayed signed dispatch remains bound to the action's
+                // original task, even if the standing conversation has moved
+                // to another task while approval was pending.
+                request.insert(QStringLiteral("parent_intent_id"), canonical.task);
+                requests.insert(sid, request);
+                m_memSettings.insert(QStringLiteral("worker_desktops"), requests);
+                saveMemorySettings();
+            }
+        }
+        return response;
     }
     if (tool == QStringLiteral("agent_status")) {
         QJsonArray children;
@@ -1272,8 +1339,9 @@ Response ControlServer::callGatewayPhoneTool(const SessionRow &row, const QStrin
     if (m_emergency.isEngaged() || m_policy.rev() != decision.policyRev ||
         m_phonePolicies.decisionForTool(tool, arguments) == QStringLiteral("deny"))
         return failed("uncertain", QStringLiteral("Phone permissions changed after dispatch. Inspect the phone service before retrying this operation."));
-    if (result.ok && (result.result.contains(QStringLiteral("error")) ||
-        result.result.value(QStringLiteral("data")).toObject().contains(QStringLiteral("error"))))
+    const auto data = result.result.value(QStringLiteral("data")).toObject();
+    if (result.ok && ((result.result.contains(QStringLiteral("error")) && !result.result.value(QStringLiteral("error")).isNull()) ||
+        (data.contains(QStringLiteral("error")) && !data.value(QStringLiteral("error")).isNull())))
         return failed("phone_failed", QStringLiteral("The phone service reported a failed operation."));
     return result.ok ? Response::success(0, redactNativeToolResult(result.result)) : result;
 }

@@ -121,3 +121,44 @@ delegated `cindro-jarvisd.service/daemon` hierarchy. Its ordinary ctest invocati
 checks budget parsing only. Real kernel execution remains owed when systemd
 delegation is unavailable; the flag must not be reported as a passing kernel
 test unless it actually ran.
+
+## Cloud source-engine acceptance sample (2026-12-01)
+
+The complete isolated Sway/Chromium/extension/MCP fixture sampled each phase
+for 10 seconds (11 samples). The cloud host exposed five CPUs with an ancestor
+quota of four CPU cores and a 16 GiB memory allowance; kernel 6.18.64, x86_64.
+These are source-engine cloud measurements, separate from the older packaged
+engine baseline above and from the required Fedora R710 trial. Chromium's
+sandbox remained enabled. A lab-only public CA import enabled ordinary TLS
+verification through the environment's trusted upstream proxy.
+
+| Phase | Median PSS MiB | Median RSS MiB | Median CPU cores | Peak CPU cores |
+| --- | ---: | ---: | ---: | ---: |
+| Sway + engine, before Chromium | 144.35 | 176.30 | 0.00 | 0.04 |
+| One desktop + idle Chromium | 493.23 | 850.30 | 0.01 | 0.32 |
+| One desktop + active Chromium fixture | 531.82 | 909.28 | 0.09 | 0.16 |
+| Two desktops + Chromium | 870.11 | 1805.41 | 0.11 | 0.15 |
+| Two thumbnail streams | 855.58 | 1791.78 | 0.09 | 0.15 |
+| Two desktops, one live stream at 960 px / 4 fps | 847.85 | 1787.12 | 0.24 | 0.36 |
+| Two active desktops + one suspended | 964.86 | 1964.94 | 0.09 | 0.14 |
+
+Both desktop supervisor trees and all observed descendants are included.
+PSS was readable for every sample. RSS counts shared pages repeatedly; CPU
+uses surviving-process deltas and can miss children that finish between samples.
+Provider CLI/model processes are excluded. Core was measured separately:
+its RSS remained about 40–42 MiB and each 10-second phase used 0–300 ms of
+Core CPU. This does not measure model latency or total simultaneous-agent cost.
+
+The two cold wakes took 1.842 and 1.614 seconds. First authenticated stream
+frames arrived in 163 and 116 ms. Seven standing identities discovered their
+computer catalogs while the active cap remained two; this does not claim seven
+concurrently active graphical desktops. The default cap remains two, with
+three available only after the installed workload shows sufficient headroom.
+
+The lab explicitly used `CINDRO_DESKTOP_ALLOW_UNMANAGED_LAB=1`: namespace
+isolation was active, but per-desktop kernel quota, OOM and freezer enforcement
+were not available. Their real service test and R710 measurements remain owed.
+
+A separate three-identity pool run resumed a suspended browser in 491 ms and
+verified its DOM state remained intact. The suspended row above includes its
+retained memory; the lab used signal suspension, not a delegated cgroup freezer.

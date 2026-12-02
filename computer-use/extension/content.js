@@ -152,8 +152,21 @@
     else if (p.point) {
       let x = p.point.x, y = p.point.y;
       if (p.point.desktop) {
-        x -= Number(window.screenX) || 0;
-        y -= (Number(window.screenY) || 0) + Math.max(0, (Number(window.outerHeight) || innerHeight) - innerHeight);
+        // Wayland screenX/Y and outerHeight include synthetic decoration
+        // offsets, and can disagree with the visible desktop by a title bar.
+        // Anchor to the actual compositor client surface instead. Desktop
+        // zoom changes CSS pixels; output scaling changes compositor pixels.
+        const rect = p.native_window?.client_rect;
+        const scale = Number(window.devicePixelRatio || 1) / Number(p.native_window?.output_scale || 1);
+        if (!rect || !(scale > 0) || ![rect.x, rect.y, rect.w, rect.h].every(Number.isFinite) ||
+            Math.abs(rect.w - innerWidth * scale) > 4 || rect.h < innerHeight * scale) {
+          // Side panels/devtools or unknown geometry cannot safely identify a
+          // desktop click as an innocuous page control.
+          x = -1; y = -1;
+        } else {
+          x = (x - rect.x) / scale;
+          y = (y - rect.y - (rect.h - innerHeight * scale)) / scale;
+        }
       }
       element = document.elementFromPoint(x, y);
       if (element?.closest) element = element.closest(INTERACTIVE) || element;
@@ -176,7 +189,7 @@
       submit_control: !!form && (tag === "button" && type === "submit" || tag === "input" && ["submit", "image"].includes(type)),
       script_handler: !!element && (element.hasAttribute?.("onclick") || typeof element.onclick === "function"),
       unknown, document_id: documentId, target_id: element ? String(targetIds.get(element)) : "",
-      coordinate_source: p.point?.desktop ? "desktop_approximate" : p.point ? "viewport" : p.ref || p.selector ? "selector" : "focus" };
+      coordinate_source: p.point?.desktop ? "compositor_client" : p.point ? "viewport" : p.ref || p.selector ? "selector" : "focus" };
   }
 
   function setNativeValue(el, value) {

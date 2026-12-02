@@ -494,14 +494,18 @@ int main()
     // =========================================================================
     {
         jarvis::HookStore h; h.load(); reset(h);
-        // Write stdin to a temp file and check it contains hook_event_name
+        // The real sandbox makes /tmp read-only. Record stdin in the hook's
+        // authorized work directory; this also works on fallback-only hosts.
+        const QString payloadPath = jarvis::HookStore::workDir() + QStringLiteral("/hook_stdin_check.json");
+        QString quotedPath = payloadPath;
+        quotedPath.replace(QLatin1Char(0x27), QStringLiteral("'\\''"));
         h.addHook(QStringLiteral("Notification"), QString(),
-                  QStringLiteral("cat > /tmp/hook_stdin_check.json; echo ok"),
+                  QStringLiteral("cat > '") + quotedPath + QStringLiteral("'; echo ok"),
                   10);
         freshStore().run(QStringLiteral("Notification"),
                          QJsonObject{{"notif_type", "alert"}});
         // Read the temp file
-        QFile f(QStringLiteral("/tmp/hook_stdin_check.json"));
+        QFile f(payloadPath);
         bool ok = f.open(QIODevice::ReadOnly);
         QString txt;
         if (ok) { txt = QString::fromUtf8(f.readAll()); f.close(); }
