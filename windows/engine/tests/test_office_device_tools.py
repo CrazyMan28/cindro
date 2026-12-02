@@ -2,6 +2,7 @@
 import asyncio
 import sys
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 
@@ -43,10 +44,46 @@ def test_office_handler_reads_the_signed_document_even_if_another_is_active(tmp_
     app = SimpleNamespace(ActiveDocument=documents[0], Documents=SimpleNamespace(Count=2, Item=lambda i: documents[i - 1]))
     monkeypatch.setattr(win_office, "_app", lambda *args, **kwargs: app)
     registry = sandbox_tools.registry()
-    result = asyncio.run(office.execute(registry, "word_read", {"document_path": str(selected)}, (folder,), lambda: None))
+    call = lambda args, opened: asyncio.run(office.execute(registry, "word_read", args, (folder,), lambda: None, opened))
+    result = call({"document_path": str(selected)}, {selected})
     assert result["document"] == "allowed.docx" and result["text"] == "allowed"
     with pytest.raises(PermissionError):
-        asyncio.run(office.execute(registry, "word_read", {"document_path": str(foreign)}, (folder,), lambda: None))
+        call({"document_path": str(foreign)}, {foreign})
+    with pytest.raises(PermissionError):
+        call({"document_path": str(selected)}, set())
     with pytest.raises(ValueError):
-        asyncio.run(office.execute(registry, "word_read", {"document_path": str(selected), "doc": str(foreign)},
-                                   (folder,), lambda: None))
+        call({"document_path": str(selected), "doc": str(foreign)}, {selected})
+
+
+def test_office_checks_package_and_excel_addresses(tmp_path):
+    input_file = tmp_path / "fixture.xlsx"
+    name, mime = office._PACKAGE_TYPES[".xlsx"]
+    with ZipFile(input_file, "w") as package:
+        package.writestr("[Content_Types].xml", f'<Types><Override PartName="{name}" ContentType="{mime}"/></Types>')
+        package.writestr(name[1:], "<workbook/>")
+    office.validate_package(input_file)
+    with ZipFile(input_file, "a") as package:
+        package.writestr("xl/macrosheets/sheet1.xml", "<macro/>")
+    with pytest.raises(PermissionError):
+        office.validate_package(input_file)
+    office._a1("A1:B20")
+    for address in ("global_range", "[book.xlsx]Sheet1!A1", "A1:XFD1048576"):
+        with pytest.raises(ValueError):
+            office._a1(address)
+
+
+def test_office_export_preserves_a_destination_created_during_render(tmp_path):
+    destination = tmp_path / "report.pdf"
+
+    def write(staged):
+        from pathlib import Path
+        Path(staged).write_bytes(b"export")
+        destination.write_bytes(b"existing document")
+
+    token = win_office.workspace_scope.set((None, lambda path, **kwargs: office.approved(path, (tmp_path,), **kwargs)))
+    try:
+        with pytest.raises(PermissionError):
+            win_office._workspace_export(str(destination), write)
+    finally:
+        win_office.workspace_scope.reset(token)
+    assert destination.read_bytes() == b"existing document"

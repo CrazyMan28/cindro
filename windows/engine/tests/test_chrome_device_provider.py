@@ -98,10 +98,14 @@ def test_paired_browser_rejects_old_document_on_real_chrome(tmp_path, monkeypatc
                     with urlopen(prepare, timeout=1) as response:
                         target = json.load(response)
                 async with connect(target["webSocketDebuggerUrl"]) as debugger:
-                    await debugger.send(json.dumps({"id": 1, "method": "Runtime.evaluate",
-                        "params": {"expression": 'document.querySelector("#pair").click()'}}))
+                    await debugger.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
+                        "expression": """(async () => {
+                            document.querySelector("#pair")?.click();
+                            await new Promise(resolve => setTimeout(resolve, 150));
+                            return Boolean((await chrome.storage.local.get("profileId")).profileId);
+                        })()""", "awaitPromise": True, "returnByValue": True}}))
                     result = json.loads(await debugger.recv())
-                    if not result.get("result", {}).get("exceptionDetails"):
+                    if result.get("result", {}).get("result", {}).get("value") is True:
                         return
             except (OSError, IndexError, TimeoutError):
                 pass
@@ -121,7 +125,14 @@ def test_paired_browser_rejects_old_document_on_real_chrome(tmp_path, monkeypatc
                 f"--disable-extensions-except={provider.target}", allowed],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             await select_profile(profile, page)
-            await asyncio.wait_for(bridge._ready.wait(), 20)
+            try:
+                await asyncio.wait_for(bridge._ready.wait(), 35)
+            except TimeoutError as failure:
+                raise RuntimeError(
+                    f"Chrome profile handshake did not complete (Chrome exit {process.poll()}, "
+                    f"listener started {provider.server.started}, profile pinned "
+                    f"{(tmp_path / 'chrome-profile.json').exists()})"
+                ) from failure
             with pytest.raises(PermissionError):
                 await provider.invoke(signed("browser_tabs"), None)
             await provider.invoke(signed("browser_lend_begin"), None)

@@ -16,7 +16,9 @@ import datetime as _dt
 from contextvars import ContextVar
 import importlib
 import os
+from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 import backend_windows as _bw
 
@@ -45,6 +47,25 @@ def _workspace_document(collection):
 def _workspace_path(path, *, exists=True):
     scope = workspace_scope.get()
     return str(scope[1](path, exists=exists)) if scope is not None else path
+
+
+def _verify_workspace_range(rng):
+    scope = workspace_scope.get()
+    if scope is not None and scope[1](rng.Worksheet.Parent.FullName) != scope[0]:
+        raise PermissionError("Excel resolved a different workbook")
+
+
+def _workspace_export(path, write):
+    destination = Path(_workspace_path(path, exists=False))
+    with TemporaryDirectory(prefix=".cindro-office-", dir=destination.parent) as directory:
+        staged = Path(directory) / destination.name
+        _bw._check_input_permit()
+        write(str(staged))
+        if staged.is_symlink() or not staged.is_file() or staged.stat().st_nlink != 1:
+            raise PermissionError("Office did not produce a regular export")
+        # Publishing the finished file must fail if another process created
+        # the requested destination while Office generated the export.
+        os.link(staged, _workspace_path(str(destination), exists=False))
 
 
 def _com():
@@ -156,6 +177,14 @@ def open_file(path: str) -> dict:
     scoped = workspace_scope.get() is not None
     previous_security = obj.AutomationSecurity if scoped else None
     if scoped:
+        collection = getattr(obj, {"excel": "Workbooks", "word": "Documents", "powerpoint": "Presentations"}[app])
+        for index in range(1, collection.Count + 1):
+            try:
+                current = _workspace_path(collection.Item(index).FullName)
+            except (OSError, PermissionError, ValueError):
+                continue
+            if os.path.normcase(current) == os.path.normcase(path):
+                raise PermissionError("Close the document in Office before opening it under this lease")
         obj.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
     try:
         path = _workspace_path(path)
@@ -192,6 +221,7 @@ def excel_read(range_: str | None = None, sheet: str | None = None,
                book: str | None = None, formulas: bool = False) -> dict:
     _xl, wb, ws = _sheet(sheet, book)
     rng = ws.Range(range_) if range_ else ws.UsedRange
+    _verify_workspace_range(rng)
     cells = int(rng.Count)
     if cells > _MAX_CELLS:
         raise RuntimeError(f"{rng.Address} has {cells} cells (> {_MAX_CELLS}); read a smaller range")
@@ -211,6 +241,7 @@ def excel_write(start: str, rows: list[list], sheet: str | None = None,
     _xl, wb, ws = _sheet(sheet, book, create=True)
     data = pad_rows(rows)
     rng = ws.Range(start).Resize(len(data), len(data[0]))
+    _verify_workspace_range(rng)
     _bw._check_input_permit()
     if workspace_scope.get() is None:
         rng.Formula = tuple(tuple(r) for r in data)
@@ -238,7 +269,11 @@ def excel_run(action: str, arg: str | None = None, sheet: str | None = None,
     elif action == "save_as":
         if not arg:
             raise ValueError("save_as needs arg=<path>")
-        wb.SaveAs(_workspace_path(os.path.abspath(os.path.expanduser(arg)), exists=False))
+        target = os.path.abspath(os.path.expanduser(arg))
+        if workspace_scope.get() is None:
+            wb.SaveAs(target)
+        else:
+            _workspace_export(target, wb.SaveCopyAs)
     elif action == "recalc":
         xl.Calculate()
     elif action == "autofit":
@@ -254,8 +289,10 @@ def excel_run(action: str, arg: str | None = None, sheet: str | None = None,
         return {"action": action, "book": wb.Name,
                 "sheets": [wb.Worksheets.Item(i).Name for i in range(1, wb.Worksheets.Count + 1)]}
     elif action == "select":
+        rng = ws.Range(arg)
+        _verify_workspace_range(rng)
         ws.Activate()
-        ws.Range(arg).Select()
+        rng.Select()
     else:
         raise ValueError(f"unknown excel action {action!r}")
     return {"action": action, "book": wb.Name, "sheet": ws.Name}
@@ -319,8 +356,16 @@ def word_save_as(path: str, fmt: str = "docx", doc: str | None = None) -> dict:
     codes = {"docx": 16, "pdf": 17, "txt": 2, "rtf": 6}
     if fmt not in codes:
         raise ValueError(f"format must be one of {sorted(codes)}")
-    path = _workspace_path(os.path.abspath(os.path.expanduser(path)), exists=False)
-    d.SaveAs2(path, codes[fmt])
+    path = os.path.abspath(os.path.expanduser(path))
+    if workspace_scope.get() is None:
+        d.SaveAs2(path, codes[fmt])
+    elif fmt == "pdf":
+        _workspace_export(path, lambda staged: d.ExportAsFixedFormat(staged, 17))
+    else:
+        def write_copy(staged):
+            d.SaveAs2(staged, codes[fmt])
+            d.Close(False)  # close the staged copy before publishing its final name
+        _workspace_export(path, write_copy)
     return {"saved": path, "format": fmt}
 
 
@@ -394,6 +439,9 @@ def ppt_export(path: str, fmt: str = "pptx", pres: str | None = None) -> dict:
     codes = {"pptx": 24, "pdf": 32}
     if fmt not in codes:
         raise ValueError(f"format must be one of {sorted(codes)}")
-    path = _workspace_path(os.path.abspath(os.path.expanduser(path)), exists=False)
-    p.SaveAs(path, codes[fmt])
+    path = os.path.abspath(os.path.expanduser(path))
+    if workspace_scope.get() is None:
+        p.SaveAs(path, codes[fmt])
+    else:
+        _workspace_export(path, lambda staged: p.SaveCopyAs(staged, codes[fmt]))
     return {"saved": path, "format": fmt}

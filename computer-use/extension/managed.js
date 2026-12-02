@@ -61,6 +61,11 @@ async function refreshManagedSockets() {
 
 chrome.runtime.onStartup.addListener(refreshManagedSockets);
 chrome.runtime.onInstalled.addListener(refreshManagedSockets);
+if (chrome.runtime.getManifest().name === "Cindro Paired Chrome") {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.profileId) refreshManagedSockets();
+  });
+}
 chrome.alarms.create("managed-browser-reconnect", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "managed-browser-reconnect") refreshManagedSockets();

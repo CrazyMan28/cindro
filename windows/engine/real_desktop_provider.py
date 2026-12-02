@@ -7,6 +7,7 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass, field
 import os
+from pathlib import Path
 import threading
 import time
 
@@ -177,6 +178,7 @@ class Lease:
     label: str
     ready: threading.Event = field(default_factory=threading.Event)
     revoked: threading.Event = field(default_factory=threading.Event)
+    office_documents: set[Path] = field(default_factory=set)
 
 
 class WindowsRealDesktop:
@@ -298,7 +300,7 @@ class WindowsRealDesktop:
                 if name in office._TOOLS and self.office_paths is not None:
                     core = office.roots(args.get("approved_directories"))
                     roots = office.shared_roots(self.office_paths(), core)
-                    result = asyncio.run(office.execute(self.registry, name, arguments, roots, permit))
+                    result = asyncio.run(office.execute(self.registry, name, arguments, roots, permit, lease.office_documents))
                 else:
                     result = asyncio.run(sandbox_tools.execute(self.registry, name, arguments, real=True, permit=permit))
                 permit()
