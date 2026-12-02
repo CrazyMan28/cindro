@@ -322,6 +322,10 @@ if sys.platform == "win32":
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == "--sandbox-provider-guest":
+        from sandbox_provider_guest import main as run_guest
+        run_guest(sys.argv[2:])
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "--device-provider":
         from device_provider_windows import main as run_provider
         run_provider(sys.argv[2:])

@@ -1,7 +1,4 @@
-"""Windows provider for explicitly lent host inventory.
-
-This process owns no MCP listener and never starts a real-screen engine.
-"""
+"""Outbound provider for explicitly lent Windows capabilities."""
 from __future__ import annotations
 
 import argparse
@@ -23,6 +20,7 @@ from computer_use_mcp.device_provider import ExecutionJournal, Identity, enroll,
 
 import win_office
 import win_platform
+from real_desktop_provider import ENVIRONMENT as REAL_ENVIRONMENT, WindowsRealDesktop
 
 _ENVIRONMENT = "windows_inventory"
 
@@ -45,15 +43,19 @@ class WindowsInventory:
     def __init__(self, config_path: Path):
         self.config_path = config_path
 
-    def _policy(self) -> tuple[bool, int]:
+    def _config(self) -> dict:
         try:
             config = json.loads(self.config_path.read_text(encoding="utf-8"))
-            revision = config.get("permission_revision", 0) if isinstance(config, dict) else 0
-            if not isinstance(config, dict) or type(revision) is not int or revision < 0:
-                return False, 0
-            return config.get("lend_inventory") is True, revision
+            return config if isinstance(config, dict) else {}
         except (OSError, ValueError):
+            return {}
+
+    def _policy(self, permission: str = "lend_inventory") -> tuple[bool, int]:
+        config = self._config()
+        revision = config.get("permission_revision", 0)
+        if type(revision) is not int or revision < 0:
             return False, 0
+        return config.get(permission) is True and config.get("paused") is not True, revision
 
     async def report(self) -> dict:
         available, revision = self._policy()
@@ -87,6 +89,43 @@ class WindowsInventory:
         # The registry enumeration may complete in a worker thread. Return
         # false because we cannot prove the OS operation itself stopped.
         return False
+
+
+class WindowsProvider(WindowsInventory):
+    def __init__(self, config_path: Path, engine: Path | None):
+        super().__init__(config_path)
+        from sandbox_device_provider import WindowsSandboxProvider
+        self.sandbox = WindowsSandboxProvider(config_path.parent / "sandboxes", engine,
+                                             lambda: self._policy("lend_sandbox"),
+                                             lambda: self._config().get("sandbox_result_drive"))
+        self.real = WindowsRealDesktop(lambda: self._policy("lend_real"))
+
+    async def report(self) -> dict:
+        report = await super().report()
+        report["environments"].extend([await self.sandbox.report(), await self.real.report()])
+        return report
+
+    async def invoke(self, authorization: dict, progress) -> dict:
+        if authorization["args"]["environment"] == _ENVIRONMENT:
+            return await super().invoke(authorization, progress)
+        if authorization["args"]["environment"] == REAL_ENVIRONMENT:
+            return await self.real.invoke(authorization, progress)
+        return await self.sandbox.invoke(authorization, progress)
+
+    async def cancel(self, authorization: dict) -> bool:
+        if authorization["args"]["environment"] == _ENVIRONMENT:
+            return await super().cancel(authorization)
+        if authorization["args"]["environment"] == REAL_ENVIRONMENT:
+            return await self.real.cancel(authorization)
+        return await self.sandbox.cancel(authorization)
+
+    async def disconnected(self) -> None:
+        await self.real.disconnected()
+        await self.sandbox.disconnected()
+
+    async def revoked(self, session_id: str) -> None:
+        await self.real.revoked(session_id)
+        await self.sandbox.revoked(session_id)
 
 
 def _save_config(path: Path, config: dict) -> None:
@@ -131,6 +170,10 @@ def main(argv: list[str]) -> None:
     mode.add_argument("--enroll", action="store_true")
     mode.add_argument("--pause", action="store_true")
     mode.add_argument("--resume", action="store_true")
+    mode.add_argument("--enable-sandbox", metavar="RESULT_DRIVE", help="Lend offline Sandbox automation using a dedicated writable volume, e.g. S:\\")
+    mode.add_argument("--disable-sandbox", action="store_true")
+    mode.add_argument("--enable-real", action="store_true", help="Allow desktop control requests with local consent")
+    mode.add_argument("--disable-real", action="store_true", help="Stop real Windows desktop lending")
     mode.add_argument("--forget", action="store_true")
     mode.add_argument("--self-test", action="store_true", help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
@@ -170,9 +213,20 @@ def main(argv: list[str]) -> None:
         path.unlink()
         return
     config = json.loads(path.read_text(encoding="utf-8"))
-    if options.pause or options.resume:
-        if config.get("lend_inventory") != options.resume:
-            config["lend_inventory"] = options.resume
+    if options.pause or options.resume or options.enable_sandbox or options.disable_sandbox or options.enable_real or options.disable_real:
+        if options.pause or options.resume:
+            category, enabled = "paused", options.pause
+        elif options.enable_real or options.disable_real:
+            category, enabled = "lend_real", options.enable_real
+        else:
+            category, enabled = "lend_sandbox", bool(options.enable_sandbox)
+        changes = {category: enabled}
+        if options.enable_sandbox:
+            if not re.fullmatch(r"[A-Za-z]:\\", options.enable_sandbox):
+                parser.error("Specify the dedicated result volume as a drive root such as S:\\")
+            changes["sandbox_result_drive"] = options.enable_sandbox
+        if any(config.get(key) != value for key, value in changes.items()):
+            config.update(changes)
             config["permission_revision"] = config.get("permission_revision", 0) + 1
             _save_config(path, config)
         return
@@ -190,7 +244,8 @@ def main(argv: list[str]) -> None:
         identity = Identity(Ed25519PrivateKey.from_private_bytes(secret), config["core_fingerprint"])
         journal = ExecutionJournal(root / "operations.sqlite")
         async def run() -> None:
-            runner = asyncio.create_task(serve(config["core_url"], identity, WindowsInventory(path), journal))
+            engine = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
+            runner = asyncio.create_task(serve(config["core_url"], identity, WindowsProvider(path, engine), journal))
             try:
                 while not runner.done():
                     await asyncio.sleep(1)

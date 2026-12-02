@@ -26,6 +26,10 @@ from .action_canon import action_hash
 
 _LOG = logging.getLogger(__name__)
 _MAX_FRAME = 2 * 1024 * 1024
+class OperationUncertain(RuntimeError):
+    """An adapter could not verify the outcome of a dispatched operation."""
+
+
 Progress = Callable[[dict], Awaitable[None]]
 
 
@@ -239,10 +243,14 @@ async def serve_connection(url: str, identity: Identity, provider: Provider, jou
                 status = "canceled" if operation.canceled else "completed"
             except asyncio.CancelledError:
                 result, status = {}, "canceled" if operation.canceled else "uncertain"
+            except OperationUncertain:
+                result, status = {}, "uncertain"
             except Exception:
                 result, status = {}, "failed"
             try:
-                if not isinstance(result, dict) or len(json.dumps(result, allow_nan=False).encode()) > 180000:
+                # Core separately validates and extracts bounded image data.
+                limit = 1_400_000 if isinstance(result, dict) and "mcp_image" in result else 180_000
+                if not isinstance(result, dict) or len(json.dumps(result, allow_nan=False).encode()) > limit:
                     result, status = {}, "uncertain"
                 journal.finish(operation_id, status)
                 await send({**frame("result"), "status": status, "result": result})
@@ -257,6 +265,11 @@ async def serve_connection(url: str, identity: Identity, provider: Provider, jou
                 frame = channel.open(raw)
                 kind = frame.get("type")
                 if kind == "heartbeat":
+                    continue
+                if kind == "revoke":
+                    revoked = getattr(provider, "revoked", None)
+                    if revoked is not None:
+                        await revoked(frame.get("session_id", ""))
                     continue
                 if kind == "cancel":
                     operation = pending.get(frame.get("operation_id"))
@@ -279,7 +292,8 @@ async def serve_connection(url: str, identity: Identity, provider: Provider, jou
                     continue
                 operation = Operation(digest, request["authorization"] | {
                     "bot_id": request["bot_id"], "session_id": request["session_id"],
-                    "permission_revision": request["policy_revision"], "operation_id": operation_id})
+                    "permission_revision": request["policy_revision"], "operation_id": operation_id,
+                    "connection_generation": request["generation"], "operation_expires": request["expires"]})
                 pending[operation_id] = operation
                 operation.task = asyncio.create_task(execute(operation_id, operation))
 
@@ -302,6 +316,9 @@ async def serve_connection(url: str, identity: Identity, provider: Provider, jou
                     operation.canceled = False
                 operation.task.cancel()
                 await asyncio.gather(operation.task, return_exceptions=True)
+            disconnected = getattr(provider, "disconnected", None)
+            if disconnected is not None:
+                await disconnected()
 
 
 async def serve(url: str, identity: Identity, provider: Provider, journal: ExecutionJournal) -> None:

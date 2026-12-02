@@ -408,14 +408,20 @@ Item {
                                             font.weight: Font.DemiBold
                                         }
                                         Btn {
-                                            visible: deviceEnvironment.modelData.type === "native"
+                                            visible: deviceEnvironment.modelData.type !== "isolated"
                                             readonly property var environments: deviceRow.modelData.lend.provider_environments || ({})
-                                            readonly property bool lent: ["ask", "on"].includes(environments[deviceEnvironment.modelData.id])
+                                            readonly property bool realDesktop: deviceEnvironment.modelData.type === "real"
+                                            readonly property bool lent: realDesktop
+                                                ? deviceRow.modelData.lend.real === "ask" && environments[deviceEnvironment.modelData.id] === "ask"
+                                                : ["ask", "on"].includes(environments[deviceEnvironment.modelData.id])
                                             text: lent ? qsTr("Stop lending") : qsTr("Lend with approval")
                                             onClicked: {
                                                 const next = Object.assign({}, environments)
                                                 next[deviceEnvironment.modelData.id] = lent ? "off" : "ask"
-                                                bridge.lendSet(deviceRow.modelData.device_id, {provider_environments: next})
+                                                const patch = {provider_environments: next}
+                                                if (realDesktop && !lent)
+                                                    patch.real = "ask"
+                                                bridge.lendSet(deviceRow.modelData.device_id, patch)
                                             }
                                         }
                                     }

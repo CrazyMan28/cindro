@@ -1965,6 +1965,7 @@ Response ControlServer::handleSettingsSet(const Request &req)
 #endif
             m_desktopTaskOrigins.clear();
             revokeRemoteCalls();
+            revokeRemoteLeases();
             // Global permission revocation invalidates existing authority, not
             // merely today's engine. A later off/on must never revive a signed
             // desktop command or an approved desktop-worker dispatch.
@@ -5627,6 +5628,7 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     // auto-continue (the bug where "stopped" sessions kept working).
     m_userStopped.insert(sessionId);
     revokeRemoteCalls({}, sessionId);
+    revokeRemoteLeases({}, sessionId);
     releaseWorkerDesktop(sessionId);
 #ifdef Q_OS_LINUX
     m_agentDesktops.revokeNetwork(sessionId);
@@ -5743,6 +5745,7 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
 {
     m_remoteTargets.remove(sessionId);
     revokeRemoteCalls({}, sessionId);
+    revokeRemoteLeases({}, sessionId);
     // E12.05: a deleted session gives back its browser profile and leaves no
     // stray per-session Chrome profile behind.
     m_profiles.release(sessionId);
@@ -7089,6 +7092,7 @@ Response ControlServer::lendResponse(const Request &req)
                        req.params.value(QStringLiteral("patch")).toObject()).toJson(QJsonDocument::Compact))));
     if (m_lend.get(id).revision != previousLend) {
         revokeRemoteCalls(id);
+        revokeRemoteLeases(id);
         if (m_deviceReg.get(id)->role == QStringLiteral("provider"))
             remoteDeviceChanged(id);
     }
@@ -16795,6 +16799,7 @@ Response ControlServer::handlePolicyConsume(const Request &req)
 void ControlServer::onPolicyChanged(const QString &reason)
 {
     revokeRemoteCalls();
+    revokeRemoteLeases();
     notifyGatewayToolsChanged();
 #ifdef Q_OS_LINUX
     for (const QString &sid : m_brains.keys()) m_agentDesktops.revokeNetwork(sid);
@@ -19123,9 +19128,15 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     if (full.startsWith(QStringLiteral("native__"))) {
         if (params.contains(QStringLiteral("arguments")) && !params.value(QStringLiteral("arguments")).isObject())
             return toolText(QStringLiteral("Tool arguments must be an object."), true);
-        const auto encode = [toolText](const Response &result) {
+        const auto encode = [this, toolText, ok, full, sid = row->id](const Response &result) {
+            auto value = result.result;
+            QByteArray image;
+            if (result.ok && full == QStringLiteral("native__action_get")) {
+                const auto action = value.value(QStringLiteral("action")).toObject();
+                image = takeRemoteActionImage(sid, action.value(QStringLiteral("action_id")).toString());
+            }
             const QString text = result.ok
-                ? QString::fromUtf8(QJsonDocument(redactNativeToolResult(result.result)).toJson(QJsonDocument::Compact))
+                ? QString::fromUtf8(QJsonDocument(redactNativeToolResult(value)).toJson(QJsonDocument::Compact))
                 : QString::fromUtf8(QJsonDocument(QJsonObject{
                     {QStringLiteral("status"), QStringLiteral("rejected")},
                     {QStringLiteral("code"), result.errorCode},
@@ -19133,6 +19144,11 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
                   }).toJson(QJsonDocument::Compact));
             if (text.size() > 240000)
                 return toolText(QStringLiteral("The result is too large. Request fewer or more focused results."), true);
+            if (!image.isEmpty())
+                return ok(QJsonObject{{QStringLiteral("content"), QJsonArray{
+                    QJsonObject{{QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), text}},
+                    QJsonObject{{QStringLiteral("type"), QStringLiteral("image")}, {QStringLiteral("mimeType"), QStringLiteral("image/png")},
+                                {QStringLiteral("data"), QString::fromLatin1(image.toBase64())}}}}});
             return toolText(text, !result.ok);
         };
         const Response result = callNativeTool(*row, full, args, [reply, encode](const Response &result) {

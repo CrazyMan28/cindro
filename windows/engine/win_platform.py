@@ -113,12 +113,14 @@ class _Clipboard:
 
 def clipboard_copy(text: str, which: str = "active") -> None:
     with _Clipboard() as cb:
+        _bw._check_input_permit()
         cb.EmptyClipboard()
         cb.SetClipboardData(_CF_UNICODETEXT, text)
 
 
 def clipboard_paste(which: str = "active") -> str:
     with _Clipboard() as cb:
+        _bw._check_input_permit()
         if not cb.IsClipboardFormatAvailable(_CF_UNICODETEXT):
             return ""
         data = cb.GetClipboardData(_CF_UNICODETEXT)
@@ -128,6 +130,7 @@ def clipboard_paste(which: str = "active") -> str:
 def clipboard_set_table(rows: list[list], include_html: bool = False) -> dict:
     tsv = rows_to_tsv(rows)
     with _Clipboard() as cb:
+        _bw._check_input_permit()
         cb.EmptyClipboard()
         cb.SetClipboardData(_CF_UNICODETEXT, tsv)
         if include_html:
@@ -146,6 +149,7 @@ def clipboard_formats() -> list[str]:
              15: "CF_HDROP", 17: "CF_DIBV5"}
     out = []
     with _Clipboard() as cb:
+        _bw._check_input_permit()
         fmt = cb.EnumClipboardFormats(0)
         while fmt:
             try:
@@ -292,8 +296,10 @@ def _force_foreground(hwnd: int) -> bool:
     import ctypes
     u32 = ctypes.windll.user32
     k32 = ctypes.windll.kernel32
+    _bw._check_input_permit()
     if g.IsIconic(hwnd):
         g.ShowWindow(hwnd, _SW_RESTORE)
+    _bw._check_input_permit()
     try:
         g.SetForegroundWindow(hwnd)
     except Exception:
@@ -307,13 +313,17 @@ def _force_foreground(hwnd: int) -> bool:
     fg = g.GetForegroundWindow()
     fg_tid = u32.GetWindowThreadProcessId(fg, None) if fg else 0
     me = k32.GetCurrentThreadId()
+    _bw._check_input_permit()
     attached = bool(fg_tid) and fg_tid != me and u32.AttachThreadInput(me, fg_tid, True)
     try:
+        _bw._check_input_permit()
         u32.BringWindowToTop(hwnd)
+        _bw._check_input_permit()
         try:
             g.SetForegroundWindow(hwnd)
         except Exception:
             pass
+        _bw._check_input_permit()
         u32.SetFocus(hwnd)
     finally:
         if attached:
@@ -334,6 +344,7 @@ def activate(window_id) -> dict:
 
 def close(window_id) -> dict:
     hwnd = _resolve_hwnd(window_id)
+    _bw._check_input_permit()
     _mod("win32gui").PostMessage(hwnd, _WM_CLOSE, 0, 0)
     return {"closed": f"win:{hwnd}", "note": "apps with unsaved changes may show a confirm dialog"}
 
@@ -347,6 +358,7 @@ def set_state(window_id, action: str, x: int | None = None, y: int | None = None
     g = _mod("win32gui")
     hwnd = _resolve_hwnd(window_id)
     out = {"window": f"win:{hwnd}", "action": action}
+    _bw._check_input_permit()
     if action == "minimize":
         g.ShowWindow(hwnd, _SW_MINIMIZE)
     elif action in ("unminimize", "restore"):
@@ -363,6 +375,7 @@ def set_state(window_id, action: str, x: int | None = None, y: int | None = None
         ny = top if y is None else int(y)
         nw = (right - left) if w is None else int(w)
         nh = (bottom - top) if h is None else int(h)
+        _bw._check_input_permit()
         g.MoveWindow(hwnd, nx, ny, nw, nh, True)
         out["rect"] = {"x": nx, "y": ny, "w": nw, "h": nh}
     return out
@@ -456,34 +469,41 @@ def launch(app: str, wait_for_window: bool = True, timeout: float = 10.0,
     if which == "agent" and not _bw.in_sandbox():
         raise RuntimeError("which='agent' needs the isolated Windows agent box; "
                            "on the host only the real screen exists (which='active').")
-    before = {w["id"] for w in _host_windows()} if wait_for_window else set()
     entry = match_app(app, _all_apps()) if not os.path.exists(app) else None
     if entry is not None:
-        target = entry["id"]
-        label = entry["name"]
-        if os.path.exists(target):          # .lnk / .url / exe path
-            os.startfile(target)            # type: ignore[attr-defined]
-            via = "shortcut"
-        else:                               # AUMID (Store / registered app)
-            subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{target}"],
-                             creationflags=_CREATE_NO_WINDOW)
-            via = "aumid"
+        return launch_registered(entry, wait_for_window, timeout)
+    before = {w["id"] for w in _host_windows()} if wait_for_window else set()
+    # ShellExecute also resolves raw commands, paths, URLs and App Paths names.
+    try:
+        os.startfile(app)  # type: ignore[attr-defined]
+    except OSError as exc:
+        raise RuntimeError(
+            f"No installed app or command matches {app!r} ({exc}). "
+            "Use app_list to see installed applications.") from exc
+    return _launch_result(app, "shellexecute", before, wait_for_window, timeout)
+
+
+def launch_registered(entry: dict, wait_for_window: bool = True, timeout: float = 10.0) -> dict:
+    before = {w["id"] for w in _host_windows()} if wait_for_window else set()
+    target = entry["id"]
+    _bw._check_input_permit()
+    if os.path.exists(target):
+        os.startfile(target)  # type: ignore[attr-defined]
+        via = "shortcut"
     else:
-        # Raw command / path / URL. ShellExecute resolves "App Paths" names too
-        # (excel, winword, chrome, msedge, notepad, calc, ...).
-        label = app
-        try:
-            os.startfile(app)               # type: ignore[attr-defined]
-            via = "shellexecute"
-        except OSError as exc:
-            raise RuntimeError(
-                f"No installed app or command matches {app!r} ({exc}). "
-                "Use app_list to see installed applications.") from exc
+        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{target}"],
+                         creationflags=_CREATE_NO_WINDOW)
+        via = "aumid"
+    return _launch_result(entry["name"], via, before, wait_for_window, timeout)
+
+
+def _launch_result(label: str, via: str, before: set, wait_for_window: bool, timeout: float) -> dict:
     result = {"launched": label, "via": via, "which": "active", "new_windows": []}
     if wait_for_window:
         deadline = time.monotonic() + max(1.0, float(timeout))
         while time.monotonic() < deadline:
             time.sleep(0.4)
+            _bw._check_input_permit()
             new = [w for w in _host_windows() if w["id"] not in before]
             if new:
                 result["new_windows"] = new

@@ -43,9 +43,11 @@ from __future__ import annotations
 import io
 import os
 import random
+import secrets
 import sys
 import threading
 import time
+from contextvars import ContextVar
 
 # Engine modules: imported (never modified). map_to_desktop / Rect / LAST_SHOT /
 # the _LOCK and the SessionInfo/Output dataclasses are all OS-agnostic and reused.
@@ -64,6 +66,8 @@ ABS_MAX = 65535
 WHEEL_DELTA = 120
 
 _BUTTONS = ("left", "right", "middle")
+input_permit = ContextVar("windows_input_permit", default=None)
+INPUT_MARKER = secrets.randbits(31) | 1
 
 
 # ---------------------------------------------------------------------------
@@ -173,7 +177,7 @@ def _winapi():
     from ctypes import wintypes
     from types import SimpleNamespace
 
-    ULONG_PTR = ctypes.POINTER(ctypes.c_ulong)
+    ULONG_PTR = ctypes.c_size_t
 
     class MOUSEINPUT(ctypes.Structure):
         _fields_ = [
@@ -284,7 +288,7 @@ def _normalize_abs(gx: float, gy: float,
 # ---------------------------------------------------------------------------
 def _mouse_input(dx: int, dy: int, data: int, flags: int):
     w = _winapi()
-    mi = w.MOUSEINPUT(dx, dy, data & 0xFFFFFFFF, flags, 0, None)
+    mi = w.MOUSEINPUT(dx, dy, data & 0xFFFFFFFF, flags, 0, INPUT_MARKER)
     inp = w.INPUT()
     inp.type = w.INPUT_MOUSE
     inp.u.mi = mi
@@ -306,14 +310,21 @@ def _key_input(vk: int, *, up: bool = False, extended: bool = False,
             flags |= w.KEYEVENTF_EXTENDEDKEY
     if up:
         flags |= w.KEYEVENTF_KEYUP
-    ki = w.KEYBDINPUT(wvk, wscan, flags, 0, None)
+    ki = w.KEYBDINPUT(wvk, wscan, flags, 0, INPUT_MARKER)
     inp = w.INPUT()
     inp.type = w.INPUT_KEYBOARD
     inp.u.ki = ki
     return inp
 
 
+def _check_input_permit() -> None:
+    permit = input_permit.get()
+    if permit is not None:
+        permit()
+
+
 def _send(*inputs) -> None:
+    _check_input_permit()
     w = _winapi()
     n = len(inputs)
     if n == 0:
@@ -323,6 +334,15 @@ def _send(*inputs) -> None:
     if sent != n:
         err = w.ctypes.get_last_error()
         raise RuntimeError(f"SendInput injected {sent}/{n} events (GetLastError={err})")
+
+
+def _send_release(*inputs) -> None:
+    """Cleanup for keys and buttons already pressed by the current tool."""
+    token = input_permit.set(None)
+    try:
+        _send(*inputs)
+    finally:
+        input_permit.reset(token)
 
 
 def _cursor_pos() -> tuple[int, int] | None:
@@ -357,6 +377,8 @@ def _mouse_move_abs(gx: int, gy: int) -> None:
     # to land before declaring a miss, then fall back to SetCursorPos and give THAT a
     # moment to land too -- so the click that follows never fires at a stale spot.
     pos = _await_cursor(gx, gy)
+    if input_permit.get() is not None and (pos is None or not _near(pos, gx, gy)):
+        raise RuntimeError("Windows could not confirm the requested cursor position")
     if pos is not None and not _near(pos, gx, gy):
         w.user32.SetCursorPos(int(gx), int(gy))
         _await_cursor(gx, gy)
@@ -411,7 +433,7 @@ def click(x: float | None = None, y: float | None = None, button: str = "left",
     for i in range(2 if double else 1):
         _send(_mouse_input(0, 0, 0, down))
         time.sleep(0.04)
-        _send(_mouse_input(0, 0, 0, up))
+        _send_release(_mouse_input(0, 0, 0, up))
         if double and i == 0:
             time.sleep(0.12)
     if pos is not None:
@@ -447,7 +469,7 @@ def drag(x1: float, y1: float, x2: float, y2: float, button: str = "left",
             time.sleep(0.02)
     finally:
         time.sleep(0.1)
-        _send(_mouse_input(0, 0, 0, up))
+        _send_release(_mouse_input(0, 0, 0, up))
         _agent_bus.publish(g2[0], g2[1], button=button, kind="up", session=session_tag)
     return {"from": g1, "to": g2, "button": button}
 
@@ -626,7 +648,7 @@ def drag_smooth(from_x: float, from_y: float, to_x: float, to_y: float,
         time.sleep(_DRAG_DROP_DWELL)
     finally:
         # Always release, even if a move raised -- a held button is a stuck drag.
-        _send(_mouse_input(0, 0, 0, up))
+        _send_release(_mouse_input(0, 0, 0, up))
         _agent_bus.publish(g2[0], g2[1], button=button, kind="up", session=tag)
     return {"dragged": True, "from": list(g1), "to": list(g2), "button": button,
             "steps": steps, "step_delay_ms": round(delay * 1000)}
@@ -646,9 +668,9 @@ def _unhold(key: tuple[str, object]) -> None:
 def _release_entry(key: tuple[str, object], extended: bool) -> None:
     kind, ident = key
     if kind == "button":
-        _send(_mouse_input(0, 0, 0, _button_flags(str(ident))[1]))
+        _send_release(_mouse_input(0, 0, 0, _button_flags(str(ident))[1]))
     else:
-        _send(_key_input(int(ident), up=True, extended=extended))
+        _send_release(_key_input(int(ident), up=True, extended=extended))
 
 
 def release_all() -> dict:
@@ -774,12 +796,12 @@ def click_ex(x: float | None = None, y: float | None = None, button: str = "left
         for i in range(clicks):
             _send(_mouse_input(0, 0, 0, down))
             time.sleep(hold or 0.04)
-            _send(_mouse_input(0, 0, 0, up))
+            _send_release(_mouse_input(0, 0, 0, up))
             if i + 1 < clicks:
                 time.sleep(0.08)   # well inside the double-click time
     finally:
         if mods:
-            _send(*[_key_input(vk, up=True, extended=ext) for vk, ext in reversed(mods)])
+            _send_release(*[_key_input(vk, up=True, extended=ext) for vk, ext in reversed(mods)])
     if pos is not None:
         _agent_bus.publish(pos[0], pos[1], button=button, kind="click",
                            session=_pointer_session(which))
@@ -883,6 +905,7 @@ def _grab_region(rect):
     import mss
 
     with mss.mss() as sct:
+        _check_input_permit()
         raw = sct.grab({"left": rect.x, "top": rect.y,
                         "width": rect.w, "height": rect.h})
     return PILImage.frombytes("RGB", raw.size, raw.rgb)

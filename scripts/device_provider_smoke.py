@@ -8,7 +8,9 @@ import asyncio
 import json
 from pathlib import Path
 import os
+import struct
 import sys
+import zlib
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -21,9 +23,17 @@ from computer_use_mcp.device_provider import (
 )
 
 from mcp_gateway_smoke import catalog_stream, next_catalog_update
-from native_capabilities_smoke import PROVIDER, action_outcome, call, call_raw, catalog
+from native_capabilities_smoke import PROVIDER, action_outcome, call, call_raw, catalog, request as mcp_request
 from onboarding_smoke import start, turn, until
 from smoke_lib import Daemon, approval_phone, control, finish, ok
+
+
+def fixture_png():
+    def chunk(kind, payload):
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(b"\0\xff\0\0")) + chunk(b"IEND", b""))
 
 
 class ReferenceProvider:
@@ -38,13 +48,18 @@ class ReferenceProvider:
         return {"provider": "fixture", "version": "1", "environments": [{"id": "fixture", "type": "native", "tools": [
             {"name": "echo", "description": "Echo a test value", "schemaVersion": self.version, "available": self.available,
              "inputSchema": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"],
-                             "additionalProperties": False}}
+                             "additionalProperties": False}},
+            {"name": "capture_fixture", "description": "Return a synthetic reference PNG", "schemaVersion": 1, "available": True,
+             "inputSchema": {"type": "object", "additionalProperties": False}}
         ]}]}
 
     async def invoke(self, authorization, progress):
         self.executions += 1
         self.entered.set()
         await progress({"step": "accepted"})
+        if authorization["args"]["tool"] == "capture_fixture":
+            return {"capture": {"width": 1, "height": 1},
+                    "mcp_image": {"mimeType": "image/png", "data": base64.b64encode(fixture_png()).decode()}}
         values = authorization["args"]["arguments"]
         if values["value"] == "block":
             await self.release.wait()
@@ -126,6 +141,19 @@ async def run(daemon):
            "a signed action ran through the authenticated provider and returned the result")
         assert (await call_raw(auth, "remote__echo", invocation))["action_id"] == action["action_id"]
         assert "operation_key_conflict" in await call_raw(auth, "remote__echo", invocation | {"arguments": {"value": "other"}})
+
+        capture_spec = next(tool for tool in (await studio())["environments"][0]["tools"] if tool["name"] == "capture_fixture")
+        capture = await call_raw(auth, "remote__capture_fixture", target | {"schema_hash": capture_spec["schema_hash"],
+            "operation_key": "smoke_capture_1", "arguments": {}, "continuation": "silent"})
+        assert "__error__" not in await phone.approve(capture["approval_id"], session_id=sid)
+        assert (await action_outcome(admin, capture["action_id"]))["status"] == "completed"
+        params = {"name": "native__action_get", "arguments": {"action_id": capture["action_id"]}}
+        _, capture_reply = await asyncio.to_thread(mcp_request, auth, "tools/call", params)
+        image = next((block for block in capture_reply["content"] if block["type"] == "image"), {})
+        _, repeated_reply = await asyncio.to_thread(mcp_request, auth, "tools/call", params)
+        ok(image.get("mimeType") == "image/png" and base64.b64decode(image["data"]) == fixture_png() and
+           all(block["type"] != "image" for block in repeated_reply["content"]),
+           "authorized remote captures are validated and delivered once as MCP image content")
 
         await stop(task)
         ok("remote__echo" not in await catalog(auth) and

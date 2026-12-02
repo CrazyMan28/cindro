@@ -283,6 +283,7 @@ def click(eid=None, name=None, control_type=None, automation_id=None,
     if method in ("auto", "invoke") and button == "left" and not double:
         inv = _pat(ctl, "InvokePattern")
     if inv is not None:
+        _bw._check_input_permit()
         inv.Invoke()
         try:  # keep the take-over overlay in the loop even without a mouse move
             cx, cy = _center(ctl)
@@ -307,6 +308,7 @@ def set_value(text: str, eid=None, name=None, control_type=None, automation_id=N
     except Exception:
         vp = None
     if vp is not None:
+        _bw._check_input_permit()
         vp.SetValue(text)
         return {"set": _describe(ctl, e, 0), "via": "value_pattern"}
     cx, cy = _center(ctl)
@@ -323,6 +325,7 @@ def toggle(eid=None, name=None, control_type=None, automation_id=None,
     tp = _pat(ctl, "TogglePattern")
     if tp is None:
         raise RuntimeError(f"element {e!r} can't be toggled (no Toggle pattern)")
+    _bw._check_input_permit()
     tp.Toggle()
     return {"toggled": _describe(ctl, e, 0)}
 
@@ -333,6 +336,7 @@ def expand(expand_: bool = True, eid=None, name=None, control_type=None,
     ep = _pat(ctl, "ExpandCollapsePattern")
     if ep is None:
         raise RuntimeError(f"element {e!r} can't expand/collapse")
+    _bw._check_input_permit()
     ep.Expand() if expand_ else ep.Collapse()
     return {"expanded" if expand_ else "collapsed": _describe(ctl, e, 0, with_patterns=False)}
 
@@ -343,5 +347,6 @@ def select(eid=None, name=None, control_type=None, automation_id=None,
     sp = _pat(ctl, "SelectionItemPattern")
     if sp is None:
         raise RuntimeError(f"element {e!r} isn't selectable (no SelectionItem pattern)")
+    _bw._check_input_permit()
     sp.Select()
     return {"selected": _describe(ctl, e, 0, with_patterns=False)}

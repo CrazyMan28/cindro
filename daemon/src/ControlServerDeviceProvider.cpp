@@ -3,6 +3,9 @@
 #include "jarvis/DeviceProvider.h"
 #include "jarvis/InjectionGuard.h"
 #include "jarvis/Redactor.h"
+#include "jarvis/WidgetSpec.h"
+
+#include <QImage>
 
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -58,11 +61,10 @@ QJsonObject untrustedPayload(const QJsonObject &object, const QByteArray &encode
 
 bool lendAllows(const DeviceLend &lend, const QJsonObject &environment, bool computerAllowed)
 {
-    // V1 currently admits native and isolated providers only. Real-screen
-    // dispatch requires a local visible ownership and takeover barrier.
     const auto type = environment.value(QStringLiteral("type")).toString();
     const auto mode = lend.providerEnvironments.value(environment.value(QStringLiteral("id")).toString()).toString();
     return !lend.paused && ((type == QStringLiteral("isolated") && lend.desktop && computerAllowed) ||
+        (type == QStringLiteral("real") && lend.real == QStringLiteral("ask") && mode == QStringLiteral("ask") && computerAllowed) ||
         (type == QStringLiteral("native") && (mode == QStringLiteral("on") || mode == QStringLiteral("ask"))));
 }
 
@@ -185,7 +187,19 @@ bool ControlServer::deviceProviderFrame(const QString &deviceId, const QString &
             return false;
         if (*report != provider->report) {
             provider->report = *report;
-            revokeRemoteCalls(deviceId);
+            // Availability can change during an authorized lifecycle operation.
+            // Invalidate only Actions whose own schema or authority changed.
+            for (const auto &id : m_remoteCalls.keys()) {
+                const auto pending = m_remoteCalls.value(id);
+                if (pending.deviceId != deviceId)
+                    continue;
+                const auto action = m_actions.get(id);
+                if (!action || !remoteDeviceResultAllowed(*action)) {
+                    sendRemoteCancel(id);
+                    m_remoteCalls.remove(id);
+                    pending.complete(uncertain());
+                }
+            }
             remoteDeviceChanged(deviceId);
         }
         return true;
@@ -247,11 +261,32 @@ bool ControlServer::deviceProviderFrame(const QString &deviceId, const QString &
     m_remoteCalls.remove(id);
     const auto status = frame.value(QStringLiteral("status")).toString();
     const auto result = frame.value(QStringLiteral("result"));
-    const auto encoded = QJsonDocument(result.toObject()).toJson(QJsonDocument::Compact);
+    auto data = result.toObject();
+    const auto image = data.take(QStringLiteral("mcp_image"));
+    const auto encoded = QJsonDocument(data).toJson(QJsonDocument::Compact);
     if (status == QStringLiteral("completed") && result.isObject() && encoded.size() <= 180000) {
-        const auto payload = untrustedPayload(result.toObject(), encoded);
-        pending.complete(Response::success(0, {{QStringLiteral("provenance"), QStringLiteral("untrusted_device_result")},
-            {QStringLiteral("device_id"), deviceId}, {QStringLiteral("data"), payload}}));
+        const auto payload = untrustedPayload(data, encoded);
+        QJsonObject outcome{{QStringLiteral("provenance"), QStringLiteral("untrusted_device_result")},
+            {QStringLiteral("device_id"), deviceId}, {QStringLiteral("data"), payload}};
+        if (!image.isUndefined()) {
+            const auto item = image.toObject();
+            const auto blob = item.value(QStringLiteral("data")).toString();
+            if (item.size() != 2 || item.value(QStringLiteral("mimeType")) != QStringLiteral("image/png") ||
+                blob.size() > 1360000 || m_remoteActionImages.size() >= 16) {
+                pending.complete(uncertain());
+                return true;
+            }
+            const auto png = QByteArray::fromBase64Encoding(blob.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+            if (!png || !WidgetSpec::isBoundedPng(png.decoded, 4096, 4 * 1024 * 1024) ||
+                QImage::fromData(png.decoded, "PNG").isNull()) {
+                pending.complete(uncertain());
+                return true;
+            }
+            m_remoteActionImages.insert(id, png.decoded);
+            QTimer::singleShot(300000, this, [this, id] { m_remoteActionImages.remove(id); });
+            outcome.insert(QStringLiteral("image_captured"), true);
+        }
+        pending.complete(Response::success(0, outcome));
     } else if (status == QStringLiteral("failed")) {
         pending.complete(remoteError("device_failure", "The device reported that the operation failed. Check for partial effects before retrying."));
     } else if (status == QStringLiteral("canceled")) {
@@ -271,8 +306,34 @@ bool ControlServer::sendRemoteCancel(const QString &actionId)
                        {QStringLiteral("digest"), pending.digest}});
 }
 
+QByteArray ControlServer::takeRemoteActionImage(const QString &sessionId, const QString &actionId)
+{
+    if (!m_remoteActionImages.contains(actionId))
+        return {};
+    const auto action = m_actions.get(actionId);
+    if (!action || action->sessionId != sessionId || action->status != QStringLiteral("completed") ||
+        !remoteDeviceResultAllowed(*action))
+        return {};
+    return m_remoteActionImages.take(actionId);
+}
+
+void ControlServer::revokeRemoteLeases(const QString &deviceId, const QString &sessionId)
+{
+    const auto providers = m_deviceProviders;
+    for (auto it = providers.cbegin(); it != providers.cend(); ++it)
+        if (deviceId.isEmpty() || it.key() == deviceId)
+            it->send({{QStringLiteral("type"), QStringLiteral("revoke")}, {QStringLiteral("session_id"), sessionId}});
+}
+
 void ControlServer::revokeRemoteCalls(const QString &deviceId, const QString &sessionId)
 {
+    for (const auto &id : m_remoteActionImages.keys()) {
+        const auto action = m_actions.get(id);
+        const auto binding = action ? action->details.value(QStringLiteral("remote_dispatch")).toObject() : QJsonObject();
+        if (!action || ((deviceId.isEmpty() || binding.value(QStringLiteral("device_id")) == deviceId) &&
+                        (sessionId.isEmpty() || action->sessionId == sessionId)))
+            m_remoteActionImages.remove(id);
+    }
     for (const auto &id : m_remoteCalls.keys()) {
         const auto call = m_remoteCalls.value(id);
         if (!deviceId.isEmpty() && call.deviceId != deviceId)
@@ -654,11 +715,13 @@ bool ControlServer::remoteDeviceResultAllowed(const ActionRow &action)
     const auto environment = remoteDeviceEnvironment(report, environmentId);
     const auto lend = m_lend.get(id);
     const auto pin = m_toolPins.value(pinKey(id)).toObject();
+    const auto tool = findTool(environment, args.value(QStringLiteral("tool")).toString());
     auto canonical = CanonicalAction::fromJson(saved);
     canonical.verifiedBotId = action.botId;
     canonical.source = action.details.value(QStringLiteral("origin")).toString();
     return row && nativeCompanionId(*row) == action.botId && !remoteDeviceGrant(*row, id).isEmpty() &&
-        !environment.isEmpty() && lendAllows(lend, environment, m_settings.letJarvisUseComputer()) && args.value(QStringLiteral("lending_revision")).toInteger() == lend.revision &&
+        tool.value(QStringLiteral("available")).toBool() && lendAllows(lend, environment, m_settings.letJarvisUseComputer()) &&
+        args.value(QStringLiteral("lending_revision")).toInteger() == lend.revision &&
         args.value(QStringLiteral("local_permission_revision")) == environment.value(QStringLiteral("permission_revision")) &&
         pin.value(QStringLiteral("schema_hash")) == deviceProviderManifestHash(report) && args.value(QStringLiteral("manifest_hash")) == pin.value(QStringLiteral("schema_hash")) &&
         args.value(QStringLiteral("pin_revision")) == pin.value(QStringLiteral("approved_at")) && action.policyRev == m_policy.rev() &&

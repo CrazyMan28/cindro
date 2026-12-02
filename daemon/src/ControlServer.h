@@ -1275,6 +1275,9 @@ private:
     QHash<QString, LiveDeviceProvider> m_deviceProviders;
     QHash<QString, QJsonObject> m_remoteTargets; // per authenticated gateway session
     QHash<QString, RemoteDeviceCall> m_remoteCalls; // keyed by durable Action ID
+    QHash<QString, QByteArray> m_remoteActionImages; // transient, verified PNGs only
+    QByteArray takeRemoteActionImage(const QString &sessionId, const QString &actionId);
+    void revokeRemoteLeases(const QString &deviceId = {}, const QString &sessionId = {});
     QJsonArray remoteDeviceTools(const SessionRow &row);
     QJsonArray remoteDeviceInventory(const SessionRow *row = nullptr);
     Response approveDeviceProvider(const Request &req);
