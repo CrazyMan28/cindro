@@ -2,7 +2,6 @@
 from concurrent.futures import Future
 import asyncio
 import base64
-import json
 import os
 import sys
 import threading
@@ -17,6 +16,7 @@ from computer_use_mcp.device_provider import OperationUncertain
 import backend_windows
 import real_desktop_provider as real
 import sandbox_tools
+import win_ocr
 
 
 class TestDesktop:
@@ -178,9 +178,15 @@ def test_windows_screenshot_and_hardware_takeover():
 
 @pytest.mark.skipif(sys.platform != "win32" or os.environ.get("CINDRO_LAB_HEADFUL") != "1",
                     reason="native application, accessibility and OCR require the Windows headful CI lane")
-def test_windows_lent_notepad_input_accessibility_and_ocr():
+@pytest.mark.parametrize("verify_ocr", [False, True], ids=["accessibility", "ocr"])
+def test_windows_lent_notepad_input_accessibility_and_ocr(verify_ocr):
     import win32con
     import win32gui
+
+    languages = win_ocr.recognizer_languages() if verify_ocr else ()
+    language = next((tag for tag in languages if tag.lower().startswith("en-")), None)
+    if verify_ocr and language is None:
+        pytest.skip("the hosted Windows image has no English OCR language pack")
 
     class LabDesktop(real.InteractiveDesktop):
         def confirm(self, lease):
@@ -200,28 +206,45 @@ def test_windows_lent_notepad_input_accessibility_and_ocr():
             await call("real_desktop_begin")
             names = (await call("app_list", filter="Notepad"))["apps"]
             assert any(app["name"].casefold() == "notepad" for app in names), names
-            launched = await call("app_launch", app="Notepad")
-            window = next(row["id"] for row in launched["new_windows"] if "notepad" in row["title"].casefold())
+            before = {row["id"] for row in (await call("window_list"))["windows"]}
+            await call("app_launch", app="Notepad", wait_for_window=False)
+            deadline = time.monotonic() + 8
+            window = None
+            while time.monotonic() < deadline and not window:
+                rows = (await call("window_list"))["windows"]
+                window = next((row["id"] for row in rows if row["id"] not in before and "notepad" in row["title"].casefold()), None)
+                if not window:
+                    await asyncio.sleep(0.2)
+            assert window, "the installed Notepad application did not open a new window"
             hwnd = int(window.split(":", 1)[1])
-            await call("window_activate", window_id=window)
-            await call("type_text_paced", text=marker, delay_ms=40)
+            await call("window_set", window_id=window, action="move_resize", x=400, y=120, w=700, h=500)
+            activation = await call("window_activate", window_id=window)
+            assert activation["foreground"] and win32gui.GetForegroundWindow() == hwnd, activation
             tree = await call("ui_tree", window=window, max_nodes=80)
             assert tree["window"] == window and tree["count"] > 1, tree
             focused = await call("ui_focused")
-            assert any(kind in json.dumps(focused) for kind in ("Edit", "Document")), focused
+            editor = focused.get("element") or {}
+            if editor.get("type") not in {"Edit", "Document"}:
+                editor = next(node for node in tree["elements"] if node["type"] in {"Edit", "Document"} and node["rect"][2] > 0)
+                await call("ui_click", eid=editor["eid"], window=window)
+                editor = (await call("ui_focused"))["element"]
+            assert editor["type"] in {"Edit", "Document"} and win32gui.GetForegroundWindow() == hwnd, editor
+            await call("type_text_paced", text=marker, delay_ms=40)
             image = await call("window_screenshot", window=window, max_width=640)
             assert base64.b64decode(image["mcp_image"]["data"]).startswith(b"\x89PNG\r\n\x1a\n")
-            ocr = await provider.invoke(auth("screen_ocr", arguments={"window": window}), None)
-            if "No Windows OCR language is installed" in ocr.get("error", ""):
-                pytest.skip("the hosted Windows image has no OCR language pack")
-            assert marker in ocr.get("text", "").upper(), ocr
-            matches = await call("screen_find_text", window=window, text=marker)
-            assert matches["matches"], matches
+            if verify_ocr:
+                ocr = await call("screen_ocr", window=window, lang=language)
+                assert marker in ocr.get("text", "").upper(), ocr
+                matches = await call("screen_find_text", window=window, text=marker, lang=language)
+                assert matches["matches"], matches
         finally:
             try:
                 if hwnd and win32gui.IsWindow(hwnd):
                     try:
-                        await call("key_press", combo="ctrl+z")
+                        if win32gui.GetForegroundWindow() == hwnd:
+                            await call("key_press", combo="ctrl+z")
+                    except (OperationUncertain, PermissionError):
+                        pass
                     finally:
                         win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
             finally:

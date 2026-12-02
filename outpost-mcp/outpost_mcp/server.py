@@ -228,8 +228,12 @@ async def api_machines():
 
 @app.get("/api/fleet")
 async def api_fleet(request: Request):
-    return {"machines": hub.live_rows(
-        registry.fleet(include_production=auth.operator_ok(request)))}
+    operator = auth.operator_ok(request)
+    rows = registry.fleet(include_production=operator)
+    if operator:
+        for row in rows:
+            row["last_known_caps"] = row.get("caps", [])
+    return {"machines": hub.live_rows(rows)}
 
 
 @app.put("/api/fleet/{machine_id}")

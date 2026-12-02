@@ -16,6 +16,7 @@ from computer_use_mcp.device_provider import OperationUncertain
 import backend_windows
 import office_device_tools as office
 import sandbox_tools
+import win_ocr
 
 ENVIRONMENT = "windows_real"
 _BEGIN = "real_desktop_begin"
@@ -230,7 +231,10 @@ class WindowsRealDesktop:
     async def report(self) -> dict:
         enabled, revision = self.policy()
         available = enabled and self.desktop.available()
-        tools = await sandbox_tools.catalog(self.registry, available=available, real=True)
+        detected = None
+        if available and os.name == "nt" and not await asyncio.to_thread(win_ocr.recognizer_languages):
+            detected = sandbox_tools._REAL_TOOLS - sandbox_tools._OCR
+        tools = await sandbox_tools.catalog(self.registry, available=available, real=True, detected=detected)
         if self.office_paths is not None:
             paths = await asyncio.to_thread(self.office_paths) if available else ()
             tools.extend(await office.catalog(self.registry, available and bool(paths)))

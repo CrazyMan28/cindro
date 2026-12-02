@@ -5749,7 +5749,6 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
 
 bool ControlServer::deleteSession(const QString &sessionId, QString *err)
 {
-    m_remoteTargets.remove(sessionId);
     revokeRemoteCalls({}, sessionId);
     revokeRemoteLeases({}, sessionId);
     // E12.05: a deleted session gives back its browser profile and leaves no
@@ -13023,20 +13022,34 @@ QJsonArray ControlServer::remoteFleetInventory(const SessionRow &row)
             fleetMachineGrant(machine, access).isEmpty() || !fleetRouteAllowed(ctx, *bot, machine))
             continue;
         const bool online = machine.value(QStringLiteral("status")) == QStringLiteral("online");
-        const bool ready = !machine.value(QStringLiteral("connection_generation")).toString().isEmpty() &&
+        const bool connected = !machine.value(QStringLiteral("connection_generation")).toString().isEmpty() &&
             !selectFleetMachine(QJsonArray{machine}, access).isEmpty();
+        const auto liveCapabilities = machine.value(QStringLiteral("caps")).toArray();
+        const auto reported = online ? liveCapabilities : machine.value(QStringLiteral("last_known_caps")).toArray();
+        bool ready = false;
         QJsonArray tools;
         QJsonArray capabilities;
-        for (const auto &value : machine.value(QStringLiteral("caps")).toArray()) {
+        for (const auto &value : reported) {
             const auto capability = value.toString();
             if (capability != QStringLiteral("exec") && capability != QStringLiteral("screenshot"))
                 continue;
-            if (capability == QStringLiteral("screenshot") && !m_settings.letJarvisUseComputer())
-                continue;
             capabilities.append(capability);
-            if (routeTools.contains(capability))
-                tools.append(QJsonObject{{QStringLiteral("name"), routeTools.value(capability)},
-                    {QStringLiteral("state"), ready ? QStringLiteral("approval_required") : QStringLiteral("unavailable")}});
+            if (!routeTools.contains(capability))
+                continue;
+            CanonicalAction operation;
+            operation.tool = QStringLiteral("outpost.") + capability;
+            operation.target = QStringLiteral("machine:") + id;
+            operation.actor = botOf(row.id);
+            operation.actorDomain = agentDesktopDomain(row.id);
+            operation.dataDomain = machine.value(QStringLiteral("domain")).toString();
+            operation.task = m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
+            const bool permitted = (capability != QStringLiteral("screenshot") || m_settings.letJarvisUseComputer()) &&
+                decideAction(operation, row.id, true).decision != QStringLiteral("deny");
+            const bool callable = connected && permitted;
+            ready |= callable;
+            tools.append(QJsonObject{{QStringLiteral("name"), routeTools.value(capability)},
+                {QStringLiteral("state"), !online ? QStringLiteral("offline") : !permitted ? QStringLiteral("denied") :
+                    callable ? QStringLiteral("approval_required") : QStringLiteral("unavailable")}});
         }
         inventory.append(QJsonObject{{QStringLiteral("device_id"), id},
             {QStringLiteral("name"), Redactor::redact(machine.value(QStringLiteral("name")).toString().left(80))},
@@ -13068,6 +13081,8 @@ Response ControlServer::handleFleetRoute(const Request &req, const QString &sess
         return fail(QStringLiteral("forbidden"), QStringLiteral("Fleet routing requires an active bot with explicit grants"));
     FleetRoute request;
     request.capability = p.value(QStringLiteral("capability")).toString();
+    if (!sessionId.isEmpty() && request.capability == QStringLiteral("screenshot") && !m_settings.letJarvisUseComputer())
+        return fail(QStringLiteral("permission_denied"), QStringLiteral("Computer use is disabled in Settings"));
     request.requiredMachine = p.value(QStringLiteral("machine_id")).toString();
     request.affinity = p.value(QStringLiteral("affinity")).toString();
     request.group = p.value(QStringLiteral("group")).toString();
@@ -13099,7 +13114,8 @@ Response ControlServer::handleFleetRoute(const Request &req, const QString &sess
     QJsonArray candidates;
     for (const auto &item : machines) {
         const auto machine = item.toObject();
-        if (fleetRouteAllowed(ctx, *currentBot, machine))
+        if (!machine.value(QStringLiteral("connection_generation")).toString().isEmpty() &&
+            allowsLauncherPreview(machine.value(QStringLiteral("id")).toString()) && fleetRouteAllowed(ctx, *currentBot, machine))
             candidates.append(machine);
     }
     const auto selected = selectFleetMachine(candidates, request);
@@ -19361,6 +19377,13 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
                                 QStringLiteral("caps"), QStringLiteral("headroom"), QStringLiteral("requires_approval")})
             if (selected.contains(key))
                 machine.insert(key, selected.value(key));
+        if (!m_settings.letJarvisUseComputer()) {
+            QJsonArray capabilities;
+            for (const auto &capability : machine.value(QStringLiteral("caps")).toArray())
+                if (capability != QStringLiteral("screenshot"))
+                    capabilities.append(capability);
+            machine.insert(QStringLiteral("caps"), capabilities);
+        }
         return toolText(Redactor::redact(QString::fromUtf8(QJsonDocument(QJsonObject{
             {QStringLiteral("machine"), machine}}).toJson(QJsonDocument::Compact))), false);
     }

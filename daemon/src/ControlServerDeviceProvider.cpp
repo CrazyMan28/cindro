@@ -46,6 +46,13 @@ QString deviceGroup(const QString &deviceId)
     return QStringLiteral("device.") + deviceId;
 }
 
+QJsonObject remoteTarget(const SessionRow &row)
+{
+    if (row.providerDeviceId.isEmpty() || row.providerEnvironment.isEmpty())
+        return {};
+    return {{QStringLiteral("device_id"), row.providerDeviceId}, {QStringLiteral("environment"), row.providerEnvironment}};
+}
+
 bool isRemoteControlTool(const QString &name)
 {
     return name == QStringLiteral("list_devices") || name == QStringLiteral("select_target") ||
@@ -518,6 +525,8 @@ QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
                 tool.insert(QStringLiteral("state"), !authorized ? QStringLiteral("denied") : !healthy ? QStringLiteral("offline") :
                     live.report.isEmpty() ? QStringLiteral("connecting") : !pinned ? QStringLiteral("quarantined") :
                     ready ? QStringLiteral("ready") : QStringLiteral("unavailable"));
+                if (ready)
+                    tool.insert(QStringLiteral("approval"), QStringLiteral("signed_action_or_active_scope"));
                 if (row) {
                     tool.remove(QStringLiteral("description"));
                     tool.remove(QStringLiteral("inputSchema"));
@@ -612,9 +621,8 @@ QJsonArray ControlServer::remoteDeviceTools(const SessionRow &row)
             {QStringLiteral("device_id"), QStringLiteral("environment")}),
         gatewaySchema(remotePrefix + QStringLiteral("use_personal_core"),
             QStringLiteral("Clear the remote target and return to your personal Core computer."), {})};
-    const auto selected = m_remoteTargets.value(row.id);
-    const auto id = selected.value(QStringLiteral("device_id")).toString();
-    const auto environmentId = selected.value(QStringLiteral("environment")).toString();
+    const auto &id = row.providerDeviceId;
+    const auto &environmentId = row.providerEnvironment;
     const auto report = m_deviceProviders.value(id).report;
     const auto environment = remoteDeviceEnvironment(report, environmentId);
     const auto lend = m_lend.get(id);
@@ -665,18 +673,30 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         if (!args.isEmpty())
             return remoteError("bad_arguments", "Listing devices takes no arguments.");
         auto devices = remoteFleetInventory(row);
-        for (const auto &device : remoteDeviceInventory(&row))
-            devices.append(device);
+        const auto selected = remoteTarget(row);
+        QJsonObject visibleSelection;
+        for (const auto &item : remoteDeviceInventory(&row)) {
+            devices.append(item);
+            const auto device = item.toObject();
+            const auto environment = remoteDeviceEnvironment(device, selected.value(QStringLiteral("environment")).toString());
+            if (device.value(QStringLiteral("device_id")) == selected.value(QStringLiteral("device_id")) &&
+                !environment.isEmpty() && lendAllows(m_lend.get(device.value(QStringLiteral("device_id")).toString()),
+                    environment, m_settings.letJarvisUseComputer()))
+                visibleSelection = selected;
+        }
         return Response::success(0, {{QStringLiteral("devices"), devices},
-            {QStringLiteral("selected"), m_remoteTargets.value(row.id)},
+            {QStringLiteral("selected"), visibleSelection},
             {QStringLiteral("personal_core"), QJsonObject{{QStringLiteral("tools"), QStringLiteral("computer_use")},
              {QStringLiteral("state"), personal}}}});
     }
     if (tool == QStringLiteral("use_personal_core")) {
         if (!args.isEmpty())
             return remoteError("bad_arguments", "Returning to the personal Core computer takes no arguments.");
-        if (m_remoteTargets.remove(row.id))
+        if (!row.providerDeviceId.isEmpty()) {
+            if (!m_store.setRemoteTarget(row.id, {}, {}))
+                return remoteError("store_error", "Core could not return this conversation to its personal computer.");
             notifyGatewayToolsChanged(row.id);
+        }
         return Response::success(0, {{QStringLiteral("environment"), QStringLiteral("personal_core")},
             {QStringLiteral("state"), personal}});
     }
@@ -712,7 +732,8 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     if (tool == QStringLiteral("select_target")) {
         if (args != target)
             return remoteError("bad_arguments", "Select a device ID and environment ID.");
-        m_remoteTargets.insert(row.id, target);
+        if (!m_store.setRemoteTarget(row.id, id, environmentId))
+            return remoteError("store_error", "Core could not save this conversation's selected target.");
         notifyGatewayToolsChanged(row.id);
         auto result = target;
         result.insert(QStringLiteral("state"), live.generation.isEmpty() ? QStringLiteral("offline") :
@@ -761,7 +782,7 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         (mode != QStringLiteral("wait") && mode != QStringLiteral("notify") && mode != QStringLiteral("silent")) ||
         QJsonDocument(args).toJson(QJsonDocument::Compact).size() > 64 * 1024)
         return remoteError("bad_arguments", "Supply the pinned schema, exact target, arguments and a unique operation key.");
-    if (!execution && m_remoteTargets.value(row.id) != target)
+    if (!execution && remoteTarget(row) != target)
         return remoteError("target_changed", "Select this exact remote target before continuing.");
     const auto descriptor = findTool(environment, tool);
     const auto pin = m_toolPins.value(pinKey(id)).toObject();

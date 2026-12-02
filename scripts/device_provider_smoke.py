@@ -329,13 +329,28 @@ async def run(daemon):
         assert (await sandbox_call("mouse_position", "sandbox_returned"))["status"] == "awaiting_approval"
         assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
 
+        await stop(task)
+        await admin.close()
+        daemon.stop()
+        daemon.start()
+        await daemon.wait_ready()
+        admin = await control(daemon)
+        auth = await admin.call("mcp.gateway.token", {"session_id": sid})
+        known = await call_raw(auth, "remote__list_devices")
+        ok(known["selected"] == target and "remote__echo" not in await catalog(auth),
+           "Core restart keeps the same permanent conversation and selected offline target without authorizing it")
+        task = await launch()
+        assert "remote__echo" in await catalog(auth)
+
         fixture.version += 1
         await until(studio, lambda device: device["manifest_hash"] != manifest, timeout=10)
         ok("remote__echo" not in await catalog(auth) and "catalog_changed" in await call_raw(auth, "remote__echo", invocation),
            "schema change withdraws tools and denies stale calls without another list")
         group = {"agent": "exec", "group": f"device.{device_id}"}
         assert "__error__" not in await admin.call("grants.set_agent", group | {"mode": "n"})
-        ok(not (await call_raw(auth, "remote__list_devices"))["devices"], "live grant revocation removes device visibility")
+        revoked_inventory = await call_raw(auth, "remote__list_devices")
+        ok(not revoked_inventory["devices"] and not revoked_inventory["selected"],
+           "live grant revocation removes device and target visibility")
         assert "__error__" not in await admin.call("emergency.stop", {"reason": "Provider smoke fixture"})
         await until(studio, lambda device: device["state"] == "offline", timeout=10)
         ok(not (await studio())["online"], "emergency stop closes the enrolled provider channel")

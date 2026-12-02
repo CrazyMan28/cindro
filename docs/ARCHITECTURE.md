@@ -35,6 +35,10 @@ runs `ctest` for the whole superbuild.
 These are fixed across all components so parallel agents build matching pieces.
 Do not invent alternative protocols, ports, or paths.
 
+### Core MCP gateway and device providers
+
+Each bot conversation uses its authenticated Core MCP gateway. Core retains the session's explicit target, filters the catalog by the device's approval and current bot grants, and invalidates live catalogs when available tools change. Core's personal desktop uses the same session gateway. An enrolled provider connects outbound to Contract C on `/device/ws` and proves its device identity. Core sends exact operations through the existing Action and Continuation Manager, while the provider applies local lending and platform constraints. The shared adapter contract supports Windows desktop and Chrome now and can be implemented independently of the engine on other platforms. [Provider contract and operations](DEVICE_PROVIDERS.md)
+
 ### Contract A — Control protocol (sidebar <-> jarvisd)
 
 Loopback WebSocket: `ws://127.0.0.1:8795/control/ws?token=<token>`.

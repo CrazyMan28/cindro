@@ -183,7 +183,10 @@ async def smoke(jarvisd, x11_size):
             stop(agent)
 
             async def offline():
-                return any(row["device_id"] == machine and row["state"] == "offline" for row in await inventory())
+                for row in await inventory():
+                    if row["device_id"] == machine and row["state"] == "offline":
+                        return {"name": "outpost__outpost_exec", "state": "offline"} in row["environments"][0]["tools"]
+                return False
 
             assert await wait_for(offline, 10)
             assert "__error__" not in await admin.call("grants.set_agent", {"agent": "exec", "group": "fleet:lab", "mode": "n"})
