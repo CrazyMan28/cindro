@@ -16,7 +16,8 @@ public:
     static bool available();
     // The caller validates that root is the registered, authorized workspace.
     static QString capture(const QString &root, const QString &destination, QString *error,
-                           const std::function<bool(const QString &)> &mayRead = {});
+                           const std::function<bool(const QString &)> &mayRead = {},
+                           bool skipDeniedFiles = false);
     static bool start(QProcess &process, const QString &snapshot, const QString &recipe,
                       bool test, QString *error, const DesktopResources *resources = nullptr);
 };

@@ -3,6 +3,8 @@ the Chrome-extension WebSocket at /ws/extension, and /health."""
 
 import asyncio
 import json
+import math
+from contextlib import suppress
 import os
 from contextlib import asynccontextmanager
 
@@ -14,7 +16,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
 from computer_use_mcp import (
-    __version__, agent_bus, auth, browser_http, live_widgets, policy, screen, session,
+    __version__, agent_bus, auth, browser_http, desktop_control, live_widgets, policy, screen, session,
     tools_bg, tools_browser, tools_commands, tools_desktop, tools_jarvis_ops,
     tools_lsp, tools_phone, tools_plan, tools_todo, tools_tui_ops, tools_video,
     tools_widgets, tools_workflows,
@@ -45,6 +47,7 @@ tools_video.register(mcp)        # video_watch/analyze/detail/info/setup/configu
 tools_workflows.register(mcp)   # workflow_create/list/delete — managed jobs (proxied to jarvisd)
 tools_plan.register(mcp)         # present_plan/enter_plan_mode/exit_plan_mode — Plan Mode
 policy.install(mcp)              # trust-policy + plan-mode gate over EVERY tool call (jarvis#71)
+desktop_control.install_mcp_gate(mcp)
 mcp_app = mcp.streamable_http_app()
 
 
@@ -53,10 +56,11 @@ async def lifespan(app: FastAPI):
     # Make sure the single live-widget supervisor is running (idempotent, pid-file
     # guarded). The always-on host engine is the primary owner; per-session engines
     # also call this from live_widgets.start(), but only one supervisor ever exists.
-    try:
-        live_widgets.ensure_supervisor()
-    except Exception:
-        pass
+    if os.environ.get("CINDRO_ISOLATED_DESKTOP") != "1":
+        try:
+            live_widgets.ensure_supervisor()
+        except Exception:
+            pass
     ping_task = asyncio.create_task(bridge.ping_loop())
     async with mcp.session_manager.run():
         try:
@@ -95,6 +99,7 @@ def _isolated_session() -> str:
 def install_agent_browser_routes(target: FastAPI):
     if _isolated_session():
         target.include_router(browser_http.router)
+        target.include_router(desktop_control.router)
 
 
 install_agent_browser_routes(app)
@@ -112,6 +117,9 @@ async def auth_middleware(request: Request, call_next):
             status_code=401,
             content={"error": "Unauthorized", "message": "Invalid or missing bearer token"},
         )
+    if request.url.path.rstrip("/") == "/mcp" and desktop_control.held():
+        return JSONResponse(status_code=409, content={"error": "user_control",
+                                                     "message": "The user currently controls this desktop"})
     return await call_next(request)
 
 
@@ -222,6 +230,9 @@ def _video_params(request: Request) -> dict:
     except ValueError:
         quality = 70
     cursor = q.get("cursor", "").lower() in ("1", "true", "yes")
+    width = max(64, min(1920, width))
+    fps = max(0.5, min(8.0, fps)) if math.isfinite(fps) else 1.0
+    quality = max(20, min(90, quality))
     return {"which": which, "width": width, "fps": fps, "quality": quality,
             "cursor": cursor}
 
@@ -231,90 +242,103 @@ async def video_frame(request: Request):
     """Single JPEG frame of the selected session (default the agent desktop)."""
     p = _video_params(request)
     try:
-        jpeg = await asyncio.to_thread(
+        jpeg = await asyncio.wait_for(asyncio.to_thread(
             screen.grab_jpeg_frame, p["which"],
             width=p["width"], quality=p["quality"], include_cursor=p["cursor"],
-        )
+        ), timeout=6)
     except Exception as exc:
         return JSONResponse(status_code=503,
                             content={"error": "capture failed", "message": str(exc)})
     return Response(content=jpeg, media_type="image/jpeg")
 
 
+async def _video_frames(params: dict):
+    """Capture one bounded frame at a time; cancellation never strands a generator.
+
+    grim is itself time-limited, so timing out a thread cannot leave an infinite
+    capture loop running after a client has disconnected.
+    """
+    period = 1 / params["fps"]
+    failures = 0
+    while True:
+        started = asyncio.get_running_loop().time()
+        try:
+            frame = await asyncio.wait_for(asyncio.to_thread(
+                screen.grab_jpeg_frame, params["which"], width=params["width"],
+                quality=params["quality"], include_cursor=params.get("cursor", False)), timeout=5)
+            if not frame:
+                raise RuntimeError("Desktop capture returned an empty frame")
+            failures = 0
+            yield frame
+        except Exception as exc:
+            failures += 1
+            if failures >= 3:
+                raise RuntimeError(f"Desktop capture unavailable: {exc}") from exc
+        elapsed = asyncio.get_running_loop().time() - started
+        await asyncio.sleep(max(0.01, period - elapsed))
+
+
 @app.get("/video/mjpeg")
 async def video_mjpeg(request: Request):
-    """multipart/x-mixed-replace MJPEG stream the daemon re-publishes to phones."""
-    p = _video_params(request)
+    """Fail truthfully before marking a stream live if no first frame exists."""
+    frames = _video_frames(_video_params(request))
+    try:
+        first = await asyncio.wait_for(anext(frames), timeout=6)
+    except (RuntimeError, OSError, TimeoutError) as exc:
+        await frames.aclose()
+        return JSONResponse(status_code=503,
+                            content={"error": "capture failed", "message": str(exc)})
 
     async def gen():
-        gen_it = screen.video_source(
-            p["which"], fps=p["fps"], width=p["width"],
-            quality=p["quality"], include_cursor=p["cursor"],
-        )
         try:
-            while True:
-                if await request.is_disconnected():
-                    break
-                frame = await asyncio.to_thread(next, gen_it, None)
-                if frame is None:
-                    break
-                yield (
-                    b"--" + _MJPEG_BOUNDARY.encode() + b"\r\n"
-                    b"Content-Type: image/jpeg\r\n"
-                    b"Content-Length: " + str(len(frame)).encode() + b"\r\n\r\n"
-                    + frame + b"\r\n"
-                )
+            frame = first
+            while not await request.is_disconnected():
+                yield (b"--" + _MJPEG_BOUNDARY.encode() + b"\r\n"
+                       b"Content-Type: image/jpeg\r\n"
+                       b"Content-Length: " + str(len(frame)).encode() + b"\r\n\r\n"
+                       + frame + b"\r\n")
+                frame = await anext(frames)
+        except (RuntimeError, OSError, TimeoutError, StopAsyncIteration):
+            return
         finally:
-            gen_it.close()
+            await frames.aclose()
 
-    return StreamingResponse(
-        gen(),
-        media_type=f"multipart/x-mixed-replace; boundary={_MJPEG_BOUNDARY}",
-    )
+    return StreamingResponse(gen(), media_type=f"multipart/x-mixed-replace; boundary={_MJPEG_BOUNDARY}")
 
 
 @app.websocket("/video/stream")
 async def video_stream(websocket: WebSocket):
-    """Continuous JPEG frames (binary) multiplexed with agent-pointer events
-    (text JSON). The daemon consumes this to drive both the phone mirror and the
-    distinct-cursor overlay from one connection. Auth: ?token= or Bearer."""
     if not auth.ws_ok(websocket):
         await websocket.close(code=4401)
         return
     await websocket.accept()
-    cfg = load_config()
-    q = websocket.query_params
-    which = q.get("which", "agent")
-    if which not in ("agent", "active", "kde", "sway"):
-        which = "agent"
-    width = int(q.get("width", cfg.get("video_width", 1280)))
-    fps = float(q.get("fps", cfg.get("video_fps", 6)))
-    quality = int(q.get("quality", 70))
-
+    frames = _video_frames(_video_params(websocket))
     pointer_q = agent_bus.subscribe()
-    gen_it = screen.video_source(which, fps=fps, width=width, quality=quality)
 
     async def pump_pointers():
-        try:
-            while True:
-                ev = await pointer_q.get()
-                await websocket.send_text(json.dumps({"type": "pointer", **ev}))
-        except Exception:
-            pass
+        while True:
+            ev = await pointer_q.get()
+            await websocket.send_text(json.dumps({"type": "pointer", **ev}))
 
     pointer_task = asyncio.create_task(pump_pointers())
     try:
-        while True:
-            frame = await asyncio.to_thread(next, gen_it, None)
-            if frame is None:
-                break
+        first = await asyncio.wait_for(anext(frames), timeout=6)
+        await websocket.send_bytes(first)
+        async for frame in frames:
             await websocket.send_bytes(frame)
-    except Exception:
-        pass
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        with suppress(Exception):
+            await websocket.send_json({"type": "error", "code": "capture_failed",
+                                       "message": str(exc)})
+            await websocket.close(code=1011)
     finally:
         pointer_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await pointer_task
         agent_bus.unsubscribe(pointer_q)
-        gen_it.close()
+        await frames.aclose()
 
 
 # Mounted last so /health, /ws/extension and /video/* win routing.
@@ -328,7 +352,11 @@ def main() -> None:
     # header-incapable clients like img/video tags and WS URLs) would
     # otherwise land the bearer token in cleartext in uvicorn's INFO access
     # log on every request.
-    uvicorn.run(app, host=host, port=port, log_level="info", access_log=False)
+    uds = os.environ.get("COMPUTER_USE_UDS")
+    if uds:
+        uvicorn.run(app, uds=uds, log_level="info", access_log=False)
+    else:
+        uvicorn.run(app, host=host, port=port, log_level="info", access_log=False)
 
 
 if __name__ == "__main__":

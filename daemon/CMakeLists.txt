@@ -27,6 +27,8 @@ endif()
 add_executable(jarvisd
     src/main.cpp
     src/ControlServer.cpp
+    src/ControlServerDesktopGateway.cpp
+    src/ControlServerDesktopWorkers.cpp
     src/ControlServerTeam.cpp
     src/ControlServerIntel.cpp
     src/ControlServerProactive.cpp
@@ -39,6 +41,7 @@ add_executable(jarvisd
     src/ControlServerPhoneIdentity.cpp
     src/ControlServerWorkspace.cpp
     src/DesktopRelay.cpp
+    src/ControlServerDesktop.cpp
     src/ControlServerMemory.cpp
     src/ControlServerNativeTools.cpp
     src/ControlServerCoding.cpp

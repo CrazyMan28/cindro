@@ -67,8 +67,10 @@ async def run(lab, model):
         finished = await wait_for(lambda: any(e["ev"]["kind"] == "final" for e in admin.session_events(sid)),
                                   600 if model else 30)
         assert finished, "The executive turn did not finish"
-        diagnostics = await admin.call("session.diagnostics", params)
-        assert diagnostics.get("desktop_state") == "running", diagnostics
+        async def desktop_ready():
+            state = await admin.call("agent_desktop.info", params)
+            return state if state.get("up") else None
+        assert await wait_for(desktop_ready, 75), "The private desktop did not become usable"
         if model:
             added = attachments(admin, sid)
             calls = [entry["ev"].get("name") for entry in admin.session_events(sid)
@@ -142,7 +144,7 @@ if __name__ == "__main__":
     if missing:
         parser.error("the private desktop requires these programs: " + ", ".join(missing))
     binary = str(Path(binary).resolve())
-    pass_through = ("LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "JARVIS_ENGINE_DIR", "UV_PROJECT_ENVIRONMENT", "UV_NO_SYNC")
+    pass_through = ("LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "JARVIS_ENGINE_DIR", "UV_PROJECT_ENVIRONMENT", "UV_NO_SYNC", "CINDRO_DESKTOP_RUNTIME_ASSETS")
     environment = {key: os.environ[key] for key in pass_through if key in os.environ}
     codex = FAKE_CODEX_ECHO.rsplit("exit 0", 1)[0] + 'exec python3 "$HOME/bin/codex_app_server.py" "$@"\n'
     lab = Daemon(binary, "cindro-screenshot-", fake_codex=codex,

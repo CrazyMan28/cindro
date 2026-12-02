@@ -15,6 +15,8 @@ raw input-event codes); key events have none of the pointer pathologies.
 from __future__ import annotations
 
 import os
+import json
+import functools
 import subprocess
 import threading
 import time
@@ -126,6 +128,8 @@ _SWAY_BUTTONS = {"left": "button1", "middle": "button2", "right": "button3"}
 
 
 def _agent_swaymsg(info: session.SessionInfo, command: str) -> None:
+    from computer_use_mcp.desktop_control import assert_bot_access
+    assert_bot_access()
     args = ["swaymsg"]
     if info.swaysock:
         args += ["-s", info.swaysock]
@@ -136,6 +140,12 @@ def _agent_swaymsg(info: session.SessionInfo, command: str) -> None:
             "swaymsg (agent cursor) failed: "
             f"{(proc.stderr or proc.stdout).decode(errors='replace').strip()}"
         )
+    try:
+        replies = json.loads(proc.stdout)
+        if not isinstance(replies, list) or not replies or any(reply.get("success") is not True for reply in replies):
+            raise RuntimeError("The isolated compositor refused the input event")
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise RuntimeError("The isolated compositor did not acknowledge the input event") from exc
 
 
 def _agent_cursor_set(info: session.SessionInfo, gx: int, gy: int) -> None:
@@ -164,6 +174,8 @@ def _is_agent(which: str) -> bool:
 
 def move(x: float, y: float, coord_space: str = "image",
          which: str = "active") -> tuple[int, int]:
+    from computer_use_mcp.desktop_control import assert_bot_access
+    assert_bot_access()
     gx, gy = screen.map_to_desktop(x, y, coord_space, which)
     if _is_agent(which):
         info = session.get_session("agent")
@@ -186,6 +198,8 @@ def move(x: float, y: float, coord_space: str = "image",
 def click(x: float | None = None, y: float | None = None, button: str = "left",
           double: bool = False, coord_space: str = "image",
           which: str = "active") -> dict:
+    from computer_use_mcp.desktop_control import assert_bot_access
+    assert_bot_access()
     if button not in _BUTTONS:
         raise ValueError(f"button must be one of {list(_BUTTONS)}")
     pos = None
@@ -237,6 +251,8 @@ def click(x: float | None = None, y: float | None = None, button: str = "left",
 def drag(x1: float, y1: float, x2: float, y2: float, button: str = "left",
          coord_space: str = "image", steps: int = 14,
          which: str = "active") -> dict:
+    from computer_use_mcp.desktop_control import assert_bot_access
+    assert_bot_access()
     if button not in _BUTTONS:
         raise ValueError(f"button must be one of {list(_BUTTONS)}")
     steps = max(2, steps)  # Keep motion while held, including short drags.
@@ -300,6 +316,8 @@ def drag(x1: float, y1: float, x2: float, y2: float, button: str = "left",
 def scroll(amount: int = 3, direction: str = "down",
            x: float | None = None, y: float | None = None,
            coord_space: str = "image", which: str = "active") -> dict:
+    from computer_use_mcp.desktop_control import assert_bot_access
+    assert_bot_access()
     from evdev import ecodes as e
     if direction not in ("up", "down", "left", "right"):
         raise ValueError("direction must be up/down/left/right")
@@ -309,13 +327,11 @@ def scroll(amount: int = 3, direction: str = "down",
         time.sleep(0.06)
     amount = max(1, int(amount))
     if _is_agent(which):
-        # swaymsg has no scroll primitive; publish the intent for the overlay so
-        # the agent cursor still reflects the gesture. (A wlr virtual-pointer
-        # could add real wheel events later; the nested apps mostly key-scroll.)
+        from computer_use_mcp import vpointer
+        vpointer.scroll(session.get_session("agent"), amount, direction)
         if pos is not None:
             agent_bus.publish(pos[0], pos[1], button=direction, kind="scroll")
-        return {"scrolled": direction, "notches": amount, "desktop_pos": pos,
-                "note": "agent scroll is advisory (sway IPC has no wheel event)"}
+        return {"scrolled": direction, "notches": amount, "desktop_pos": pos}
     invert = -1 if load_config()["scroll_invert"] else 1
     if jarvis_seat.available():
         # Forked KWin: scroll on the agent's OWN jarvis seat. Wayland axis:
@@ -390,6 +406,8 @@ def _agent_keyboard_target() -> session.SessionInfo | None:
 
 
 def key_press(combo: str, repeat: int = 1) -> dict:
+    from computer_use_mcp.desktop_control import assert_bot_access
+    assert_bot_access()
     agent = _agent_keyboard_target()
     if agent is not None:
         from computer_use_mcp import vkbd
@@ -413,14 +431,25 @@ def key_press(combo: str, repeat: int = 1) -> dict:
 def type_text(text: str, method: str = "auto") -> dict:
     if method not in ("auto", "type", "paste"):
         raise ValueError("method must be auto/type/paste")
+    from computer_use_mcp.desktop_control import assert_bot_access
+    assert_bot_access()
     agent = _agent_keyboard_target()
     if agent is not None:
-        # Inject into the nested compositor's seat via zwp_virtual_keyboard_v1.
-        # (clipboard-paste isn't reliable in the headless nested session, so we
-        # always synthesize keystrokes for the agent desktop.)
+        # Inject short text through the compositor's private virtual keyboard.
+        # Long/Unicode text uses that desktop's clipboard and focused app.
         from computer_use_mcp import vkbd
-        typed = vkbd.type_text(agent, text)
-        return {"typed_chars": typed, "method": "vkbd", "which": "agent"}
+        if method != "paste" and (method == "type" or len(text) <= 200) and all(ch in vkbd._CHAR_KEYS for ch in text):
+            typed = vkbd.type_text(agent, text)
+            return {"typed_chars": typed, "method": "vkbd", "which": "agent"}
+        # Wayland data-control transfers Unicode exactly, unlike a US physical
+        # keymap. Only this desktop's clipboard and focused application see it.
+        from computer_use_mcp import windows
+        focused = next((window for window in windows.list_windows("agent") if window.get("active")), {})
+        app = str(focused.get("app", "")).lower()
+        terminal = any(name in app for name in ("foot", "konsole", "terminal", "alacritty", "kitty", "wezterm", "xterm", "tilix"))
+        clipboard.copy(text, "agent")
+        vkbd.key_press(agent, "ctrl+shift+v" if terminal else "ctrl+v")
+        return {"typed_chars": len(text), "method": "clipboard", "which": "agent"}
     # Forked KWin: type on the agent's OWN jarvis seat so the text lands where the
     # agent clicked, never the user's focus (no mixing). ASCII only here; non-ASCII
     # falls through to clipboard-paste below.
@@ -437,3 +466,18 @@ def type_text(text: str, method: str = "auto") -> dict:
         time.sleep(0.12)
         key_press("ctrl+v")
     return {"typed_chars": len(text), "method": method}
+
+
+def _serialized_input(function):
+    @functools.wraps(function)
+    def synchronized(*args, **kwargs):
+        from computer_use_mcp.desktop_control import input_guard
+        with input_guard():
+            return function(*args, **kwargs)
+    return synchronized
+
+
+# Keep a single barrier around each full gesture. Nested move/click helpers
+# share it, and host/Windows engines without an isolated runtime are unchanged.
+for _operation in ("move", "click", "drag", "scroll", "key_press", "type_text"):
+    globals()[_operation] = _serialized_input(globals()[_operation])

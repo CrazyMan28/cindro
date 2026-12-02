@@ -562,8 +562,10 @@ class JarvisRepository(
 
     suspend fun desktopBudget(): JsonObject = client.request("desktop.budget.get").orThrow()
 
-    suspend fun setDesktopBudget(cpuPercent: Int, memoryMiB: Int): JsonObject =
-        client.request("desktop.budget.set", Params.of("cpu_percent" to cpuPercent, "memory_mib" to memoryMiB)).orThrow()
+    suspend fun setDesktopBudget(cpuPercent: Int, memoryMiB: Int, activeCap: Int? = null): JsonObject =
+        client.request("desktop.budget.set", Params.of("cpu_percent" to cpuPercent, "memory_mib" to memoryMiB).apply {
+            activeCap?.let { addProperty("active_cap", it) }
+        }).orThrow()
 
     suspend fun desktopResourceUsage(): JsonObject = client.request("desktop.list").orThrow()
 
@@ -881,11 +883,19 @@ class JarvisRepository(
     // --- computer: mirror + remote drive + take-over -----------------------
 
     /** Start the live video mirror for a session (biometric tier). Returns {width,height}. */
-    suspend fun mirrorStart(sessionId: String): Pair<Int, Int> {
-        val r = client.request("mirror.start", Params.of("session_id" to sessionId)).orThrow()
+    suspend fun mirrorStart(sessionId: String, width: Int = 960, fps: Int = 4): Pair<Int, Int> {
+        val r = client.request("mirror.start", Params.of("session_id" to sessionId, "width" to width, "fps" to fps)).orThrow()
         val w = r.get("width")?.takeIf { !it.isJsonNull }?.asInt ?: 0
         val h = r.get("height")?.takeIf { !it.isJsonNull }?.asInt ?: 0
         return w to h
+    }
+
+    /** Cleanup must survive the Computer ViewModel's coroutine cancellation. */
+    fun releaseComputerViewing(sessionId: String, handBack: Boolean) {
+        scope.launch {
+            if (handBack) runCatching { desktopControl(sessionId, "end") }
+            mirrorStop(sessionId)
+        }
     }
 
     suspend fun mirrorStop(sessionId: String) {
@@ -894,10 +904,17 @@ class JarvisRepository(
 
     /** Remote-drive: forward a tap/scroll into the session's nested desktop. */
     suspend fun remoteInput(sessionId: String, kind: String, params: JsonObject) {
-        params.addProperty("session_id", sessionId)
         params.addProperty("kind", kind)
-        client.request("input.event", params).orThrow()
+        client.request("desktop.input", Params.of("session_id" to sessionId).apply { add("event", params) }).orThrow()
     }
+
+    suspend fun desktopApps(sessionId: String, app: String? = null): JsonObject =
+        client.request("desktop.apps", Params.of("session_id" to sessionId, "operation" to if (app == null) "list" else "launch").apply {
+            app?.let { addProperty("app", it) }
+        }).orThrow()
+
+    suspend fun desktopControl(sessionId: String, operation: String): JsonObject =
+        client.request("desktop.takeover.$operation", Params.of("session_id" to sessionId)).orThrow()
 
     /** Take over the laptop's real screen (biometric). Caller MUST clear the prompt. */
     suspend fun takeOver(sessionId: String?) {

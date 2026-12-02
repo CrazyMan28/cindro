@@ -353,6 +353,7 @@ fun DesktopBudgetPanel(repo: JarvisRepository, activity: FragmentActivity, onBac
     var usage by remember { mutableStateOf(emptyList<JsonObject>()) }
     var cpu by remember { mutableStateOf(100) }
     var memory by remember { mutableStateOf(2048) }
+    var activeCap by remember { mutableStateOf(2) }
     var saving by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
@@ -372,6 +373,7 @@ fun DesktopBudgetPanel(repo: JarvisRepository, activity: FragmentActivity, onBac
             budget = snapshot
             cpu = snapshot.get("cpu_percent")?.asInt ?: cpu
             memory = snapshot.get("memory_mib")?.asInt ?: memory
+            activeCap = snapshot.get("active_cap")?.asInt ?: activeCap
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
@@ -412,22 +414,21 @@ fun DesktopBudgetPanel(repo: JarvisRepository, activity: FragmentActivity, onBac
                 Text(status, color = JarvisPalette.TextSecondary, modifier = Modifier.padding(vertical = 8.dp))
             }
             if (snapshot?.get("enforced")?.asBoolean == true) {
-                Opt("Maximum active desktops", "Idle desktops suspend when all slots are in use.") {
-                    Text(snapshot.get("active_cap").asInt.toString(), color = JarvisPalette.TextPrimary)
-                }
+                BudgetSlider("Maximum active desktops", activeCap, "", 1..3, 1, !saving) { activeCap = it }
                 BudgetSlider("CPU budget per desktop", cpu, "%", 25..100, 5, !saving) { cpu = it }
                 BudgetSlider("Memory budget per desktop", memory, " MiB", 512..4096, 128, !saving) { memory = it }
-                val canSave = !saving && (cpu != snapshot.get("cpu_percent").asInt || memory != snapshot.get("memory_mib").asInt)
+                val canSave = !saving && (cpu != snapshot.get("cpu_percent").asInt || memory != snapshot.get("memory_mib").asInt || activeCap != snapshot.get("active_cap").asInt)
                 Button(enabled = canSave, onClick = {
                         val approvedCpu = cpu
                         val approvedMemory = memory
+                        val approvedActive = activeCap
                         scope.launch {
                             saving = true
                             error = ""
                             try {
                                 if (Biometric.authenticate(activity, "Set desktop budgets", "$approvedCpu% CPU · $approvedMemory MiB")) {
                                     if (repo.connectionState.value == DeviceClient.State.CONNECTED) {
-                                        budget = repo.setDesktopBudget(approvedCpu, approvedMemory)
+                                        budget = repo.setDesktopBudget(approvedCpu, approvedMemory, approvedActive)
                                     }
                                 }
                             } catch (cancel: CancellationException) {

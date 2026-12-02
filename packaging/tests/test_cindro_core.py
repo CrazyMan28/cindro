@@ -130,6 +130,19 @@ def test_full_run_then_noop(box):
     assert rc == 0 and "changed=0 failed=none" in out and changes(box) == []
 
 
+def test_installer_supports_restrictive_umask(box):
+    previous = os.umask(0o077)
+    try:
+        rc, out = install(box)
+    finally:
+        os.umask(previous)
+    assert rc == 0, out
+    marker = box["root"] / "opt/cindro/app/.cindro-version"
+    assert stat.S_IMODE(marker.stat().st_mode) == 0o644
+    rc, out = install(box)
+    assert rc == 0 and "changed=0 failed=none" in out
+
+
 def test_every_step_is_printed_before_it_runs(box):
     rc, out = install(box, "--dry-run")
     steps = re.findall(r"^\[(\d+)/(\d+)\] ([a-z-]+) — ", out, re.M)

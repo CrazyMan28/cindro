@@ -2,7 +2,7 @@
 
 > Generated from `prototype/build-plan.js` by `gen-implementation-plan.js`. Edit the JS, then regenerate. The same data renders in the prototype’s **Build plan** tab.
 
-How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 45 epics, 437 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
+How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 45 epics, 439 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
 
 Issue sizes: **S** ≤ 2 days, **M** ≤ 1 week, **L** ≤ 3 weeks (split further when picked up). Areas map to repo folders:
 
@@ -1105,8 +1105,6 @@ Exit criteria:
 | E45.10 | Cindro GitHub App (its own identity): manifest setup, install on the user’s personal account and their dad’s org, per-repo permissions, installation tokens kept on the server | `core` | M | Installed on both; Cindro acts as the app, not as the user |
 | E45.11 | GitHub App webhooks reach the private server (relay or funnel per ADR) with signature checks; polling fallback | `core` | M | Events arrive; webhook down → polling keeps working |
 | E45.12 | First wave = GitHub App + personal Google; school Google and Canvas move to a later wave | `docs` | S | Plan and setup chat reflect the order |
-
-**Connector waves (E45.12).** Wave 1 (M3): the Cindro GitHub App (or a fine-grained token) and *personal* Google (Calendar, Gmail read, Drive metadata). Wave 2 (later): *school* Google accounts (admin-managed consent) and Canvas — the Canvas reader exists behind `connector.canvas.set` but is not offered in setup. Scopes: [`docs/CONNECTORS.md`](../CONNECTORS.md).
 | E45.13 | Register the Cindro GitHub App and personal Google OAuth client with minimum scopes | `core` | S | App and client exist; scopes documented |
 
 ### E18 — Desktop app redesign (QML)
@@ -1336,11 +1334,11 @@ Exit criteria:
 
 **In the code today**
 
-- core AgentDesktop (775 lines, no ctest) keys desks by sessionId; ensure(sid) is synchronous up to 45 s: writes sway-<sid>.conf (HEADLESS-1 1600×1000), runs nested sway with WLR_BACKENDS=headless, per-session XDG_RUNTIME_DIR, launches the engine via uv run with CU_CONFIG_DIR/COMPUTER_USE_PORT/BEARER, waits on /health and /ready; ports from 8810 up.
-- teardown deletes runtime dir, config dir and sway conf (keeps port/bearer reservation); no CPU/RAM caps, cgroups or concurrent-desk limit; the Chrome profile agent/<sid>/chrome is never cleaned (leak).
-- Daemon: createSession chooses explicitAgent (coworker target=agent) or autoComputer (provisionAutoComputerDesktop ~2724); sweepIdleDesktops (~2884) destroys unviewed desks idle 8 min (destroy, not suspend); subagents get their own session desk (no borrowing); agent_desktop.info returns loopback video URLs and the per-engine bearer.
-- Streaming: engine has /video/frame, /video/mjpeg and an unused WS /video/stream (frames + pointer); phone gets frames via DeviceServer mirror.start (biometric tier, ref-counted pump, binary mirror.frame); desktop Bridge and web poll the engine directly over loopback (same host only, view-only).
-- Naming clash: today “take over” means the agent takes the user’s real screen (take_over.request → approval → driving overlay); the plan’s “user takes over the bot’s desktop” does not exist. Engine /browser/* routes called by Bridge and web browser.tsx do not exist in server.py.
+- AgentDesktop keys persistent computers by bot ID and trust domain, retains profile/downloads/state, and shares asynchronous provisioning. Readiness requires a real Sway screenshot; failure and recovery diagnostics remain visible.
+- Personal desktops use bubblewrap mount/user/PID/IPC/UTS/network namespaces, private homes and exact workspace mounts. A host-owned destination broker and signed single-use tool grants protect Core and other bots (ADR 0006, issues #761 and #762). Chromium keeps its security sandbox.
+- Delegated cgroup v2 scopes require nsdelegate and enforce descendant CPU/memory/process limits plus aggregate desktop limits. The active pool defaults to two; Settings permits one to three. Suspended computers retain memory; actual R710 acceptance remains tracked in #566 and #645.
+- Computer/Browser operations and live video are relayed by Core without exposing engine addresses or bearers. Human control has a separate exclusive lease from physical-screen take_over; temporary workers borrow the whole authorized desktop resource or use an isolated throwaway environment.
+- The stable built-in gateway reuses existing desktop/browser/background/LSP tools, the durable Action Manager and native resource brokers. Browser transfers, DOM/CDP and visual interaction use the per-bot extension; physical Windows/Android viewing and installed Fedora acceptance are tracked separately from local fixture evidence.
 
 **Change**
 
@@ -1381,6 +1379,8 @@ Exit criteria:
 | E23.11 | Laptop lend agent: isolated desktop + real screen (approval) via Outpost; execution location labelled | `outpost` | L | Router targets the laptop; label shown |
 | E23.12 | Fix input.py drag steps=1 overshoot | `cu` | S | Unit test |
 | E23.13 | CPU-budget defaults for a 4 vCPU VM (6 max): 2–3 awake desktops, low-fps thumbnails, capped live streams, per-desktop CPU quotas, background deferral under load | `core` | M | Seven bots run within 4 vCPU without starving chat |
+| E23.14 | OS isolation for personal bot desktops before full computer use (#761) | `core` | L | Real namespaces and Chromium preserve Core, bot, workspace and network boundaries |
+| E23.15 | Complete personal desktop capabilities through the policy-controlled Action gateway (#762) | `daemon` | L | Permanent conversations discover and execute authorized isolated tools with live revocation and honest results |
 
 **Risks and dependencies**
 

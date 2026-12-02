@@ -65,7 +65,12 @@ int main(int argc, char **argv)
     CHECK(!actions.claim(queued, 23));
     CHECK(!approvals.get(approval.id)->consumed);
     CHECK(!actions.claim(*actions.get(a.id), 1001));
+    CHECK(!actions.recordProgress(a.id, {{QStringLiteral("progress"), QJsonObject{{QStringLiteral("job_id"), QStringLiteral("not-started")}}}}, 23));
     CHECK(actions.claim(*actions.get(a.id), 24));
+    CHECK(actions.recordProgress(a.id, {{QStringLiteral("progress"), QJsonObject{
+        {QStringLiteral("job_id"), QStringLiteral("actual-job")}, {QStringLiteral("state"), QStringLiteral("running")}}}}, 25));
+    CHECK(actions.get(a.id)->status == QStringLiteral("executing"));
+    CHECK(actions.get(a.id)->result.value(QStringLiteral("progress")).toObject().value(QStringLiteral("job_id")) == QStringLiteral("actual-job"));
     CHECK(!actions.claim(*actions.get(a.id), 25));
     CHECK(approvals.get(approval.id)->consumed);
 
@@ -75,6 +80,8 @@ int main(int argc, char **argv)
     CHECK(actions.recover(26).size() == 1);
     const auto recovered = actions.get(a.id);
     CHECK(recovered->status == QStringLiteral("uncertain"));
+    CHECK(recovered->result.value(QStringLiteral("progress")).toObject().value(QStringLiteral("job_id")) == QStringLiteral("actual-job"));
+    CHECK(!actions.recordProgress(a.id, {{QStringLiteral("progress"), QJsonObject()}}, 27));
     CHECK(recovered->arguments.isEmpty());
     CHECK(!actions.hasWaiting(a.sessionId, a.taskId));
     CHECK(actions.hasContinuationWork(a.sessionId));

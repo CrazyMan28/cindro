@@ -8,6 +8,9 @@ nested_sway fixture) when headless sway / grim are unavailable.
 from __future__ import annotations
 
 import io
+import os
+import shutil
+import time
 
 import pytest
 
@@ -55,3 +58,28 @@ def test_video_source_yields_a_jpeg_frame(agent_env):
     from PIL import Image
     assert Image.open(io.BytesIO(frame)).format == "JPEG"
     gen.close()
+
+
+@pytest.mark.parametrize("text", ["CINDRO_REAL_KEYBOARD", "Unicode café 漢字", "long-paste-" * 25])
+def test_real_terminal_receives_nested_keyboard_and_wheel(agent_env, tmp_path, text):
+    """A successful virtual-key request must reach an application, not just IPC."""
+    if not shutil.which("foot"):
+        if os.environ.get("CINDRO_REQUIRE_DESKTOP_STACK") == "1":
+            pytest.fail("foot is required for actual application input acceptance")
+        pytest.skip("foot not installed")
+    import shlex
+    from computer_use_mcp import apps, input as desktop_input
+    marker = tmp_path / "typed.txt"
+    command = "IFS= read -r line; printf '%s' \"$line\" > " + shlex.quote(str(marker))
+    launched = apps.launch("foot --title Cindro-keyboard-acceptance sh -c " + shlex.quote(command), which="agent")
+    assert launched.get("new_windows"), launched
+    desktop_input.type_text("discard-me")
+    desktop_input.key_press("ctrl+u")
+    result = desktop_input.type_text(text)
+    assert result["typed_chars"] == len(text), result
+    desktop_input.scroll(amount=1, direction="down", which="agent")
+    desktop_input.key_press("enter")
+    deadline = time.monotonic() + 3
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(.05)
+    assert marker.read_text() == text

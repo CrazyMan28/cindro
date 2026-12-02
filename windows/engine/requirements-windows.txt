@@ -12,6 +12,7 @@ fastapi>=0.115
 uvicorn[standard]>=0.30
 pyyaml>=6.0
 pillow>=10.0
+cryptography>=44 # portable receipt verification; personal desktop receipts run on Linux Core
 
 # Windows computer-use backend:
 pywin32        # Win32: clipboard, windows, Office COM (win32com) + ctypes SendInput helper

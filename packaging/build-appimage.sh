@@ -78,6 +78,7 @@ if ( set -e
         --collect-data huggingface_hub --copy-metadata huggingface_hub \
         --copy-metadata tokenizers \
         --collect-submodules yt_dlp --collect-data yt_dlp \
+        --collect-data computer_use_mcp --collect-submodules pywayland \
         --collect-submodules computer_use_mcp "$BUILD/engine_entry.py" >/dev/null
    ); then
   say "engine bundled."

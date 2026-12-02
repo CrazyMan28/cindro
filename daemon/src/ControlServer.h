@@ -11,6 +11,7 @@
 
 #include "DesktopRelay.h"
 #include "jarvis/AgentDesktop.h"
+#include "jarvis/DesktopLease.h"
 #include "jarvis/AuditLog.h"
 #include "jarvis/AuthChallengeStore.h"
 #include "jarvis/Config.h"
@@ -50,6 +51,7 @@
 #include <functional>
 #include <QPointer>
 #include <QWebSocket>
+#include <QTcpSocket>
 #include <QNetworkAccessManager>
 #include "jarvis/EventLog.h"
 #include "jarvis/LendPolicyStore.h"
@@ -172,6 +174,8 @@ public:
     // NOT grant this; only an explicit device-initiated action does.
     void grantDeviceAuthGrace(int ms = 60000);
     AgentDesktop &agentDesktops() { return m_agentDesktops; }
+    void beginShutdown(std::function<void()> done);
+    bool shuttingDown() const { return m_shuttingDown; }
     MemoryStore &memory() { return m_memory; }
     SkillStore &skills() { return m_skills; }
     AgentStore &agents() { return m_agents; }
@@ -281,6 +285,11 @@ public:
     AgentDesktopInfo wakeDesktopForViewer(const QString &sessionId, QString *error = nullptr);
     void setDeviceDesktopViewing(const QString &sessionId, bool active);
     Response dispatchDesktopRelay(QWebSocket *client, const Request &req);
+
+    // Personal computers: authenticated human control, separate from physical-screen takeover.
+    static bool isPersonalDesktopMethod(const QString &method);
+    Response dispatchPersonalDesktop(QWebSocket *client, const Request &req);
+    bool desktopUserControlled(const QString &sessionId) const;
 
     // Create a session row + live brain (shared with handleSessionCreate). On
     // success returns the new session id; on failure returns empty and sets
@@ -1214,11 +1223,27 @@ private:
     QJsonObject m_toolPins;                             // "server/tool" -> {schema_hash, approved_at, state}
     void startGateway();
     void onGatewayConnection();
+    void notifyGatewayToolsChanged(const QString &sessionId = {});
+    QHash<QString, QList<QPointer<QTcpSocket>>> m_gatewaySubscribers;
     QJsonObject gatewayHandle(const QString &sessionId, const QJsonObject &rpc,
                               const std::function<void(const QJsonObject &)> &reply,
                               const ApprovalRow *continuation = nullptr);
     McpServerRow resolveMcpUpstream(McpServerRow server) const;
     std::optional<McpServerRow> gatewayDesktop(const QString &sessionId, const QString &key);
+    bool authorizeDesktopNetwork(const QString &sid, const QUrl &url, const CanonicalAction &basis);
+    QByteArray desktopEngineGrant(const QString &sid, const QString &tool, const QJsonObject &args, const QJsonObject &context = {}) const;
+    void ensureGatewayDesktopAsync(const QString &sessionId, std::function<void(bool, const QString &)> done);
+    Response callGatewayDesktop(const SessionRow &row, const QString &tool, QJsonObject args,
+                                const std::function<void(const Response &)> &complete,
+                                const ActionRow *execution = nullptr, const QJsonObject *context = nullptr);
+    void gatewayDesktopRpc(const QString &sid, const QString &tool, const QJsonObject &args,
+                           const QString &actionId, const std::function<void(const Response &)> &complete, const QJsonObject &browserContext = {});
+    QJsonArray desktopToolMatrix();
+    Response callGatewayPhoneTool(const SessionRow &row, const QString &tool, const QJsonObject &args, const ActionRow *execution = nullptr);
+    Response callGatewayWorkerTool(const SessionRow &row, const QString &tool, const QJsonObject &args, const ActionRow *execution = nullptr);
+    QHash<QString, std::function<void()>> m_desktopCallCancels;
+    QHash<QString, QString> m_desktopCallSessions;
+    QHash<QString, QJsonObject> m_desktopTaskOrigins;
     bool gatewayTeamAllowed(const SessionRow &row);
     bool isManagedNativeWorker(const SessionRow &row) const;
     QString nativeCompanionId(const SessionRow &row);
@@ -1294,7 +1319,7 @@ private:
     std::optional<ApprovalRow> recentApprovalExecution(const QString &sessionId, const QString &requestHash,
                                                        const QString &actionHash);
     Response renderChatWidget(const SessionRow &row, const QJsonObject &args);
-    Response shareDesktopScreenshot(const SessionRow &row, const QJsonObject &args);
+    Response shareDesktopScreenshot(const SessionRow &row, const QJsonObject &args, const McpCallResult *capture = nullptr);
     void updateChatWidgetViews();
     QJsonValue coreWidgetMetric(const QString &metric);
     QJsonObject coreResourceSummary();
@@ -1471,7 +1496,19 @@ private:
 
     // Wave 5: per-coworker(agent) nested desktops + their bound engines.
     AgentDesktop m_agentDesktops{AgentDesktop::Options{.daemonControlPort = m_config.controlPort}};
+    bool m_shuttingDown = false;
     DesktopRelay m_desktopRelay{this};
+    struct PersonalDesktopControl {
+        QPointer<QWebSocket> client;
+        QString actor;
+        int port = 0;
+        QString bearer;
+        QString swaysock;
+        QString sessionId;
+        bool ready = false;
+        bool busy = false;
+    };
+    QHash<QString, PersonalDesktopControl> m_personalDesktopControl;
     // sessionId set: real-session take-over currently active (overlay shown).
     QSet<QString> m_takeOverActive;
     // Pending daemon-side gated approvals (real-screen take-over + injection gate),
@@ -1823,6 +1860,24 @@ public:
     WorkspaceAccess approvedWorkerPath(const QString &parentSession, const QString &path);
     void revalidateWorkerWorkspaces();
     QHash<QString, WorkspaceProcess> m_workerMounts;
+    void configureDesktopWorkspaces(const QString &sessionId,
+                                    std::function<void(bool, const QString &)> done = {});
+    QJsonArray desktopWorkspaceStatus(const QString &sessionId);
+    QHash<QString, QList<std::function<void(bool, const QString &)>>> m_desktopWorkspaceWaiters;
+    // E23.10: task-scoped desktop requests use the existing managed workers.
+    bool configureWorkerDesktop(const QString &sessionId, const QString &mode,
+                                const QStringList &scope, const QString &requestedCwd, QString *error);
+    std::optional<BotRow> desktopBotForSession(const SessionRow &row);
+    QString desktopOwnerForSession(const SessionRow &row);
+    QString desktopControlRefusal(const SessionRow &row);
+    QString desktopWorkerToolRefusal(const SessionRow &row, const QString &tool);
+    void ensureWorkerDesktopAsync(const SessionRow &row, std::function<void(bool, const QString &)> done);
+    void releaseWorkerDesktop(const QString &sessionId);
+    void sweepWorkerDesktopLeases();
+    DesktopLease m_workerDesktopLeases;
+    QSet<QString> m_workerDesktopQuiescent;
+    QSet<QString> m_workerDesktopReleasing;
+    QTimer *m_workerDesktopLeaseTimer = nullptr;
     struct WsSha { qint64 size = 0; qint64 mtime = 0; QString sha; QByteArray version; };
     QHash<QString, WsSha> m_wsShaCache;          // abs path -> last hash (workspace.manifest)
     QString cachedSha(const QString &abs, const QFileInfo &fi);

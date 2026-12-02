@@ -32,7 +32,7 @@ Environment=JARVIS_ROLE=server
 Environment=CINDRO_DESKTOP_BUDGETS=delegated
 # Keep the daemon apart from its limited desktop groups. The daemon places
 # each compositor and its children in one sibling cgroup before running them.
-Delegate=cpu memory
+Delegate=cpu memory pids
 DelegateSubgroup=daemon
 # Headless: no display; per-bot desktops are nested headless Sway (ADR 0001) and
 # need a private runtime dir, which a system service does not get from logind.

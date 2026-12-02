@@ -893,8 +893,12 @@ Response ControlServer::dispatchTeam(const Request &req, bool fromNativeGateway)
             }
         if (!m_team.upsertBot(*b))
             return fail(QStringLiteral("store_error"), m_team.lastError());
-        if (p.contains(QStringLiteral("trust_domain")))
+        if (p.contains(QStringLiteral("trust_domain"))) {
             revalidateAgentDesktopBindings();
+            for (const auto &session : m_store.list())
+                if (m_agentDesktops.info(session.id).up || m_agentDesktops.info(session.id).suspended)
+                    configureDesktopWorkspaces(session.id);
+        }
         broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), b->id}});
         return ok(b->toJson());
     }
@@ -969,12 +973,42 @@ Response ControlServer::dispatchTeam(const Request &req, bool fromNativeGateway)
         if (!arch)
             schedulePhoneIdentitySync();
         if (arch) {
+            // Archiving revokes execution as well as future tool admission.
+            // Retain persistent profiles/files while stopping every owned session.
+            QSet<QString> archivedSessions;
+            for (const QString &sid : m_team.sessionsForBot(b->id)) archivedSessions.insert(sid);
+            // A parent can be idle while descendants are still running. Scan
+            // explicitly instead of depending on cancelSession's active brain.
+            const auto descendantRows = m_store.list();
+            bool discovered = true;
+            while (discovered) {
+                discovered = false;
+                for (const auto &child : descendantRows) {
+                    if (archivedSessions.contains(child.parentSessionId) && !archivedSessions.contains(child.id)) {
+                        archivedSessions.insert(child.id);
+                        discovered = true;
+                    }
+                }
+            }
+            for (const QString &sid : archivedSessions) {
+                cancelSession(sid, nullptr);
+                releaseWorkerDesktop(sid);
+#ifdef Q_OS_LINUX
+                m_agentDesktops.revokeNetwork(sid);
+#endif
+                if (!m_workerDesktopReleasing.contains(sid)) m_agentDesktops.releaseSession(sid);
+                notifyGatewayToolsChanged(sid);
+            }
             // Archive lifecycle (TEAM_DESIGN §9): grants revoked; memories stay.
             m_policy.revokeAgentGroup(b->slug.isEmpty() ? b->name : b->slug, QStringLiteral("*"));
             for (const auto &group : {QStringLiteral("ci"), QStringLiteral("dev"), QStringLiteral("school"),
                                       QStringLiteral("business"), QStringLiteral("lab"), QStringLiteral("production")})
                 m_policy.revokeAgentGroup(b->id, QStringLiteral("fleet:") + group);
         }
+        // Outgoing shares of an archived owner also lose OS visibility.
+        for (const auto &session : m_store.list())
+            if (m_agentDesktops.info(session.id).up || m_agentDesktops.info(session.id).suspended)
+                configureDesktopWorkspaces(session.id);
         m_audit.record(m, true, QStringLiteral("medium"), b->name);
         broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), b->id}});
         return ok(QJsonObject{{QStringLiteral("ok"), true}});

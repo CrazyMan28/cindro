@@ -142,8 +142,8 @@ Rectangle {
                                 Text { Layout.fillWidth: true; text: (bp.ident.name || "Its") + "’s computer"; color: Tokens.fg; elide: Text.ElideRight
                                        font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
                                 Text { Layout.fillWidth: true; elide: Text.ElideRight
-                                       text: deskThumb.live ? "Awake · streaming" : (bp.panel.computer && bp.panel.computer.state === "awake"
-                                             ? "Awake" + (bp.panel.computer.app ? " · " + bp.panel.computer.app : "") : "Asleep")
+                                       text: !bridge.connected ? "Offline" : deskThumb.live ? "Live · Cindro Core"
+                                             : bp.panel.computer && bp.panel.computer.state ? bp.panel.computer.state.replace("_", " ") : "No live preview"
                                        color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
                             }
                             BotDeskThumb { id: deskThumb; botId: bp.botId; active: bp.visible && bp.tab === "activity"

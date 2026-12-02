@@ -167,7 +167,7 @@ public:
     QString sessionId() const { return m_sessionId; }
     QString status() const { return m_status; }
     QString agentMode() const { return m_agentMode; }
-    bool browserReady() const { return m_connected && !m_remoteMode && m_browserPort > 0 && !m_browserBearer.isEmpty(); }
+    bool browserReady() const { return m_connected && !m_sessionId.isEmpty(); }
     QString coworkerSessionId() const { return m_coworkerSessionId; }
     bool driving() const { return m_driving; }
     bool mirroring() const { return m_mirroring; }
@@ -682,6 +682,8 @@ public:
     // The desktop never embeds QtWebEngine; it drives the engine's browser tools
     // over the per-session computer-use engine and renders the returned screenshot.
     // browser.status -> browserStatus(url,title,canBack,canForward).
+    Q_INVOKABLE void personalDesktopCall(const QString &method, const QString &botId, const QVariantMap &arguments = {});
+    Q_INVOKABLE void browserOperation(const QString &operation, const QVariantMap &arguments = {});
     Q_INVOKABLE void browserStatus();
     // browser.navigate{url}; browser.back/forward/reload; refreshes status+shot.
     Q_INVOKABLE void browserNavigate(const QString &url);
@@ -826,6 +828,7 @@ public:
     // Ref-counted: every watcher calls watchBotDesktop(id, true) / (id, false).
     Q_INVOKABLE void watchBotDesktop(const QString &botId, bool on, bool wake = false);
     Q_INVOKABLE bool botDesktopUp(const QString &botId) const;
+    Q_INVOKABLE void setBotDesktopQuality(const QString &botId, int width, int fps);
 
     // ---- Generative widgets (CANVAS page) ----------------------------------
     // "Pop out" a rendered widget into a standalone frameless always-on-top
@@ -1129,7 +1132,9 @@ signals:
     // Latest browser screenshot as a base64 PNG (no data: prefix).
     void browserShot(const QString &b64Png);
     void browserRequestFailed(const QString &operation, const QString &message);
+    void personalDesktopResult(const QString &botId, const QString &method, const QVariantMap &result, const QString &error);
     void browserSnapshotReady(const QVariantList &nodes);
+    void browserTabsReady(const QVariantList &tabs);
 
     // ---- Sub-agent tree -----------------------------------------------------
     // Flattened, ordered tree rows: {id,title,brain,status,depth,parent}.
@@ -1424,6 +1429,7 @@ private:
         qint64 relayLastFrame = 0;
         int relayPending = 0;
         bool relayLive = false;
+        int liveWidth = 960, liveFps = 4;
         QTimer *timer = nullptr;
         QPointer<QNetworkReply> reply;
         int seq = 0, refs = 0, wakeRefs = 0, idleTicks = 0;
@@ -1451,6 +1457,7 @@ private:
     QTimer *m_frameTimer = nullptr;
     QString m_videoBase;     // engine base url, e.g. http://127.0.0.1:8810
     QString m_videoBearer;   // cached computer-use bearer (from config.yaml)
+    int m_browserTabId = -1;
     int m_browserPort = 0;
     QString m_browserBearer;
     quint64 m_browserEndpointGeneration = 0;

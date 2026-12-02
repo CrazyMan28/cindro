@@ -153,6 +153,9 @@ Item {
                 function onTeamChanged() {
                     if (bridge.connected && companionTools.expanded) companionTools.refresh()
                 }
+                function onPolicyChanged() {
+                    if (bridge.connected && companionTools.expanded) companionTools.refresh()
+                }
             }
             RowLayout {
                 Layout.fillWidth: true

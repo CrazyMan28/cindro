@@ -135,7 +135,8 @@ QStringList CodexBrain::nativeExecOverrides(const Options &o)
     if (!o.nativeExec || o.sandboxMode == QStringLiteral("read-only"))
         overrides << QStringLiteral("features.shell_tool=false")
                   << QStringLiteral("include_apply_patch_tool=false")
-                  << QStringLiteral("features.unified_exec=false");
+                  << QStringLiteral("features.unified_exec=false")
+                  << QStringLiteral("features.view_image=false");
     return overrides;
 }
 

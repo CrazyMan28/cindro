@@ -14,6 +14,7 @@ public:
     explicit DesktopPool(int limit = 0) : m_limit(limit) {}
 
     void setLimit(int limit) { m_limit = limit; }
+    int limit() const { return m_limit; }
     // nullopt means no eligible slot. An empty string means no eviction needed.
     std::optional<QString> evictionFor(const QString &owner, const QSet<QString> &protectedOwners) const;
     void awake(const QString &owner);

@@ -57,7 +57,8 @@ jobs:
             python3 python3-pip python3-devel python3-pytest python3-websockets python3-cryptography python3-pynacl \
             desktop-file-utils fuse fuse-libs xcb-util-cursor \
             mesa-libGL-devel mesa-libEGL-devel unzip \
-            chromium age openssl ShellCheck
+            chromium sway grim foot wl-clipboard wayland-devel libxkbcommon-devel \
+            xkeyboard-config dejavu-sans-fonts dejavu-sans-mono-fonts age openssl ShellCheck
 
       - name: Verify toolchain
         run: |
@@ -65,6 +66,9 @@ jobs:
           test -d /usr/lib64/cmake/Qt6 && echo "Qt6 + toolchain present"
 
       - uses: actions/checkout@v4
+
+      - name: Built-in desktop tool catalog is current
+        run: env -u PYTHONPATH python3 scripts/generate_desktop_catalog.py --check
 
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -103,15 +107,24 @@ jobs:
           CINDRO_TEST_JARVISD: build/daemon/jarvisd
         run: python3 -m pytest packaging/tests -q -p no:cacheprovider
 
-      # chromium (above) lets computer-use/tests/test_browser_vm_chromium.py run the
-      # REAL extension against fake VM consoles (it skips when no browser exists).
+      # Require the real Chromium/extension regression against fixture pages.
+      # This browser-only lab is separate from OS-isolation acceptance.
       - name: Engine pytest (regression gate)
         env:
           CINDRO_TEST_CHROMIUM: /usr/bin/chromium-browser
+          CINDRO_REQUIRE_BROWSER_LAB: "1"
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install -e ./computer-use
           python3 -m pytest computer-use/tests -q
+
+      - name: Real Sway capture and input (required, unprivileged compositor)
+        env:
+          PYTHONPATH: ""
+        run: |
+          useradd --create-home cindro-test
+          runuser -u cindro-test -- env CINDRO_REQUIRE_DESKTOP_STACK=1 \
+            python3 -m pytest computer-use/tests/test_video_source.py -q -p no:cacheprovider
 
   # ---------------------------------------------------------------------------
   # Redesign gates (E01/E02). Small, independent jobs; the build-test job above is unchanged.

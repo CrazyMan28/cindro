@@ -19,6 +19,7 @@ function openManagedSocket(port, token) {
   };
   sock.onmessage = (event) => onCommand(sock, event.data);
   sock.onclose = () => {
+    cancelSocketCommands(sock).catch(() => {});
     if (managedSockets.get(port)?.sock === sock) managedSockets.delete(port);
     setBadge([...managedSockets.values()].some(({ sock }) => sock.readyState === WebSocket.OPEN));
   };

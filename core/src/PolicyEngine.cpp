@@ -324,7 +324,7 @@ QString PolicyEngine::toolGroup(const QString &t)
         return QStringLiteral("calendar");
     if (t.startsWith(QStringLiteral("browser")))
         return QStringLiteral("browser");
-    if (t.startsWith(QStringLiteral("shell")) || t.startsWith(QStringLiteral("terminal")) || t == QStringLiteral("exec"))
+    if (t.startsWith(QStringLiteral("shell")) || t.startsWith(QStringLiteral("terminal")) || t.startsWith(QStringLiteral("bg.")) || t == QStringLiteral("exec"))
         return QStringLiteral("terminal");
     if (t.startsWith(QStringLiteral("claude")))
         return QStringLiteral("claude");
@@ -337,6 +337,21 @@ QString PolicyEngine::toolGroup(const QString &t)
 
 bool PolicyEngine::isMutation(const QString &tool)
 {
+    // These are observations in the actual desktop engine. In particular a
+    // DOM snapshot is not a filesystem snapshot operation.
+    static const QSet<QString> desktopReads{QStringLiteral("session.info"), QStringLiteral("desktop.screenshot"),
+        QStringLiteral("window.list"), QStringLiteral("app.list"), QStringLiteral("workspace.list"),
+        QStringLiteral("clipboard.get"), QStringLiteral("browser.status"), QStringLiteral("browser.tabs"),
+        QStringLiteral("browser.snapshot"), QStringLiteral("browser.screenshot"), QStringLiteral("browser.console"),
+        QStringLiteral("browser.downloads"), QStringLiteral("browser.visual_inspect"), QStringLiteral("bg.status"),
+        QStringLiteral("bg.logs"), QStringLiteral("bg.list"), QStringLiteral("bg.wait"),
+        QStringLiteral("lsp.diagnostics"), QStringLiteral("lsp.server_status")};
+    if (desktopReads.contains(tool))
+        return false;
+    if (tool == QStringLiteral("type.text") || tool == QStringLiteral("phone.notify_user") ||
+        tool == QStringLiteral("phone.call_user") || tool == QStringLiteral("phone.twilio_call_and_wait") ||
+        tool == QStringLiteral("phone.device_sms") || tool == QStringLiteral("phone.twilio_sms"))
+        return true;
     // Judge the VERB, not the tool group: "outpost.logs" is a read even though
     // "outpost" contains "post".
     const QString t = tool.contains(QLatin1Char('.')) ? tool.section(QLatin1Char('.'), 1) : tool;
@@ -348,24 +363,31 @@ bool PolicyEngine::isMutation(const QString &tool)
                "comment|reply|push|commit|update|remove|rename|drop|wipe|destroy|click|type|press|"
                "fill|pay|transfer|purchase|buy|reboot|shutdown|close|archive|revoke|add|invite|"
                "share|publish|schedule|cancel|approve|patch|put|run|spawn|forward|reset|format|"
-               "uninstall|grant|unlock|login|sign|provision|destroy|rollback|snapshot|migrate|resize|clone",
+               "uninstall|grant|unlock|login|sign|provision|destroy|rollback|snapshot|migrate|resize|clone|"
+               "navigate|activate|launch|calibrate|drag|scroll|select|eval|cdp|download|tab_new|mouse_down|mouse_up|input_release|authenticate",
                t);
 }
 
 bool PolicyEngine::isRoutine(const QString &t)
 {
+    if (t == QStringLiteral("session.info") || t == QStringLiteral("desktop.screenshot") ||
+        t == QStringLiteral("browser.tabs") || t == QStringLiteral("browser.snapshot") ||
+        t == QStringLiteral("browser.screenshot") || t == QStringLiteral("browser.console") ||
+        t == QStringLiteral("browser.downloads") || t == QStringLiteral("browser.visual_inspect") ||
+        t == QStringLiteral("lsp.diagnostics") || t == QStringLiteral("lsp.server_status") || t == QStringLiteral("bg.wait"))
+        return true;
     return has("^laptop\\.files\\.(read|list)$|^laptop\\.desktop\\.open$|^file\\.read$|"
                "\\.(read|list|get|logs|metrics|search|status|diff)$|^phone\\.torch|^tests\\.run|"
                "^github\\.actions\\.rerun|^github\\.review\\.request|^worktree\\.edit|^skill\\.draft|"
                "^browser\\.(open|read)|^claude_session_(start|send)|^memory\\.(add|search)|"
-               "^file\\.write$|^vault\\.autofill$|^memory\\.(timeline|expand)$|^context\\.budget$|"
+               "^file\\.write$|^vault\\.autofill$|^memory\\.(timeline|expand)$|^context\\.budget$|^agent\\.(status|result)$|"
                "^inbox\\.thread$|^workspace\\.sync_status$|^calendar\\.event\\.suggest$|^widget\\.render$|^fleet\\.route$",
                t);
 }
 
 bool PolicyEngine::supportsNativeStandingGrant(const QString &t)
 {
-    return t == QStringLiteral("workspace.write") || StandingGrant::normalizedTool(t) == QStringLiteral("calendar.event.create") ||
+    return t == QStringLiteral("workspace.write") || t == QStringLiteral("browser.origin.access") || StandingGrant::normalizedTool(t) == QStringLiteral("calendar.event.create") ||
            t == QStringLiteral("checkin.create") || t == QStringLiteral("checkin.update") ||
            t == QStringLiteral("checkin.remove");
 }
@@ -467,11 +489,15 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     const bool isUser = a.actor == QStringLiteral("you") || a.actorKind == QStringLiteral("user");
     const bool scopedTeam = a.scopedTeamOperation &&
         (t == QStringLiteral("inbox.send") || t == QStringLiteral("inbox.ack"));
-    const bool scopedNative = a.verifiedNativeScope &&
-        (t == QStringLiteral("memory.add") || t == QStringLiteral("memory.edit") ||
+    const bool scopedDesktop = a.verifiedDesktopScope && !a.verifiedBotId.isEmpty() &&
+        a.target == QStringLiteral("desktop:agent") &&
+        !has("shell|exec|bash|terminal|powershell|bg\\.start|browser\\.(eval|cdp)|upload|desktop\\.reset", t);
+    const bool scopedNative = scopedDesktop || (a.verifiedNativeScope &&
+        (t == QStringLiteral("desktop.wake") || t == QStringLiteral("phone.notify_user") || t == QStringLiteral("agent.start") || t == QStringLiteral("agent.send") || t == QStringLiteral("agent.stop") ||
+         t == QStringLiteral("memory.add") || t == QStringLiteral("memory.edit") ||
          t == QStringLiteral("workspace.write") || t == QStringLiteral("workspace.build.run") ||
          t == QStringLiteral("workspace.test.run") || t == QStringLiteral("github.pr.create") || t == QStringLiteral("checkin.create") ||
-         t == QStringLiteral("reminder.create"));
+         t == QStringLiteral("reminder.create")));
 
     // ---- 1. platform -----------------------------------------------------
     if (ctx.policyDown)
@@ -525,7 +551,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         if (grant == QStringLiteral("n"))
             return make(a, ctx, "deny", "hard_deny", QStringLiteral("This bot isn’t granted %1").arg(g), QStringLiteral("GRANT"));
     }
-    if (ctx.takeoverActors.contains(a.actor) && has("^(browser|desktop|terminal)", t))
+    if (ctx.takeoverActors.contains(a.actor) && has("^(browser|desktop|terminal|mouse|key|type|clipboard|window|workspace|app|bg|lsp)", t))
         return make(a, ctx, "deny", "hard_deny", QStringLiteral("You’re driving this desktop; the bot is paused"), QStringLiteral("TAKEOVER"));
     if (t.startsWith(QStringLiteral("laptop."))) {
         if (!ctx.laptopOnline)
@@ -632,7 +658,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         return make(a, ctx, "allow", "routine", QStringLiteral("Routine and inside the task’s scope"), QStringLiteral("ALLOW-routine"));
     // The agent's OWN isolated nested desktop (never the user's screen): UI work
     // there is routine; shell / exec there still asks.
-    if (a.target == QStringLiteral("desktop:agent") && !has("shell|exec|bash|terminal|powershell|bg\\.start|run_command", t))
+    if (scopedDesktop)
         return make(a, ctx, "allow", "routine", QStringLiteral("Inside the agent’s own isolated desktop"), QStringLiteral("ALLOW-agent-desktop"));
     if (isUser && !mutation)
         return make(a, ctx, "allow", "routine", QStringLiteral("You did it yourself"), QStringLiteral("ALLOW-user"));

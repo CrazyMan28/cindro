@@ -612,7 +612,12 @@ apply_app() {
   # (found in the fedora:44 run: "jarvisd: Permission denied" as cindro). Root keeps ownership.
   run chmod -R u+rwX,go+rX,go-w "$(p "$OPT/app-$ver")" || return 1
   run ln -sfn "app-$ver" "$(p "$OPT/app")" || return 1
-  [ "$DRY_RUN" -eq 1 ] || printf '%s\n' "$ver" > "$(app_version_file)"
+  if [ "$DRY_RUN" -ne 1 ]; then
+    printf '%s\n' "$ver" > "$(app_version_file)" || return 1
+    # This nonsecret marker is part of the service-readable installation, even
+    # when the invoking administrator uses a restrictive umask.
+    chmod 0644 "$(app_version_file)" || return 1
+  fi
 }
 
 fetch_release_appimage() { # tag dest — private repo: token from $CINDRO_GITHUB_TOKEN_FILE (0600), never argv
@@ -634,6 +639,7 @@ mktemp_auth_header() { local f; f="$(mktemp)"; chmod 600 "$f"; printf 'Authoriza
 SUPPORT=(
   "packaging/cindro-core/claude-guard.sh $OPT/bin/claude-guard 0755"
   "packaging/cindro-core/headless-desktop.sh $OPT/bin/cindro-headless-desktop 0755"
+  "packaging/cindro-core/desktop-sandbox.py $OPT/bin/cindro-desktop-sandbox 0755"
   "packaging/cindro-core/syncthing-init.py $OPT/bin/cindro-syncthing-init 0755"
   "packaging/cindro-core/sway-headless.conf $OPT/share/sway-headless.conf 0644"
   "packaging/cindro-core/cindro-pair.py $OPT/bin/cindro-pair 0755"

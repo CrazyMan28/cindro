@@ -133,8 +133,9 @@ def test_find_root_git_marker(tmp_path):
     assert lsp_manager._find_root(str(f)) == str(tmp_path.resolve())
 
 
-def test_find_root_falls_back_to_file_dir(tmp_path):
-    # A directory with no markers anywhere up-tree (/tmp has none) -> the file dir.
+def test_find_root_falls_back_to_file_dir(tmp_path, monkeypatch):
+    # Make the no-marker precondition independent of the runner's parent dirs.
+    monkeypatch.setattr(lsp_manager, "_ROOT_MARKERS", (".cindro-test-absent-project-marker",))
     sub = tmp_path / "loose"
     sub.mkdir()
     f = sub / "x.py"

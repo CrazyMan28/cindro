@@ -5,6 +5,9 @@
 #include <QFile>
 #include <QTcpServer>
 #include <QTemporaryDir>
+#include <QEventLoop>
+#include <QTimer>
+#include <QElapsedTimer>
 
 #include <cstdio>
 
@@ -92,6 +95,64 @@ HTTPServer(("127.0.0.1", int(os.environ["COMPUTER_USE_PORT"])), Handler).serve_f
 
     AgentDesktop manager(options);
     QString error;
+    {
+        QEventLoop wait;
+        QTimer heartbeat;
+        heartbeat.setInterval(10);
+        int ticks = 0, completed = 0;
+        qint64 engine = 0;
+        QObject::connect(&heartbeat, &QTimer::timeout, &wait, [&] { ++ticks; });
+        heartbeat.start();
+        const auto done = [&](AgentDesktopInfo info, QString failure) {
+            check(info.up && failure.isEmpty(), "asynchronous subscribers both receive readiness");
+            check(!engine || engine == info.enginePid, "concurrent subscribers share one engine startup");
+            engine = info.enginePid;
+            if (++completed == 2) wait.quit();
+        };
+        manager.ensureForBotAsync("async-shared", "bot-async", "personal", done);
+        manager.ensureForBotAsync("async-shared", "bot-async", "personal", done);
+        QTimer::singleShot(5000, &wait, &QEventLoop::quit);
+        wait.exec();
+        check(completed == 2 && ticks > 0, "startup leaves the main event loop responsive");
+        manager.releaseSession("async-shared");
+    }
+    {
+        QEventLoop wait;
+        bool canceled = false;
+        manager.ensureForBotAsync("async-cancel", "bot-cancel", "personal",
+            [&](AgentDesktopInfo info, QString failure) {
+                canceled = !info.up && failure.contains(QStringLiteral("cancel"));
+                wait.quit();
+            });
+        QTimer::singleShot(0, &manager, [&] {
+            check(manager.stopOwner("async-cancel"), "stopOwner cancels startup before its compositor exists");
+        });
+        QTimer::singleShot(5000, &wait, &QEventLoop::quit);
+        wait.exec();
+        check(canceled && !manager.has("async-cancel"), "cancellation interrupts pending startup");
+        manager.releaseSession("async-cancel");
+    }
+    {
+        QEventLoop wait;
+        int completed = 0;
+        bool followerCanceled = false;
+        manager.ensureForBotAsync("async-owner-leader", "bot-follow", "personal",
+            [&](AgentDesktopInfo info, QString failure) {
+                check(info.up && failure.isEmpty(), "owner leader completes while follower is canceled");
+                if (++completed == 2) wait.quit();
+            });
+        manager.ensureForBotAsync("async-owner-follower", "bot-follow", "personal",
+            [&](AgentDesktopInfo info, QString failure) {
+                followerCanceled = !info.up && failure.contains(QStringLiteral("cancel"));
+                if (++completed == 2) wait.quit();
+            });
+        manager.releaseSession("async-owner-follower");
+        QTimer::singleShot(5000, &wait, &QEventLoop::quit);
+        wait.exec();
+        check(completed == 2 && followerCanceled && !manager.has("async-owner-follower"),
+              "canceled same-owner follower cannot create an engine after leader readiness");
+        manager.releaseSession("async-owner-leader");
+    }
     const auto first = manager.ensureForBot("session-first", "bot-a", "personal", &error);
     check(first.up, "first session provisions a desktop");
     const auto second = manager.ensureForBot("session-second", "bot-a", "personal", &error);
@@ -153,5 +214,18 @@ HTTPServer(("127.0.0.1", int(os.environ["COMPUTER_USE_PORT"])), Handler).serve_f
           "resume keeps the original compositor and its windows");
     check(restarted.info("test-c").suspended && restarted.info("test-b").up,
           "resuming takes a slot and leaves protected desktops awake");
+    restarted.teardownAll();
+    manager.teardownAll();
+    QElapsedTimer shutdown; shutdown.start();
+    bool running = false;
+    do {
+        QEventLoop drain;
+        QTimer::singleShot(20, &drain, &QEventLoop::quit);
+        drain.exec();
+        running = false;
+        for (auto *process : app.findChildren<QProcess *>())
+            running |= process->state() != QProcess::NotRunning;
+    } while (running && shutdown.elapsed() < 2000);
+    check(!running, "all fixture process groups terminate without blocking the event loop");
     return failures != 0;
 }

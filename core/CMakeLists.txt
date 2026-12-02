@@ -88,9 +88,11 @@ add_library(jarvis-core STATIC
     src/WorkspaceRegistry.cpp
     src/FleetRouter.cpp
     src/DesktopPool.cpp
+    src/DesktopLease.cpp
     src/FileBroker.cpp
     src/WorkspaceProcess.cpp
     src/WorkspaceRecipe.cpp
+    src/DesktopWorkspace.cpp
     src/SyncManager.cpp
     src/VoiceService.cpp
     src/VoiceProvider.cpp
@@ -661,6 +663,10 @@ add_executable(desktop_pool_test tests/desktop_pool_test.cpp)
 target_link_libraries(desktop_pool_test PRIVATE jarvis-core)
 add_test(NAME desktop_pool_test COMMAND desktop_pool_test)
 
+add_executable(desktop_lease_test tests/desktop_lease_test.cpp)
+target_link_libraries(desktop_lease_test PRIVATE jarvis-core)
+add_test(NAME desktop_lease_test COMMAND desktop_lease_test)
+
 add_executable(workspace_excludes_test tests/workspace_excludes_test.cpp)
 target_link_libraries(workspace_excludes_test PRIVATE jarvis-core)
 add_test(NAME workspace_excludes_test COMMAND workspace_excludes_test)
@@ -671,6 +677,9 @@ if(UNIX)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(desktop_workspace_test tests/desktop_workspace_test.cpp)
+    target_link_libraries(desktop_workspace_test PRIVATE jarvis-core)
+    add_test(NAME desktop_workspace_test COMMAND desktop_workspace_test)
     add_executable(workspace_process_test tests/workspace_process_test.cpp)
     target_link_libraries(workspace_process_test PRIVATE jarvis-core)
     add_test(NAME workspace_process_test COMMAND workspace_process_test)

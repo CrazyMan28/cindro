@@ -57,6 +57,7 @@ public:
     bool hasContinuationWork(const QString &session);
     bool queue(const ActionRow &action, qint64 now);
     bool claim(const ActionRow &action, qint64 now);
+    bool recordProgress(const QString &id, const QJsonObject &result, qint64 now);
     bool finish(const ActionRow &action, const QString &status, const QJsonObject &result,
                 const QString &error, qint64 now);
     QVector<ActionRow> recover(qint64 now);

@@ -11,14 +11,14 @@ from pathlib import Path
 import struct
 import time
 
-from PIL import Image
+from PIL import Image, ImageStat
 from nacl.signing import SigningKey
 
 from remote_client_smoke import client_connect
 from smoke_lib import Daemon, control, find_jarvisd, finish, ok, pair_device
 
 
-async def read_frame(socket, target, *, legacy=False, timeout=15):
+async def read_frame(socket, target, *, legacy=False, timeout=15, dominant_channel=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         raw = await asyncio.wait_for(socket.recv(), deadline - time.monotonic())
@@ -37,6 +37,11 @@ async def read_frame(socket, target, *, legacy=False, timeout=15):
         with Image.open(io.BytesIO(jpeg)) as image:
             assert image.format == "JPEG"
             image.load()
+            if dominant_channel is not None:
+                mean = ImageStat.Stat(image.convert("RGB")).mean
+                assert mean[dominant_channel] - max(value for channel, value in enumerate(mean)
+                                                    if channel != dominant_channel) > 20, (
+                    "Stream pixels do not belong to the expected bot's visible fixture", mean)
             return image.width, image.height
     raise RuntimeError("no decoded desktop frame")
 
@@ -78,6 +83,13 @@ async def verify(daemon):
                                    timeout=60)
         assert "__error__" not in created, created
         session = created.get("id") or created["session_id"]
+        deadline = time.monotonic() + 75
+        while time.monotonic() < deadline:
+            ready = await admin.call("agent_desktop.info", {"session_id": session})
+            if ready.get("up"):
+                break
+            await asyncio.sleep(.1)
+        assert ready.get("up"), ready
         remote = await call("agent_desktop.info", {"session_id": session})
         ok("bearer" not in remote and "mcp_url" not in remote and "video_frame" not in remote,
            "Paired clients receive no engine endpoint or bearer")
@@ -118,9 +130,11 @@ async def verify(daemon):
         first_desk, second_desk = await asyncio.gather(*(
             admin.call("agent_desktop.info", {"session_id": sid}) for sid in (session, second_session)
         ))
-        assert first_desk["desk_id"] == second_desk["desk_id"] and first_desk["port"] != second_desk["port"], (
-            "Expected the two session engines to share one compositor"
-        )
+        assert first_desk["desk_id"] == second_desk["desk_id"], "Expected one bot's conversations to share its compositor"
+        first_scope = await admin.call("mcp.gateway.token", {"session_id": session})
+        second_scope = await admin.call("mcp.gateway.token", {"session_id": second_session})
+        assert first_scope["url"] != second_scope["url"] and first_scope["token"] != second_scope["token"], (
+            "Conversations must have distinct scoped gateway identities")
         watches = [(await call("desktop.watch", {"session_id": sid, "mode": "live"}))["watch_id"]
                    for sid in (session, second_session)]
         try:
@@ -143,7 +157,7 @@ async def verify(daemon):
                                                          "agent": bot["slug"], "title": name}, timeout=60)
             active_sessions.append(created["session_id"])
         sleeping = await admin.call("agent_desktop.info", {"session_id": session})
-        assert sleeping.get("__error__", {}).get("code") == "no_agent_desktop", "Expected the oldest desktop to be asleep"
+        assert not sleeping.get("up"), "Expected the oldest desktop to be asleep"
         for active_session in active_sessions:
             active = await call("agent_desktop.info", {"session_id": active_session})
             assert active["up"] and active["desk_id"] != first_desk["desk_id"], active
@@ -154,7 +168,7 @@ async def verify(daemon):
             rejected = await call("desktop.watch", {"session_id": session, "mode": "live"}, error="desktop_busy")
             assert "Too many desktops" in rejected["message"], rejected
             sleeping = await admin.call("agent_desktop.info", {"session_id": session})
-            assert sleeping.get("__error__", {}).get("code") == "no_agent_desktop", "The rejected watch woke a desktop"
+            assert not sleeping.get("up"), "The rejected watch woke a desktop"
             for active_session in active_sessions:
                 assert (await call("agent_desktop.info", {"session_id": active_session}))["up"]
             ok(True, "A rejected live watch neither wakes its desktop nor suspends another")
@@ -182,10 +196,11 @@ if __name__ == "__main__":
         parser.error("a built jarvisd is required")
     engine = Path(__file__).resolve().parents[1] / "computer-use"
     lab = Daemon(binary, "cdesk-", extra_env={
-        "JARVIS_ROLE": "server", "JARVIS_ENGINE_DIR": str(engine),
+        "CINDRO_DESKTOP_ALLOW_UNMANAGED_LAB": "1", "JARVIS_ROLE": "server", "JARVIS_ENGINE_DIR": str(engine),
         "UV_PROJECT_ENVIRONMENT": str(Path(args.engine_venv).resolve()), "UV_NO_SYNC": "1",
         "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", ""),
         "QT_PLUGIN_PATH": os.environ.get("QT_PLUGIN_PATH", ""),
+        "CINDRO_DESKTOP_RUNTIME_ASSETS": os.environ.get("CINDRO_DESKTOP_RUNTIME_ASSETS", ""),
     })
     runtime = Path(lab.home) / "run"
     runtime.mkdir(mode=0o700)

@@ -57,8 +57,13 @@ def _managed_chromium_flags() -> list[str]:
     downloads = os.environ.get("JARVIS_DESKTOP_DOWNLOADS_DIR")
     if downloads:
         _seed_desktop_downloads(profile, downloads)
-    return [f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
-            "--ozone-platform=wayland", "--disable-background-mode", "--restore-last-session"]
+    flags = [f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
+             "--ozone-platform=wayland", "--disable-background-mode", "--restore-last-session"]
+    if os.environ.get("CINDRO_ISOLATED_DESKTOP") == "1":
+        # The namespace has no external interface. Only its own loopback engine
+        # bypasses the domain-filtering egress broker; Chromium's sandbox stays on.
+        flags.append("--proxy-server=http://127.0.0.1:3128")
+    return flags
 
 
 def _isolate_browser_argv(argv: list[str], *, managed_profile: bool = True) -> list[str]:

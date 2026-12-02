@@ -3,11 +3,14 @@ package com.cindro.app.ui.computer
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.graphics.graphicsLayer
 import com.cindro.app.ui.theme.LocalAppearance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,11 +37,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -67,6 +76,8 @@ fun ComputerScreen(
     val conn by viewModel.connection.collectAsStateWithLifecycle()
     val scope = rememberScope()
     val appearance = LocalAppearance.current
+    var manualText by remember(state.selected) { mutableStateOf("") }
+    LaunchedEffect(state.heldByYou) { if (!state.heldByYou) manualText = "" }
     val hasFrame = state.frame != null && state.mirroring
     val reveal by animateFloatAsState(if (hasFrame) 1f else 0f, tween(appearance.duration(260)), label = "first desktop frame")
 
@@ -94,15 +105,17 @@ fun ComputerScreen(
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                "Watch any chat's agent desktop live, drive it remotely, or take over your real screen. " +
-                    "Pick the chat below and tap Start.",
+                "View the selected bot’s computer on Cindro Core. Take control to sign in or configure an application, then return control to the bot.",
                 style = MaterialTheme.typography.bodySmall,
                 color = JarvisPalette.TextSecondary,
             )
+
+            if (state.ownerName.isNotBlank()) Text("${state.ownerName} · Cindro Core · ${state.desktopState.replace('_', ' ')}",
+                style = MaterialTheme.typography.labelMedium, color = JarvisPalette.TextSecondary)
 
             // Session selector
             if (state.sessions.isEmpty()) {
@@ -148,7 +161,9 @@ fun ComputerScreen(
                                 .fillMaxSize()
                                 .graphicsLayer { alpha = reveal }
                                 .pointerInputGestures(
-                                    onTap = { fx, fy -> viewModel.remoteTap(fx, fy) },
+                                    sourceWidth = state.sourceWidth, sourceHeight = state.sourceHeight,
+                                    onTap = { fx, fy -> if (state.inputReady) viewModel.remoteTap(fx, fy) },
+                                    onDrag = { x1, y1, x2, y2 -> if (state.inputReady) viewModel.remoteDrag(x1, y1, x2, y2) },
                                 ),
                         ) {
                             // Letterbox-fit the JPEG into the canvas, keep aspect.
@@ -176,9 +191,9 @@ fun ComputerScreen(
                             Text(when {
                                 state.connecting -> "Connecting to the desktop"
                                 state.mirroring -> "Waiting for the first frame"
-                                else -> "Desktop preview paused"
+                                else -> "Computer · ${state.desktopState.replace('_', ' ')}"
                             }, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleMedium)
-                            Text(if (state.connecting || state.mirroring) "The preview will open when the desktop is ready."
+                            Text(if (state.diagnostic.isNotBlank()) state.diagnostic else if (state.connecting || state.mirroring) "The preview will open when the desktop is ready."
                                 else "Start the preview to see the bot’s desktop.",
                                 color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
                             if ((state.connecting || state.mirroring) && !appearance.reducedMotion) {
@@ -196,6 +211,8 @@ fun ComputerScreen(
             state.error?.let {
                 Text(it, color = JarvisPalette.Error, style = MaterialTheme.typography.bodySmall)
             }
+            if (state.networkNotice.isNotBlank()) Text(state.networkNotice,
+                color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
 
             // Controls
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -231,6 +248,39 @@ fun ComputerScreen(
                 }
             }
 
+            if (state.mirroring) {
+                Text(if (state.heldByYou) (if (state.inputReady) "You control this bot computer" else "Control transfer pending") else if (state.userControl) "User controlled · bot paused" else "Bot control · view only",
+                    style = MaterialTheme.typography.labelMedium, color = JarvisPalette.TextSecondary)
+                Button(onClick = viewModel::controlDesktop, enabled = hasFrame || state.userControl) {
+                    Text(if (state.userControl) "Return control to bot" else "Control bot computer")
+                }
+                Button(onClick = viewModel::togglePreviewQuality, enabled = !state.connecting) {
+                    Text(if (state.lowBandwidth) "640 px · 2 fps (switch to standard)" else "960 px · 4 fps (use less bandwidth)")
+                }
+            }
+            if (state.usageLabel.isNotEmpty()) Text(state.usageLabel, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall)
+            if (hasFrame) {
+                Button(onClick = viewModel::loadApplications) { Text("Installed applications") }
+                if (state.applications.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(state.applications, key = { it.first }) { app ->
+                        Button(enabled = state.inputReady, onClick = { viewModel.launchApplication(app.first) }) { Text(app.second) }
+                    }
+                }
+            }
+            if (state.heldByYou) {
+                OutlinedTextField(value = manualText, onValueChange = { manualText = it },
+                    label = { Text("Type into focused application") }, modifier = Modifier.fillMaxWidth(),
+                    visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = state.inputReady)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item { Button(enabled = state.inputReady, onClick = { viewModel.remoteType(manualText); manualText = "" }) { Text("Type") } }
+                    item { Button(enabled = state.inputReady, onClick = { viewModel.remoteKey("Return") }) { Text("Enter") } }
+                    item { Button(enabled = state.inputReady, onClick = { viewModel.remoteKey("Tab") }) { Text("Tab") } }
+                    item { Button(enabled = state.inputReady, onClick = { viewModel.remoteKey("BackSpace") }) { Text("Backspace") } }
+                    item { Button(enabled = state.inputReady, onClick = { viewModel.remoteScroll(0.5f, 0.5f, 3f) }) { Text("Scroll up") } }
+                    item { Button(enabled = state.inputReady, onClick = { viewModel.remoteScroll(0.5f, 0.5f, -3f) }) { Text("Scroll down") } }
+                }
+            }
+
             Spacer(Modifier.height(4.dp))
 
             // Take over the real screen (biometric, high-risk).
@@ -258,14 +308,31 @@ fun ComputerScreen(
 @Composable
 private fun rememberScope() = androidx.compose.runtime.rememberCoroutineScope()
 
-/** Tap-to-click gesture: reports a source-normalized (0..1) coordinate. */
-private fun Modifier.pointerInputGestures(onTap: (Float, Float) -> Unit): Modifier =
-    this.pointerInput(Unit) {
-        val w = size.width.toFloat()
-        val h = size.height.toFloat()
-        detectTapGestures(
-            onTap = { offset ->
-                if (w > 0f && h > 0f) onTap(offset.x / w, offset.y / h)
+/** Touches are mapped through the image letterbox; black bars cannot receive input. */
+private fun Modifier.pointerInputGestures(
+    sourceWidth: Int, sourceHeight: Int,
+    onTap: (Float, Float) -> Unit,
+    onDrag: (Float, Float, Float, Float) -> Unit,
+): Modifier = this
+    .pointerInput(sourceWidth, sourceHeight) {
+        detectTapGestures(onTap = { offset ->
+            desktopCoordinates(size.width.toFloat(), size.height.toFloat(), sourceWidth.toFloat(), sourceHeight.toFloat(),
+                offset.x, offset.y)?.let { onTap(it.first, it.second) }
+        })
+    }
+    .pointerInput(sourceWidth, sourceHeight) {
+        var start: Pair<Float, Float>? = null
+        var end: Pair<Float, Float>? = null
+        detectDragGestures(
+            onDragStart = { offset ->
+                start = desktopCoordinates(size.width.toFloat(), size.height.toFloat(), sourceWidth.toFloat(), sourceHeight.toFloat(), offset.x, offset.y)
+                end = start
+            },
+            onDragEnd = { val first = start; val last = end; if (first != null && last != null) onDrag(first.first, first.second, last.first, last.second) },
+            onDragCancel = { start = null; end = null },
+            onDrag = { change, _ ->
+                change.consume()
+                end = desktopCoordinates(size.width.toFloat(), size.height.toFloat(), sourceWidth.toFloat(), sourceHeight.toFloat(), change.position.x, change.position.y)
             },
         )
     }

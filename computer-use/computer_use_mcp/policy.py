@@ -45,7 +45,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
-from . import ask_bus, cmd_scan, daemon_client
+from . import ask_bus, cmd_scan, daemon_client, desktop_authorization
 
 _DEFAULT_FILE = Path(
     os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")
@@ -753,6 +753,9 @@ def _plan_mode_gate(tool: str, arguments: Any) -> None:
 def authorize_tool_call(name: str, arguments: dict, *, require_decision: bool = False,
                         allow_prompt: bool = True) -> None:
     """Apply the engine's tool policy to every transport for the same action."""
+    if desktop_authorization.enabled():
+        desktop_authorization.authorize(name, arguments)
+        return
     _plan_mode_gate(name, arguments)
     decided = _decide_gate(name, arguments) if allow_prompt else _decide_gate(name, arguments, allow_prompt=False)
     if not decided:
@@ -771,6 +774,17 @@ def install(mcp) -> None:
     orig = mgr.call_tool
 
     async def gated_call_tool(name: str, arguments: dict, *args, **kwargs):
+        if desktop_authorization.enabled():
+            try:
+                request = mcp.get_context().request_context.request
+                headers = request.headers
+            except Exception as exc:
+                raise PermissionError("Core desktop authorization requires an HTTP request") from exc
+            with desktop_authorization.request_grant(headers):
+                authorize_tool_call(name, arguments)
+                from . import tools_browser
+                await tools_browser.validate_execution_context(name, arguments)
+                return _redact_result(await orig(name, arguments, *args, **kwargs))
         authorize_tool_call(name, arguments)
         return _redact_result(await orig(name, arguments, *args, **kwargs))  # E12.03
 

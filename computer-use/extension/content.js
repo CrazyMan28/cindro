@@ -9,6 +9,9 @@
   let gen = 0;
   let nativeRefs = new Map();
   let refs = new Map(); // "e3" -> WeakRef<Element>
+  const documentId = crypto.getRandomValues(new Uint32Array(4)).join("-");
+  const targetIds = new WeakMap();
+  let nextTargetId = 0;
 
   const INTERACTIVE = [
     "a[href]", "button", "input", "select", "textarea", "summary",
@@ -25,6 +28,12 @@
     return st.visibility !== "hidden" && st.display !== "none";
   }
 
+  function sensitiveField(el) {
+    return el.tagName === "INPUT" && (el.type === "password" ||
+      /(?:username|current-password|new-password|one-time-code|cc-number|cc-csc)/i.test(el.autocomplete || "") ||
+      /(?:username|pass(?:word|wd)?|secret|token|otp|mfa|verification.?code|security.?code)/i.test(`${el.name || ""} ${el.id || ""}`));
+  }
+
   function labelFor(el, includeFormValue = true) {
     const aria = el.getAttribute("aria-label");
     if (aria) return aria;
@@ -33,7 +42,7 @@
     if (ph) return ph;
     const title = el.getAttribute("title");
     if (title) return title;
-    let text = (el.innerText || (includeFormValue ? el.value : "") || "").trim().replace(/\s+/g, " ");
+    let text = (el.innerText || (includeFormValue && !sensitiveField(el) ? el.value : "") || "").trim().replace(/\s+/g, " ");
     if (!text && el.tagName === "INPUT") text = el.name || "";
     return text.slice(0, 80);
   }
@@ -77,6 +86,7 @@
       if (label) bits.push(JSON.stringify(label));
       if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
         if (el.type === "checkbox" || el.type === "radio") bits.push(`checked=${el.checked}`);
+        else if (sensitiveField(el)) bits.push("value=[REDACTED]");
         else if (el.value) bits.push(`value=${JSON.stringify(String(el.value).slice(0, 40))}`);
       }
       if (el.tagName === "SELECT") {
@@ -125,6 +135,48 @@
       return el;
     }
     throw new Error("need ref or selector");
+  }
+
+  function safeActionUrl(value) {
+    try {
+      const url = new URL(value, location.href);
+      url.username = ""; url.password = ""; url.search = ""; url.hash = "";
+      return url.href;
+    } catch (_) { return ""; }
+  }
+
+  function targetContext(p) {
+    let element;
+    if (p.selection === "document") element = document.documentElement;
+    else if (p.ref || p.selector) element = resolve(p.ref, p.selector);
+    else if (p.point) {
+      let x = p.point.x, y = p.point.y;
+      if (p.point.desktop) {
+        x -= Number(window.screenX) || 0;
+        y -= (Number(window.screenY) || 0) + Math.max(0, (Number(window.outerHeight) || innerHeight) - innerHeight);
+      }
+      element = document.elementFromPoint(x, y);
+      if (element?.closest) element = element.closest(INTERACTIVE) || element;
+    } else element = document.activeElement;
+    if (p.selection !== "document" && element?.closest) element = element.closest(INTERACTIVE) || element;
+    const unknown = !element || element === document.body || element === document.documentElement && p.selection !== "document" ||
+      ["IFRAME", "CANVAS", "OBJECT", "EMBED"].includes(element?.tagName);
+    if (element && !targetIds.has(element)) targetIds.set(element, ++nextTargetId);
+    const tag = element?.tagName?.toLowerCase() || "";
+    const type = tag === "input" || tag === "button" ? String(element.type || "").toLowerCase() : "";
+    const form = element?.form || element?.closest?.("form");
+    const role = element?.getAttribute?.("role") || roleFor(element || { tagName: "UNKNOWN", getAttribute: () => null });
+    return { kind: p.selection === "document" ? "document" : "element", tag, type, role,
+      label: unknown || p.selection === "document" ? "" : labelFor(element, false).slice(0, 160),
+      editable: !!element?.isContentEditable || ["input", "textarea", "select"].includes(tag),
+      disabled: !!element?.disabled,
+      href: tag === "a" ? safeActionUrl(element.href) : "",
+      form_method: form ? String(form.method || "get").toUpperCase() : "",
+      form_action: form ? safeActionUrl(form.action || location.href) : "",
+      submit_control: !!form && (tag === "button" && type === "submit" || tag === "input" && ["submit", "image"].includes(type)),
+      script_handler: !!element && (element.hasAttribute?.("onclick") || typeof element.onclick === "function"),
+      unknown, document_id: documentId, target_id: element ? String(targetIds.get(element)) : "",
+      coordinate_source: p.point?.desktop ? "desktop_approximate" : p.point ? "viewport" : p.ref || p.selector ? "selector" : "focus" };
   }
 
   function setNativeValue(el, value) {
@@ -216,6 +268,7 @@
   })();
 
   const ACTIONS = {
+    context: p => targetContext(p),
     snapshot: (p) => snapshot(p.maxNodes || 600, p.structured === true),
 
     clickPoint: (p) => {
