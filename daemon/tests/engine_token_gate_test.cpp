@@ -200,6 +200,21 @@ int main(int argc, char **argv)
     check(eng.open(port, engine), "engine token connects");
     check(adm.open(port, admin), "admin token connects");
 
+    if (scopedWorkers) {
+        const auto probe = adm.call(QStringLiteral("mcp.test"),
+            {{QStringLiteral("id"), QStringLiteral("computer-use")}}, 3000);
+        const auto result = probe.value(QStringLiteral("result")).toObject();
+        check(probe.value(QStringLiteral("ok")).toBool() && result.value(QStringLiteral("ok")).toBool() &&
+              result.value(QStringLiteral("tools_count")).toInt() > 0 &&
+              result.value(QStringLiteral("status")) == QStringLiteral("catalog_available") &&
+              result.value(QStringLiteral("scope")) == QStringLiteral("builtin_gateway") &&
+              result.contains(QStringLiteral("execution_checked")) && !result.value(QStringLiteral("execution_checked")).toBool(),
+              "server built-in MCP test discovers its catalog before onboarding without claiming engine readiness", probe);
+        check(QDir(home.path() + QStringLiteral("/.local/share/jarvis/agent")).entryList(
+                  QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(),
+              "Settings MCP test does not provision an unowned diagnostic computer");
+    }
+
     std::fprintf(stderr, "[E44.01 engine scope]\n");
     const QList<QPair<QString, QJsonObject>> forbiddenCalls = {
         {QStringLiteral("policy.add"), QJsonObject{{QStringLiteral("tool"), QStringLiteral("*")},
