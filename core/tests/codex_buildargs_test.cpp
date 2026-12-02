@@ -146,7 +146,7 @@ int main(int argc, char **argv)
               "no `--` terminator when there are no images");
     }
 
-    // --- Native provider tools stay off for Cindro-managed sessions ---
+    // --- Exec compatibility flags (Core uses the MCP-only app-server) ---
     {
         CodexBrain::Options opts;
         opts.driveMcp = true;
@@ -155,7 +155,7 @@ int main(int argc, char **argv)
         check(hasPair(args, QStringLiteral("-c"), QStringLiteral("features.shell_tool=false")),
               "drive mode switches the native shell off");
         check(hasPair(args, QStringLiteral("-c"), QStringLiteral("include_apply_patch_tool=false")),
-              "drive mode switches native apply_patch off");
+              "legacy exec apply_patch compatibility switch remains supplied");
         CodexBrain resumed([&] { auto o = opts; o.resumeThreadId = QStringLiteral("t1"); return o; }());
         check(hasPair(resumed.buildArgs(prompt), QStringLiteral("-c"),
                       QStringLiteral("features.shell_tool=false")),

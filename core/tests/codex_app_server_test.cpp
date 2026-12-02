@@ -4,6 +4,12 @@
 
 #include <QCoreApplication>
 #include <QJsonDocument>
+#include <QJsonArray>
+#include <QEventLoop>
+#include <QFile>
+#include <QTemporaryDir>
+#include <QTextStream>
+#include <QTimer>
 #include <cstdio>
 
 using namespace jarvis;
@@ -16,11 +22,71 @@ void check(bool c, const char *m)
     if (!c) { std::fprintf(stderr, "FAIL: %s\n", m); ++g_fail; }
 }
 QList<NormalizedBrainEvent> p(const char *json) { return parseAppServerMessage(QJsonDocument::fromJson(json).object()); }
+int captureProtocol()
+{
+    QFile log(qEnvironmentVariable("CINDRO_APP_SERVER_TEST_CAPTURE"));
+    if (!log.open(QIODevice::WriteOnly | QIODevice::Append)) return 2;
+    QTextStream input(stdin, QIODevice::ReadOnly);
+    while (!input.atEnd()) {
+        const auto line = input.readLine().toUtf8();
+        const auto request = QJsonDocument::fromJson(line).object();
+        if (request.isEmpty() || !request.contains("id")) continue;
+        log.write(line + '\n'); log.flush();
+        const auto method = request.value("method").toString();
+        QJsonObject result;
+        if (method.startsWith("thread/"))
+            result = {{"thread", QJsonObject{{"id", request.value("params").toObject().value("threadId").toString("fixture-thread")}}}};
+        if (method == "turn/start") result = {{"turn", QJsonObject{{"id", "fixture-turn"}}}};
+        const auto send = [](const QJsonObject &value) {
+            const auto bytes = QJsonDocument(value).toJson(QJsonDocument::Compact) + '\n';
+            std::fwrite(bytes.constData(), 1, bytes.size(), stdout); std::fflush(stdout);
+        };
+        send({{"id", request.value("id")}, {"result", result}});
+        if (method == "turn/start")
+            send({{"method", "turn/completed"}, {"params", QJsonObject{{"turn", QJsonObject{{"id", "fixture-turn"}, {"status", "completed"}}}}}});
+    }
+    return 0;
+}
+void checkEnvironmentAndImages(bool resume)
+{
+    QTemporaryDir temp;
+    CodexAppServerBrain::Options options;
+    options.program = QCoreApplication::applicationFilePath();
+    options.forceChatGptLogin = false;
+    options.extraEnv.insert("CINDRO_APP_SERVER_TEST_CAPTURE", temp.filePath("requests.jsonl"));
+    if (resume) options.resumeThreadId = "permanent-provider-thread";
+    CodexAppServerBrain brain(options);
+    QEventLoop loop;
+    QObject::connect(&brain, &Brain::turnFinished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    brain.send("Inspect the authorized MCP screenshot", {"data:image/png;base64,AA=="});
+    loop.exec();
+    check(!brain.isBusy(), "MCP-only app-server finishes its turn");
+    QFile log(temp.filePath("requests.jsonl"));
+    check(log.open(QIODevice::ReadOnly), "app-server captured actual JSON-RPC");
+    bool initialized = false, thread = false, turn = false;
+    while (!log.atEnd()) {
+        const auto request = QJsonDocument::fromJson(log.readLine()).object();
+        const auto params = request.value("params").toObject();
+        const auto method = request.value("method").toString();
+        if (method == "initialize") initialized = params.value("capabilities").toObject().value("experimentalApi").toBool();
+        if (method == (resume ? "thread/resume" : "thread/start"))
+            thread = !resume || params.value("threadId") == "permanent-provider-thread";
+        if (method == "turn/start")
+            turn = params.contains("environments") && params.value("environments").isArray() && params.value("environments").toArray().isEmpty() &&
+                params.value("input").toArray().at(1).toObject().value("url") == "data:image/png;base64,AA==";
+    }
+    check(initialized && thread && turn, "fresh and resumed turns remove host environment while retaining image input");
+}
+
 }
 
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    if (!qEnvironmentVariable("CINDRO_APP_SERVER_TEST_CAPTURE").isEmpty()) return captureProtocol();
+    checkEnvironmentAndImages(false);
+    checkEnvironmentAndImages(true);
     auto e = p(R"({"method":"turn/started","params":{"threadId":"t","turn":{"id":"u","items":[],"status":"inProgress"}}})");
     check(e.size() == 1 && e[0].kind == K::TurnStarted, "turn/started");
     e = p(R"({"method":"item/completed","params":{"threadId":"t","turnId":"u","completedAtMs":1,"item":{"type":"agentMessage","id":"m1","text":"hi there"}}})");

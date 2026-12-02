@@ -146,7 +146,7 @@ jobs:
           PYTHONPATH: ""
         run: |
           runuser -u cindro-test -- env CINDRO_REQUIRE_DESKTOP_STACK=1 \
-            python3 -m pytest computer-use/tests/test_video_source.py computer-use/tests/test_workspaces.py -q -p no:cacheprovider
+            python3 -m pytest computer-use/tests/test_video_source.py computer-use/tests/test_workspaces.py computer-use/tests/test_personal_window_controls.py -q -p no:cacheprovider
 
   # ---------------------------------------------------------------------------
   # Redesign gates (E01/E02). Small, independent jobs; the build-test job above is unchanged.

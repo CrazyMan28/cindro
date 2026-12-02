@@ -10,12 +10,14 @@ acceleration and no barriers — verified pixel-exact on all 3 monitors.
 
 Keyboard stays on ydotool (`type` has a built-in ASCII keymap, `key` takes
 raw input-event codes); key events have none of the pointer pathologies.
+
+Personal headless desktops instead use real Wayland virtual pointer/keyboard
+devices connected to their own compositor, with no host uinput access.
 """
 
 from __future__ import annotations
 
 import os
-import json
 import functools
 import subprocess
 import threading
@@ -117,47 +119,22 @@ def _emit_button(button: str, value: int) -> None:
     ui.syn()
 
 
-# -- nested agent-desktop pointer (sway IPC, no host uinput) --------------------
+# -- nested agent-desktop pointer (Wayland virtual device, no host uinput) -----
 #
 # A single global uinput device only ever lands on the host seat, so the nested
-# headless Sway cannot be driven that way. swaymsg's `seat - cursor` command set
-# moves/presses the nested compositor's own virtual pointer, isolated from the
-# user's real screen — exactly the Wave 5 requirement.
-
-_SWAY_BUTTONS = {"left": "button1", "middle": "button2", "right": "button3"}
-
-
-def _agent_swaymsg(info: session.SessionInfo, command: str) -> None:
-    from computer_use_mcp.desktop_control import assert_bot_access
-    assert_bot_access()
-    args = ["swaymsg"]
-    if info.swaysock:
-        args += ["-s", info.swaysock]
-    args += [command]
-    proc = subprocess.run(args, capture_output=True, timeout=10, env=info.env())
-    if proc.returncode != 0:
-        raise RuntimeError(
-            "swaymsg (agent cursor) failed: "
-            f"{(proc.stderr or proc.stdout).decode(errors='replace').strip()}"
-        )
-    try:
-        replies = json.loads(proc.stdout)
-        if not isinstance(replies, list) or not replies or any(reply.get("success") is not True for reply in replies):
-            raise RuntimeError("The isolated compositor refused the input event")
-    except (ValueError, TypeError, AttributeError) as exc:
-        raise RuntimeError("The isolated compositor did not acknowledge the input event") from exc
-
+# headless Sway cannot be driven that way. A real wlr virtual-pointer device
+# supplies application pointer capabilities even when no physical mouse exists.
 
 def _agent_cursor_set(info: session.SessionInfo, gx: int, gy: int) -> None:
-    # `seat - cursor set X Y` is in OUTPUT-layout coordinates; the nested desktop
-    # is a single output at its own origin, so map_to_desktop already produced
-    # global coords that match.
-    _agent_swaymsg(info, f"seat - cursor set {int(gx)} {int(gy)}")
+    # map_to_desktop supplies compositor layout coordinates, which the bound
+    # virtual device maps over this isolated desktop's actual output bounds.
+    from computer_use_mcp import vpointer
+    vpointer.move(info, gx, gy)
 
 
 def _agent_cursor_button(info: session.SessionInfo, button: str, press: bool) -> None:
-    swb = _SWAY_BUTTONS[button]
-    _agent_swaymsg(info, f"seat - cursor {'press' if press else 'release'} {swb}")
+    from computer_use_mcp import vpointer
+    vpointer.button(info, button, press)
 
 
 def _is_agent(which: str) -> bool:

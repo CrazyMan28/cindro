@@ -132,6 +132,9 @@ QStringList CodexBrain::nativeExecOverrides(const Options &o)
                           QStringLiteral("features.goals=false"),
                           QStringLiteral("features.skill_mcp_dependency_install=false"),
                           QStringLiteral("web_search=\"disabled\"")};
+    // Compatibility flags for older exec versions. Modern Codex exec may
+    // ignore the apply_patch/view_image switches; Core therefore uses the
+    // app-server with useLocalEnvironment=false, not these flags as a boundary.
     if (!o.nativeExec || o.sandboxMode == QStringLiteral("read-only"))
         overrides << QStringLiteral("features.shell_tool=false")
                   << QStringLiteral("include_apply_patch_tool=false")

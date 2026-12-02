@@ -107,6 +107,19 @@ computer availability changes. Codex enables its catalog-update capability for
 this gateway; API providers refetch on each turn. The provider thread stays the
 same while the catalog changes.
 
+All Core Codex bot and worker conversations use the existing app-server adapter
+with an explicit empty provider environment list on each turn. Codex 0.133
+`exec` still advertises native `apply_patch` and `view_image` despite its legacy
+disable switches, so those switches are not the host isolation boundary. The
+MCP-only app-server removes those host tools while retaining image inputs from
+Core's authorized screenshot tools. Existing permanent provider threads resume
+by ID; a failed standing-bot resume cannot silently create another conversation.
+An actual pinned 0.133 migration test resumed a disposable legacy exec thread
+through this adapter with its original ID and messages intact. The strict local
+release fixture also received real MCP screenshot pixels and verified native
+image, patch and shell tools were absent for both executive and specialist
+roles. These tests use a local model protocol fixture and disposable API key.
+
 Normal authorized UI work uses a Core-verified desktop capability. A caller
 cannot set the trusted isolation flag in an RPC action. Raw application commands,
 background command starts, browser script/CDP evaluation, uploads and desktop
@@ -181,3 +194,25 @@ the computer. MCP Studio explains these states. Counts observed in a particular
 model session must be recorded from that session's actual `tools/list` response;
 fixture counts and physical-device acceptance are recorded separately in the
 E23 acceptance checklist.
+
+## Measured standing-conversation discovery
+
+The actual E23 MCP fixture measured seven standing identities before and after
+wake. The executive discovered 117 tools: 68 computer tools, 42 `native__`
+aliases and seven other Core tools. Each of six specialists discovered 107:
+68 computer tools, 37 `native__` aliases and two other Core tools. Counts stayed
+the same asleep and awake; the phone service was absent. These are fixture
+permissions, not the full typed registry or a guarantee of each installed bot's
+grants. See [E23 acceptance](E23_ACCEPTANCE.md) for real execution and limitations.
+
+Settings' built-in `mcp.test` validates the server-authoritative catalog without
+creating an unowned diagnostic desktop. It returns `catalog_available` and
+`execution_checked: false`. Per-bot wake, live engine schema and authorization
+are checked when a computer operation actually runs. External MCP server tests
+still perform real initialization and tool discovery.
+
+Core Codex sessions use MCP-only app-server environments for every role. Actual
+Codex 0.133 catalogs exclude native `apply_patch`, `view_image`, shell and exec
+tools; MCP screenshot image inputs remain supported. Legacy exec thread ID and
+history survive the adapter transition. CLI compatibility flags alone are not
+treated as a boundary. Local client behavior is unchanged.

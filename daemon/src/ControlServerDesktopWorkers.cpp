@@ -1,4 +1,5 @@
 #include "ControlServer.h"
+#include "jarvis/Redactor.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -41,6 +42,8 @@ bool ControlServer::configureWorkerDesktop(const QString &sessionId, const QStri
     const auto fail = [&](const QString &message) { if (error) *error = message; return false; };
     if (mode.isEmpty() || mode == QStringLiteral("none"))
         return true;
+    if (!m_settings.letJarvisUseComputer())
+        return fail(QStringLiteral("Computer use is disabled in Settings."));
     if (mode != QStringLiteral("borrow") && mode != QStringLiteral("throwaway"))
         return fail(QStringLiteral("desktop_mode must be none, borrow or throwaway."));
     const auto row = m_store.get(sessionId);
@@ -66,8 +69,13 @@ bool ControlServer::configureWorkerDesktop(const QString &sessionId, const QStri
     for (const auto &group : scope)
         if (group != QStringLiteral("*") && !group.isEmpty()) groups.append(group);
     auto requests = m_memSettings.value(QStringLiteral("worker_desktops")).toObject();
+    const auto parentIntent = m_actionIntent.value(row->parentSessionId, m_intents.value(row->parentSessionId));
+    const QString parentIntentId = parentIntent.trigger == QStringLiteral("user") &&
+        parentIntent.expiresAt > QDateTime::currentMSecsSinceEpoch() ? parentIntent.intentId : QString();
     requests.insert(sessionId, QJsonObject{{QStringLiteral("mode"), mode}, {QStringLiteral("scope"), groups},
         {QStringLiteral("parent_bot"), parent->id}, {QStringLiteral("domain"), agentDesktopDomain(row->id)},
+        {QStringLiteral("parent_intent_id"), parentIntentId},
+        {QStringLiteral("computer_ready"), false},
         {QStringLiteral("requested_at"), QDateTime::currentMSecsSinceEpoch()}});
     m_memSettings.insert(QStringLiteral("worker_desktops"), requests);
     saveMemorySettings();
@@ -156,7 +164,7 @@ void ControlServer::ensureWorkerDesktopAsync(const SessionRow &row, std::functio
     const QString sid = row.id;
     const auto bot = desktopBotForSession(row);
     const QString owner = desktopOwnerForSession(row);
-    if (!bot || !row.standingBotId.isEmpty() || m_emergency.isEngaged() || m_userStopped.contains(sid) ||
+    if (!bot || !row.standingBotId.isEmpty() || !m_settings.letJarvisUseComputer() || m_emergency.isEngaged() || m_userStopped.contains(sid) ||
         m_workerDesktopReleasing.contains(sid)) {
         done(false, QStringLiteral("This worker's desktop authorization is unavailable."));
         return;
@@ -266,9 +274,19 @@ void ControlServer::ensureWorkerDesktopAsync(const SessionRow &row, std::functio
                     }
                 }
                 const auto current = m_store.get(sid);
-                if (!response.ok || !inspected || active || !current) {
+                const auto lease = m_workerDesktopLeases.lease(current ? desktopOwnerForSession(*current) : QString());
+                const bool authorized = current && desktopBotForSession(*current) &&
+                    !m_workerDesktopReleasing.contains(sid) && lease && lease->holder == sid &&
+                    lease->token == token && lease->expiresAt > QDateTime::currentMSecsSinceEpoch();
+                if (!response.ok || !inspected || active || !authorized) {
                     releaseWorkerDesktop(sid);
-                    done(false, QStringLiteral("The parent's background work must finish before borrowing. Use a throwaway computer meanwhile."));
+                    const QString reason = !response.ok
+                        ? QStringLiteral("Could not verify the parent's background state (%1): %2")
+                            .arg(response.errorCode, Redactor::redact(response.errorMessage).left(600))
+                        : !authorized ? QStringLiteral("The worker session ended or its desktop authority changed while checking its parent's background state.")
+                        : !inspected ? QStringLiteral("The parent computer did not return a valid background-job list.")
+                        : QStringLiteral("The parent's background work must finish before borrowing. Use a throwaway computer meanwhile.");
+                    done(false, reason);
                     return;
                 }
                 m_workerDesktopQuiescent.insert(token);
@@ -277,9 +295,9 @@ void ControlServer::ensureWorkerDesktopAsync(const SessionRow &row, std::functio
         return;
     }
     auto provision = [this, sid, owner, retry, borrowed, bot, done](bool ready, const QString &workspaceError) mutable {
-        if (!ready) {
+        if (!ready || !m_settings.letJarvisUseComputer()) {
             releaseWorkerDesktop(sid);
-            done(false, workspaceError);
+            done(false, workspaceError.isEmpty() ? QStringLiteral("Computer use is disabled in Settings.") : workspaceError);
             return;
         }
         m_agentDesktops.ensureForBotAsync(sid, borrowed ? bot->id : QString(), borrowed ? agentDesktopDomain(sid) : QString(),
@@ -289,7 +307,7 @@ void ControlServer::ensureWorkerDesktopAsync(const SessionRow &row, std::functio
                 retry();
                 return;
             }
-            if (!current || !desktopBotForSession(*current) || !m_workerDesktopLeases.mayControl(owner, sid,
+            if (!current || !m_settings.letJarvisUseComputer() || !desktopBotForSession(*current) || !m_workerDesktopLeases.mayControl(owner, sid,
                     QDateTime::currentMSecsSinceEpoch()) || !desktop.up || !desktop.isolated || desktop.ownerKey != owner) {
                 releaseWorkerDesktop(sid);
                 done(false, error.isEmpty() ? QStringLiteral("Worker desktop authorization or isolation changed during startup.") : error);
@@ -297,6 +315,7 @@ void ControlServer::ensureWorkerDesktopAsync(const SessionRow &row, std::functio
             }
             auto requests = m_memSettings.value(QStringLiteral("worker_desktops")).toObject();
             auto request = requests.value(sid).toObject();
+            request.insert(QStringLiteral("computer_ready"), true);
             request.insert(QStringLiteral("resource_scope"), desktopResourceScope(desktop.swayPid));
             requests.insert(sid, request);
             m_memSettings.insert(QStringLiteral("worker_desktops"), requests);
@@ -344,6 +363,20 @@ void ControlServer::releaseWorkerDesktop(const QString &sessionId)
     };
     // A queued worker never had input authority or an engine to quiesce.
     if (!held) {
+        finish();
+        return;
+    }
+    const auto requested = requests.value(sessionId).toObject();
+    if (requested.value(QStringLiteral("computer_ready")).isBool() &&
+        !requested.value(QStringLiteral("computer_ready")).toBool() &&
+        !desktop.up && !desktop.suspended && desktop.enginePid <= 1 && desktop.swayPid <= 1) {
+        // A provider can fail while its worker is still waiting for the parent's
+        // read-only background check. No worker tool has received a ready
+        // engine or input authority. Cancel only this pending session; killing
+        // the shared parent would destroy unrelated windows unnecessarily.
+        // Missing legacy flags and any already-running engine take the normal
+        // acknowledged quiescence/whole-owner fallback path below.
+        m_agentDesktops.teardown(sessionId);
         finish();
         return;
     }

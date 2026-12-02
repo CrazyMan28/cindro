@@ -328,6 +328,10 @@ desktop receives only a public execution-verification key and desktop-local
 bearers; it receives no Core signing key, provider credentials, admin token or
 global engine authority. Browser-only pairings connect the visible Chromium
 instance to its own engine through namespace-local relays.
+Engine endpoints live under a readonly directory in every application namespace;
+each trusted engine can write only its own endpoint. Background command
+namespaces also see engine endpoints and configuration readonly, preventing a
+terminal or application from replacing the engine that supplies policy context.
 
 Delegated cgroup v2 limits cover the complete desktop process tree. Provisioning,
 streaming, input leases and suspension remain Core-owned lifecycle operations.
@@ -335,5 +339,6 @@ Paired clients view the daemon relay and never receive engine credentials or
 private engine addresses. User control of a bot's computer is distinct from
 permission for a bot to control the user's physical screen.
 
-The ADR records verified runner/Chromium checks separately from integrated
-Sway, extension, model, production-resource and physical-device acceptance.
+The [E23 acceptance report](E23_ACCEPTANCE.md) records actual Sway, extension,
+MCP, persistence, worker and resource evidence separately from remaining
+authenticated-provider, installed-resource and physical-device acceptance.

@@ -1927,6 +1927,8 @@ Response ControlServer::handleSettingsSet(const Request &req)
     const QJsonObject patch = req.params.value(QStringLiteral("patch")).toObject();
 
     bool prefsTouched = false;
+    bool computerTerminationConfirmed = true;
+    bool computerActionsRevoked = true;
     if (patch.contains(QStringLiteral("default_brain"))) {
         const QString v = patch.value(QStringLiteral("default_brain")).toString();
         m_settings.setDefaultBrain(v);
@@ -1952,9 +1954,66 @@ Response ControlServer::handleSettingsSet(const Request &req)
         prefsTouched = true;
     }
     if (patch.contains(QStringLiteral("let_jarvis_use_computer"))) {
-        m_settings.setLetJarvisUseComputer(
-            patch.value(QStringLiteral("let_jarvis_use_computer")).toBool());
+        const bool enabled = patch.value(QStringLiteral("let_jarvis_use_computer")).toBool();
+        m_settings.setLetJarvisUseComputer(enabled);
         prefsTouched = true;
+        if (!enabled) {
+#ifdef Q_OS_LINUX
+            computerTerminationConfirmed = m_agentDesktops.stopAll();
+#else
+            m_agentDesktops.teardownAll();
+#endif
+            m_desktopTaskOrigins.clear();
+            // Global permission revocation invalidates existing authority, not
+            // merely today's engine. A later off/on must never revive a signed
+            // desktop command or an approved desktop-worker dispatch.
+            QHash<QString, ActionRow> computerActions;
+            const auto collect = [&computerActions](const ActionRow &action) {
+                if (action.terminal() || !action.tool.startsWith(QStringLiteral("computer_use__"))) return;
+                const QString tool = action.tool.mid(14);
+                static const QSet<QString> independentPhoneTools{QStringLiteral("call_user"),
+                    QStringLiteral("twilio_call_and_wait"), QStringLiteral("notify_user"),
+                    QStringLiteral("device_sms"), QStringLiteral("twilio_sms")};
+                if (independentPhoneTools.contains(tool)) return;
+                if (tool.startsWith(QStringLiteral("agent_"))) {
+                    const QString mode = action.arguments.value(QStringLiteral("desktop_mode")).toString();
+                    if (tool != QStringLiteral("agent_start") || mode.isEmpty() || mode == QStringLiteral("none")) return;
+                }
+                computerActions.insert(action.id, action);
+            };
+            // Enumerate active work directly. A bounded history page could miss
+            // an older approval behind many already completed actions.
+            for (const auto &approval : m_approvalStore.pending())
+                if (const auto action = m_actions.byApproval(approval.id)) collect(*action);
+            for (const auto &action : m_actions.runnable(m_actions.outstanding({}))) collect(action);
+            for (const QString &id : std::as_const(m_runningActions))
+                if (const auto action = m_actions.get(id)) collect(*action);
+            for (const auto &action : computerActions) {
+                const auto canceled = dispatchActions({0, QStringLiteral("action.cancel"),
+                    {{QStringLiteral("action_id"), action.id}}});
+                auto current = m_actions.get(action.id);
+                if (current && !current->terminal() && current->status == QStringLiteral("executing")) {
+                    // Synchronous worker dispatches do not own a transport
+                    // cancel callback. Their desktop process trees were stopped
+                    // above, and existing Action terminal states revoke replay.
+                    const auto status = computerTerminationConfirmed ? QStringLiteral("canceled") : QStringLiteral("uncertain");
+                    if (m_actions.finish(*current, status, {}, QStringLiteral("Computer permission was revoked in Settings."),
+                                         QDateTime::currentMSecsSinceEpoch())) {
+                        m_runningActions.remove(current->id);
+                        if (const auto updated = m_actions.get(current->id)) publishAction(*updated);
+                        scheduleActionPump();
+                    }
+                    current = m_actions.get(action.id);
+                }
+                if (current && !current->terminal()) computerActionsRevoked = false;
+                if (!canceled.ok && current && !current->terminal())
+                    m_audit.record(QStringLiteral("desktop.permission.revoke"), false, QStringLiteral("high"),
+                        QStringLiteral("Could not revoke a pending computer action."), current->sessionId);
+            }
+            const auto desktopWorkers = m_memSettings.value(QStringLiteral("worker_desktops")).toObject().keys();
+            for (const QString &sid : desktopWorkers) releaseWorkerDesktop(sid);
+        }
+        notifyGatewayToolsChanged();
     }
     if (patch.contains(QStringLiteral("hooks_allow_unsandboxed"))) {
         const bool on = patch.value(QStringLiteral("hooks_allow_unsandboxed")).toBool();
@@ -2069,8 +2128,14 @@ Response ControlServer::handleSettingsSet(const Request &req)
         if (m_settings.setVideoSetting(it.key(), it.value()))
             prefsTouched = true;
     }
-    if (prefsTouched)
-        m_settings.saveConfig();
+    if (prefsTouched && !m_settings.saveConfig())
+        return Response::failure(req.id, QStringLiteral("save_failed"), m_settings.lastError());
+    if (!computerActionsRevoked)
+        return Response::failure(req.id, QStringLiteral("revocation_unconfirmed"),
+            QStringLiteral("Computer use is disabled, but Core could not revoke every pending computer authorization. Resolve the pending actions before enabling access again."));
+    if (!computerTerminationConfirmed)
+        return Response::failure(req.id, QStringLiteral("termination_unconfirmed"),
+            QStringLiteral("Computer use is disabled, but Core could not yet confirm that every computer process stopped. Inspect the computers before enabling access again."));
     // Re-arm the auto-update timer when its settings changed (toggle / interval).
     if (autoUpdateChanged)
         m_updater.configureAuto(m_settings.autoUpdate(),
@@ -3323,7 +3388,11 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         // E14.14: a ChatGPT-subscription bot runs on ONE long-lived official
         // `codex app-server` (Sign in with ChatGPT) — a turn per message, not
         // a full `codex exec` process per message.
-        if (isExecutiveConversation(row) ||
+        // Core sessions use the app-server's explicit empty environment list.
+        // Codex exec 0.133 always registers view_image/apply_patch for its local
+        // environment, even with the legacy disable flags. Never offer those
+        // host tools to a standing bot or worker; its computer is the MCP one.
+        if (m_config.isServer() || isExecutiveConversation(row) ||
             (hasModelProfile && profile->provider == QStringLiteral("chatgpt"))) {
             CodexAppServerBrain::Options ao;
             ao.program = opts.program;
@@ -3332,7 +3401,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             ao.model = opts.model;
             ao.effort = hasModelProfile ? profile->effort : opts.effort;
             ao.forceChatGptLogin = hasModelProfile && profile->provider == QStringLiteral("chatgpt");
-            ao.requireResume = row.standingBotId == QStringLiteral("exec");
+            ao.requireResume = !row.standingBotId.isEmpty();
             ao.useLocalEnvironment = opts.nativeExec;
             ao.sandbox = opts.sandboxMode;
             ao.resumeThreadId = opts.resumeThreadId;
@@ -3552,6 +3621,10 @@ AgentDesktopInfo ControlServer::ensureAgentDesktop(const QString &sessionId, QSt
 {
 #ifdef Q_OS_LINUX
     if (m_config.isServer()) {
+        if (!m_settings.letJarvisUseComputer()) {
+            if (err) *err = QStringLiteral("Computer use is disabled in Settings.");
+            return {};
+        }
         updateDesktopProtection();
         const auto current = m_agentDesktops.info(sessionId);
         const QString domain = agentDesktopDomain(sessionId);
@@ -3559,7 +3632,7 @@ AgentDesktopInfo ControlServer::ensureAgentDesktop(const QString &sessionId, QSt
         configureDesktopWorkspaces(sessionId,
             [this, sessionId, bot, domain](bool configured, const QString &failure) {
                 const auto row = m_store.get(sessionId);
-                if (!configured || !row || m_emergency.isEngaged() || m_userStopped.contains(sessionId) ||
+                if (!configured || !row || !m_settings.letJarvisUseComputer() || m_emergency.isEngaged() || m_userStopped.contains(sessionId) ||
                     m_shuttingDown || agentDesktopDomain(sessionId) != domain || persistentDesktopBot(sessionId, domain) != bot) {
                     if (!failure.isEmpty()) qWarning("jarvisd: private workspace unavailable: %s", qPrintable(failure));
                     return;
@@ -3567,7 +3640,7 @@ AgentDesktopInfo ControlServer::ensureAgentDesktop(const QString &sessionId, QSt
                 m_agentDesktops.ensureForBotAsync(sessionId, bot, domain,
                     [this, sessionId, bot, domain](const AgentDesktopInfo &desktop, const QString &error) {
                         const auto row = m_store.get(sessionId);
-                        if (!row || m_emergency.isEngaged() || m_userStopped.contains(sessionId) ||
+                        if (!row || !m_settings.letJarvisUseComputer() || m_emergency.isEngaged() || m_userStopped.contains(sessionId) ||
                             agentDesktopDomain(sessionId) != domain || persistentDesktopBot(sessionId, domain) != bot) {
                             m_agentDesktops.teardown(sessionId);
                             return;
@@ -18485,7 +18558,7 @@ McpServerRow ControlServer::resolveMcpUpstream(McpServerRow server) const
 std::optional<McpServerRow> ControlServer::gatewayDesktop(const QString &sessionId, const QString &key)
 {
     auto source = m_mcp ? m_mcp->get(McpRegistry::builtinId()) : std::nullopt;
-    if (!source || !source->enabled)
+    if (!source || !source->enabled || !m_settings.letJarvisUseComputer())
         return std::nullopt;
     const AgentDesktopInfo desk = m_agentDesktops.info(sessionId);
     if (key == QStringLiteral("computer_use") && desk.up) {
@@ -18612,6 +18685,9 @@ Response ControlServer::renderChatWidget(const SessionRow &row, const QJsonObjec
 
 Response ControlServer::shareDesktopScreenshot(const SessionRow &row, const QJsonObject &args, const McpCallResult *providedCapture)
 {
+    if (!m_settings.letJarvisUseComputer())
+        return Response::failure(0, QStringLiteral("permission_denied"), QStringLiteral("Computer use is disabled in Settings."));
+
     const auto failed = [](const QString &message) {
         return Response::failure(0, QStringLiteral("screenshot_unavailable"), message);
     };
@@ -18755,8 +18831,9 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
         }
     }
     if (m_config.isServer() && personalComputer) {
-        out.append(gatewayTool(QStringLiteral("computer_use__desktop_wake"),
-            QStringLiteral("Wake or provision your own persistent isolated Linux computer. Computer and browser tools also wake it automatically.")));
+        out.append(gatewayTool(QStringLiteral("computer_use__desktop_wake"), m_settings.letJarvisUseComputer()
+            ? QStringLiteral("Wake or provision your own persistent isolated Linux computer. Computer and browser tools also wake it automatically.")
+            : QStringLiteral("Currently unavailable: computer use is disabled in Settings. Enable it before waking this bot's computer.")));
         for (const auto &entry : QJsonDocument::fromJson(kDesktopToolCatalog).array()) {
             auto tool = entry.toObject();
             const auto name = tool.value(QStringLiteral("name")).toString();
@@ -18781,8 +18858,10 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             schema.insert(QStringLiteral("properties"), properties);
             tool.insert(QStringLiteral("inputSchema"), schema);
             QString availability;
+            if (!m_settings.letJarvisUseComputer() && !name.startsWith(QStringLiteral("agent_")) && !phoneProxyNames.contains(name))
+                availability = QStringLiteral("Currently unavailable: computer use is disabled in Settings. ");
 #ifdef Q_OS_LINUX
-            if (!name.startsWith(QStringLiteral("agent_")) && !phoneProxyNames.contains(name) &&
+            if (availability.isEmpty() && !name.startsWith(QStringLiteral("agent_")) && !phoneProxyNames.contains(name) &&
                 m_agentDesktops.requiresResourceControl() && !DesktopResources::supported())
                 availability = QStringLiteral("Currently unavailable: Core needs delegated cgroup v2 CPU and RAM controls. ");
 #endif
@@ -18791,7 +18870,7 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             out.append(tool);
         }
     }
-    const bool canShareScreenshot = standing && (m_config.isServer() || m_agentDesktops.info(sessionId).up) &&
+    const bool canShareScreenshot = m_settings.letJarvisUseComputer() && standing && (m_config.isServer() || m_agentDesktops.info(sessionId).up) &&
         (m_config.isServer() || gatewayDesktop(sessionId, QStringLiteral("computer_use")).has_value());
     if (canShareScreenshot) {
         out.append(gatewayTool(QStringLiteral("computer_use__share_desktop_screenshot"),

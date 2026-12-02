@@ -432,7 +432,7 @@ def start(command: str, cwd: str = "", name: str = "",
     _log_path(jid).write_text("")
     meta = {
         "id": jid, "kind": "job", "name": name or command[:40],
-        "command": command, "cwd": cwd or os.getcwd(),
+        "command": command, "cwd": cwd or (str(Path.home()) if _isolated() else os.getcwd()),
         "session_id": _session_default(session_id),
         "notify_on_done": bool(notify_on_done),
         "state": "starting", "pid": None, "runner_pid": None,
@@ -453,7 +453,7 @@ def monitor(command: str, interval_sec: int = 30, until_regex: str = "",
     _log_path(jid).write_text("")
     meta = {
         "id": jid, "kind": "monitor", "name": name or "monitor",
-        "command": command, "cwd": os.getcwd(),
+        "command": command, "cwd": str(Path.home()) if _isolated() else os.getcwd(),
         "session_id": _session_default(session_id),
         "interval_sec": max(2, int(interval_sec)),
         "until_regex": until_regex, "until_exit": until_exit,
@@ -478,7 +478,7 @@ def watch(command: str, interval_sec: int = 60, learn_checks: int = 5,
     _log_path(jid).write_text("")
     meta = {
         "id": jid, "kind": "watch", "name": name or "watch",
-        "command": command, "cwd": os.getcwd(),
+        "command": command, "cwd": str(Path.home()) if _isolated() else os.getcwd(),
         "session_id": _session_default(session_id),
         "interval_sec": max(5, int(interval_sec)),
         "max_checks": int(max_checks),
@@ -781,8 +781,20 @@ def _spawn_runner(args) -> int:
         # Retain the engine's already-confined filesystem and network. A
         # separate PID namespace ensures detached/double-forked children die
         # when the command runner finishes or Core cancels its supervisor.
+        protections = []
+        endpoint = os.environ.get("COMPUTER_USE_UDS")
+        if endpoint:
+            own_endpoint = Path(endpoint).parent
+            # Engines may bind their endpoint; arbitrary terminal commands
+            # must not replace it or another engine's endpoint. The explicit
+            # child remount also covers the engine's writable nested mount.
+            for path in (own_endpoint.parent, own_endpoint):
+                protections += ["--ro-bind", str(path), str(path)]
+        config = os.environ.get("CU_CONFIG_DIR")
+        if config:
+            protections += ["--ro-bind", config, config]
         cmd = ["bwrap", "--unshare-user", "--unshare-pid", "--die-with-parent",
-               "--bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--", *cmd]
+               "--bind", "/", "/", "--proc", "/proc", "--dev", "/dev", *protections, "--", *cmd]
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, env=env)
     if _isolated():

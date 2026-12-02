@@ -153,6 +153,23 @@ HTTPServer(("127.0.0.1", int(os.environ["COMPUTER_USE_PORT"])), Handler).serve_f
               "canceled same-owner follower cannot create an engine after leader readiness");
         manager.releaseSession("async-owner-leader");
     }
+    {
+        QEventLoop wait;
+        int canceled = 0;
+        const auto done = [&](AgentDesktopInfo info, QString failure) {
+            check(!info.up && failure.contains(QStringLiteral("cancel")), "owner stop cancels every pending engine");
+            if (++canceled == 2) wait.quit();
+        };
+        manager.ensureForBotAsync("owner-stop-leader", "bot-stop", "personal", done);
+        manager.ensureForBotAsync("owner-stop-follower", "bot-stop", "personal", done);
+        QTimer::singleShot(0, &manager, [&] { manager.stopOwner("owner-stop-leader"); });
+        QTimer::singleShot(5000, &wait, &QEventLoop::quit);
+        wait.exec();
+        check(canceled == 2 && manager.info("owner-stop-follower").state != QStringLiteral("starting"),
+              "canceled owner follower cannot retain a stale starting status");
+        manager.releaseSession("owner-stop-leader");
+        manager.releaseSession("owner-stop-follower");
+    }
     const auto first = manager.ensureForBot("session-first", "bot-a", "personal", &error);
     check(first.up, "first session provisions a desktop");
     const auto second = manager.ensureForBot("session-second", "bot-a", "personal", &error);
