@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -94,6 +95,31 @@ def _save_config(path: Path, config: dict) -> None:
     os.replace(temporary, path)
 
 
+async def _test_inventory() -> None:
+    # Exercise both shipped Windows backends without sending data or enrolling.
+    async def progress(_data: dict) -> None:
+        pass
+
+    with TemporaryDirectory(prefix="cindro-provider-") as directory:
+        config_path = Path(directory) / "provider.json"
+        _save_config(config_path, {"lend_inventory": True, "permission_revision": 1})
+        provider = WindowsInventory(config_path)
+        basis = {"environment": _ENVIRONMENT, "local_permission_revision": 1, "arguments": {}}
+        apps = await provider.invoke({"args": basis | {"tool": "app_list"}}, progress)
+        office = await provider.invoke({"args": basis | {"tool": "office_status"}}, progress)
+        if not apps["apps"] or not all(set(app) == {"name"} and app["name"] for app in apps["apps"]):
+            raise RuntimeError("The packaged Windows application probe returned no installed apps.")
+        if set(office["installed"]) != set(win_office.PROGIDS) or not all(type(x) is bool for x in office["installed"].values()):
+            raise RuntimeError("The packaged Windows Office probe did not return installation status.")
+        _save_config(config_path, {"lend_inventory": False, "permission_revision": 2})
+        try:
+            await provider.invoke({"args": basis | {"tool": "app_list"}}, progress)
+        except PermissionError:
+            pass
+        else:
+            raise RuntimeError("The provider accepted an invocation after local withdrawal.")
+
+
 def main(argv: list[str]) -> None:
     if sys.platform != "win32":
         raise RuntimeError("The Windows device provider requires Windows")
@@ -106,7 +132,16 @@ def main(argv: list[str]) -> None:
     mode.add_argument("--pause", action="store_true")
     mode.add_argument("--resume", action="store_true")
     mode.add_argument("--forget", action="store_true")
+    mode.add_argument("--self-test", action="store_true", help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
+    if options.self_test:
+        asyncio.run(_test_inventory())
+        seed = Ed25519PrivateKey.generate().private_bytes_raw()
+        protected = win32crypt.CryptProtectData(seed, "Cindro provider test", None, None, None, 1)
+        if win32crypt.CryptUnprotectData(protected, None, None, None, 1)[1] != seed:
+            raise RuntimeError("Windows DPAPI did not recover the original provider key.")
+        print("Packaged Windows inventory provider and DPAPI passed.")
+        return
     root = Path(os.environ["LOCALAPPDATA"]) / "Cindro" / "device-provider"
     root.mkdir(parents=True, exist_ok=True)
     path = root / "provider.json"
