@@ -40,6 +40,10 @@ jobs:
     timeout-minutes: 90
     container:
       image: fedora:44
+      # Fedora Sway carries cap_sys_nice; its executable needs this bounding
+      # capability. Permit nested rootless namespaces for real isolation tests
+      # without granting host SYS_ADMIN or disabling the desktop sandbox.
+      options: --cap-add SYS_NICE --security-opt no-new-privileges --security-opt seccomp=unconfined --security-opt apparmor=unconfined
 
     steps:
       # GitHub-hosted: the same fedora:44 environment as the self-hosted jarvis-ci
@@ -57,7 +61,7 @@ jobs:
             python3 python3-pip python3-devel python3-pytest python3-websockets python3-cryptography python3-pynacl \
             desktop-file-utils fuse fuse-libs xcb-util-cursor \
             mesa-libGL-devel mesa-libEGL-devel unzip \
-            chromium sway grim foot wl-clipboard wayland-devel libxkbcommon-devel \
+            chromium sway grim foot wl-clipboard bubblewrap nodejs22 wayland-devel libxkbcommon-devel \
             xkeyboard-config dejavu-sans-fonts dejavu-sans-mono-fonts age openssl ShellCheck
 
       - name: Verify toolchain
@@ -124,7 +128,9 @@ jobs:
         run: |
           useradd --create-home cindro-test
           runuser -u cindro-test -- env CINDRO_REQUIRE_DESKTOP_STACK=1 \
-            python3 -m pytest computer-use/tests/test_video_source.py -q -p no:cacheprovider
+            python3 -m pytest computer-use/tests/test_video_source.py computer-use/tests/test_workspaces.py -q -p no:cacheprovider
+          runuser -u cindro-test -- env CINDRO_TEST_REAL_DESKTOP_SANDBOX=1 \
+            python3 -m pytest packaging/tests/test_desktop_sandbox.py -q -p no:cacheprovider
 
   # ---------------------------------------------------------------------------
   # Redesign gates (E01/E02). Small, independent jobs; the build-test job above is unchanged.
