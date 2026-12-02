@@ -93,42 +93,7 @@ jobs:
           runuser -u cindro-test -- env CINDRO_TEST_REAL_DESKTOP_SANDBOX=1 \
             python3 -m pytest packaging/tests/test_desktop_sandbox.py -q -p no:cacheprovider
 
-      - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-
-      - name: Build
-        run: cmake --build build
-
-      - name: Test (ctest, offscreen)
-        run: QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
-
-      - name: Executive onboarding smoke (daemon, device, desktop)
-        env:
-          PYTHONPATH: ""
-        run: |
-          python3 scripts/onboarding_smoke.py --jarvisd build/daemon/jarvisd
-          python3 scripts/onboarding_pair_smoke.py --jarvisd build/daemon/jarvisd
-          python3 scripts/native_capabilities_smoke.py --jarvisd build/daemon/jarvisd
-          python3 scripts/action_continuation_smoke.py --jarvisd build/daemon/jarvisd
-          python3 scripts/connector_actions_smoke.py --jarvisd build/daemon/jarvisd
-          python3 scripts/mcp_gateway_smoke.py --jarvisd build/daemon/jarvisd
-          python3 scripts/reminder_smoke.py --jarvisd build/daemon/jarvisd
-          python3 scripts/video_review_smoke.py --jarvisd build/daemon/jarvisd
-          python3 scripts/judge_smoke.py --jarvisd build/daemon/jarvisd
-          python3 scripts/chat_widgets_smoke.py --jarvisd build/daemon/jarvisd
-          python3 scripts/phone_setup_smoke.py --jarvisd build/daemon/jarvisd
-          python3 scripts/workspace_conflict_smoke.py --jarvisd build/daemon/jarvisd
-          python3 scripts/workspace_retention_smoke.py --jarvisd build/daemon/jarvisd
-
-      # E07: cindro-watchdog / cindro-backup / unit files, against the jarvisd just built
-      # (crash-loop stop + phone alert, secrets-grep over a decrypted backup, ...).
-      # E03: the cindro-core installer, guard, provision host flow, cindro-pair, migration
-      # (openssl for the re-wrapped secrets, ShellCheck for the shell scripts).
-      - name: Packaging script tests (watchdog, backup, units, cindro-core installer)
-        env:
-          PYTHONPATH: ""
-          CINDRO_TEST_JARVISD: build/daemon/jarvisd
-        run: python3 -m pytest packaging/tests -q -p no:cacheprovider
+      # Temporary diagnostic branch: run engine/Sway acceptance without rebuilding C++.
 
       # Require the real Chromium/extension regression against fixture pages.
       # This browser-only lab is separate from OS-isolation acceptance.
