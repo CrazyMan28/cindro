@@ -12957,6 +12957,101 @@ Response ControlServer::outpostProxyAsync(const Request &req, const QString &htt
 }
 
 
+static QHash<QString, QString> fleetRouteGrants(const PolicyContext &ctx, const QString &botId)
+{
+    QHash<QString, QString> result;
+    const QString prefix = botId + QLatin1Char(':');
+    if (ctx.revoked.contains(prefix + QStringLiteral("*")))
+        return result;
+    const auto grants = ctx.grants.value(botId);
+    for (auto grant = grants.cbegin(); grant != grants.cend(); ++grant) {
+        if (grant.key().startsWith(QStringLiteral("fleet:")) && !ctx.revoked.contains(prefix + grant.key()) &&
+            (grant.value() == QStringLiteral("y") || grant.value() == QStringLiteral("a")))
+            result.insert(grant.key().mid(6), grant.value());
+    }
+    return result;
+}
+
+static bool fleetRouteAllowed(const PolicyContext &ctx, const BotRow &bot, const QJsonObject &machine)
+{
+    CanonicalAction action;
+    action.tool = QStringLiteral("fleet.route");
+    action.target = QStringLiteral("machine:") + machine.value(QStringLiteral("id")).toString();
+    action.actor = bot.id;
+    action.actorKind = QStringLiteral("agent");
+    action.actorDomain = bot.trustDomain;
+    action.dataDomain = machine.value(QStringLiteral("domain")).toString();
+    action.stage = bot.stage;
+    action.channel = QStringLiteral("gateway");
+    return !action.dataDomain.isEmpty() && PolicyEngine::decide(action, ctx).decision == QStringLiteral("allow");
+}
+
+QJsonArray ControlServer::remoteFleetInventory(const SessionRow &row)
+{
+    QJsonArray inventory;
+    if (m_outpostNestDepth > 0 || fleetRouteGrants(buildPolicyContext(), row.standingBotId).isEmpty())
+        return inventory;
+    bool reachable = false;
+    const auto fleet = outpostHttp(QStringLiteral("GET"), QStringLiteral("/api/fleet"), {}, &reachable, 1500);
+    const auto bot = m_team.bot(row.standingBotId);
+    if (!reachable || !bot || bot->archived || bot->kind == QStringLiteral("worker") ||
+        m_emergency.isEngaged() || m_policy.corrupt() || m_userStopped.contains(row.id))
+        return inventory;
+    const auto ctx = buildPolicyContext();
+    FleetRoute access;
+    access.nowMs = ctx.nowMs;
+    access.grants = fleetRouteGrants(ctx, bot->id);
+    QHash<QString, QString> routeTools;
+    for (const auto &server : m_mcp ? m_mcp->list() : QVector<McpServerRow>{}) {
+        const QUrl endpoint(server.endpoint);
+        const auto host = endpoint.host();
+        if (!server.enabled || server.builtin || server.transport != QStringLiteral("http") ||
+            endpoint.port() != outpostPort().toInt() ||
+            (host != QStringLiteral("127.0.0.1") && host != QStringLiteral("localhost") && host != QStringLiteral("::1")))
+            continue;
+        for (const auto &capability : {QStringLiteral("exec"), QStringLiteral("screenshot")}) {
+            const auto tool = QStringLiteral("outpost_") + capability;
+            if (m_toolPins.value(server.id + QLatin1Char('/') + tool).toObject().value(QStringLiteral("state")) ==
+                QStringLiteral("approved"))
+                routeTools.insert(capability, McpRegistry::codexKey(server) + QStringLiteral("__") + tool);
+        }
+    }
+    for (const auto &item : fleet.value(QStringLiteral("machines")).toArray()) {
+        const auto machine = item.toObject();
+        const auto id = machine.value(QStringLiteral("id")).toString();
+        if (id.isEmpty() || !machine.value(QStringLiteral("enrolled")).toBool() || !allowsLauncherPreview(id) ||
+            fleetMachineGrant(machine, access).isEmpty() || !fleetRouteAllowed(ctx, *bot, machine))
+            continue;
+        const bool online = machine.value(QStringLiteral("status")) == QStringLiteral("online");
+        const bool ready = !machine.value(QStringLiteral("connection_generation")).toString().isEmpty() &&
+            !selectFleetMachine(QJsonArray{machine}, access).isEmpty();
+        QJsonArray tools;
+        QJsonArray capabilities;
+        for (const auto &value : machine.value(QStringLiteral("caps")).toArray()) {
+            const auto capability = value.toString();
+            if (capability != QStringLiteral("exec") && capability != QStringLiteral("screenshot"))
+                continue;
+            if (capability == QStringLiteral("screenshot") && !m_settings.letJarvisUseComputer())
+                continue;
+            capabilities.append(capability);
+            if (routeTools.contains(capability))
+                tools.append(QJsonObject{{QStringLiteral("name"), routeTools.value(capability)},
+                    {QStringLiteral("state"), ready ? QStringLiteral("approval_required") : QStringLiteral("unavailable")}});
+        }
+        inventory.append(QJsonObject{{QStringLiteral("device_id"), id},
+            {QStringLiteral("name"), Redactor::redact(machine.value(QStringLiteral("name")).toString().left(80))},
+            {QStringLiteral("platform"), Redactor::redact(machine.value(QStringLiteral("os")).toString().left(64))},
+            {QStringLiteral("kind"), QStringLiteral("fleet")}, {QStringLiteral("route"), QStringLiteral("fleet__route")},
+            {QStringLiteral("online"), online}, {QStringLiteral("state"), ready ? QStringLiteral("ready") :
+                online ? QStringLiteral("degraded") : QStringLiteral("offline")},
+            {QStringLiteral("last_seen"), machine.value(QStringLiteral("last_seen"))},
+            {QStringLiteral("environments"), QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("outpost")},
+                {QStringLiteral("type"), QStringLiteral("native")}, {QStringLiteral("capabilities"), capabilities},
+                {QStringLiteral("tools"), tools}}}}});
+    }
+    return inventory;
+}
+
 Response ControlServer::handleFleetRoute(const Request &req, const QString &sessionId)
 {
     const auto fail = [&](const QString &code, const QString &message) {
@@ -12992,14 +13087,7 @@ Response ControlServer::handleFleetRoute(const Request &req, const QString &sess
 
     const auto ctx = buildPolicyContext();
     request.nowMs = ctx.nowMs;
-    const auto grants = ctx.grants.value(botId);
-    const QString prefix = botId + QLatin1Char(':');
-    if (!ctx.revoked.contains(prefix + QStringLiteral("*"))) {
-        for (auto grant = grants.cbegin(); grant != grants.cend(); ++grant) {
-            if (grant.key().startsWith(QStringLiteral("fleet:")) && !ctx.revoked.contains(prefix + grant.key()))
-                request.grants.insert(grant.key().mid(6), grant.value());
-        }
-    }
+    request.grants = fleetRouteGrants(ctx, botId);
     const auto machines = payload.value(QStringLiteral("machines")).toArray();
     const QString machineName = p.value(QStringLiteral("machine")).toString();
     if (!machineName.isEmpty()) {
@@ -13011,17 +13099,7 @@ Response ControlServer::handleFleetRoute(const Request &req, const QString &sess
     QJsonArray candidates;
     for (const auto &item : machines) {
         const auto machine = item.toObject();
-        const QString domain = machine.value(QStringLiteral("domain")).toString();
-        CanonicalAction action;
-        action.tool = QStringLiteral("fleet.route");
-        action.target = QStringLiteral("machine:") + machine.value(QStringLiteral("id")).toString();
-        action.actor = botId;
-        action.actorKind = QStringLiteral("agent");
-        action.actorDomain = currentBot->trustDomain;
-        action.dataDomain = domain;
-        action.stage = currentBot->stage;
-        action.channel = QStringLiteral("gateway");
-        if (!domain.isEmpty() && PolicyEngine::decide(action, ctx).decision == QStringLiteral("allow"))
+        if (fleetRouteAllowed(ctx, *currentBot, machine))
             candidates.append(machine);
     }
     const auto selected = selectFleetMachine(candidates, request);
@@ -19275,8 +19353,16 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     }
     if (serverKey == QStringLiteral("fleet") && tool == QStringLiteral("route")) {
         const Response response = handleFleetRoute(Request{0, QStringLiteral("fleet.route"), args}, sessionId);
-        return toolText(response.ok ? QString::fromUtf8(QJsonDocument(response.result).toJson(QJsonDocument::Compact))
-                                    : response.errorMessage, !response.ok);
+        if (!response.ok)
+            return toolText(response.errorMessage, true);
+        const auto selected = response.result.value(QStringLiteral("machine")).toObject();
+        QJsonObject machine;
+        for (const auto &key : {QStringLiteral("id"), QStringLiteral("name"), QStringLiteral("os"), QStringLiteral("status"),
+                                QStringLiteral("caps"), QStringLiteral("headroom"), QStringLiteral("requires_approval")})
+            if (selected.contains(key))
+                machine.insert(key, selected.value(key));
+        return toolText(Redactor::redact(QString::fromUtf8(QJsonDocument(QJsonObject{
+            {QStringLiteral("machine"), machine}}).toJson(QJsonDocument::Compact))), false);
     }
     if (m_config.isServer() && serverKey == QStringLiteral("computer_use")) {
         if (params.contains(QStringLiteral("arguments")) && !params.value(QStringLiteral("arguments")).isObject())

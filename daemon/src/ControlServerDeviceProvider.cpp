@@ -664,7 +664,10 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     if (tool == QStringLiteral("list_devices")) {
         if (!args.isEmpty())
             return remoteError("bad_arguments", "Listing devices takes no arguments.");
-        return Response::success(0, {{QStringLiteral("devices"), remoteDeviceInventory(&row)},
+        auto devices = remoteFleetInventory(row);
+        for (const auto &device : remoteDeviceInventory(&row))
+            devices.append(device);
+        return Response::success(0, {{QStringLiteral("devices"), devices},
             {QStringLiteral("selected"), m_remoteTargets.value(row.id)},
             {QStringLiteral("personal_core"), QJsonObject{{QStringLiteral("tools"), QStringLiteral("computer_use")},
              {QStringLiteral("state"), personal}}}});

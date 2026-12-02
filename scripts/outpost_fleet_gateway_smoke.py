@@ -56,7 +56,7 @@ async def smoke(jarvisd, x11_size):
         relay_settings = {"OUTPOST_CONFIG_DIR": str(relay_home), "OUTPOST_MCP_PORT": str(relay_port)}
         environment = dict(os.environ, **relay_settings, OUTPOST_MCP_HOST="127.0.0.1",
                            OUTPOST_ADVERTISE_HOST="127.0.0.1", OUTPOST_MCP_TOKEN=shared)
-        daemon = Daemon(jarvisd, "core-", home_parent=root, extra_env=relay_settings)
+        daemon = Daemon(jarvisd, "core-", home_parent=root, extra_env=relay_settings | {"JARVIS_ROLE": "server"})
         with (root / "relay.log").open("w") as log:
             relay = subprocess.Popen(["uv", "run", "--frozen", "outpost-mcp"], cwd=REPO / "outpost-mcp",
                                      env=environment, stdout=log, stderr=subprocess.STDOUT)
@@ -118,6 +118,10 @@ async def smoke(jarvisd, x11_size):
                 assert not marker.exists()
                 return approval_id(call)
 
+            async def inventory():
+                result = await mcp("tools/call", {"name": "remote__list_devices", "arguments": {}})
+                return json.loads(tool_text(result))["devices"]
+
             async def approve(id_value, expected):
                 allowed = await admin_allow(admin, {"approval_id": id_value})
                 assert "__error__" not in allowed, allowed
@@ -136,7 +140,13 @@ async def smoke(jarvisd, x11_size):
             route = await mcp("tools/call", {"name": "fleet__route",
                 "arguments": {"machine_id": machine, "capability": "exec"}})
             assert not route["result"].get("isError"), tool_text(route)
+            model_route = json.loads(tool_text(route))["machine"]
+            assert "connection_generation" not in model_route and "approved_dirs" not in model_route, model_route
             print("PASS  Core MCP selected the exact enrolled Go agent", flush=True)
+            known = next(row for row in await inventory() if row["device_id"] == machine)
+            assert known["state"] == "ready" and known["route"] == "fleet__route", known
+            assert {"name": "outpost__outpost_exec", "state": "approval_required"} in known["environments"][0]["tools"], known
+            print("PASS  the same bot can see its authorized Outpost agent in the device inventory", flush=True)
 
             marker = root / "approved"
             await approve(await ask_shell(marker), "completed")
@@ -169,6 +179,16 @@ async def smoke(jarvisd, x11_size):
                 assert image["data"] not in json.dumps(receipt), "approval record contains screenshot pixels"
                 assert approval_id(await mcp("tools/call", capture)) != capture_approval
                 print(f"PASS  signed one-use {x11_size[0]}×{x11_size[1]} PNG through Core MCP", flush=True)
+
+            stop(agent)
+
+            async def offline():
+                return any(row["device_id"] == machine and row["state"] == "offline" for row in await inventory())
+
+            assert await wait_for(offline, 10)
+            assert "__error__" not in await admin.call("grants.set_agent", {"agent": "exec", "group": "fleet:lab", "mode": "n"})
+            assert all(row["device_id"] != machine for row in await inventory())
+            print("PASS  an offline fleet agent stays known until its bot grant is revoked", flush=True)
         finally:
             daemon.stop()
             stop(agent)

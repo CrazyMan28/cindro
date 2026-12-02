@@ -814,6 +814,7 @@ private:
     // outpost-mcp REST surface (:8798) over loopback.
     Response handleOutpostList(const Request &req);
     Response handleFleetRoute(const Request &req, const QString &sessionId);
+    QJsonArray remoteFleetInventory(const SessionRow &row);
     Response handleOutpostPairStart(const Request &req);
     Response handleOutpostPairStatus(const Request &req);
     Response handleOutpostExec(const Request &req, bool remote);

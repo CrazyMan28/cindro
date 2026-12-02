@@ -2,6 +2,7 @@
 from concurrent.futures import Future
 import asyncio
 import base64
+import json
 import os
 import sys
 import threading
@@ -171,5 +172,62 @@ def test_windows_screenshot_and_hardware_takeover():
             if provider.monitor is not None:
                 await asyncio.to_thread(provider.monitor.join, 2)
             provider.worker.shutdown()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32" or os.environ.get("CINDRO_LAB_HEADFUL") != "1",
+                    reason="native application, accessibility and OCR require the Windows headful CI lane")
+def test_windows_lent_notepad_input_accessibility_and_ocr():
+    import win32con
+    import win32gui
+
+    class LabDesktop(real.InteractiveDesktop):
+        def confirm(self, lease):
+            return True
+
+    async def run():
+        provider = real.WindowsRealDesktop(lambda: (True, 1), LabDesktop())
+        hwnd = None
+        marker = "CINDRO WINDOW TEST"
+
+        async def call(name, **arguments):
+            result = await provider.invoke(auth(name, arguments=arguments), None)
+            assert "error" not in result, result
+            return result
+
+        try:
+            await call("real_desktop_begin")
+            names = (await call("app_list", filter="Notepad"))["apps"]
+            assert any(app["name"].casefold() == "notepad" for app in names), names
+            launched = await call("app_launch", app="Notepad")
+            window = next(row["id"] for row in launched["new_windows"] if "notepad" in row["title"].casefold())
+            hwnd = int(window.split(":", 1)[1])
+            await call("window_activate", window_id=window)
+            await call("type_text_paced", text=marker, delay_ms=40)
+            tree = await call("ui_tree", window=window, max_nodes=80)
+            assert tree["window"] == window and tree["count"] > 1, tree
+            focused = await call("ui_focused")
+            assert any(kind in json.dumps(focused) for kind in ("Edit", "Document")), focused
+            image = await call("window_screenshot", window=window, max_width=640)
+            assert base64.b64decode(image["mcp_image"]["data"]).startswith(b"\x89PNG\r\n\x1a\n")
+            ocr = await provider.invoke(auth("screen_ocr", arguments={"window": window}), None)
+            if "No Windows OCR language is installed" in ocr.get("error", ""):
+                pytest.skip("the hosted Windows image has no OCR language pack")
+            assert marker in ocr.get("text", "").upper(), ocr
+            matches = await call("screen_find_text", window=window, text=marker)
+            assert matches["matches"], matches
+        finally:
+            try:
+                if hwnd and win32gui.IsWindow(hwnd):
+                    try:
+                        await call("key_press", combo="ctrl+z")
+                    finally:
+                        win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+            finally:
+                await provider.disconnected()
+                if provider.monitor is not None:
+                    await asyncio.to_thread(provider.monitor.join, 2)
+                provider.worker.shutdown()
 
     asyncio.run(run())
