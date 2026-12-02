@@ -94,8 +94,11 @@ async def prepare_conversation(admin):
     return sid
 
 
-async def exercise_windows_package(daemon, engine):
+async def exercise_windows_package(daemon, engine, allow_real_desktop):
+    import win32con
     import win32crypt
+    import win32gui
+    import win32process
 
     admin = await control(daemon)
     phone = None
@@ -115,6 +118,7 @@ async def exercise_windows_package(daemon, engine):
         protected = win32crypt.CryptProtectData(key.private_key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
         config.write_text(json.dumps({"core_url": daemon.device_url(), "core_fingerprint": key.core_fingerprint,
             "device_id": device_id, "identity": base64.b64encode(protected).decode(), "lend_inventory": True,
+            "lend_real": allow_real_desktop,
             "permission_revision": 1}), encoding="utf-8")
 
         async def status():
@@ -136,20 +140,65 @@ async def exercise_windows_package(daemon, engine):
             assert "__error__" not in await admin.call(method, args), method
         assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
         assert "remote__app_list" in await catalog(auth)
-        tools = next(env["tools"] for env in live["environments"] if env["id"] == "windows_inventory")
-        for name in ("app_list", "office_status"):
+
+        async def signed_call(target, name, args=None):
+            tools = next(env["tools"] for env in live["environments"] if env["id"] == target["environment"])
             schema_hash = next(tool["schema_hash"] for tool in tools if tool["name"] == name)
             action = await call_raw(auth, "remote__" + name, target | {"schema_hash": schema_hash,
-                "operation_key": "windows_packaged_" + name, "arguments": {}, "continuation": "silent"})
+                "operation_key": "windows_packaged_" + name, "arguments": args or {}, "continuation": "silent"})
             assert action["status"] == "awaiting_approval", action
             assert "__error__" not in await phone.approve(action["approval_id"], session_id=sid)
-            assert (await action_outcome(admin, action["action_id"]))["status"] == "completed"
-            result = (await call(auth, "action_get", {"action_id": action["action_id"]}))["action"]["result"]["data"]
-            if name == "app_list":
-                assert result["apps"] and all(app["name"] for app in result["apps"]), result
-            else:
-                assert result["installed"] and all(isinstance(value, bool) for value in result["installed"].values()), result
+            outcome = await action_outcome(admin, action["action_id"])
+            assert outcome["status"] == "completed", outcome
+            return action["action_id"]
+
+        for name, field in (("app_list", "apps"), ("office_status", "installed")):
+            action_id = await signed_call(target, name)
+            data = (await call(auth, "action_get", {"action_id": action_id}))["action"]["result"]["data"]
+            values = [app["name"] for app in data[field]] if name == "app_list" else list(data[field].values())
+            assert values and all(isinstance(value, str if name == "app_list" else bool) for value in values), data
             ok(True, f"the packaged Windows provider executed {name} through the live Core MCP gateway")
+
+        if allow_real_desktop:
+            assert "__error__" not in await admin.call("settings.set", {"patch": {"let_jarvis_use_computer": True}})
+            assert "__error__" not in await admin.call("devices.lend.set", {"device_id": device_id,
+                "patch": {"real": "ask", "provider_environments": {"windows_inventory": "ask", "windows_real": "ask"}}})
+            real_target = target | {"environment": "windows_real"}
+            assert (await call_raw(auth, "remote__select_target", real_target))["state"] == "ready"
+
+            async def accept_local_prompt():
+                # CI opts into the real consent dialog owned by this packaged process.
+                deadline = asyncio.get_running_loop().time() + 20
+                while asyncio.get_running_loop().time() < deadline:
+                    dialogs = []
+
+                    def collect(window, _):
+                        if (win32gui.IsWindowVisible(window) and win32gui.GetClassName(window) == "#32770" and
+                                win32gui.GetWindowText(window) == "Cindro desktop lending" and
+                                win32process.GetWindowThreadProcessId(window)[1] == process.pid):
+                            dialogs.append(window)
+                        return True
+
+                    win32gui.EnumWindows(collect, None)
+                    if len(dialogs) == 1:
+                        button = win32gui.GetDlgItem(dialogs[0], win32con.IDYES)
+                        if button:
+                            win32gui.PostMessage(dialogs[0], win32con.WM_COMMAND, win32con.IDYES, button)
+                            return
+                    await asyncio.sleep(0.1)
+                raise AssertionError("The real Windows lending consent dialog did not appear")
+
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(accept_local_prompt())
+                tasks.create_task(signed_call(real_target, "real_desktop_begin"))
+            image_id = await signed_call(real_target, "desktop_screenshot", {"max_width": 400})
+            _, output = await asyncio.to_thread(mcp_request, auth, "tools/call",
+                {"name": "native__action_get", "arguments": {"action_id": image_id}})
+            image = next(row for row in output["content"] if row["type"] == "image")
+            assert image["mimeType"] == "image/png" and base64.b64decode(image["data"]).startswith(b"\x89PNG\r\n\x1a\n")
+            await signed_call(real_target, "real_desktop_end")
+            ok(True, "the packaged provider accepted local consent, captured the native desktop through signed MCP, and handed it back")
+            assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
         process.terminate()
         await asyncio.wait_for(process.wait(), 10)
         await until(status, lambda row: row["state"] == "offline", timeout=10)
@@ -485,8 +534,12 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jarvisd", required=True)
     parser.add_argument("--windows-engine", type=Path, help="Verify an actual packaged Windows engine over MCP")
+    parser.add_argument("--windows-real-desktop", action="store_true",
+                        help="Opt a disposable Windows desktop into the consent dialog and MCP screenshot test")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
+    if args.windows_real_desktop and not args.windows_engine:
+        parser.error("--windows-real-desktop requires --windows-engine")
     daemon = Daemon(args.jarvisd, "device-provider-smoke-", fake_codex=PROVIDER,
                     extra_env={"JARVIS_ROLE": "server", "JARVIS_DEVICE_HEARTBEAT_MS": "600",
                                **{k: os.environ[k] for k in ("QT_PLUGIN_PATH",) if k in os.environ}})
@@ -505,7 +558,7 @@ async def main():
     try:
         await daemon.wait_ready()
         if args.windows_engine:
-            await exercise_windows_package(daemon, args.windows_engine.resolve())
+            await exercise_windows_package(daemon, args.windows_engine.resolve(), args.windows_real_desktop)
         else:
             await run(daemon)
     finally:
