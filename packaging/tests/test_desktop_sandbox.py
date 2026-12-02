@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -485,14 +486,19 @@ def test_real_chromium_retains_security_sandbox(config):
         pytest.skip("Chromium is not installed")
     value, filename = config
     value["command"] = [chromium, "--headless=new", "--disable-gpu", "--no-first-run",
+        "--disable-setuid-sandbox", "--allow-chrome-scheme-url",
         "--no-default-browser-check", "--disable-background-networking", "--timeout=5000",
         "--proxy-server=http://127.0.0.1:3128", "--dump-dom",
         "--user-data-dir=" + str(Path(value["home_dir"]) / "profile"),
-        "data:text/html,<title>Sandbox preserved</title><p>real Chromium</p>"]
+        "chrome://sandbox"]
     filename.write_text(json.dumps(value))
     result = subprocess.run(["/usr/bin/python3", str(SCRIPT), "--config", str(filename)],
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
-    assert "<title>Sandbox preserved</title>" in result.stdout
-    assert "<p>real Chromium</p>" in result.stdout
-    assert "--no-sandbox" not in value["command"]
+    rows = dict(re.findall(r"<tr>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*>(.*?)</td>\s*</tr>", result.stdout, re.S))
+    assert rows.get("Layer 1 Sandbox") == "Namespace" or rows.get("Namespace sandbox") == "Yes", rows
+    for mechanism in ("PID namespaces", "Network namespaces", "Seccomp-BPF sandbox"):
+        assert rows.get(mechanism) == "Yes", rows
+    assert "You are adequately sandboxed" in result.stdout
+    assert not any(flag in value["command"] for flag in
+        ("--no-sandbox", "--disable-namespace-sandbox", "--disable-seccomp-filter-sandbox", "--no-zygote-sandbox"))
