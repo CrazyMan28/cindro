@@ -24,8 +24,8 @@ android {
         applicationId = "com.cindro.app"
         minSdk = 30 // E10.09: Keystore user-auth keys for approvals (no degraded path)
         targetSdk = 36
-        versionCode = 83
-        versionName = "0.26.8"
+        versionCode = 84
+        versionName = "0.26.9"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -50,6 +50,11 @@ android {
             }
         }
         release {
+            // Published APKs used the debug package ID. Keep it so a matching
+            // signing key can upgrade an existing install in place.
+            if (providers.gradleProperty("githubSideload").isPresent) {
+                applicationIdSuffix = ".debug"
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
