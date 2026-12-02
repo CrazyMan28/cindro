@@ -15,7 +15,7 @@ if sys.platform == "win32":
 from computer_use_mcp.device_provider import OperationUncertain
 import backend_windows
 import real_desktop_provider as real
-import sandbox_tools
+import real_desktop_tools
 import win_ocr
 
 
@@ -53,7 +53,7 @@ def test_catalog_is_bound_to_real_desktop():
         report = await provider.report()
         assert report["id"] == "windows_real" and report["type"] == "real"
         tools = {tool["name"]: tool for tool in report["tools"]}
-        assert set(tools) == sandbox_tools._REAL_TOOLS | {"real_desktop_begin", "real_desktop_end"}
+        assert set(tools) == real_desktop_tools._REAL_TOOLS | {"real_desktop_begin", "real_desktop_end"}
         assert "desktop_reset" not in tools
         assert {"desktop_screenshot", "ui_tree", "screen_ocr", "sheet_read_range"} <= set(tools)
         for tool in tools.values():
@@ -70,12 +70,12 @@ def test_laptop_consent_task_and_generation(monkeypatch):
         policy = [True, 1]
         provider = real.WindowsRealDesktop(lambda: tuple(policy), desktop)
 
-        async def handler(_registry, name, values, *, real, permit):
-            assert real and backend_windows.input_permit.get() is permit
+        async def handler(_registry, name, values, *, permit):
+            assert backend_windows.input_permit.get() is permit
             permit()
             return {"tool": name, "args": values}
 
-        monkeypatch.setattr(sandbox_tools, "execute", handler)
+        monkeypatch.setattr(real_desktop_tools, "execute", handler)
         monkeypatch.setattr(backend_windows, "release_all", lambda: {"released": []})
         begin = auth("real_desktop_begin")
         with pytest.raises(PermissionError):
@@ -111,14 +111,14 @@ def test_takeover_denies_further_input_and_reconciles_active_operation(monkeypat
         proceed = threading.Event()
         cleanup = threading.Event()
 
-        async def handler(_registry, _name, _values, *, real, permit):
+        async def handler(_registry, _name, _values, *, permit):
             permit()
             dispatch.set()
             assert proceed.wait(2)
             backend_windows._check_input_permit()
             return {"applied": True}
 
-        monkeypatch.setattr(sandbox_tools, "execute", handler)
+        monkeypatch.setattr(real_desktop_tools, "execute", handler)
         monkeypatch.setattr(backend_windows, "release_all", cleanup.set)
         await provider.invoke(auth("real_desktop_begin"), None)
         operation = asyncio.create_task(provider.invoke(auth("mouse_click"), None))

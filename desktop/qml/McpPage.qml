@@ -476,14 +476,6 @@ Item {
                                         onClicked: bridge.policyCall("grants.set_agent", {agent: permissionRow.modelData.id,
                                                                     group: deviceRow.modelData.grant_group, mode: granted ? "n" : "a"})
                                     }
-                                    Btn {
-                                        visible: deviceStudio.canApprove &&
-                                            (deviceRow.modelData.environments || []).some(env => env.id === "windows_sandbox")
-                                        readonly property bool autoGranted: (deviceRow.modelData.grants || {})[permissionRow.modelData.id] === "y"
-                                        text: autoGranted ? qsTr("Require every approval") : qsTr("Permit Sandbox Auto")
-                                        onClicked: bridge.policyCall("grants.set_agent", {agent: permissionRow.modelData.id,
-                                                                    group: deviceRow.modelData.grant_group, mode: autoGranted ? "a" : "y"})
-                                    }
                                 }
                             }
                             Repeater {
@@ -517,17 +509,6 @@ Item {
                                                 if (isolatedDesktop && !lent)
                                                     patch.desktop = true
                                                 bridge.lendSet(deviceRow.modelData.device_id, patch)
-                                            }
-                                        }
-                                        Btn {
-                                            visible: deviceStudio.canApprove && deviceEnvironment.modelData.id === "windows_sandbox"
-                                            readonly property var environments: deviceRow.modelData.lend.provider_environments || ({})
-                                            readonly property bool autoEnabled: environments.windows_sandbox === "on"
-                                            text: autoEnabled ? qsTr("Turn off Sandbox Auto") : qsTr("Enable Sandbox Auto")
-                                            onClicked: {
-                                                const next = Object.assign({}, environments)
-                                                next.windows_sandbox = autoEnabled ? "ask" : "on"
-                                                bridge.lendSet(deviceRow.modelData.device_id, {desktop: true, provider_environments: next})
                                             }
                                         }
                                     }

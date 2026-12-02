@@ -15,7 +15,7 @@ from computer_use_mcp.device_provider import OperationUncertain
 
 import backend_windows
 import office_device_tools as office
-import sandbox_tools
+import real_desktop_tools
 import win_ocr
 
 ENVIRONMENT = "windows_real"
@@ -188,7 +188,7 @@ class WindowsRealDesktop:
         self.desktop = desktop if desktop is not None else InteractiveDesktop()
         self.label = label
         self.office_paths = office_paths
-        self.registry = sandbox_tools.registry()
+        self.registry = real_desktop_tools.registry()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cindro-desktop")
         self.active: Future | None = None
         self.monitor: threading.Thread | None = None
@@ -233,8 +233,8 @@ class WindowsRealDesktop:
         available = enabled and self.desktop.available()
         detected = None
         if available and os.name == "nt" and not await asyncio.to_thread(win_ocr.recognizer_languages):
-            detected = sandbox_tools._REAL_TOOLS - sandbox_tools._OCR
-        tools = await sandbox_tools.catalog(self.registry, available=available, real=True, detected=detected)
+            detected = real_desktop_tools._REAL_TOOLS - real_desktop_tools._OCR
+        tools = await real_desktop_tools.catalog(self.registry, available=available, detected=detected)
         if self.office_paths is not None:
             paths = await asyncio.to_thread(self.office_paths) if available else ()
             tools.extend(await office.catalog(self.registry, available and bool(paths)))
@@ -306,7 +306,7 @@ class WindowsRealDesktop:
                     roots = office.shared_roots(self.office_paths(), core)
                     result = asyncio.run(office.execute(self.registry, name, arguments, roots, permit, lease.office_documents))
                 else:
-                    result = asyncio.run(sandbox_tools.execute(self.registry, name, arguments, real=True, permit=permit))
+                    result = asyncio.run(real_desktop_tools.execute(self.registry, name, arguments, permit=permit))
                 permit()
                 if result.get("error"):
                     raise OperationUncertain("The desktop backend did not confirm the operation")

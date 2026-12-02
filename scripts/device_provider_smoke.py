@@ -58,10 +58,6 @@ class ReferenceProvider:
         ]}, {"id": "real_fixture", "type": "real", "tools": [
             {"name": "real_fixture_observe", "description": "Observe a synthetic real desktop", "schemaVersion": 1,
              "available": True, "inputSchema": {"type": "object", "additionalProperties": False}}
-        ]}, {"id": "windows_sandbox", "type": "isolated", "tools": [
-            {"name": tool, "description": tool, "schemaVersion": 1, "available": True,
-             "inputSchema": {"type": "object", "additionalProperties": False}}
-            for tool in ("sandbox_start", "sandbox_stop", "mouse_position")
         ]}]}
 
     async def invoke(self, authorization, progress):
@@ -75,8 +71,6 @@ class ReferenceProvider:
             return {"environment": authorization["args"]["environment"]}
         if authorization["args"]["tool"] == "workspace_fixture":
             return {"workspace": authorization["args"].get("approved_directories", [])}
-        if authorization["args"]["tool"] in {"sandbox_start", "sandbox_stop", "mouse_position"}:
-            return {"state": "ready" if authorization["args"]["tool"] == "sandbox_start" else "ok"}
         values = authorization["args"]["arguments"]
         if values["value"] == "block":
             await self.release.wait()
@@ -434,39 +428,12 @@ async def run(daemon):
            "an explicit return to the personal desktop removes the selected remote tools")
 
         assert "__error__" not in await admin.call("policy.mode.set", {"mode": "Auto"})
-        group = {"agent": "exec", "group": f"device.{device_id}"}
-        assert "__error__" not in await admin.call("grants.set_agent", group | {"mode": "y"})
-        sandbox = {"device_id": device_id, "environment": "windows_sandbox"}
-        assert "__error__" not in await admin.call("devices.lend.set", {
-            "device_id": device_id, "patch": {"desktop": True}})
-        ok("not_lent" in await call_raw(auth, "remote__select_target", sandbox),
-           "the device desktop grant alone cannot enable a named isolated environment")
-        assert "__error__" not in await admin.call("devices.lend.set", {
-            "device_id": device_id, "patch": {"desktop": True,
-                "provider_environments": {"fixture": "ask", "real_fixture": "ask", "windows_sandbox": "on"}}})
-        assert (await call_raw(auth, "remote__select_target", sandbox))["state"] == "ready"
-        sandbox_tools = next(env["tools"] for env in (await studio())["environments"]
-                             if env["id"] == "windows_sandbox")
-        sandbox_tools = {tool["name"]: tool["schema_hash"] for tool in sandbox_tools}
-
-        async def sandbox_call(tool, key):
-            return await call_raw(auth, "remote__" + tool, sandbox | {
-                "schema_hash": sandbox_tools[tool], "operation_key": key, "arguments": {}, "continuation": "silent"})
-
-        unleased = await sandbox_call("mouse_position", "sandbox_unleased")
-        assert unleased["status"] == "awaiting_approval", unleased
-        begin = await sandbox_call("sandbox_start", "sandbox_begin_proof")
-        assert begin["status"] == "awaiting_approval", begin
-        assert "__error__" not in await phone.approve(begin["approval_id"], session_id=sid)
-        assert (await action_outcome(admin, begin["action_id"]))["status"] == "completed"
-        routine = await sandbox_call("mouse_position", "sandbox_verified_routine")
-        assert routine["status"] != "awaiting_approval", routine
-        ok((await action_outcome(admin, routine["action_id"]))["status"] == "completed",
-           "Auto reuses the task's signed offline Sandbox start only for eligible actions")
-        end = await sandbox_call("sandbox_stop", "sandbox_end_proof")
-        assert "__error__" not in await phone.approve(end["approval_id"], session_id=sid)
-        assert (await action_outcome(admin, end["action_id"]))["status"] == "completed"
-        assert (await sandbox_call("mouse_position", "sandbox_returned"))["status"] == "awaiting_approval"
+        assert (await call_raw(auth, "remote__select_target", real_target))["state"] == "ready"
+        real_tool = next(env["tools"][0] for env in (await studio())["environments"] if env["id"] == "real_fixture")
+        observed = await call_raw(auth, "remote__real_fixture_observe", real_target | {
+            "schema_hash": real_tool["schema_hash"], "operation_key": "real_desktop_auto_requires_signature",
+            "arguments": {}, "continuation": "silent"})
+        ok(observed["status"] == "awaiting_approval", "Auto still requires signed approval for actual desktop operations")
         assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
 
         sibling = Identity(Ed25519PrivateKey.generate(), fingerprint)

@@ -4,7 +4,7 @@ Cindro Core exposes one authenticated MCP gateway per bot conversation. The prov
 
 The same bot inventory includes eligible legacy Outpost fleet devices. It uses their existing fleet grants and trust domains and keeps authorized offline devices visible. Legacy fleet rows carry the `fleet__route` selector. Their signed actions still use the existing Outpost tools and active connection generation.
 
-The Windows adapter offers installed application and Office dependency inventory, a real-desktop environment and an optional isolated Sandbox. The provider starts without an inbound MCP listener. [Windows availability matrix](WINDOWS_PROVIDER_TOOL_MATRIX.tsv) · [Acceptance report](DEVICE_PROVIDER_ACCEPTANCE.md)
+The Windows adapter offers installed application and Office dependency inventory, direct control of the user's Windows desktop, and a lent Chrome profile. The provider starts without an inbound MCP listener. [Windows availability matrix](WINDOWS_PROVIDER_TOOL_MATRIX.tsv) · [Acceptance report](DEVICE_PROVIDER_ACCEPTANCE.md)
 
 ## Enroll and lend the Windows inventory
 
@@ -29,10 +29,6 @@ A bot can call `remote__list_devices`, select the exact device and environment, 
 Use `--device-provider --disable-real` for local withdrawal. `--device-provider --pause` pauses every environment and `--device-provider --resume` restores the configured lending switches. Cindro withholds results from interrupted operations whose outcome cannot be verified.
 
 To lend Office COM automation, run `engine\jarvis-engine.exe --device-provider --enable-office "C:\Work"` and lend the matching absolute folder in Core Tool Studio. The folder list is shared by bots that have the device grant. Each Office action binds the exact authorized document and uses the overlap between Core's signed folders and the local folders. Open documents through the current lease before reading or editing them. The broker checks for macro-free Excel, Word and PowerPoint packages without embedded objects or external relationships. Exports require a new path in a lent folder.
-
-The optional `windows_sandbox` is a distinct execution target. It needs the Windows 11 24H2 Sandbox CLI, an installed engine, its own lending setting, and a dedicated result volume such as `S:\\` of at most 512 MiB. Configure it with `--device-provider --enable-sandbox S:\\` and choose **Lend with approval** for that environment in Tool Studio. The model starts the Sandbox through its own authorized action. The guest disables networking and host clipboard, device and printer redirection.
-
-**Enable Sandbox Auto** sets the isolated environment's lending mode, and **Permit Sandbox Auto** enables it for a specific bot. In Core Auto mode, the signed Sandbox start can then authorize listed routine UI operations for the same bot, task, connection and permission revisions for up to 15 minutes. Hand-back ends that scope. Real desktop, browser and resource transfers still require explicit approval.
 
 ## Lend Windows documents
 
@@ -76,6 +72,6 @@ The `workspace.files` permission requires the device's existing Core file-lendin
 
 ## Windows and Chrome boundaries
 
-The inventory environment probes Office installation. Document-level Office COM automation requires workspace-scoped authorization. Sandbox instances are single-owner, disposable and network-disabled. Real Windows control is tied to an active interactive Windows session and an exclusive task lease.
+The inventory environment probes Office installation. Document-level Office COM automation requires workspace-scoped authorization. Real Windows control is tied to an active interactive Windows session and an exclusive task lease. Desktop and browser actions require signed Core authorization and a current local lease.
 
 The Windows installer ships the standalone extension and the paired Chrome extension. The paired extension uses a local authenticated loopback channel for profile selection and the existing encrypted outbound provider connection for Core dispatch.

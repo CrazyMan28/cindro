@@ -161,10 +161,6 @@ class WindowsInventory:
 class WindowsProvider(WindowsInventory):
     def __init__(self, config_path: Path, engine: Path | None):
         super().__init__(config_path)
-        from sandbox_device_provider import WindowsSandboxProvider
-        self.sandbox = WindowsSandboxProvider(config_path.parent / "sandboxes", engine,
-                                             lambda: self._policy("lend_sandbox"),
-                                             lambda: self._config().get("sandbox_result_drive"))
         self.real = WindowsRealDesktop(lambda: self._policy("lend_real"),
             office_paths=lambda: office.roots(self._config().get("office_directories")) if self._policy("lend_office")[0] else ())
         self.chrome = WindowsChrome(config_path.parent, _extension_assets(engine), lambda: self._policy("lend_chrome"),
@@ -177,8 +173,7 @@ class WindowsProvider(WindowsInventory):
 
     async def report(self) -> dict:
         report = await super().report()
-        report["environments"].extend([await self.sandbox.report(), await self.real.report(),
-                                       await self.chrome.report(), self.workspace.report()])
+        report["environments"].extend([await self.real.report(), await self.chrome.report(), self.workspace.report()])
         return report
 
     async def invoke(self, authorization: dict, progress) -> dict:
@@ -190,28 +185,22 @@ class WindowsProvider(WindowsInventory):
             return await self.chrome.invoke(authorization, progress)
         if authorization["args"]["environment"] == WORKSPACE_ENVIRONMENT:
             return await self.workspace.invoke(authorization, progress)
-        return await self.sandbox.invoke(authorization, progress)
+        raise ValueError("Unknown Windows provider environment")
 
     async def cancel(self, authorization: dict) -> bool:
-        if authorization["args"]["environment"] == _ENVIRONMENT:
-            return await super().cancel(authorization)
         if authorization["args"]["environment"] == REAL_ENVIRONMENT:
             return await self.real.cancel(authorization)
         if authorization["args"]["environment"] == CHROME_ENVIRONMENT:
             return await self.chrome.cancel(authorization)
-        if authorization["args"]["environment"] == WORKSPACE_ENVIRONMENT:
-            return False
-        return await self.sandbox.cancel(authorization)
+        return False
 
     async def disconnected(self) -> None:
         await self.real.disconnected()
         await self.chrome.disconnected()
-        await self.sandbox.disconnected()
 
     async def revoked(self, session_id: str) -> None:
         await self.real.revoked(session_id)
         await self.chrome.revoked(session_id)
-        await self.sandbox.revoked(session_id)
 
 
 def _save_config(path: Path, config: dict) -> None:
@@ -256,7 +245,7 @@ async def _test_inventory() -> None:
         engine = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
         full = WindowsProvider(config_path, engine)
         reported = {item["id"]: item for item in (await full.report())["environments"]}
-        if reported.keys() != {_ENVIRONMENT, "windows_sandbox", REAL_ENVIRONMENT, CHROME_ENVIRONMENT, WORKSPACE_ENVIRONMENT}:
+        if reported.keys() != {_ENVIRONMENT, REAL_ENVIRONMENT, CHROME_ENVIRONMENT, WORKSPACE_ENVIRONMENT}:
             raise RuntimeError("The packaged provider did not register its execution environments.")
         if any(tool["available"] for item in reported.values() for tool in item["tools"]):
             raise RuntimeError("The packaged provider enabled execution without local lending.")
@@ -279,8 +268,6 @@ def main(argv: list[str]) -> None:
     mode.add_argument("--pause", action="store_true")
     mode.add_argument("--resume", action="store_true")
     mode.add_argument("--rotate", action="store_true", help="Replace the Windows provider key using a Core rotation code")
-    mode.add_argument("--enable-sandbox", metavar="RESULT_DRIVE", help="Lend offline Sandbox automation using a dedicated writable volume, e.g. S:\\")
-    mode.add_argument("--disable-sandbox", action="store_true")
     mode.add_argument("--enable-real", action="store_true", help="Allow desktop control requests with local consent")
     mode.add_argument("--disable-real", action="store_true", help="Stop real Windows desktop lending")
     mode.add_argument("--enable-chrome", nargs="+", metavar="ORIGIN",
@@ -368,7 +355,7 @@ def main(argv: list[str]) -> None:
         print(f"Rotated the provider credential for {device_id}.")
         return
     engine = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
-    if (options.pause or options.resume or options.enable_sandbox or options.disable_sandbox or options.enable_real or
+    if (options.pause or options.resume or options.enable_real or
             options.disable_real or options.enable_chrome or options.disable_chrome or options.enable_office or options.disable_office or
             options.enable_chrome_uploads or options.disable_chrome_uploads or options.enable_chrome_downloads or options.disable_chrome_downloads or
             options.enable_files or options.disable_files):
@@ -384,10 +371,8 @@ def main(argv: list[str]) -> None:
             category, enabled = "lend_chrome_downloads", options.enable_chrome_downloads
         elif options.enable_files or options.disable_files:
             category, enabled = "lend_workspace", bool(options.enable_files)
-        elif options.enable_office or options.disable_office:
-            category, enabled = "lend_office", bool(options.enable_office)
         else:
-            category, enabled = "lend_sandbox", bool(options.enable_sandbox)
+            category, enabled = "lend_office", bool(options.enable_office)
         changes = {category: enabled}
         folders = options.enable_office or options.enable_chrome_uploads or options.enable_files
         if folders:
@@ -406,10 +391,6 @@ def main(argv: list[str]) -> None:
             target.mkdir(exist_ok=True)
             stage_extension(_extension_assets(engine), target)
             print(f"Load Cindro Paired Chrome into one profile from {target}, then open its toolbar menu and select Connect this profile.")
-        if options.enable_sandbox:
-            if not re.fullmatch(r"[A-Za-z]:\\", options.enable_sandbox):
-                parser.error("Specify the dedicated result volume as a drive root such as S:\\")
-            changes["sandbox_result_drive"] = options.enable_sandbox
         with _config_lock(path):
             config = _read_config(path)
             if config and any(config.get(key) != value for key, value in changes.items()):

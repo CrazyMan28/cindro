@@ -513,9 +513,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     const bool scopedDesktop = a.verifiedDesktopScope && !a.verifiedBotId.isEmpty() &&
         a.target == QStringLiteral("desktop:agent") &&
         !has("shell|exec|bash|terminal|powershell|bg\\.start|browser\\.(eval|cdp)|upload|desktop\\.reset", t);
-    const bool scopedRemote = t == QStringLiteral("device.execute") && a.verifiedRemoteSandbox &&
-        !a.verifiedBotId.isEmpty() && ctx.mode == QStringLiteral("Auto");
-    const bool scopedNative = scopedDesktop || scopedRemote || (a.verifiedNativeScope &&
+    const bool scopedNative = scopedDesktop || (a.verifiedNativeScope &&
         (t == QStringLiteral("desktop.wake") || t == QStringLiteral("phone.notify_user") || t == QStringLiteral("agent.start") || t == QStringLiteral("agent.send") || t == QStringLiteral("agent.stop") ||
          t == QStringLiteral("memory.add") || t == QStringLiteral("memory.edit") ||
          t == QStringLiteral("workspace.write") || t == QStringLiteral("workspace.build.run") ||
@@ -631,8 +629,6 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
                     QStringLiteral("UNATTENDED"));
     for (const AskRule &ar : kAskRules) {
         if (!has(ar.pattern, t))
-            continue;
-        if (scopedRemote && t == QStringLiteral("device.execute"))
             continue;
         for (const StandingGrant &sg : ctx.standing) {
             // A standing grant is always for one exact target; an empty target never matches.

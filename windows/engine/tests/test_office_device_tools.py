@@ -10,7 +10,7 @@ if sys.platform == "win32":
     import server_windows  # noqa: F401
 
 import office_device_tools as office
-import sandbox_tools
+import real_desktop_tools
 import win_office
 
 
@@ -43,7 +43,7 @@ def test_office_handler_reads_the_signed_document_even_if_another_is_active(tmp_
                  for p in (foreign, selected)]
     app = SimpleNamespace(ActiveDocument=documents[0], Documents=SimpleNamespace(Count=2, Item=lambda i: documents[i - 1]))
     monkeypatch.setattr(win_office, "_app", lambda *args, **kwargs: app)
-    registry = sandbox_tools.registry()
+    registry = real_desktop_tools.registry()
     call = lambda args, opened: asyncio.run(office.execute(registry, "word_read", args, (folder,), lambda: None, opened))
     result = call({"document_path": str(selected)}, {selected})
     assert result["document"] == "allowed.docx" and result["text"] == "allowed"

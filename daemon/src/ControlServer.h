@@ -1277,7 +1277,6 @@ private:
         std::function<void()> close;
         qint64 lastReport = 0;
         bool receiptsReceived = false;
-        QString approvedSandboxAction;
     };
     struct RemoteDeviceCall {
         QString deviceId, generation, digest;
@@ -1297,7 +1296,6 @@ private:
     Response callRemoteDevice(const SessionRow &row, const QString &tool, QJsonObject args,
                               const ActionRow *execution = nullptr);
     bool remoteDeviceResultAllowed(const ActionRow &action);
-    bool hasRemoteSandboxScope(const SessionRow &row, const CanonicalAction &action);
     void revokeRemoteCalls(const QString &deviceId = {}, const QString &sessionId = {});
     void remoteDeviceChanged(const QString &deviceId);
     bool sendRemoteCancel(const QString &actionId);
