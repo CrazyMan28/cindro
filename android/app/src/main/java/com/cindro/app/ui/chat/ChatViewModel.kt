@@ -14,6 +14,7 @@ import com.cindro.app.protocol.BrainEvent
 import com.cindro.app.ui.util.Haptics
 import com.cindro.app.voice.VoiceController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +38,7 @@ data class ChatUiState(
     val completedAt: Long? = null,
     val busy: Boolean = false, // a turn is in flight (between turn_started and final)
     val error: String? = null,
+    val sendNotice: String? = null,
     /** Multi-select mode in the message list (long-press a bubble to enter). */
     val selecting: Boolean = false,
     val selected: Set<String> = emptySet(),
@@ -73,6 +75,7 @@ class ChatViewModel(
     private val _uiState get() = replayState ?: liveState
     val uiState: StateFlow<ChatUiState> = liveState.asStateFlow()
     private var lastSeenSeq = -1
+    private var sendNoticeJob: Job? = null
     private var beforeSeq: Int? = null
     private var sessionEcho = serverEcho
     private val pendingCards = mutableMapOf<String, ApprovalCardEvent>()
@@ -477,7 +480,8 @@ class ChatViewModel(
         val bubbleId = "message-$messageId"
         // Busy from the moment we send (Stop shows immediately), not only once the
         // brain's first event arrives.
-        _uiState.update { it.copy(sending = true, busy = true, pending = emptyList(), error = null) }
+        sendNoticeJob?.cancel()
+        _uiState.update { it.copy(sending = true, busy = true, pending = emptyList(), error = null, sendNotice = null) }
 
         viewModelScope.launch {
             historyReady.await()
@@ -492,6 +496,19 @@ class ChatViewModel(
                         images = images.map { it.mime to it.b64 },
                         messageId = messageId,
                     )
+                }
+            }.onSuccess { disposition ->
+                val notice = when (disposition) {
+                    "queued" -> "Your message was queued."
+                    "awaiting_approval" -> "Your message is awaiting approval."
+                    else -> null
+                }
+                if (notice != null) {
+                    _uiState.update { it.copy(sendNotice = notice) }
+                    sendNoticeJob = viewModelScope.launch {
+                        delay(6000)
+                        _uiState.update { it.copy(sendNotice = null) }
+                    }
                 }
             }.onFailure { e ->
                 _uiState.update { state ->

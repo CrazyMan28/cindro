@@ -919,6 +919,7 @@ signals:
 
     // A NormalizedBrainEvent (Contract B) for a session, with session_id folded in.
     void sessionEvent(const QVariantMap &event);
+    void sendDisposition(const QString &sessionId, const QString &disposition, const QString &error);
 
     // Result of model.list.
     void modelsListed(const QString &brain, const QStringList &models);

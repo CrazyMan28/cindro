@@ -12,6 +12,8 @@ import "WidgetState.js" as WidgetState
 Item {
     id: panel
     property bool conversationReady: true
+    property string sendNotice: ""
+    Timer { id: sendNoticeTimer; interval: 6000; onTriggered: panel.sendNotice = "" }
     property bool serverEcho: false
     signal requestBotConversation(string id)
     signal returnToBotConversation()
@@ -46,6 +48,7 @@ Item {
     property string openConnectorCardId: ""
     property string pendingConnectorResizeId: ""
     onChatSessionIdChanged: {
+        sendNotice = ""
         widgetDrafts = ({})
         widgetStates = ({})
         openConnectorCardId = ""
@@ -1147,6 +1150,15 @@ Item {
                 bridge.voiceSpeak(ev.text)
         }
 
+        function onSendDisposition(sessionId, disposition, error) {
+            if (sessionId !== bridge.sessionId) return
+            if (error) panel.sendNotice = error
+            else if (disposition === "queued") panel.sendNotice = qsTr("Your message was queued.")
+            else if (disposition === "awaiting_approval") panel.sendNotice = qsTr("Your message is awaiting approval.")
+            else return
+            sendNoticeTimer.restart()
+        }
+
         // voice dictation: drop the transcript into the input (don't auto-send).
         function onVoiceTranscribed(text) {
             if (text && text.length > 0) {
@@ -1176,6 +1188,14 @@ Item {
         anchors.topMargin: 6
         anchors.bottomMargin: 16
         spacing: 12
+
+        Text {
+            Layout.fillWidth: true
+            visible: panel.sendNotice.length > 0
+            text: panel.sendNotice
+            color: Theme.textMuted
+            wrapMode: Text.Wrap
+        }
 
         // ===== Sub-header: status line + model picker ========================
         RowLayout {

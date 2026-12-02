@@ -5514,6 +5514,16 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     // E05.05: a definite answer (accepted, replayed, or refused) clears the
     // held request; only a lost connection keeps it for the next flush.
     if (const QString rid = m_inflightRequestIds.take(id); !rid.isEmpty()) {
+        if (method == QStringLiteral("session.send")) {
+            for (const auto &item : m_outbox.items()) {
+                if (item.requestId == rid) {
+                    emit sendDisposition(item.params.value(QStringLiteral("session_id")).toString(),
+                                         result.value(QStringLiteral("disposition")).toString(),
+                                         ok ? QString() : error.value(QStringLiteral("message")).toString());
+                    break;
+                }
+            }
+        }
         if (!ok && method == QStringLiteral("session.send") && !m_onboardingSession.isEmpty())
             emit onboardingState({}, error.value(QStringLiteral("message")).toString());
         m_outbox.ack(rid);

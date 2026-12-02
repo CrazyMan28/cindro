@@ -471,6 +471,10 @@ fun ChatScreen(
                     )
                     TextButton(onClick = { viewModel.loadMemInfo(); showMemInfo = true }) { Text("Context") }
                 }
+                state.sendNotice?.let { notice ->
+                    Text(notice, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 state.error?.let { err ->
                     Surface(color = JarvisPalette.Error.copy(alpha = 0.15f), modifier = Modifier.fillMaxWidth()) {
                         Text(

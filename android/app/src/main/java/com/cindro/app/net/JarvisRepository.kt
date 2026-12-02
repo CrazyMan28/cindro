@@ -366,7 +366,7 @@ class JarvisRepository(
     suspend fun send(
         sessionId: String, text: String, images: List<Pair<String, String>> = emptyList(),
         messageId: String? = null,
-    ) {
+    ): String? {
         val params = Params.of(
             "session_id" to sessionId, "text" to text,
             "request_id" to messageId, "client_message_id" to messageId,
@@ -388,10 +388,10 @@ class JarvisRepository(
         val rid = outbox.enqueue("session.send", params)
         _outboxCount.value = outbox.size()
         viewed += sessionId
-        val resp = runCatching { client.request("session.send", params) }.getOrNull() ?: return
+        val resp = runCatching { client.request("session.send", params) }.getOrNull() ?: return null
         outbox.ack(rid)
         _outboxCount.value = outbox.size()
-        resp.orThrow()
+        return resp.orThrow().get("disposition")?.takeIf { it.isJsonPrimitive }?.asString
     }
 
     suspend fun cancel(sessionId: String) {
