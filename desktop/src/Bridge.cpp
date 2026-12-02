@@ -5770,9 +5770,13 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             || method == QStringLiteral("intent.active")
             || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))
             || method.startsWith(QStringLiteral("mcp.provider."))) {
-            emit policyResult(method, {}, code == QStringLiteral("unknown_method")
-                                              ? QStringLiteral("This server has no policy engine yet.")
-                                              : msg);
+            QString message = msg;
+            if (code == QStringLiteral("unknown_method")) {
+                message = method.startsWith(QStringLiteral("mcp."))
+                    ? tr("This Core connection does not offer this Tool Studio view.")
+                    : tr("This Core connection does not offer this security setting.");
+            }
+            emit policyResult(method, {}, message);
             return;
         }
         // E06.10: a refused task action (bad_state, an older daemon) shows on the

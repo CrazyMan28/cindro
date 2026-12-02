@@ -26,7 +26,7 @@ from computer_use_mcp.device_provider import (
 from mcp_gateway_smoke import catalog_stream, next_catalog_update
 from native_capabilities_smoke import PROVIDER, action_outcome, call, call_raw, catalog, request as mcp_request
 from onboarding_smoke import start, turn, until
-from smoke_lib import Daemon, approval_phone, control, finish, ok
+from smoke_lib import Daemon, approval_phone, control, finish, ok, pair_device
 
 
 def fixture_png():
@@ -226,6 +226,19 @@ async def run(daemon):
     admin = await control(daemon)
     sid = await prepare_conversation(admin)
     phone = await approval_phone(daemon, admin, "device-provider-approval-fixture")
+    desktop, _, _, _ = await pair_device(daemon, admin, "Windows Tool Studio fixture",
+                                         {"platform": "windows", "kind": "laptop"}, role="client")
+    try:
+        desktop_matrix = await desktop.call("mcp.studio.matrix")
+        phone_matrix = await phone.rpc.call("mcp.studio.matrix")
+        desktop_providers = await desktop.call("mcp.studio.devices")
+        assert "servers" in desktop_matrix, desktop_matrix
+        assert phone_matrix["__error__"]["code"] == "forbidden", phone_matrix
+        assert not any(row["protocol_version"] > 0 for row in desktop_providers["devices"]), desktop_providers
+        assert not desktop_providers["can_pair"], desktop_providers
+        ok(True, "Tool Studio distinguishes a desktop pairing, a restricted device session and an empty inventory")
+    finally:
+        await desktop.close()
     auth = await admin.call("mcp.gateway.token", {"session_id": sid})
     assert "remote__echo" not in await catalog(auth)
     pair = await admin.call("mcp.provider.pair_start")

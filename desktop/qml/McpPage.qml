@@ -285,6 +285,7 @@ Item {
             property var bots: []
             property bool canApprove: false
             property bool canPair: false
+            property bool loading: false
             property string error: ""
             property var rotation: ({})
             property var enrollment: ({})
@@ -299,11 +300,17 @@ Item {
                 onTriggered: deviceStudio.enrollment = ({})
             }
 
-            function refresh() { bridge.policyCall("mcp.studio.devices", {}) }
+            function refresh() {
+                loading = true
+                bridge.policyCall("mcp.studio.devices", {})
+            }
 
             Connections {
                 target: bridge
                 function onDevicesChanged() {
+                    if (deviceStudio.expanded && bridge.connected) deviceStudio.refresh()
+                }
+                function onConnectedChanged() {
                     if (deviceStudio.expanded && bridge.connected) deviceStudio.refresh()
                 }
                 function onPolicyChanged() {
@@ -314,6 +321,7 @@ Item {
                 }
                 function onPolicyResult(method, result, error) {
                     if (method === "mcp.studio.devices") {
+                        deviceStudio.loading = false
                         deviceStudio.devices = (result.devices || []).filter(device => device.protocol_version > 0)
                         deviceStudio.bots = result.bots || []
                         deviceStudio.canApprove = result.can_approve === true
@@ -354,8 +362,11 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
-                visible: deviceStudio.expanded && (deviceStudio.error.length > 0 || deviceStudio.devices.length === 0)
-                text: deviceStudio.error || qsTr("No capability providers are enrolled.")
+                visible: deviceStudio.expanded && (deviceStudio.loading || deviceStudio.error.length > 0 || deviceStudio.devices.length === 0)
+                text: deviceStudio.loading ? qsTr("Checking Core for enrolled providers…")
+                      : deviceStudio.error || (Qt.platform.os === "windows" && bridge.remoteConfigured
+                          ? qsTr("Core has no enrolled tool providers. Open Settings → This computer to enroll Windows tools using a code from the Core administrator.")
+                          : qsTr("Core has no enrolled tool providers."))
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 color: Tokens.mut
@@ -594,7 +605,15 @@ Item {
                     onClicked: { studio.open = !studio.open; if (studio.open) bridge.policyCall("mcp.studio.matrix", {}) }
                 }
             }
-            Text { visible: studio.err.length > 0; text: studio.err; color: Theme.amber; font.pixelSize: 11 }
+            Text {
+                Layout.fillWidth: true
+                visible: studio.open && studio.err.length > 0
+                text: studio.err
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: Theme.amber
+                font.pixelSize: 11
+            }
             Repeater {
                 model: studio.open ? (studio.matrix.servers || []) : []
                 delegate: Rectangle {
