@@ -371,6 +371,9 @@ void ControlServer::syncHeldQueues()
         if (!persistPendingTurn(it.key()))
             qWarning("jarvisd: could not persist queued turn for %s", qPrintable(it.key()));
     }
+    for (auto it = m_injectionHeld.cbegin(); it != m_injectionHeld.cend(); ++it)
+        if (!it->queueId.isEmpty())
+            turns.insert(it.key()); // approval must not discard a durable queued turn
     turns.unite(m_flushingPendingTurns);
     turns.unite(m_recoveryHeldSessions);
     for (const QString &k : std::as_const(m_heldSyncedTurns))
@@ -402,7 +405,8 @@ void ControlServer::restoreHeldQueues()
     if (turns.isEmpty())
         return;
     for (const auto &[sid, value] : turns) {
-        Q_UNUSED(value);
+        m_heldTurnData.insert(sid, value);
+        m_heldSyncedTurns.insert(sid);
         m_recoveryHeldSessions.insert(sid);
     }
     // Keep a held turn when dispatch fails. It can be retried on a later

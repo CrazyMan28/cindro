@@ -4875,7 +4875,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             *err = QStringLiteral("This worker's parent or assigned capabilities are no longer available.");
         return false;
     }
-    if (canonical && !turnSource.isEmpty() && m_injectionHeld.contains(sessionId)) {
+    if (!turnSource.isEmpty() && m_injectionHeld.contains(sessionId)) {
         if (err)
             *err = QStringLiteral("This conversation is waiting for an approval.");
         return false;
@@ -5137,7 +5137,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     if (!structured && gateForInjection(sessionId, brainName, text)) {
         // Blocked: hold the turn (text+images) until the approval flips it
         // through via approval.respond("inject-<id>").
-        m_injectionHeld.insert(sessionId, HeldTurn{text, images, turnSource, scheduleId, messageId, turnZone});
+        m_injectionHeld.insert(sessionId, HeldTurn{text, images, turnSource, scheduleId, messageId, turnZone,
+                                                   heldDispatch ? queueId : QString()});
         if (disposition) *disposition = QStringLiteral("awaiting_approval");
         if (err)
             *err = QStringLiteral("blocked pending injection approval");
@@ -5709,6 +5710,17 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
         (!savedTurn || m_team.dropHeld(QStringLiteral("pending_turn"), sessionId));
     if (savedTurnRemoved)
         m_recoveryHeldSessions.remove(sessionId);
+    if (savedTurnRemoved) {
+        m_heldSyncedTurns.remove(sessionId);
+        m_heldTurnData.remove(sessionId);
+    }
+    m_injectionHeld.remove(sessionId);
+    for (auto it = m_pendingApprovals.begin(); it != m_pendingApprovals.end();) {
+        if (it->sessionId == sessionId && it->kind == QStringLiteral("inject"))
+            it = m_pendingApprovals.erase(it);
+        else
+            ++it;
+    }
     m_toolLoopFollowups.remove(sessionId);
     m_subagentPendingWake.remove(sessionId);
     if (m_queueItemBySession.contains(sessionId)) {
@@ -6153,8 +6165,11 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                              it->expiresAt != 0 && now > it->expiresAt;
         if (it == m_pendingApprovals.end() || it->sessionId != sessionId || expired) {
             if (expired) {
-                if (it->kind == QStringLiteral("inject"))
+                if (it->kind == QStringLiteral("inject")) {
+                    if (!m_injectionHeld.value(it->sessionId).queueId.isEmpty())
+                        m_recoveryHeldSessions.insert(it->sessionId);
                     m_injectionHeld.remove(it->sessionId);
+                }
                 m_pendingApprovals.erase(it); // reap the stale entry
             }
             if (err)
@@ -6162,9 +6177,42 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             return false;
         }
         const PendingApproval pa = it.value();
-        m_pendingApprovals.erase(it); // single-use
         const bool allow = (decision == QStringLiteral("allow") ||
                             decision == QStringLiteral("always"));
+        const HeldTurn queuedApproval = m_injectionHeld.value(sessionId);
+        const bool durableApproval = pa.kind == QStringLiteral("inject") && !queuedApproval.queueId.isEmpty();
+        const QJsonObject savedApproval = m_heldTurnData.value(sessionId);
+        if (durableApproval) {
+            if (m_userStopped.contains(sessionId) ||
+                savedApproval.value(QStringLiteral("queue_id")).toString() != queuedApproval.queueId ||
+                !m_team.heldEquals(QStringLiteral("pending_turn"), sessionId, savedApproval)) {
+                if (err) *err = QStringLiteral("The saved queued message is no longer available.");
+                return false;
+            }
+            if (allow) {
+                if (!m_brains.value(sessionId, nullptr)) {
+                    if (err) *err = QStringLiteral("The conversation is no longer active.");
+                    return false;
+                }
+                const QString id = queuedApproval.messageId.isEmpty()
+                    ? QStringLiteral("queue:") + queuedApproval.queueId : queuedApproval.messageId;
+                const auto recorded = m_store.userMessageExists(sessionId, id);
+                if (!recorded.has_value() || *recorded) {
+                    if (err) *err = QStringLiteral("Could not safely start the queued message; check its history.");
+                    return false;
+                }
+                auto event = NormalizedBrainEvent::message(QStringLiteral("user"), queuedApproval.text);
+                event.fields.insert(QStringLiteral("message_id"), id);
+                if (publishLifecycleEvent(sessionId, event) < 0) {
+                    if (err) *err = QStringLiteral("Could not save the queued message before starting it.");
+                    return false;
+                }
+            } else if (!m_team.dropHeldIfEquals(QStringLiteral("pending_turn"), sessionId, savedApproval)) {
+                if (err) *err = QStringLiteral("Could not remove the denied queued message.");
+                return false;
+            }
+        }
+        m_pendingApprovals.erase(it); // single-use
 
         // A Proxmox-operator tool gate: unblock the operator ApiBrain waiting in
         // operatorGate's nested loop. "always" also persists a standing allow
@@ -6202,6 +6250,8 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         // An injection-gate approval (BUILD_SPEC prompt-injection gating): the user
         // confirmed the held turn is safe. allow/always resumes the held turn
         // (bypassing the gate this time); deny drops it. Daemon-side, no brain call.
+        if (durableApproval)
+            m_flushingPendingTurns.insert(sessionId);
         const HeldTurn held = m_injectionHeld.take(sessionId);
         m_audit.record(QStringLiteral("injection.gate"), allow,
                        allow ? QStringLiteral("high") : QStringLiteral("low"),
@@ -6212,7 +6262,7 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             Brain *brain = m_brains.value(sessionId, nullptr);
             if (brain) {
                 m_store.updateState(sessionId, QStringLiteral("running"));
-                if (!held.messageId.isEmpty()) {
+                if (!durableApproval && !held.messageId.isEmpty()) {
                     auto event = NormalizedBrainEvent::message(QStringLiteral("user"), held.text);
                     event.fields.insert(QStringLiteral("message_id"), held.messageId);
                     publishLifecycleEvent(sessionId, event);
@@ -6223,12 +6273,26 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                     eff = memBlock + QStringLiteral("\n---\n") + held.text;
                 if (!held.clientTimeZone.isEmpty())
                     m_clientTimeZones.insert(sessionId, held.clientTimeZone);
-                brain->send(withCurrentTime(sessionId, eff), held.images);
+                if (!durableApproval || (!m_userStopped.contains(sessionId) &&
+                    m_team.heldEquals(QStringLiteral("pending_turn"), sessionId, savedApproval)))
+                    brain->send(withCurrentTime(sessionId, eff), held.images);
                 if (held.source != QStringLiteral("inbox"))
                     syncTurnMemory(sessionId, held.text);
             }
         } else {
             m_store.updateState(sessionId, QStringLiteral("idle"));
+        }
+        if (durableApproval) {
+            m_flushingPendingTurns.remove(sessionId);
+            const bool removed = !allow || m_team.dropHeldIfEquals(QStringLiteral("pending_turn"), sessionId, savedApproval);
+            if (removed) {
+                m_recoveryHeldSessions.remove(sessionId);
+                m_heldSyncedTurns.remove(sessionId);
+                m_heldTurnData.remove(sessionId);
+            } else {
+                // A restart must inspect the recorded identity, not blindly replay.
+                m_recoveryHeldSessions.insert(sessionId);
+            }
         }
         return true;
     }
@@ -6965,6 +7029,8 @@ void ControlServer::reapResolvedApprovals()
                               it->kind == QStringLiteral("plan") ||
                               it->kind == QStringLiteral("install");
         if (it->kind == QStringLiteral("inject") && it->expiresAt != 0 && now > it->expiresAt) {
+            if (!m_injectionHeld.value(it->sessionId).queueId.isEmpty())
+                m_recoveryHeldSessions.insert(it->sessionId);
             m_injectionHeld.remove(it->sessionId);
             it = m_pendingApprovals.erase(it);
             continue;
