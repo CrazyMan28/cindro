@@ -4400,7 +4400,7 @@ void ControlServer::wakeParentForSubagent(const QString &childSid)
     // parent (Codex review, PR #132). The queued turn's own Final event will
     // retry this call once it eventually finishes, by which time it will have
     // been dequeued (drained in the post-turn cleanup right after this event).
-    if (m_pendingTurns.contains(childSid))
+    if (m_pendingTurns.contains(childSid) || m_toolLoopFollowups.contains(childSid))
         return;
     const QString parentSid = managed ? row->parentSessionId : m_subagentPendingWake.take(childSid);
     if (managed) {
@@ -4503,9 +4503,24 @@ void ControlServer::onTurnFinished(const QString &sessionId)
         m_lastToolCall.remove(sessionId);
         m_toolLoopWarned.remove(sessionId);
         m_toolLoopStopping.remove(sessionId);
+        m_toolLoopFollowups.remove(sessionId);
         m_pendingTurns.remove(sessionId);
         return;
     }
+    // The safety follow-up precedes ordinary queued work without replacing it.
+    // Do not resolve a worker or wake its parent until that follow-up finishes.
+    if (m_toolLoopFollowups.contains(sessionId)) {
+        const QString followup = m_toolLoopFollowups.take(sessionId);
+        m_toolLoop.remove(sessionId);
+        m_lastToolCall.remove(sessionId);
+        m_toolLoopWarned.remove(sessionId);
+        m_toolLoopStopping.remove(sessionId);
+        QString error;
+        if (sendToSession(sessionId, followup, {}, &error))
+            return;
+        qWarning("jarvisd: tool-loop follow-up failed for %s: %s", qPrintable(sessionId), qPrintable(error));
+    }
+
     if (const auto row = m_store.get(sessionId); row && isExecutiveSetup(*row)) {
         if (row->state == QStringLiteral("running"))
             m_store.updateState(sessionId, QStringLiteral("idle"));
@@ -5646,6 +5661,7 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     if (!m_emergency.isEngaged())
         cancelActionTask(sessionId);
     m_pendingTurns.remove(sessionId);
+    m_toolLoopFollowups.remove(sessionId);
     m_subagentPendingWake.remove(sessionId);
     if (m_queueItemBySession.contains(sessionId)) {
         // A work-queue item whose worker the user stopped is not "running" any more.
@@ -5747,6 +5763,7 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     // parent for work that never completed. deleteSession() already scrubs both
     // (.:3949/.:3955) — cancel must too.
     m_pendingTurns.remove(sessionId);
+    m_toolLoopFollowups.remove(sessionId);
     m_subagentPendingWake.remove(sessionId);
     return true;
 }
@@ -5826,6 +5843,7 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     m_toolLoopWarned.remove(sessionId);
     m_toolLoopStopping.remove(sessionId);
     m_pendingTurns.remove(sessionId);
+    m_toolLoopFollowups.remove(sessionId);
     m_userStopped.remove(sessionId);
     m_faceTrack.remove(sessionId);
     m_titleGenStarted.remove(sessionId);   // one-shot title-gen guard, per session
@@ -15772,10 +15790,8 @@ void ControlServer::observeToolLoop(const QString &sessionId, const NormalizedBr
             "same call again — reassess, explain what is failing, and either try a "
             "genuinely different approach or ask the user how to proceed.")
             .arg(verdict.toolName).arg(verdict.repeatCount);
-        // Queue the guardrail turn FIRST (overwriting any queued turn — safety
-        // beats a lost follow-up here), then clear the window so the resumed
-        // turn starts clean.
-        m_pendingTurns.insert(sessionId, HeldTurn{warnText, {}});
+        // Keep the safety follow-up separate from a queued user message.
+        m_toolLoopFollowups.insert(sessionId, warnText);
         m_toolLoop.remove(sessionId);
         m_lastToolCall.remove(sessionId);
         m_toolLoopWarned.remove(sessionId);
@@ -15926,6 +15942,7 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
     // Anything parked to run later is dropped, not deferred.
     const int heldTurns = int(m_pendingTurns.size() + m_injectionHeld.size());
     m_pendingTurns.clear();
+    m_toolLoopFollowups.clear();
     m_injectionHeld.clear();
     m_subagentPendingWake.clear();
     // Every pending approval is DENIED (never silently dropped): registry asks

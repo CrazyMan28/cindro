@@ -1464,6 +1464,9 @@ private:
     // flushed), the deferred cancel must become a no-op — otherwise it would
     // kill the FRESH guardrail-response turn instead of the loop.
     QSet<QString> m_toolLoopStopping;
+    // Safety follow-ups have their own slot so they cannot replace a user's
+    // queued turn. The guardrail runs first, then the user turn is resumed.
+    QHash<QString, QString> m_toolLoopFollowups;
     // Sessions the USER stopped (session.cancel / take_over.cancel). A cancelled turn
     // still emits turnFinished (twice for CLI brains: once from cancel(), once when the
     // killed process reports exit), and onTurnFinished used to treat that like a normal
