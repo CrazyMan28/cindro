@@ -4,11 +4,13 @@ The JavaScript harness executes the production workers/content scripts with a
 small browser API fixture. Real Chromium acceptance lives in browser_lab.py.
 """
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 
 import pytest
 from mcp.server.fastmcp import FastMCP
@@ -17,6 +19,32 @@ from computer_use_mcp import apps, managed_browser, tools_browser
 
 REPO = Path(__file__).resolve().parents[2]
 NODE = shutil.which("node")
+
+
+def test_desktop_body_receipt_binds_large_request_and_rejects_replay(monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from computer_use_mcp import desktop_authorization
+
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setenv("JARVIS_AGENT_SESSION", "body-receipt-test")
+    monkeypatch.setenv("CINDRO_DESKTOP_VERIFY_KEY", base64.b64encode(key.public_key().public_bytes_raw()).decode())
+    arguments = {"text": "雪" * 100_000, "mime_type": "text/plain"}
+    body = json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                       "params": {"name": "clipboard_set", "arguments": arguments}}, ensure_ascii=False).encode()
+    receipt = json.dumps({"session_id": "body-receipt-test", "tool": "clipboard_set",
+                          "http_body_sha256": hashlib.sha256(body).hexdigest(), "nonce": "one-use-body-receipt-1",
+                          "expires_ms": int(time.time() * 1000) + 15_000}).encode()
+    header = b".".join(map(base64.b64encode, (receipt, key.sign(receipt)))).decode()
+    headers = {"x-cindro-desktop-grant": header}
+    assert len(body) > 200_000 and len(header) < 1024
+
+    with desktop_authorization.request_grant(headers, http_body=body.replace(b'"id": 4', b'"id": 5')):
+        with pytest.raises(PermissionError):
+            desktop_authorization.authorize("clipboard_set", arguments)
+    with desktop_authorization.request_grant(headers, http_body=body):
+        desktop_authorization.authorize("clipboard_set", arguments)
+        with pytest.raises(PermissionError):
+            desktop_authorization.authorize("clipboard_set", arguments)
 
 
 def javascript(source: str):

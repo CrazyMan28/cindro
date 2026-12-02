@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from itertools import groupby
 import math
 import time
+import unicodedata
 
-from computer_use_mcp import agent_bus, held_input, screen, session, vkbd, vpointer
+from computer_use_mcp import agent_bus, clipboard, held_input, screen, session, vkbd, vpointer
 from computer_use_mcp.desktop_control import assert_bot_access, input_guard
 
 
@@ -246,17 +248,69 @@ def type_text_paced(text, delay_ms=12):
     with _gesture() as info:
         if held_input.keys_held():
             raise ValueError("Release held keys before typing text")
-        if all(char in vkbd._CHAR_KEYS for char in text):
-            with held_input.keyboard(info) as keyboard:
-                _type_keys(keyboard, [vkbd._CHAR_KEYS[char] for char in text], delay_ms)
+        deadline = time.monotonic() + 20
+        if any(ord(char) > 0xffff for char in text):
+            # Some Wayland clients truncate supplementary Unicode keysyms to
+            # 16 bits (Chromium turns U+1F642 into U+F642). Paste those units
+            # from a temporary private selection and keep other input paced.
+            with clipboard.temporary_text(info) as replace:
+                _type_mixed(info, text, delay_ms, deadline, replace)
         else:
-            for keymap, keys in vkbd.unicode_keymaps(text):
-                with vkbd._Keyboard(info, keymap) as unicode_keyboard:
-                    _type_keys(unicode_keyboard, keys, delay_ms)
+            _type_native(info, text, delay_ms, deadline)
     return {"typed_chars": len(text), "method": "unicode-paced", "delay_ms": delay_ms}
 
 
-def _type_keys(keyboard, keys, delay_ms):
+def _text_units(text):
+    unit = ""
+    for char in text:
+        joined = unit not in "\n\t" and char not in "\n\t" and (unit.endswith("\u200d") or char == "\u200d" or
+                 unicodedata.category(char) in {"Mn", "Me"} or 0x1f3fb <= ord(char) <= 0x1f3ff)
+        if unit and not joined:
+            yield unit
+            unit = ""
+        unit += char
+    if unit:
+        yield unit
+
+
+def _type_mixed(info, text, delay_ms, deadline, replace):
+    from computer_use_mcp.input import _clipboard_paste_combo
+
+    for needs_paste, units in groupby(_text_units(text), lambda unit: any(ord(char) > 0xffff for char in unit)):
+        if not needs_paste:
+            _type_native(info, "".join(units), delay_ms, deadline)
+            continue
+        shortcut = vkbd.resolve_combo(_clipboard_paste_combo())
+        with held_input.keyboard(info) as keyboard:
+            for unit in units:
+                _assert_typing_time(deadline)
+                selection = replace(unit)
+                vkbd.press(keyboard, shortcut, 1)
+                until = min(deadline, time.monotonic() + 2)
+                while not selection.delivered.wait(.02):
+                    assert_bot_access()
+                    if selection.finished.is_set() or time.monotonic() >= until:
+                        raise RuntimeError("The desktop app did not request the pasted Unicode text")
+                _sleep(delay_ms / 1000)
+
+
+def _assert_typing_time(deadline):
+    if time.monotonic() >= deadline:
+        raise TimeoutError("Paced typing ran out of time")
+
+
+def _type_native(info, text, delay_ms, deadline):
+    if all(char in vkbd._CHAR_KEYS for char in text):
+        with held_input.keyboard(info) as keyboard:
+            _type_keys(keyboard, [vkbd._CHAR_KEYS[char] for char in text], delay_ms, deadline)
+    else:
+        for keymap, keys in vkbd.unicode_keymaps(text):
+            with vkbd._Keyboard(info, keymap) as keyboard:
+                _type_keys(keyboard, keys, delay_ms, deadline)
+
+
+def _type_keys(keyboard, keys, delay_ms, deadline):
     for code, shift in keys:
+        _assert_typing_time(deadline)
         keyboard.tap(code, shift)
         _sleep(delay_ms / 1000)

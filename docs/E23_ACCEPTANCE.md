@@ -20,6 +20,7 @@ document model compatibility. Live evidence below records the behavior exercised
 
 | Live test layer | Evidence |
 | --- | --- |
+| Core MCP and visible Chromium | The 11-check parity workflow passed. Core bound actual DOM and AX reads, changed a web control with a signed OCR click, produced `Aé漢🙂` through held and paced native input, and returned an exact 160,603-byte clipboard PNG. The full desktop OCR query took 952 ms including Core, MCP and capture. [Core parity smoke](../scripts/personal_desktop_smoke.py) |
 | Sway and GTK4 | Actual modifier double-click, held Shift, separate mouse down/move/up, horizontal scroll, paced Unicode, and TSV, HTML and PNG round-trips. Signed MCP release fenced an old task. The native test suite passed five consecutive runs. [Input tests](../computer-use/tests/test_advanced_input.py) |
 | Sway, GTK3 and Tesseract | Signed MCP exercised 15 screen and AT-SPI operations across two private desktop owners. OCR click changed a real control. AT-SPI wrote, toggled, expanded and selected controls, rejected a stale target and withheld observation during human takeover. [Observation smoke](../scripts/linux_desktop_observation_smoke.py) |
 | LibreOffice on Wayland | Signed MCP exercised 13 Office and seven Calc interaction tools. The smoke verified XLSX, ODS, DOCX, ODT, PPTX, ODP and PDF outputs and reopened the Office formats. Separate user, PID and network namespaces hid the engine endpoint and configuration from the document process. [Office smoke](../scripts/office_uno_smoke.py) |
@@ -27,7 +28,18 @@ document model compatibility. Live evidence below records the behavior exercised
 | Outpost Go and FastAPI | 22 assertions with a real 640×480 Xvfb PNG, capability changes, stale enrollment and client disconnect. Four Core-to-device tests exercised signed approvals, including a one-use PNG response that remained out of the approval record. Local authority withdrawal stopped the process group in 0.36 s in the final relay sample. Windows Go binaries cross-compiled for amd64 and 386. [Outpost](OUTPOST.md) [Fleet gateway smoke](../scripts/outpost_fleet_gateway_smoke.py) |
 | Installed Windows or Fedora laptop | Pending #585 and #571. The current transport can lend scoped commands and observation when locally enabled. Core explicitly reports unavailable GUI routes. |
 
+The Core parity lab discovered 105 computer schemas for the executive before
+and after wake. LibreOffice was unavailable on that Core host, so its twenty
+tools were hidden. A separate signed lab exercised those tools against installed
+LibreOffice. With the global computer setting off, the live gateway advertised
+104 computer schemas each for seven sleeping identities and withheld the
+inline-share wrapper. Total discovery was 153 for the executive and 143 for
+each specialist. Cold executive wake took 2.04 s. The active desktop cap was
+two. All 73 Core and daemon CTests passed in the Debian build.
+
 The component measurements are from a disposable Debian Cloud machine.
+At idle the measured Core desktop process trees used 182.58 MiB RSS and a
+median 0.01 CPU cores over ten seconds.
 Observed OCR latency was 271–422 ms on a cache miss and 47–90 ms on a cache
 hit. Three miss samples used 259–337 ms CPU and two hit samples used 42–56 ms
 CPU. The 12-node AT-SPI fixture took 49–103 ms. Chromium bridge startup took

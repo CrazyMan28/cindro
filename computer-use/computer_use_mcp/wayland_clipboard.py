@@ -17,7 +17,9 @@ class Selection:
         self.info = info
         self.payloads = payloads
         self.ready = threading.Event()
+        self.delivered = threading.Event()
         self.finished = threading.Event()
+        self.closed = threading.Event()
         self.error = None
 
     def start(self):
@@ -82,6 +84,7 @@ class Selection:
                     display.disconnect()
             finally:
                 self.ready.set()
+                self.closed.set()
 
     def _send(self, _source, mime, descriptor):
         try:
@@ -103,3 +106,5 @@ class Selection:
             pass
         finally:
             os.close(descriptor)
+        if mime in self.payloads and not contents:
+            self.delivered.set()

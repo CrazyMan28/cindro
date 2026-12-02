@@ -440,15 +440,11 @@ def type_text(text: str, method: str = "auto") -> dict:
             return {"typed_chars": typed, "method": "vkbd", "which": "agent"}
         # Wayland data-control transfers Unicode exactly, unlike a US physical
         # keymap. Only this desktop's clipboard and focused application see it.
-        from computer_use_mcp import windows
-        focused = next((window for window in windows.list_windows("agent") if window.get("active")), {})
-        app = str(focused.get("app", "")).lower()
-        terminal = any(name in app for name in ("foot", "konsole", "terminal", "alacritty", "kitty", "wezterm", "xterm", "tilix"))
         with held_input.keyboard(agent) as keyboard:
             if keyboard.pressed:
                 raise ValueError("Release held keys before typing text")
             clipboard.copy(text, "agent")
-            keyboard.combo(vkbd.resolve_combo("ctrl+shift+v" if terminal else "ctrl+v"))
+            keyboard.combo(vkbd.resolve_combo(_clipboard_paste_combo()))
         return {"typed_chars": len(text), "method": "clipboard", "which": "agent"}
     # Forked KWin: type on the agent's OWN jarvis seat so the text lands where the
     # agent clicked, never the user's focus (no mixing). ASCII only here; non-ASCII
@@ -466,6 +462,15 @@ def type_text(text: str, method: str = "auto") -> dict:
         time.sleep(0.12)
         key_press("ctrl+v")
     return {"typed_chars": len(text), "method": method}
+
+
+def _clipboard_paste_combo() -> str:
+    from computer_use_mcp import windows
+
+    focused = next((window for window in windows.list_windows("agent") if window.get("active")), {})
+    app = str(focused.get("app", "")).lower()
+    terminal = any(name in app for name in ("foot", "konsole", "terminal", "alacritty", "kitty", "wezterm", "xterm", "tilix"))
+    return "ctrl+shift+v" if terminal else "ctrl+v"
 
 
 def _serialized_input(function):

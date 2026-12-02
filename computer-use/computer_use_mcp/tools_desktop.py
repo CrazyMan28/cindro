@@ -1,5 +1,6 @@
 """Desktop MCP tools: session info, screenshots, mouse, keyboard, windows, clipboard."""
 
+import base64
 import json
 import sys
 import time
@@ -220,14 +221,20 @@ def register(mcp: FastMCP) -> None:
     # -- clipboard ---------------------------------------------------------------
 
     @mcp.tool()
-    def clipboard_get(session_name: str = "active", mime_type: str | None = None) -> str:
-        """Read clipboard text, or request TSV, HTML, or image/png. Images return base64."""
+    def clipboard_get(session_name: str = "active", mime_type: str | None = None) -> list:
+        """Read clipboard text, TSV, HTML or image/png. PNG is returned as an MCP image."""
         try:
             if mime_type is not None:
-                return json.dumps(clipboard.model_get(mime_type, session_name))
-            return json.dumps({"text": clipboard.paste(session_name)})
+                item = clipboard.model_get(mime_type, session_name)
+                if mime_type == "image/png":
+                    payload = base64.b64decode(item.pop("data_base64"), validate=True)
+                    item["bytes"] = len(payload)
+                    if payload:
+                        return [Image(data=payload, format="png"), json.dumps(item)]
+                return [json.dumps(item)]
+            return [json.dumps({"text": clipboard.paste(session_name)})]
         except Exception as exc:
-            return _err(exc)
+            return [_err(exc)]
 
     @mcp.tool()
     def clipboard_set(text: str, session_name: str = "active", mime_type: str | None = None) -> str:

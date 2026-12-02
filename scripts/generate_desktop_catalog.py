@@ -25,6 +25,8 @@ CORE_PHONE = {"call_user", "twilio_call_and_wait", "device_sms", "twilio_sms", "
 
 def core_dependencies(module: str, name: str) -> list[str]:
     if module == "tools_advanced_input":
+        if name == "type_text_paced":
+            return ["swaymsg", "wl-paste"]
         return ["wl-copy", "wl-paste"] if name.startswith("clipboard_") else ["swaymsg"]
     if module == "tools_screen_linux":
         return ["grim", "tesseract"] if name in {"screen_ocr", "screen_find_text", "click_text"} else ["grim"]

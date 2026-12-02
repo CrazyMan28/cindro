@@ -319,8 +319,9 @@ class Acceptance:
         encoded = base64.b64encode(png).decode()
         assert len(encoded) > 128 * 1024
         await self.value(auth, "clipboard_set", {"text": encoded, "mime_type": "image/png"})
-        received = await self.value(auth, "clipboard_get", {"mime_type": "image/png"})
-        assert base64.b64decode(received["data_base64"]) == png
+        received = await self.tool(auth, "clipboard_get", {"mime_type": "image/png"})
+        _, actual_png = image_from(received)
+        assert actual_png == png, (len(actual_png), len(png))
         self.checked("A large PNG round-trips through the body-bound desktop grant", {"bytes": len(png)})
         self.evidence["sensitive_action_approvals"] = self.approvals
 

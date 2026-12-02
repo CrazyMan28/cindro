@@ -299,8 +299,21 @@ def test_real_sway_gtk_input_watchdog_and_unicode(private_desktop, tmp_path, mon
             _wait_events(path, lambda ev: ["text", "A"] in ev)
             basic_input.key_press("ctrl+a")
             basic_input.key_press("backspace")
-            advanced_input.type_text_paced("é漢🙂", delay_ms=1)
-            _wait_events(path, lambda ev: ["text", "é漢🙂"] in ev)
+            text = "é漢🙂👩🏽\u200d💻Z"
+            assert not clipboard.formats()
+            advanced_input.type_text_paced(text, delay_ms=1)
+            _wait_events(path, lambda ev: ["text", text] in ev)
+            assert not clipboard.formats()
+            basic_input.key_press("ctrl+a")
+            basic_input.key_press("backspace")
+
+            clipboard.set_table([["Old", "clipboard"]], include_html=True)
+            old_formats = set(clipboard.formats())
+            before = len(path.read_text().splitlines())
+            advanced_input.type_text_paced(text, delay_ms=1)
+            _wait_events(path, lambda ev: ["text", text] in ev[before:])
+            assert set(clipboard.formats()) == old_formats
+            assert clipboard.get_table() == [["Old", "clipboard"]]
 
             before = len(path.read_text().splitlines())
             advanced_input.mouse_down(300, 400, coord_space="desktop")

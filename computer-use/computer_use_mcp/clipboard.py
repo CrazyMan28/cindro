@@ -3,6 +3,7 @@ focus on both KWin and sway), routed to the requested session's display."""
 
 import base64
 import binascii
+from contextlib import contextmanager
 import csv
 import html
 from html.parser import HTMLParser
@@ -48,7 +49,7 @@ def paste(which: str = "active") -> str:
     return proc.stdout.decode(errors="replace")
 
 
-def _capture(info, *args):
+def _capture(info, *args, deadline=None):
     from computer_use_mcp.desktop_control import assert_bot_access
 
     env = info.env()
@@ -57,7 +58,8 @@ def _capture(info, *args):
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
             ["wl-paste", *args], stdout=subprocess.PIPE, stderr=errors, env=env) as process:
         data = bytearray()
-        deadline = time.monotonic() + 5
+        limit = time.monotonic() + 5
+        deadline = limit if deadline is None else min(deadline, limit)
         try:
             while True:
                 assert_bot_access()
@@ -84,22 +86,73 @@ def _capture(info, *args):
     return bytes(data)
 
 
-def copy_formats(payloads: dict[str, bytes]) -> None:
-    from computer_use_mcp.advanced_input import isolated_desktop
-    from computer_use_mcp.desktop_control import assert_bot_access, input_guard
+def _publish(info, payloads):
+    from computer_use_mcp.desktop_control import assert_bot_access
     from computer_use_mcp.wayland_clipboard import Selection
 
     if not payloads or sum(len(value) for value in payloads.values()) > MAX_PAYLOAD:
         raise ValueError("The clipboard selection must provide formats totaling at most 2 MiB")
+    assert_bot_access()
+    selection = Selection(info, payloads.copy())
+    try:
+        selection.start()
+        assert_bot_access()
+    except BaseException:
+        selection.finished.set()
+        raise
+    return selection
+
+
+def copy_formats(payloads: dict[str, bytes]) -> None:
+    from computer_use_mcp.advanced_input import isolated_desktop
+    from computer_use_mcp.desktop_control import input_guard
     with input_guard():
-        info = isolated_desktop()
-        selection = Selection(info, payloads.copy())
+        _publish(isolated_desktop(), payloads)
+
+
+@contextmanager
+def temporary_text(info):
+    """Preserve effective clipboard formats around a checked private paste."""
+    from computer_use_mcp.desktop_control import assert_bot_access, input_guard
+
+    with input_guard():
+        deadline = time.monotonic() + 3
+        formats = _capture(info, "--list-types", deadline=deadline).decode().splitlines()
+        saved = {}
+        size = 0
+        for mime in dict.fromkeys(formats):
+            if len(saved) >= 32:
+                raise ValueError("Too many clipboard formats to preserve during paced typing")
+            data = _capture(info, "--no-newline", f"--type={mime}", deadline=deadline)
+            size += len(data)
+            if size > MAX_PAYLOAD:
+                raise ValueError("The clipboard is too large to preserve during paced typing")
+            saved[mime] = data
+        last = None
+
+        def replace(text):
+            nonlocal last
+            if last is not None and last.finished.is_set():
+                raise RuntimeError("The private clipboard changed during paced typing")
+            payload = text.encode()
+            last = _publish(info, {mime: payload for mime in _TEXT[:3]})
+            return last
+
         try:
-            selection.start()
-            assert_bot_access()
-        except BaseException:
-            selection.finished.set()
-            raise
+            yield replace
+        finally:
+            if last is not None and not last.finished.is_set():
+                try:
+                    if saved:
+                        assert_bot_access()
+                        _publish(info, saved)
+                except PermissionError:
+                    # A revoked or transferred lease can clear its own old
+                    # source but must never overwrite the current clipboard.
+                    pass
+                finally:
+                    last.finished.set()
+                    last.closed.wait(.5)
 
 
 def read_format(mime_type: str) -> bytes:
