@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [google_apis, google_apis_ps16k]
+        target: [google_apis]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -19,7 +19,7 @@ jobs:
       - name: Download the exact published APKs
         run: |
           mkdir -p downloaded-apks
-          for version in 156 157 158 159 161 162 165; do
+          for version in 158 159 165; do
             curl -fLSs --retry 3 --output "downloaded-apks/Cindro-0.12.$version.apk" \
               "https://github.com/CrazyMan28/cindro/releases/download/v0.12.$version/Cindro-0.12.$version.apk"
           done
@@ -37,11 +37,8 @@ jobs:
           ram-size: 4096M
           channel: stable
           emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot -camera-back none
-          script: bash scripts/android_17_install_diagnosis.sh
-      - name: "Results | 0.12.156: ${{ steps.emulator.outputs.apk_156 }} | 0.12.157: ${{ steps.emulator.outputs.apk_157 }} | 0.12.158: ${{ steps.emulator.outputs.apk_158 }} | 0.12.159: ${{ steps.emulator.outputs.apk_159 }}"
-        if: always()
-        run: 'true'
-      - name: "Results | 0.12.161: ${{ steps.emulator.outputs.apk_161 }} | 0.12.162: ${{ steps.emulator.outputs.apk_162 }} | 0.12.165: ${{ steps.emulator.outputs.apk_165 }} | Downloads: ${{ steps.emulator.outputs.downloads }}"
+          script: mkdir -p install-diagnostics && python3 scripts/android_17_sideload_diagnosis.py
+      - name: "Downloads results | 0.12.158: ${{ steps.emulator.outputs.downloads_158 }} | 0.12.159: ${{ steps.emulator.outputs.downloads_159 }} | 0.12.165: ${{ steps.emulator.outputs.downloads_165 }}"
         if: always()
         run: 'true'
       - name: Save package installer diagnostics
