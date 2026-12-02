@@ -41,16 +41,17 @@ GitHub release APKs use the existing `com.cindro.app.debug` package ID and are b
 | `ANDROID_APK_KEYSTORE_PASSWORD` | Secret | The password shared by the PKCS#12 file and its key |
 | `ANDROID_APK_CERT_SHA256` | Variable | The signing certificate's SHA-256 fingerprint, as 64 hex digits |
 
-Reuse the signing key of an existing install if you have its private key. If needed, import it into a single-key PKCS#12 with `keytool -importkeystore`. When no prior key can be recovered, create a dedicated key and keep an encrypted backup. Every subsequent release needs the same key for in-place updates.
+Reuse the signing key of an existing install if you have its private key. If needed, import it into a single-key PKCS#12 with `keytool -importkeystore`. When no prior key can be recovered, create a dedicated key outside the repository checkout and keep an encrypted backup. Every subsequent release needs the same key for in-place updates.
 
 ```bash
 keytool -genkeypair -keystore cindro-release.p12 -storetype PKCS12 \
   -alias cindro-release -keyalg RSA -keysize 4096 -validity 10000
 keytool -exportcert -keystore cindro-release.p12 -alias cindro-release -file cindro-release.der
 sha256sum cindro-release.der
-base64 -w 0 cindro-release.p12 | gh secret set ANDROID_APK_KEYSTORE_BASE64
-gh secret set ANDROID_APK_KEYSTORE_PASSWORD
-gh variable set ANDROID_APK_CERT_SHA256 --body "$(sha256sum cindro-release.der | cut -d ' ' -f 1)"
+base64 -w 0 cindro-release.p12 | gh secret set ANDROID_APK_KEYSTORE_BASE64 --repo CrazyMan28/cindro
+gh secret set ANDROID_APK_KEYSTORE_PASSWORD --repo CrazyMan28/cindro
+gh variable set ANDROID_APK_CERT_SHA256 --repo CrazyMan28/cindro \
+  --body "$(sha256sum cindro-release.der | cut -d ' ' -f 1)"
 ```
 
 GitHub's older APKs were signed with runner-generated debug keys. If the new APK's signer differs from the one already installed, Android requires a one-time removal before the new APK can be installed. Removing the old app clears its local data and pairing. Subsequent releases signed with the configured key can update in place.
