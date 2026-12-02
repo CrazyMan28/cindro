@@ -75,6 +75,7 @@ void testAnthropicToolRound()
     }
     int modelRequests = 0;
     int mcpCalls = 0;
+    ApiBrain *live = nullptr;
     QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
         auto *socket = server.nextPendingConnection();
         QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
@@ -104,6 +105,9 @@ void testAnthropicToolRound()
                 const auto tools = body.value(QStringLiteral("tools")).toArray();
                 check(tools.size() == 2 && tools[0].toObject().contains(QStringLiteral("input_schema")),
                       "Anthropic discovers MCP tools in its own protocol");
+                if (modelRequests > 0)
+                    check(tools[1].toObject().value(QStringLiteral("name")) == QStringLiteral("remote__echo"),
+                          "a Core catalog notification refreshes the tools in the same model turn");
                 if (++modelRequests == 1) {
                     response =
                         "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
@@ -140,9 +144,11 @@ void testAnthropicToolRound()
                 const QString method = body.value(QStringLiteral("method")).toString();
                 QJsonObject result;
                 if (method == QStringLiteral("tools/list"))
-                    result = parseObj(R"({"tools":[{"name":"desktop_screenshot"},{"name":"blocked"}]})");
+                    result = mcpCalls == 0 ? parseObj(R"({"tools":[{"name":"desktop_screenshot"},{"name":"blocked"}]})") :
+                        parseObj(R"({"tools":[{"name":"desktop_screenshot"},{"name":"remote__echo"}]})");
                 else if (method == QStringLiteral("tools/call")) {
                     ++mcpCalls;
+                    live->invalidateGatewayTools();
                     check(body.value(QStringLiteral("params")).toObject() ==
                               parseObj(R"({"name":"desktop_screenshot","arguments":{"width":320}})"),
                           "only the approved tool executes with reassembled arguments");
@@ -164,10 +170,12 @@ void testAnthropicToolRound()
     options.baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
     options.mcpEndpoint = options.baseUrl + QStringLiteral("/mcp");
     options.mcpBearer = QStringLiteral("gateway-test-token");
+    options.coreNativeGateway = true;
     options.approveTool = [](const QString &name, const QJsonObject &) {
         return name == QStringLiteral("desktop_screenshot") ? 0 : 1;
     };
     ApiBrain brain(options);
+    live = &brain;
     brain.setBotInstructions(QStringLiteral("Cindro specialist"));
     QEventLoop loop;
     QString reply;

@@ -302,6 +302,9 @@ Item {
                 function onPolicyChanged() {
                     if (deviceStudio.expanded && bridge.connected) deviceStudio.refresh()
                 }
+                function onActionHistoryChanged() {
+                    if (deviceStudio.expanded && bridge.connected) deviceStudio.refresh()
+                }
                 function onPolicyResult(method, result, error) {
                     if (method === "mcp.studio.devices") {
                         deviceStudio.devices = (result.devices || []).filter(device => device.protocol_version > 0)
@@ -385,6 +388,13 @@ Item {
                                 color: Tokens.mut
                                 wrapMode: Text.WordWrap
                             }
+                            Text {
+                                visible: deviceRow.details
+                                Layout.fillWidth: true
+                                text: qsTr("%1 running operations").arg((deviceRow.modelData.running_operations || []).length)
+                                textFormat: Text.PlainText
+                                color: Tokens.mut
+                            }
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 visible: deviceRow.details && (deviceRow.modelData.environments || []).some(environment =>
@@ -435,6 +445,10 @@ Item {
                                     text: qsTr("Rotate key")
                                     visible: deviceStudio.canApprove
                                     onClicked: bridge.policyCall("mcp.provider.rotate_start", {device_id: deviceRow.modelData.device_id})
+                                }
+                                Btn {
+                                    text: deviceRow.modelData.stopped ? qsTr("Turn device back on") : qsTr("Stop device now")
+                                    onClicked: bridge.killSwitch("device", deviceRow.modelData.device_id, !deviceRow.modelData.stopped)
                                 }
                             }
                             Text {
@@ -522,7 +536,9 @@ Item {
                                         delegate: Text {
                                             required property var modelData
                                             Layout.fillWidth: true
-                                            text: modelData.name + " · " + modelData.state + " — " + modelData.description
+                                            text: modelData.name + " · " + modelData.state + " · " + modelData.description
+                                                + ((modelData.dependencies || []).length ? "\n" + qsTr("Dependencies %1").arg(modelData.dependencies.join(", ")) : "")
+                                                + ((modelData.permissions || []).length ? "\n" + qsTr("Permissions %1").arg(modelData.permissions.join(", ")) : "")
                                             textFormat: Text.PlainText
                                             color: Tokens.mut
                                             wrapMode: Text.WordWrap

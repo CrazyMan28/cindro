@@ -553,6 +553,7 @@ QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
         if (!row && providerDevice) {
             info.insert(QStringLiteral("manifest_hash"), hash);
             info.insert(QStringLiteral("pinned"), pinned);
+            info.insert(QStringLiteral("stopped"), m_kills.isKilled(QStringLiteral("device"), id));
             info.insert(QStringLiteral("grant_group"), deviceGroup(id));
             info.insert(QStringLiteral("lend"), lend.toJson());
             QJsonArray running;

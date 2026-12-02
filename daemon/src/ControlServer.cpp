@@ -18601,6 +18601,13 @@ void ControlServer::startGateway()
 
 void ControlServer::notifyGatewayToolsChanged(const QString &sessionId)
 {
+    if (sessionId.isEmpty()) {
+        for (auto *brain : std::as_const(m_brains))
+            if (auto *api = qobject_cast<ApiBrain *>(brain))
+                api->invalidateGatewayTools();
+    } else if (auto *api = qobject_cast<ApiBrain *>(m_brains.value(sessionId))) {
+        api->invalidateGatewayTools();
+    }
     const QByteArray event = "event: message\ndata: " + QJsonDocument(QJsonObject{
         {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
         {QStringLiteral("method"), QStringLiteral("notifications/tools/list_changed")}}).toJson(QJsonDocument::Compact) + "\n\n";
