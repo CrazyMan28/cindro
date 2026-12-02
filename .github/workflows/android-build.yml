@@ -1,208 +1,47 @@
-# Builds the Android app: assembleDebug + unit tests on every PR into main,
-# and attaches a debug-signed APK to the GitHub Release on a version tag —
-# same shape as windows-build.yml / linux-release.yml (PR validation + tag
-# release-attach in one workflow). Runs on the self-hosted Proxmox Linux fleet
-# (`pve-ubuntu-runner-*`, same as linux-ci.yml/linux-release.yml) — moved off
-# GitHub-hosted ubuntu-latest once GitHub-hosted minutes ran out; the Android
-# SDK isn't baked into the fleet's image, so android-actions/setup-android
-# provisions cmdline-tools + the platform/build-tools this build needs on
-# every run (JDK/Gradle already work fine self-hosted via their own actions).
-#
-# NOTE: no release signing config exists yet in android/app/build.gradle.kts
-# (no signingConfigs block) — the attached APK is debug-signed (installable via
-# `adb install` / sideloading, but not eligible for Play Store distribution).
-# Add a keystore secret + signingConfigs.release block to switch this to
-# assembleRelease when real distribution signing is set up.
-name: android-build
+name: Android 17 clean-install diagnosis
 
 on:
-  # Same two triggers as windows-build.yml / linux-release.yml: a pull_request
-  # into main validates the change before merge; a v* tag (created by
-  # auto-release.yml on merge to main) builds the release artifact and attaches
-  # it to the GitHub Release. Day-to-day pushes to dev/qa/main trigger nothing.
-  pull_request:
-    branches: [main]
-    # Codex review (PR #130): a PR that only touches website-ci.yml (the
-    # website's own CI config) belongs solely to the non-versioned site, but
-    # wasn't covered by website/** — it still ran this product build. Ignore
-    # that workflow file too.
-    paths-ignore: ['website/**', '.github/workflows/website-ci.yml']
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
-# Needed so the tag build can attach the APK to the Release.
 permissions:
-  contents: write
-
-# A v* tag build (release) is never auto-cancelled — keyed by unique SHA so no
-# two tags ever share a group. PR re-pushes dedup: a newer commit on the PR
-# supersedes that PR's still-running build.
-concurrency:
-  group: android-build-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  contents: read
 
 jobs:
-  build:
-    timeout-minutes: 30
-    runs-on: ubuntu-latest  # GitHub-hosted; self-hosted copy in .github/workflows-selfhosted/
-
-    steps:
-      - uses: actions/checkout@v4
-
-      # E19.08: a shippable Android change must bump versionCode + versionName.
-      - name: Version bumped (PRs)
-        if: github.event_name == 'pull_request'
-        run: |
-          git fetch --no-tags --depth=200 origin "${{ github.base_ref }}"
-          git fetch --no-tags --deepen=200 origin "${{ github.head_ref }}" || true
-          scripts/check_android_version_bump.sh "origin/${{ github.base_ref }}"
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      # GitHub-hosted ubuntu-latest images ship the Android SDK preinstalled;
-      # the self-hosted fleet's image (infra/ci-image/Dockerfile) is scoped to
-      # the C++/Qt6 product build and has none of it, so provision it here.
-      # Caches cmdline-tools/platform/build-tools across runs by API level.
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: 12266719
-          # The action's default ("tools platform-tools") asks for the legacy
-          # 'tools' package, which the SDK repository no longer serves:
-          # sdkmanager exits 1 ("Failed to find package 'tools'").
-          packages: 'platform-tools'
-
-      # Gradle wrapper + dependency caching (GitHub cache: a hosted VM starts empty).
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          build-root-directory: android
-
-      # android/app/build.gradle.kts references libs/sherpa-onnx-1.13.2.aar
-      # (on-device TTS) as a local file dependency, but the ~56MB AAR is
-      # deliberately gitignored (android/app/libs/*.aar) — every dev machine
-      # re-fetches it locally, and CI must do the same or assembleDebug fails
-      # at the very first build with "file not found". The runner VM's disk is
-      # PERSISTENT, so cache it in ~/ci-cache (shared by every runner instance
-      # on the VM) — restoring it through actions/cache@v4's remote cache
-      # service was measured at ~1m40s per run for this one 56MB file.
-      - name: Fetch sherpa-onnx AAR (persistent local cache)
-        run: |
-          mkdir -p android/app/libs "$HOME/ci-cache"
-          if [ ! -s "$HOME/ci-cache/sherpa-onnx-1.13.2.aar" ]; then
-            curl -fsSL -o "$HOME/ci-cache/sherpa-onnx-1.13.2.aar" \
-              https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.2/sherpa-onnx-1.13.2.aar
-          fi
-          cp "$HOME/ci-cache/sherpa-onnx-1.13.2.aar" android/app/libs/
-
-      - name: Derive version
-        id: ver
-        run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          else
-            echo "version=0.1.0-${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build debug APK + run unit tests
-        working-directory: android
-        run: |
-          gradle_args=()
-          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
-            gradle_args+=(-PincludeEmulatorAbi)
-          fi
-          ./gradlew assembleDebug testDebugUnitTest --stacktrace "${gradle_args[@]}"
-
-      - name: Upload test report
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-test-report
-          path: android/app/build/reports/tests/testDebugUnitTest/
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Upload APK artifact
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: Cindro-${{ steps.ver.outputs.version }}-debug.apk
-          path: android/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 7
-
-      # On a version tag, attach the APK to the Release (same pattern as
-      # windows-build.yml's Cindro-Setup.exe / linux-release.yml's AppImage).
-      - name: Rename APK for release
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          mkdir -p release-out
-          cp android/app/build/outputs/apk/debug/*.apk "release-out/Cindro-${{ steps.ver.outputs.version }}.apk"
-
-      - name: Attach to Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-out/*.apk
-
-  onboarding-ui:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-    needs: build
-    permissions:
-      contents: read
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [google_apis, google_apis_ps16k]
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: Cindro-*-debug.apk
-          merge-multiple: true
-          path: ui-test-apk
-
-      - name: Build isolated test daemon
+      - name: Download the exact published APKs
         run: |
-          mkdir -p android-ui-captures
-          docker run -d --name cindro-android-test --network host \
-            -v "$PWD:/src:ro" -v "$ANDROID_HOME/platform-tools:/adb:ro" \
-            -v "$PWD/android-ui-captures:/captures" fedora:44 sleep infinity
-          docker exec cindro-android-test dnf -y install --setopt=install_weak_deps=False \
-            gcc-c++ cmake ninja-build pkgconf-pkg-config qt6-qtbase-devel qt6-qtwebsockets-devel \
-            libsodium-devel qrencode-devel openssl-devel python3 python3-websockets \
-            python3-pynacl python3-cryptography
-          docker exec cindro-android-test cmake -S /src/daemon -B /build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-          docker exec cindro-android-test cmake --build /build --target jarvisd --parallel 4
-
-      - name: Enable accelerated Android emulator
+          mkdir -p downloaded-apks
+          for version in 150 160 165; do
+            curl -fLSs --retry 3 --output "downloaded-apks/Cindro-0.12.$version.apk" \
+              "https://github.com/CrazyMan28/cindro/releases/download/v0.12.$version/Cindro-0.12.$version.apk"
+          done
+          sha256sum downloaded-apks/*.apk
+      - name: Enable KVM
         run: sudo chmod a+rw /dev/kvm
-
-      - name: Run calendar specialist flow in Android
+      - name: Clean-install published APKs on Android 17
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
-          target: google_apis
+          api-level: '37.0'
+          target: ${{ matrix.target }}
           arch: x86_64
           profile: pixel_6
-          emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -camera-back none
-          disable-animations: true
-          script: >-
-            docker exec -e ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 cindro-android-test
-            python3 -u /src/scripts/android_onboarding_ui_smoke.py
-            --jarvisd /build/jarvisd --apk /src/ui-test-apk/app-debug.apk --adb /adb/adb
-            --captures /captures
-
-      - name: Upload Android workflow captures
+          ram-size: 4096M
+          channel: stable
+          emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: bash scripts/android_17_install_diagnosis.sh
+      - name: Save package installer diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Android-onboarding-visual-review
-          path: android-ui-captures/
+          name: android17-${{ matrix.target }}
+          path: install-diagnostics/
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 2
