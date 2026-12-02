@@ -102,18 +102,32 @@ async def exercise_windows_package(daemon, engine, allow_real_desktop):
         phone = await approval_phone(daemon, admin, "packaged-provider-approval-fixture")
         auth = await admin.call("mcp.gateway.token", {"session_id": sid})
         assert "remote__app_list" not in await catalog(auth)
-        pair = await admin.call("devices.pair_start", {"role": "provider"})
+        pair = await admin.call("mcp.provider.pair_start")
         key = Identity(Ed25519PrivateKey.generate(), pair["provider_fingerprint"])
         device_id = await enroll(daemon.device_url(), key,
             {"name": "Packaged Windows fixture", "platform": "windows", "kind": "laptop", "pair_code": pair["code"]})
         profile = Path(daemon.home) / "provider-appdata"
         config = profile / "Cindro" / "device-provider" / "provider.json"
+        async def windows_setup_status():
+            query = json.dumps({"core_url": daemon.device_url(), "fingerprint": key.core_fingerprint}).encode()
+            result = await asyncio.create_subprocess_exec(str(engine), "--device-provider", "--desktop-setup",
+                env=dict(os.environ, LOCALAPPDATA=str(profile)), cwd=engine.parent, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+            output, _ = await asyncio.wait_for(result.communicate(query), 45)
+            assert result.returncode == 0, result.returncode
+            return json.loads(output)
+
+        upgrade = await windows_setup_status()
+        assert upgrade["enrolled"] is False and not config.exists(), upgrade
         config.parent.mkdir(parents=True)
         protected = win32crypt.CryptProtectData(key.private_key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
         config.write_text(json.dumps({"core_url": daemon.device_url(), "core_fingerprint": key.core_fingerprint,
             "device_id": device_id, "identity": base64.b64encode(protected).decode(), "lend_inventory": True,
             "lend_real": allow_real_desktop,
             "permission_revision": 1}), encoding="utf-8")
+        existing = await windows_setup_status()
+        assert existing["enrolled"] and existing["real"] == allow_real_desktop, existing
+        ok(True, "packaged Windows setup distinguishes an upgrade from an existing provider enrollment")
 
         async def status():
             response = await admin.call("mcp.studio.devices")
@@ -214,7 +228,8 @@ async def run(daemon):
     phone = await approval_phone(daemon, admin, "device-provider-approval-fixture")
     auth = await admin.call("mcp.gateway.token", {"session_id": sid})
     assert "remote__echo" not in await catalog(auth)
-    pair = await admin.call("devices.pair_start", {"role": "provider"})
+    pair = await admin.call("mcp.provider.pair_start")
+    assert pair.get("role") == "provider", pair
     fingerprint = pair["provider_fingerprint"]
     identity = Identity(Ed25519PrivateKey.generate(), fingerprint)
     device_id = await enroll(daemon.device_url(), identity,
@@ -241,8 +256,9 @@ async def run(daemon):
     try:
         status = await studio()
         manifest = status["manifest_hash"]
-        ok(not status["pinned"] and not (await call_raw(auth, "remote__list_devices"))["devices"],
-           "pairing plus capability reporting grants no model access")
+        unavailable = await call_raw(auth, "remote__list_devices")
+        ok(not status["pinned"] and not unavailable["devices"] and "current grants" in unavailable["guidance"],
+           "pairing plus capability reporting grants no model access and explains the empty inventory")
         wrong_pin = await admin.call("mcp.provider.approve", {"device_id": device_id, "manifest_hash": "stale"})
         assert wrong_pin["__error__"]["code"] == "catalog_changed", wrong_pin
         for method, params in [

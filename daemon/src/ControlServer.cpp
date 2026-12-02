@@ -19704,10 +19704,17 @@ Response ControlServer::dispatchGateway(const Request &req)
         for (const auto &bot : m_team.bots(false, false))
             bots.append(QJsonObject{{QStringLiteral("id"), bot.id}, {QStringLiteral("name"), bot.name}});
         return Response::success(req.id, {{QStringLiteral("devices"), remoteDeviceInventory()},
-            {QStringLiteral("bots"), bots}, {QStringLiteral("can_approve"), actor == QStringLiteral("admin")}});
+            {QStringLiteral("bots"), bots}, {QStringLiteral("can_approve"), actor == QStringLiteral("admin")},
+            {QStringLiteral("can_pair"), actor == QStringLiteral("admin") && m_config.isServer()}});
     }
     if (m == QStringLiteral("mcp.provider.approve"))
         return approveDeviceProvider(req);
+    if (m == QStringLiteral("mcp.provider.pair_start")) {
+        if (!m_config.isServer() || !p.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Generate a Windows tool code on Core."));
+        return handleDevicesPairStart({req.id, QStringLiteral("devices.pair_start"),
+            {{QStringLiteral("role"), QStringLiteral("provider")}}});
+    }
     if (m == QStringLiteral("mcp.provider.rotate_start")) {
         const auto id = p.value(QStringLiteral("device_id")).toString();
         if (id.isEmpty())

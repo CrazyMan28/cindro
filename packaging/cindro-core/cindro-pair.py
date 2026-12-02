@@ -24,6 +24,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -202,15 +203,68 @@ def render(res: dict, out=sys.stdout) -> None:
               f"run `cindro-pair` for fresh ones.", file=out)
 
 
+def provider_inventory(ctl: Control) -> dict:
+    result = ctl.call("mcp.studio.devices")
+    return {"devices": [device for device in result.get("devices", []) if device.get("protocol_version")],
+            "bots": result.get("bots", [])}
+
+
+def lend_provider(ctl: Control, device_id: str, manifest: str, bot: str, environments: list[str]) -> dict:
+    inventory = provider_inventory(ctl)
+    device = next((row for row in inventory["devices"] if row.get("device_id") == device_id), {})
+    if not device.get("online") or device.get("manifest_hash") != manifest:
+        raise WsError("Review the online provider and its current manifest with --provider-status.")
+    if not any(row.get("id") == bot for row in inventory["bots"]):
+        raise WsError("Choose a bot ID from --provider-status.")
+    supported = {row["id"]: row["type"] for row in device.get("environments", [])}
+    if not set(environments) <= supported.keys():
+        raise WsError("Choose environments from this provider's published catalog.")
+    current = device.get("lend") or {}
+    patch = {"provider_environments": dict(current.get("provider_environments", {})) | dict.fromkeys(environments, "ask")}
+    if any(supported[env] == "real" for env in environments):
+        patch["real"] = "ask"
+    if any(supported[env] == "isolated" for env in environments):
+        patch["desktop"] = True
+    ctl.call("mcp.provider.approve", {"device_id": device_id, "manifest_hash": manifest})
+    ctl.call("devices.lend.set", {"device_id": device_id, "patch": patch})
+    ctl.call("grants.set_agent", {"agent": bot, "group": device["grant_group"], "mode": "a"})
+    return {"device_id": device_id, "bot_id": bot, "environments": environments}
+
+
+def render_providers(result: dict) -> None:
+    for device in result["devices"]:
+        print(f"{device['name']} ({device['device_id']}) {device['state']}")
+        print(f"  Manifest {device.get('manifest_hash', '')}")
+        for environment in device.get("environments", []):
+            tools = ", ".join(tool["name"] for tool in environment.get("tools", []))
+            print(f"  {environment['id']} ({environment['type']}) {tools}")
+    if not result["devices"]:
+        print("No tool providers are enrolled.")
+    for bot in result["bots"]:
+        print(f"Bot {bot['name']} ({bot['id']})")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--config-dir", default=os.environ.get("JARVIS_CONFIG_DIR", "/srv/cindro/state/config"))
     ap.add_argument("--url", help="control socket URL (default from the config dir)")
     ap.add_argument("--token-file")
     ap.add_argument("--name", default="laptop", help="name for the paired laptop")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--provider", action="store_true", help="generate a Windows tool provider setup code")
+    mode.add_argument("--provider-status", action="store_true", help="show paired providers, catalog hashes, and bot IDs")
+    mode.add_argument("--lend-provider", metavar="DEVICE", help="approve a reviewed catalog and grant one bot access")
+    ap.add_argument("--manifest", metavar="HASH", help="exact reviewed provider catalog hash")
+    ap.add_argument("--bot", metavar="BOT", help="bot ID to authorize")
+    ap.add_argument("--lend", nargs="+", metavar="ENVIRONMENT", help="explicit environments to lend with approval")
     ap.add_argument("--json", action="store_true", help="print machine-readable JSON")
     ap.add_argument("--wait", type=float, default=0, help="seconds to wait for jarvisd to come up")
     a = ap.parse_args(argv)
+    if a.lend_provider:
+        if not a.bot or not a.lend or not re.fullmatch(r"[a-f0-9]{64}", a.manifest or ""):
+            ap.error("--lend-provider requires --manifest HASH, --bot BOT and --lend ENVIRONMENT")
+    elif a.manifest or a.bot or a.lend:
+        ap.error("--manifest, --bot and --lend require --lend-provider")
     deadline = time.monotonic() + a.wait
     while True:
         try:
@@ -227,7 +281,14 @@ def main(argv=None) -> int:
                 return 1
             time.sleep(2)
     try:
-        res = pair(ctl, a.name)
+        if a.provider:
+            res = ctl.call("devices.pair_start", {"role": "provider"})
+        elif a.provider_status:
+            res = provider_inventory(ctl)
+        elif a.lend_provider:
+            res = lend_provider(ctl, a.lend_provider, a.manifest, a.bot, a.lend)
+        else:
+            res = pair(ctl, a.name)
     except WsError as exc:
         print(f"cindro-pair: {exc}", file=sys.stderr)
         return 1
@@ -235,9 +296,23 @@ def main(argv=None) -> int:
         ctl.ws.close()
     if a.json:
         print(json.dumps(res))
+    elif a.provider_status:
+        render_providers(res)
+    elif a.lend_provider:
+        print("Granted with approval to", res["bot_id"], "on", res["device_id"], "for", ", ".join(res["environments"]))
+    elif a.provider:
+        print("Windows tool pairing code:", res.get("code", ""))
+        print("Enter it in Cindro on the Windows laptop under Settings → This computer.")
+        payload = urllib.parse.parse_qs(urllib.parse.urlsplit(res.get("payload", "")).query)
+        if payload.get("host"):
+            print("Core device URL: ws://" + payload["host"][0] + "/device/ws")
+        print("Core fingerprint:", res.get("provider_fingerprint", ""))
     else:
         render(res)
-    return 0 if res["phone"].get("code") else 1
+    if a.provider_status or a.lend_provider:
+        return 0
+    reply = res if a.provider else res["phone"]
+    return 0 if reply.get("code") else 1
 
 
 if __name__ == "__main__":

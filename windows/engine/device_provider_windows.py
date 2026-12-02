@@ -256,6 +256,103 @@ async def _test_inventory() -> None:
             raise RuntimeError("The packaged paired Chrome extension did not prepare its profile selector.")
 
 
+def _windows_name() -> str:
+    return os.environ.get("COMPUTERNAME", "Windows laptop")[:80]
+
+
+def _enroll_windows(path: Path, pending: Path, url: str, fingerprint: str, credentials) -> dict:
+    import win32crypt
+
+    if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        raise ValueError("The Core identity fingerprint is invalid.")
+    with _config_lock(path):
+        if path.exists():
+            raise ValueError("This Windows provider is already enrolled.")
+        config = _read_config(pending)
+        if config:
+            if config["core_fingerprint"] != fingerprint:
+                raise ValueError("A pending enrollment belongs to another Core. Clear it locally before switching servers.")
+        else:
+            key = Ed25519PrivateKey.generate()
+            device_id = hashlib.sha256(key.public_key().public_bytes_raw()).hexdigest()[:16]
+            protected = win32crypt.CryptProtectData(key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
+            config = {"core_fingerprint": fingerprint, "lend_inventory": True, "device_id": device_id,
+                      "permission_revision": 1, "identity": base64.b64encode(protected).decode("ascii")}
+        config["core_url"] = url
+        _save_config(pending, config)
+        identity = _load_identity(config)
+        try:
+            asyncio.run(verify_identity(url, identity))
+        except Exception:
+            code, name = credentials()
+            try:
+                accepted_id = asyncio.run(enroll(url, identity, {"pair_code": code, "kind": "laptop",
+                                                                  "platform": "windows", "name": name}))
+                if accepted_id != identity.device_id:
+                    raise ValueError("Core returned an unexpected device identity.")
+            except Exception:
+                try:
+                    asyncio.run(verify_identity(url, identity))
+                except Exception:
+                    raise ValueError("Core did not confirm enrollment. Check the connection and enter a fresh Windows tool pairing code.") from None
+        _save_config(path, config)
+        pending.unlink(missing_ok=True)
+        return config
+
+
+def _start_enrolled_provider() -> None:
+    if getattr(sys, "frozen", False):
+        subprocess.Popen([sys.executable, "--device-provider"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict) -> dict:
+    if not isinstance(request, dict) or not set(request) <= {"core_url", "fingerprint", "settings"}:
+        raise ValueError("Invalid Windows lending setup input.")
+    url, fingerprint = request.get("core_url", ""), request.get("fingerprint", "")
+    if not isinstance(url, str) or not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        raise ValueError("Connect the Windows app to Core before setting up lending.")
+    settings = request.get("settings")
+    target = path.parent / "chrome-extension"
+    if settings is not None:
+        if not isinstance(settings, dict) or set(settings) != {"code", "real", "origins"}:
+            raise ValueError("Invalid Windows lending settings.")
+        code, real, origins = settings["code"], settings["real"], settings["origins"]
+        if (not isinstance(code, str) or (code and not re.fullmatch(r"[0-9]{6}", code)) or type(real) is not bool or
+                not isinstance(origins, list) or len(origins) > 32 or
+                any(not isinstance(value, str) or len(value) > 256 for value in origins)):
+            raise ValueError("Use the six-digit pairing code and up to 32 Chrome origins.")
+        try:
+            origins = sorted({origin(value, origin_only=True) for value in origins})
+        except (ValueError, UnicodeError):
+            raise ValueError("Use Chrome origins such as https://example.com, without paths.") from None
+        if not _read_config(path):
+            if not code:
+                raise ValueError("Enter a Windows tool pairing code generated on Core.")
+            _enroll_windows(path, pending, url, fingerprint, lambda: (code, _windows_name()))
+        with _config_lock(path):
+            config = _read_config(path)
+            if config.get("core_fingerprint") != fingerprint:
+                raise ValueError("This Windows provider is enrolled with a different Core.")
+            if origins:
+                target.mkdir(exist_ok=True)
+                if not (target / "manifest.json").is_file():
+                    stage_extension(_extension_assets(engine), target)
+            changes = {"core_url": url, "lend_real": real, "lend_chrome": bool(origins), "chrome_origins": origins}
+            if any(config.get(key) != value for key, value in changes.items()):
+                config.update(changes)
+                config["permission_revision"] = config.get("permission_revision", 0) + 1
+                _save_config(path, config)
+        _start_enrolled_provider()
+    config = _read_config(path)
+    same_core = config.get("core_fingerprint") == fingerprint
+    return {"enrolled": same_core, "other_core": bool(config) and not same_core,
+            "real": same_core and config.get("lend_real") is True,
+            "origins": config.get("chrome_origins", []) if same_core and config.get("lend_chrome") else [],
+            "paused": same_core and config.get("paused") is True,
+            "extension_path": str(target) if same_core and (target / "manifest.json").is_file() else ""}
+
+
 def main(argv: list[str]) -> None:
     if sys.platform != "win32":
         raise RuntimeError("The Windows device provider requires Windows")
@@ -265,6 +362,7 @@ def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(prog="jarvis-engine --device-provider")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--enroll", action="store_true")
+    mode.add_argument("--desktop-setup", action="store_true", help=argparse.SUPPRESS)
     mode.add_argument("--pause", action="store_true")
     mode.add_argument("--resume", action="store_true")
     mode.add_argument("--rotate", action="store_true", help="Replace the Windows provider key using a Core rotation code")
@@ -294,48 +392,40 @@ def main(argv: list[str]) -> None:
         return
     root = Path(os.environ["LOCALAPPDATA"]) / "Cindro" / "device-provider"
     root.mkdir(parents=True, exist_ok=True)
+    engine = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
     path = root / "provider.json"
     pending = root / "provider-rotation.json"
     enrolling = root / "provider-enrollment.json"
+    if options.desktop_setup:
+        try:
+            raw = sys.stdin.buffer.read(16385)
+            if len(raw) > 16384:
+                raise ValueError("Windows lending setup input is too large.")
+            reply = _desktop_setup(path, enrolling, engine, json.loads(raw))
+        except ValueError as exc:
+            reply = {"error": str(exc) if type(exc) is ValueError else "Invalid Windows lending setup input."}
+        except Exception:
+            reply = {"error": "Windows could not save or verify its provider setup."}
+        print(json.dumps(reply))
+        return
     if options.enroll:
-        with _config_lock(path):
+        staged = _read_config(enrolling)
+        if staged:
+            url, fingerprint = staged["core_url"], staged["core_fingerprint"]
+        else:
             if path.exists():
                 raise SystemExit("This Windows provider is already enrolled.")
-            config = _read_config(enrolling)
-            if not config:
-                url = input("Core device WebSocket URL: ").strip()
-                fingerprint = input("Core pairing fingerprint: ").strip().lower()
-                if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
-                    raise SystemExit("Invalid Core fingerprint.")
-                key = Ed25519PrivateKey.generate()
-                device_id = hashlib.sha256(key.public_key().public_bytes_raw()).hexdigest()[:16]
-                protected = win32crypt.CryptProtectData(key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
-                config = {"core_url": url, "core_fingerprint": fingerprint, "lend_inventory": True, "device_id": device_id,
-                          "permission_revision": 1, "identity": base64.b64encode(protected).decode("ascii")}
-                _save_config(enrolling, config)
-            identity = _load_identity(config)
-            url = config["core_url"]
-            device_id = identity.device_id
-            try:
-                asyncio.run(verify_identity(url, identity))
-            except Exception:
-                name = input("Device name: ").strip() or os.environ.get("COMPUTERNAME", "Windows laptop")
-                code = getpass("Provider pairing code: ")
-                try:
-                    accepted_id = asyncio.run(enroll(url, identity, {"pair_code": code, "kind": "laptop", "platform": "windows", "name": name}))
-                    if accepted_id != device_id:
-                        raise ValueError("Core returned an unexpected device identity")
-                except Exception:
-                    try:
-                        asyncio.run(verify_identity(url, identity))
-                    except Exception:
-                        raise SystemExit("Enrollment was not confirmed. Run --enroll again to recover this staged key, or --forget to choose a different Core.") from None
-            _save_config(path, config)
-            enrolling.unlink(missing_ok=True)
-        if getattr(sys, "frozen", False):
-            subprocess.Popen([sys.executable, "--device-provider"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
-        print(f"Windows inventory provider enrolled as {device_id}.")
+            url = input("Core device WebSocket URL: ").strip()
+            fingerprint = input("Core pairing fingerprint: ").strip().lower()
+        def prompt():
+            name = input("Device name: ").strip() or _windows_name()
+            return getpass("Provider pairing code: "), name
+        try:
+            config = _enroll_windows(path, enrolling, url, fingerprint, prompt)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        _start_enrolled_provider()
+        print(f"Windows inventory provider enrolled as {config['device_id']}.")
         return
     if options.forget:
         with _config_lock(path):
@@ -374,7 +464,6 @@ def main(argv: list[str]) -> None:
                 raise SystemExit("Local enrollment changed while Core was rotating the key.")
         print(f"Rotated the provider credential for {device_id}.")
         return
-    engine = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
     if (options.pause or options.resume or options.enable_real or
             options.disable_real or options.enable_chrome or options.disable_chrome or options.enable_office or options.disable_office or
             options.enable_chrome_uploads or options.disable_chrome_uploads or options.enable_chrome_downloads or options.disable_chrome_downloads or

@@ -284,12 +284,19 @@ Item {
             property var devices: []
             property var bots: []
             property bool canApprove: false
+            property bool canPair: false
             property string error: ""
             property var rotation: ({})
+            property var enrollment: ({})
 
             Timer {
                 id: rotateExpiry
                 onTriggered: deviceStudio.rotation = ({})
+            }
+
+            Timer {
+                id: enrollmentExpiry
+                onTriggered: deviceStudio.enrollment = ({})
             }
 
             function refresh() { bridge.policyCall("mcp.studio.devices", {}) }
@@ -310,10 +317,18 @@ Item {
                         deviceStudio.devices = (result.devices || []).filter(device => device.protocol_version > 0)
                         deviceStudio.bots = result.bots || []
                         deviceStudio.canApprove = result.can_approve === true
+                        deviceStudio.canPair = result.can_pair === true
                         deviceStudio.error = error
                     } else if (method === "mcp.provider.approve") {
                         if (error) deviceStudio.error = error
                         else deviceStudio.refresh()
+                    } else if (method === "mcp.provider.pair_start") {
+                        deviceStudio.error = error
+                        if (!error) {
+                            deviceStudio.enrollment = result
+                            enrollmentExpiry.interval = Math.max(1, result.expires_at - Date.now())
+                            enrollmentExpiry.restart()
+                        }
                     } else if (method === "mcp.provider.rotate_start") {
                         if (error) deviceStudio.error = error
                         else {
@@ -331,7 +346,10 @@ Item {
                 onClicked: {
                     deviceStudio.expanded = !deviceStudio.expanded
                     if (deviceStudio.expanded) deviceStudio.refresh()
-                    else deviceStudio.rotation = ({})
+                    else {
+                        deviceStudio.rotation = ({})
+                        deviceStudio.enrollment = ({})
+                    }
                 }
             }
             Text {
@@ -341,6 +359,22 @@ Item {
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 color: Tokens.mut
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: deviceStudio.expanded && deviceStudio.canPair
+                Btn {
+                    text: qsTr("Generate Windows tool code")
+                    onClicked: bridge.policyCall("mcp.provider.pair_start", {})
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!deviceStudio.enrollment.code
+                    text: qsTr("Enter %1 in Settings → This computer on the Windows laptop.").arg(deviceStudio.enrollment.code || "")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    color: Tokens.fg
+                }
             }
             ScrollView {
                 id: deviceScroll

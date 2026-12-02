@@ -653,10 +653,14 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
                     environment, m_settings.letJarvisUseComputer()))
                 visibleSelection = selected;
         }
-        return Response::success(0, {{QStringLiteral("devices"), devices},
+        QJsonObject result{{QStringLiteral("devices"), devices},
             {QStringLiteral("selected"), visibleSelection},
             {QStringLiteral("personal_core"), QJsonObject{{QStringLiteral("tools"), QStringLiteral("computer_use")},
-             {QStringLiteral("state"), personal}}}});
+             {QStringLiteral("state"), personal}}}};
+        if (devices.isEmpty())
+            result.insert(QStringLiteral("guidance"), QStringLiteral("This conversation has no devices under its current grants. "
+                "Check provider enrollment and this bot's grant in Core Tool Studio. An existing Windows chat pairing is separate from Windows tool enrollment."));
+        return Response::success(0, result);
     }
     if (tool == QStringLiteral("use_personal_core")) {
         if (!args.isEmpty())

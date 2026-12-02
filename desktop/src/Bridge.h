@@ -158,6 +158,7 @@ public:
     bool everConnected() const;
     Q_INVOKABLE void discoverServers();
     Q_INVOKABLE void setThisLend(const QVariantMap &patch);
+    Q_INVOKABLE void windowsProviderSetup(const QVariantMap &settings);
     Q_INVOKABLE void loadThisLend();   // -> thisLendLoaded(lend) (E22.02 Settings › This computer)
     Q_INVOKABLE QVariantMap lendDefaults() const;
     bool historyHasMore() const { return m_historyHasMore; }
@@ -888,6 +889,7 @@ public:
     }
 
 signals:
+    void windowsProviderSetupResult(const QVariantMap &status, const QString &error);
     void policyResult(const QString &method, const QVariantMap &result, const QString &error);
     void teamResult(const QString &method, const QVariantMap &result, const QString &error);
     void desktopBudgetResult(const QString &method, const QVariantMap &result, const QString &error);

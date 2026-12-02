@@ -47,6 +47,7 @@
 #include <QTextDocument>
 #include <QTextFragment>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QClipboard>
 #include <QDataStream>
@@ -693,6 +694,60 @@ void Bridge::pairWithServer(const QString &url, const QString &code)
     emit actionHistoryChanged();
     emit connectedChanged();
     connectToDaemon();
+}
+
+void Bridge::windowsProviderSetup(const QVariantMap &settings)
+{
+#ifdef Q_OS_WIN
+    const auto key = QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1(),
+                                           QByteArray::AbortOnBase64DecodingErrors);
+    const QUrl url(m_remote.url());
+    if (!m_remote.configured() || key.size() != 32 || !url.isValid() || url.host().isEmpty()) {
+        emit windowsProviderSetupResult({}, tr("Connect this Windows app to Cindro Core before setting up lending."));
+        return;
+    }
+    const QString program = QCoreApplication::applicationDirPath() + QStringLiteral("/engine/jarvis-engine.exe");
+    if (!QFileInfo::exists(program)) {
+        emit windowsProviderSetupResult({}, tr("The Windows lending engine is missing from this installation."));
+        return;
+    }
+    QJsonObject request{{QStringLiteral("core_url"), url.toString(QUrl::FullyEncoded)},
+        {QStringLiteral("fingerprint"), QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex())}};
+    if (!settings.isEmpty())
+        request.insert(QStringLiteral("settings"), QJsonObject::fromVariantMap(settings));
+    auto *process = new QProcess(this);
+    auto *timeout = new QTimer(process);
+    timeout->setSingleShot(true);
+    connect(timeout, &QTimer::timeout, process, &QProcess::kill);
+    connect(process, &QProcess::started, process, [process, request] {
+        process->write(QJsonDocument(request).toJson(QJsonDocument::Compact));
+        process->closeWriteChannel();
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            emit windowsProviderSetupResult({}, tr("Could not start the Windows lending engine."));
+            process->deleteLater();
+        }
+    });
+    connect(process, &QProcess::finished, this, [this, process, timeout](int code, QProcess::ExitStatus status) {
+        const bool expired = !timeout->isActive();
+        timeout->stop();
+        const auto reply = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
+        const QString error = status != QProcess::NormalExit || code != 0 || reply.isEmpty()
+            ? (expired ? tr("Windows lending setup timed out.") : tr("The Windows lending engine could not complete setup."))
+            : reply.value(QStringLiteral("error")).toString();
+        emit windowsProviderSetupResult(error.isEmpty() ? reply.toVariantMap() : QVariantMap(), error);
+        process->deleteLater();
+    });
+    process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+    timeout->start(45000);
+    process->start(program, {QStringLiteral("--device-provider"), QStringLiteral("--desktop-setup")});
+#else
+    Q_UNUSED(settings)
+    emit windowsProviderSetupResult({}, tr("Windows lending setup runs on the Windows laptop."));
+#endif
 }
 
 void Bridge::forgetServer()
@@ -2478,6 +2533,7 @@ void Bridge::policyCall(const QString &method, const QVariantMap &params)
         // E24.07 MCP Studio
         QStringLiteral("mcp.studio.matrix"), QStringLiteral("mcp.studio.native"),
         QStringLiteral("mcp.studio.devices"), QStringLiteral("mcp.provider.approve"), QStringLiteral("mcp.provider.rotate_start"),
+        QStringLiteral("mcp.provider.pair_start"),
         QStringLiteral("mcp.pins.approve"), QStringLiteral("mcp.pins.list")};
     if (!allowed.contains(method)) {
         emit policyResult(method, {}, QStringLiteral("not a policy method"));
@@ -5713,7 +5769,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
             || method == QStringLiteral("intent.active")
             || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))
-            || method == QStringLiteral("mcp.provider.approve") || method == QStringLiteral("mcp.provider.rotate_start")) {
+            || method.startsWith(QStringLiteral("mcp.provider."))) {
             emit policyResult(method, {}, code == QStringLiteral("unknown_method")
                                               ? QStringLiteral("This server has no policy engine yet.")
                                               : msg);
@@ -6525,7 +6581,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
                || method == QStringLiteral("intent.active")
                || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))
-            || method == QStringLiteral("mcp.provider.approve") || method == QStringLiteral("mcp.provider.rotate_start")) {
+            || method.startsWith(QStringLiteral("mcp.provider."))) {
         emit policyResult(method, result, QString());
     } else if (method == QStringLiteral("devices.overview")) {
         emit devicesOverviewLoaded(result);
