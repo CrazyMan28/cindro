@@ -10,6 +10,7 @@ import (
 var (
 	createJobObject      = kernel32.NewProc("CreateJobObjectW")
 	assignProcessToJob   = kernel32.NewProc("AssignProcessToJobObject")
+	setJobInformation    = kernel32.NewProc("SetInformationJobObject")
 	terminateJobObject   = kernel32.NewProc("TerminateJobObject")
 	thread32First        = kernel32.NewProc("Thread32First")
 	thread32Next         = kernel32.NewProc("Thread32Next")
@@ -63,11 +64,25 @@ func runLocalCommand(cmd *exec.Cmd) error {
 	const createSuspended = 4
 	const processSetQuota = 0x100
 	const processTerminate = 1
+	const extendedLimitInformation = 9
+	const killOnJobClose = 0x2000
 	job, _, err := createJobObject.Call(0, 0)
 	if job == 0 {
 		return err
 	}
 	defer syscall.CloseHandle(syscall.Handle(job))
+	// JOBOBJECT_EXTENDED_LIMIT_INFORMATION contains pointer-width fields. LimitFlags
+	// is at offset 16 on both layouts. Closing the job also stops children left
+	// by a normally exiting shell.
+	var limits [36]uint32
+	limits[4] = killOnJobClose
+	size := uintptr(144)
+	if unsafe.Sizeof(uintptr(0)) == 4 {
+		size = 112
+	}
+	if ok, _, err := setJobInformation.Call(job, extendedLimitInformation, uintptr(unsafe.Pointer(&limits[0])), size); ok == 0 {
+		return err
+	}
 	// Assign the suspended process before PowerShell can run any command code.
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createSuspended}
 	cmd.Cancel = func() error {

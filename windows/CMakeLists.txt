@@ -117,6 +117,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/PhonePolicyStore.cpp    # phone-scoped capability policy (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/AgentStore.cpp
     ${CORE_DIR}/src/DeviceRegistry.cpp
+    ${CORE_DIR}/src/DeviceProvider.cpp
     ${CORE_DIR}/src/PairingManager.cpp
     ${CORE_DIR}/src/AuthChallengeStore.cpp
     ${CORE_DIR}/src/FcmSender.cpp
@@ -285,6 +286,7 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/ControlServerCoding.cpp
     ${DAEMON_DIR}/src/ControlServerGitHubCoding.cpp
     ${DAEMON_DIR}/src/ControlServerActions.cpp
+    ${DAEMON_DIR}/src/ControlServerDeviceProvider.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
     ${DAEMON_DIR}/src/ControlServer.h
     ${DAEMON_DIR}/src/DeviceServer.h

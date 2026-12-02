@@ -419,6 +419,14 @@ void ApiBrain::send(const QString &text, const QStringList &images)
     startRequest();
 }
 
+void ApiBrain::invalidateGatewayTools()
+{
+    if (m_opts.coreNativeGateway) {
+        m_toolsFetched = false;
+        m_toolsCatalog = {};
+    }
+}
+
 // --- context compression (jarvis#76 item 6) ---------------------------------
 
 int ApiBrain::estimateHistoryTokens(const QJsonArray &history)
@@ -1308,8 +1316,11 @@ void ApiBrain::runGatedToolCall(const QJsonObject &tc, int gateDecision)
         if (output.isEmpty())
             output = QStringLiteral("[image returned for model inspection only]");
     }
+    if (ok && (name == QStringLiteral("remote__select_target") || name == QStringLiteral("remote__use_personal_core"))) {
+        invalidateGatewayTools(); // the next request uses the current target's schemas
+    }
     if (ok && m_opts.coreNativeGateway && (name.startsWith(QStringLiteral("native__")) ||
-        name.startsWith(QStringLiteral("computer_use__")))) {
+        name.startsWith(QStringLiteral("computer_use__")) || name.startsWith(QStringLiteral("remote__")))) {
         const auto action = QJsonDocument::fromJson(output.toUtf8()).object();
         const auto status = action.value(QStringLiteral("status")).toString();
         if (action.value(QStringLiteral("action_id")).toString().startsWith(QStringLiteral("act_")) &&

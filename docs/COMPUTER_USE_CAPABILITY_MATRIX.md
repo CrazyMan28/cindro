@@ -568,6 +568,7 @@ to testing actual visible browser effects.
 | `tabs.activate` | Both copies | Focus a chosen tab and its window | browser_tab_activate |
 | `tabs.close` | Both copies | Close a chosen tab | browser_tab_close |
 | `tabs.create` | Both copies | Open a tab | browser_tab_new |
+| `tabs.document` | Core bridge | Identify the active Chrome document, tab and window for paired-device action authorization | browser_bind_tab |
 | `tabs.list` | Both copies | List tabs visible to the authorized browser instance | browser_tabs |
 | `windows.create` | Both copies | Open a normal browser window in the authorized browser | browser_window_new |
 | `windows.list` | Both copies | List browser windows and their bounds | browser_windows |
@@ -580,10 +581,12 @@ to testing actual visible browser effects.
 | `context` | Core bridge | Resolve control metadata for policy and fingerprint binding | Internal content-script operation |
 | `driving` | Standalone extension | Set explicit active driving state | Internal content-script operation |
 | `pointAt` | Standalone extension | Move the visible takeover cursor to a dispatched event | Internal content-script operation |
+| `readExpression` | Core bridge | Evaluate limited read-only paired Chrome document expressions | Internal content-script operation |
 | `scroll` | Both copies | Reveal a referenced control or scroll the document | Internal content-script operation |
 | `select` | Both copies | Change the selected HTML option and emit DOM events | Internal content-script operation |
 | `snapshot` | Both copies | Serialize relevant page elements and stable references for the current snapshot | Internal content-script operation |
 | `type` | Both copies | Enter text while preserving input/change semantics | Internal content-script operation |
+| `upload` | Core bridge | Select verified file bytes using a bound paired Chrome input | Internal content-script operation |
 | `verifyPoint` | Both copies | Revalidate that a click point still targets the intended visible element | Internal content-script operation |
 
 | Runtime message or event | Platform | Purpose | Disposition |

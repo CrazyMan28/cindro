@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+"""Exercise paired device transport with real Core and a fixture or packaged Windows provider."""
+from __future__ import annotations
+
+import argparse
+import base64
+import asyncio
+import json
+from pathlib import Path
+import os
+import struct
+import subprocess
+import sys
+import zlib
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosedError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "computer-use"))
+from computer_use_mcp.device_provider import (
+    ExecutionJournal, Identity, _verified_invocation, authenticate, enroll, rotate_identity, serve_connection, verify_identity,
+)
+
+from mcp_gateway_smoke import catalog_stream, next_catalog_update
+from native_capabilities_smoke import PROVIDER, action_outcome, call, call_raw, catalog, request as mcp_request
+from onboarding_smoke import start, turn, until
+from smoke_lib import Daemon, approval_phone, control, finish, ok
+
+
+def fixture_png():
+    def chunk(kind, payload):
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(b"\0\xff\0\0")) + chunk(b"IEND", b""))
+
+
+class ReferenceProvider:
+    def __init__(self):
+        self.version = 1
+        self.available = True
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        self.executions = 0
+
+    async def report(self):
+        return {"provider": "windows", "version": "1", "environments": [{"id": "fixture", "type": "native", "tools": [
+            {"name": "echo", "description": "Echo a test value", "schemaVersion": self.version, "available": self.available,
+             "inputSchema": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"],
+                             "additionalProperties": False}},
+            {"name": "capture_fixture", "description": "Return a synthetic reference PNG", "schemaVersion": 1, "available": True,
+             "inputSchema": {"type": "object", "additionalProperties": False}},
+            {"name": "workspace_fixture", "description": "Confirm the signed workspace scope", "schemaVersion": 1,
+             "available": True, "permissions": ["workspace.files"],
+             "inputSchema": {"type": "object", "additionalProperties": False}},
+        ]}, {"id": "real_fixture", "type": "real", "tools": [
+            {"name": "real_fixture_observe", "description": "Observe a synthetic real desktop", "schemaVersion": 1,
+             "available": True, "inputSchema": {"type": "object", "additionalProperties": False}}
+        ]}]}
+
+    async def invoke(self, authorization, progress):
+        self.executions += 1
+        self.entered.set()
+        await progress({"step": "accepted"})
+        if authorization["args"]["tool"] == "capture_fixture":
+            return {"capture": {"width": 1, "height": 1},
+                    "mcp_image": {"mimeType": "image/png", "data": base64.b64encode(fixture_png()).decode()}}
+        if authorization["args"]["tool"] == "real_fixture_observe":
+            return {"environment": authorization["args"]["environment"]}
+        if authorization["args"]["tool"] == "workspace_fixture":
+            return {"workspace": authorization["args"].get("approved_directories", [])}
+        values = authorization["args"]["arguments"]
+        if values["value"] == "block":
+            await self.release.wait()
+        return {"echo": values["value"]}
+
+    async def cancel(self, authorization):
+        return True  # fixture only performs interruptible async work
+
+
+async def prepare_conversation(admin):
+    sid = (await start(admin, False))["session_id"]
+    await until(lambda: admin.call("onboarding.get"), lambda state: not state["busy"], timeout=60)
+    assert "__error__" not in await admin.call("onboarding.finish")
+    await turn(admin, sid, "Inspect my enrolled device when available.")
+    return sid
+
+
+async def exercise_windows_package(daemon, engine, allow_real_desktop):
+    import win32con
+    import win32crypt
+    import win32gui
+    import win32process
+
+    admin = await control(daemon)
+    phone = None
+    process = None
+    try:
+        sid = await prepare_conversation(admin)
+        phone = await approval_phone(daemon, admin, "packaged-provider-approval-fixture")
+        auth = await admin.call("mcp.gateway.token", {"session_id": sid})
+        assert "remote__app_list" not in await catalog(auth)
+        pair = await admin.call("devices.pair_start", {"role": "provider"})
+        key = Identity(Ed25519PrivateKey.generate(), pair["provider_fingerprint"])
+        device_id = await enroll(daemon.device_url(), key,
+            {"name": "Packaged Windows fixture", "platform": "windows", "kind": "laptop", "pair_code": pair["code"]})
+        profile = Path(daemon.home) / "provider-appdata"
+        config = profile / "Cindro" / "device-provider" / "provider.json"
+        config.parent.mkdir(parents=True)
+        protected = win32crypt.CryptProtectData(key.private_key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
+        config.write_text(json.dumps({"core_url": daemon.device_url(), "core_fingerprint": key.core_fingerprint,
+            "device_id": device_id, "identity": base64.b64encode(protected).decode(), "lend_inventory": True,
+            "lend_real": allow_real_desktop,
+            "permission_revision": 1}), encoding="utf-8")
+
+        async def status():
+            response = await admin.call("mcp.studio.devices")
+            return next(row for row in response["devices"] if row["device_id"] == device_id)
+
+        assert (await status())["state"] == "offline"
+        process = await asyncio.create_subprocess_exec(str(engine), "--device-provider",
+            env=dict(os.environ, LOCALAPPDATA=str(profile)), cwd=engine.parent, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        live = await until(status, lambda row: row["state"] == "online", timeout=45)
+        assert "remote__app_list" not in await catalog(auth)
+        target = {"device_id": device_id, "environment": "windows_inventory"}
+        for method, args in (
+            ("mcp.provider.approve", {"device_id": device_id, "manifest_hash": live["manifest_hash"]}),
+            ("grants.set_agent", {"agent": "exec", "group": f"device.{device_id}", "mode": "a"}),
+            ("devices.lend.set", {"device_id": device_id, "patch": {"provider_environments": {"windows_inventory": "ask"}}}),
+        ):
+            assert "__error__" not in await admin.call(method, args), method
+        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+        assert "remote__app_list" in await catalog(auth)
+
+        async def signed_call(target, name, args=None):
+            tools = next(env["tools"] for env in live["environments"] if env["id"] == target["environment"])
+            schema_hash = next(tool["schema_hash"] for tool in tools if tool["name"] == name)
+            action = await call_raw(auth, "remote__" + name, target | {"schema_hash": schema_hash,
+                "operation_key": "windows_packaged_" + name, "arguments": args or {}, "continuation": "silent"})
+            assert action["status"] == "awaiting_approval", action
+            assert "__error__" not in await phone.approve(action["approval_id"], session_id=sid)
+            outcome = await action_outcome(admin, action["action_id"])
+            assert outcome["status"] == "completed", outcome
+            return action["action_id"]
+
+        for name, field in (("app_list", "apps"), ("office_status", "installed")):
+            action_id = await signed_call(target, name)
+            data = (await call(auth, "action_get", {"action_id": action_id}))["action"]["result"]["data"]
+            values = [app["name"] for app in data[field]] if name == "app_list" else list(data[field].values())
+            assert values and all(isinstance(value, str if name == "app_list" else bool) for value in values), data
+            ok(True, f"the packaged Windows provider executed {name} through the live Core MCP gateway")
+
+        if allow_real_desktop:
+            assert "__error__" not in await admin.call("settings.set", {"patch": {"let_jarvis_use_computer": True}})
+            assert "__error__" not in await admin.call("devices.lend.set", {"device_id": device_id,
+                "patch": {"real": "ask", "provider_environments": {"windows_inventory": "ask", "windows_real": "ask"}}})
+            real_target = target | {"environment": "windows_real"}
+            assert (await call_raw(auth, "remote__select_target", real_target))["state"] == "ready"
+
+            async def accept_local_prompt():
+                # CI opts into the real consent dialog owned by this packaged process.
+                deadline = asyncio.get_running_loop().time() + 20
+                while asyncio.get_running_loop().time() < deadline:
+                    dialogs = []
+
+                    def collect(window, _):
+                        if (win32gui.IsWindowVisible(window) and win32gui.GetClassName(window) == "#32770" and
+                                win32gui.GetWindowText(window) == "Cindro desktop lending" and
+                                win32process.GetWindowThreadProcessId(window)[1] == process.pid):
+                            dialogs.append(window)
+                        return True
+
+                    win32gui.EnumWindows(collect, None)
+                    if len(dialogs) == 1:
+                        button = win32gui.GetDlgItem(dialogs[0], win32con.IDYES)
+                        if button:
+                            win32gui.PostMessage(dialogs[0], win32con.WM_COMMAND, win32con.IDYES, button)
+                            return
+                    await asyncio.sleep(0.1)
+                raise AssertionError("The real Windows lending consent dialog did not appear")
+
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(accept_local_prompt())
+                tasks.create_task(signed_call(real_target, "real_desktop_begin"))
+            image_id = await signed_call(real_target, "desktop_screenshot", {"max_width": 400})
+            _, output = await asyncio.to_thread(mcp_request, auth, "tools/call",
+                {"name": "native__action_get", "arguments": {"action_id": image_id}})
+            image = next(row for row in output["content"] if row["type"] == "image")
+            assert image["mimeType"] == "image/png" and base64.b64decode(image["data"]).startswith(b"\x89PNG\r\n\x1a\n")
+            await signed_call(real_target, "real_desktop_end")
+            ok(True, "the packaged provider accepted local consent, captured the native desktop through signed MCP, and handed it back")
+            assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+        process.terminate()
+        await asyncio.wait_for(process.wait(), 10)
+        await until(status, lambda row: row["state"] == "offline", timeout=10)
+        assert "remote__app_list" not in await catalog(auth)
+        ok((await call_raw(auth, "remote__list_devices"))["selected"] == target,
+           "the packaged provider going offline retained the conversation target and withdrew the live tools")
+    finally:
+        if process is not None and process.returncode is None:
+            process.terminate()
+            await process.wait()
+        if phone is not None:
+            await phone.rpc.close()
+        await admin.close()
+
+
+async def run(daemon):
+    admin = await control(daemon)
+    sid = await prepare_conversation(admin)
+    phone = await approval_phone(daemon, admin, "device-provider-approval-fixture")
+    auth = await admin.call("mcp.gateway.token", {"session_id": sid})
+    assert "remote__echo" not in await catalog(auth)
+    pair = await admin.call("devices.pair_start", {"role": "provider"})
+    fingerprint = pair["provider_fingerprint"]
+    identity = Identity(Ed25519PrivateKey.generate(), fingerprint)
+    device_id = await enroll(daemon.device_url(), identity,
+                             {"name": "Victus fixture", "platform": "windows", "kind": "laptop", "pair_code": pair["code"]})
+    target = {"device_id": device_id, "environment": "fixture"}
+    fixture = ReferenceProvider()
+    journal = ExecutionJournal(Path(daemon.home) / "provider-test.sqlite")
+
+    async def studio():
+        data = await admin.call("mcp.studio.devices")
+        return next(item for item in data["devices"] if item["device_id"] == device_id)
+
+    async def launch():
+        task = asyncio.create_task(serve_connection(daemon.device_url(), identity, fixture, journal))
+        await until(studio, lambda device: device["state"] == "online", timeout=10)
+        return task
+
+    async def stop(task):
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await until(studio, lambda device: device["state"] == "offline", timeout=10)
+
+    task = await launch()
+    try:
+        status = await studio()
+        manifest = status["manifest_hash"]
+        ok(not status["pinned"] and not (await call_raw(auth, "remote__list_devices"))["devices"],
+           "pairing plus capability reporting grants no model access")
+        wrong_pin = await admin.call("mcp.provider.approve", {"device_id": device_id, "manifest_hash": "stale"})
+        assert wrong_pin["__error__"]["code"] == "catalog_changed", wrong_pin
+        for method, params in [
+            ("mcp.provider.approve", {"device_id": device_id, "manifest_hash": manifest}),
+            ("grants.set_agent", {"agent": "exec", "group": f"device.{device_id}", "mode": "a"}),
+            ("devices.lend.set", {"device_id": device_id, "patch": {"provider_environments": {"fixture": "ask"}}}),
+        ]:
+            result = await admin.call(method, params)
+            assert "__error__" not in result, (method, result)
+        reader, writer, headers = await catalog_stream(auth["url"], auth["token"])
+        try:
+            assert headers.startswith(b"HTTP/1.1 200"), headers
+            assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+            update = await next_catalog_update(reader)
+            ok(update["method"] == "notifications/tools/list_changed" and "remote__echo" in await catalog(auth),
+               "the existing permanent session receives the catalog notification and discovers the selected provider")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+        real_target = target | {"environment": "real_fixture"}
+        assert "not_lent" in await call_raw(auth, "remote__select_target", real_target)
+        patch = {"provider_environments": {"fixture": "ask", "real_fixture": "ask"}, "real": "ask"}
+        assert "__error__" not in await admin.call("devices.lend.set", {"device_id": device_id, "patch": patch})
+        assert "__error__" not in await admin.call("settings.set", {"patch": {"let_jarvis_use_computer": False}})
+        assert "not_lent" in await call_raw(auth, "remote__select_target", real_target)
+        assert "__error__" not in await admin.call("settings.set", {"patch": {"let_jarvis_use_computer": True}})
+        assert (await call_raw(auth, "remote__select_target", real_target))["state"] == "ready"
+        assert "remote__real_fixture_observe" in await catalog(auth) and "remote__echo" not in await catalog(auth)
+        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+        ok("remote__real_fixture_observe" not in await catalog(auth),
+           "the real environment needs explicit real-screen and computer-use lending and stays on its selected target")
+        second = (await admin.call("bots.hire", {"bot": {"name": "Device fixture specialist"}}))["bot"]["id"]
+        second_session = (await admin.call("bots.standing", {"id": second}))["session_id"]
+        second_auth = await admin.call("mcp.gateway.token", {"session_id": second_session})
+        assert not (await call_raw(second_auth, "remote__list_devices"))["devices"]
+        assert "permission_denied" in await call_raw(second_auth, "remote__select_target", target)
+        assert "__error__" not in await admin.call("grants.set_agent", {
+            "agent": second, "group": f"device.{device_id}", "mode": "a"})
+        assert not (await call_raw(second_auth, "remote__list_devices"))["selected"]
+        assert (await call_raw(second_auth, "remote__select_target", real_target))["state"] == "ready"
+        ok("remote__real_fixture_observe" in await catalog(second_auth) and "remote__echo" in await catalog(auth),
+           "two bot sessions apply independent grants and selected environments on the same device")
+        descriptor = (await studio())["environments"][0]["tools"][0]
+        invocation = target | {"schema_hash": descriptor["schema_hash"], "operation_key": "smoke_operation_1",
+                               "arguments": {"value": "verified echo"}, "continuation": "silent"}
+        action = await call_raw(auth, "remote__echo", invocation)
+        assert action["status"] == "awaiting_approval", action
+        assert fixture.executions == 0
+        response = await phone.approve(action["approval_id"], session_id=sid)
+        assert "__error__" not in response, response
+        complete = await action_outcome(admin, action["action_id"])
+        assert complete["status"] == "completed", complete
+        received = await call(auth, "action_get", {"action_id": action["action_id"]})
+        ok(received["action"]["result"]["data"]["echo"] == "verified echo" and fixture.executions == 1,
+           "a signed action ran through the authenticated provider and returned the result")
+        other_result = await call_raw(second_auth, "native__action_get", {"action_id": action["action_id"]})
+        ok(not isinstance(other_result, dict) or "action" not in other_result,
+           "a second bot with a device grant cannot read a different bot's action result")
+        assert (await call_raw(auth, "remote__echo", invocation))["action_id"] == action["action_id"]
+        assert "operation_key_conflict" in await call_raw(auth, "remote__echo", invocation | {"arguments": {"value": "other"}})
+
+        capture_spec = next(tool for tool in (await studio())["environments"][0]["tools"] if tool["name"] == "capture_fixture")
+        capture = await call_raw(auth, "remote__capture_fixture", target | {"schema_hash": capture_spec["schema_hash"],
+            "operation_key": "smoke_capture_1", "arguments": {}, "continuation": "silent"})
+        assert "__error__" not in await phone.approve(capture["approval_id"], session_id=sid)
+        assert (await action_outcome(admin, capture["action_id"]))["status"] == "completed"
+        params = {"name": "native__action_get", "arguments": {"action_id": capture["action_id"]}}
+        _, capture_reply = await asyncio.to_thread(mcp_request, auth, "tools/call", params)
+        image = next((block for block in capture_reply["content"] if block["type"] == "image"), {})
+        _, repeated_reply = await asyncio.to_thread(mcp_request, auth, "tools/call", params)
+        ok(image.get("mimeType") == "image/png" and base64.b64decode(image["data"]) == fixture_png() and
+           all(block["type"] != "image" for block in repeated_reply["content"]),
+           "authorized remote captures are validated and delivered once as MCP image content")
+
+        assert "remote__workspace_fixture" not in await catalog(auth)
+        workspace = ["/fixture/approved"]
+        assert "__error__" not in await admin.call("devices.lend.set", {
+            "device_id": device_id, "patch": {"files": True, "approved_dirs": workspace}})
+        assert "remote__workspace_fixture" in await catalog(auth)
+        scoped = next(tool for tool in (await studio())["environments"][0]["tools"] if tool["name"] == "workspace_fixture")
+        ws_action = await call_raw(auth, "remote__workspace_fixture", target | {"schema_hash": scoped["schema_hash"],
+            "operation_key": "smoke_workspace_1", "arguments": {}, "continuation": "silent"})
+        assert "__error__" not in await phone.approve(ws_action["approval_id"], session_id=sid)
+        scoped_result = await action_outcome(admin, ws_action["action_id"])
+        received = await call(auth, "action_get", {"action_id": ws_action["action_id"]})
+        ok(scoped_result["status"] == "completed" and received["action"]["result"]["data"]["workspace"] == workspace,
+           "a workspace capability receives only the directories approved and signed by Core")
+
+        await stop(task)
+        ok("remote__echo" not in await catalog(auth) and
+           (await call_raw(auth, "remote__list_devices"))["devices"][0]["state"] == "offline",
+           "the existing session sees an offline device and live tools are removed")
+        task = await launch()
+        ok("remote__echo" in await catalog(auth), "unchanged tools return after authenticated reconnection")
+        fixture.entered.clear()
+        blocked = await call_raw(auth, "remote__echo", invocation | {"operation_key": "smoke_operation_2", "arguments": {"value": "block"}})
+        assert blocked["status"] == "awaiting_approval", blocked
+        assert "__error__" not in await phone.approve(blocked["approval_id"], session_id=sid)
+        await asyncio.wait_for(fixture.entered.wait(), 10)
+        cancel = await admin.call("action.cancel", {"action_id": blocked["action_id"]})
+        ok(cancel.get("cancellation_requested") and (await action_outcome(admin, blocked["action_id"]))["status"] == "canceled",
+           "the Action Manager waits for the provider to confirm cancellation")
+
+        await stop(task)
+        wait_action = await call_raw(auth, "remote__wait_for_device", target)
+        assert wait_action["continuation"] == "wait" and wait_action["status"] == "authorized", wait_action
+        task = await launch()
+        ok((await action_outcome(admin, wait_action["action_id"]))["status"] == "completed",
+           "the durable wait action completes when the selected environment returns")
+        await stop(task)
+
+        async with connect(daemon.device_url(), proxy=None) as socket:
+            channel, core_key, accepted = await authenticate(socket, identity)
+            await socket.send(channel.seal({"type": "report", "report": await fixture.report()}))
+            await until(studio, lambda device: device["state"] == "online", timeout=10)
+            dropped = await call_raw(auth, "remote__echo", invocation | {"operation_key": "smoke_operation_3"})
+            assert dropped["status"] == "awaiting_approval", dropped
+            assert "__error__" not in await phone.approve(dropped["approval_id"], session_id=sid)
+            envelope = channel.open(await asyncio.wait_for(socket.recv(), 10))
+            local_report = await fixture.report()
+            forged = envelope | {"signature": base64.b64encode(bytes(64)).decode()}
+            try:
+                _verified_invocation(forged, core_key, accepted, local_report)
+            except InvalidSignature:
+                ok(True, "the provider rejects a forged Core signature")
+            else:
+                ok(False, "the provider rejects a forged Core signature")
+            request, digest = _verified_invocation(envelope, core_key, accepted, local_report)
+            assert journal.start(request["operation_id"], digest, request["generation"])
+
+            async def no_progress(_):
+                pass
+
+            await fixture.invoke(request["authorization"], no_progress)
+            journal.finish(request["operation_id"], "completed")
+            # Deliberately lose the outcome after the provider executed and
+            # committed its receipt, before Core could receive the result.
+        ok((await action_outcome(admin, dropped["action_id"]))["status"] == "uncertain",
+           "disconnection after dispatch records uncertainty")
+        executions = fixture.executions
+        task = await launch()
+        await until(lambda: admin.call("action.get", {"action_id": dropped["action_id"]}),
+                    lambda result: result["action"]["status"] == "completed", timeout=10)
+        ok(fixture.executions == executions, "an authenticated receipt reconciles without executing again")
+
+        await stop(task)
+        async with connect(daemon.device_url(), proxy=None) as socket:
+            channel, _, _ = await authenticate(socket, identity)
+            report_frame = channel.seal({"type": "report", "report": await fixture.report()})
+            await socket.send(report_frame)
+            await socket.send(report_frame)
+            await asyncio.wait_for(socket.wait_closed(), 10)
+        ok((await studio())["state"] != "online", "replaying an encrypted frame retires the connection")
+        task = await launch()
+
+        rotation = await admin.call("devices.pair_start", {"role": "provider", "device_id": device_id})
+        replacement = Identity(Ed25519PrivateKey.generate(), fingerprint, device_id)
+        await rotate_identity(daemon.device_url(), replacement, rotation["code"])
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 10)
+        await until(studio, lambda device: device["state"] == "offline", timeout=10)
+        async with connect(daemon.device_url(), proxy=None) as socket:
+            try:
+                await authenticate(socket, identity)
+            except ConnectionClosedError:
+                pass
+            else:
+                raise AssertionError("The replaced provider key authenticated")
+        identity = replacement
+        task = await launch()
+        status = await studio()
+        ok(status["pinned"] and status["manifest_hash"] == manifest and "remote__echo" in await catalog(auth),
+           "rotation retires the old authenticated generation without dropping the stable device grants or pin")
+        refreshed = await call_raw(auth, "remote__echo", invocation | {"operation_key": "rotation_confirmation"})
+        assert refreshed["status"] == "awaiting_approval", refreshed
+        assert "__error__" not in await phone.approve(refreshed["approval_id"], session_id=sid)
+        ok((await action_outcome(admin, refreshed["action_id"]))["status"] == "completed",
+           "Core and the provider agree on the new key revision when dispatching")
+        await verify_identity(daemon.device_url(), identity)
+        ok((await studio())["online"] and "remote__echo" in await catalog(auth),
+           "proof-only key verification leaves the active provider connection and catalog intact")
+        personal = await call_raw(auth, "remote__use_personal_core")
+        ok(personal["environment"] == "personal_core" and "remote__echo" not in await catalog(auth),
+           "an explicit return to the personal desktop removes the selected remote tools")
+
+        assert "__error__" not in await admin.call("policy.mode.set", {"mode": "Auto"})
+        assert (await call_raw(auth, "remote__select_target", real_target))["state"] == "ready"
+        real_tool = next(env["tools"][0] for env in (await studio())["environments"] if env["id"] == "real_fixture")
+        observed = await call_raw(auth, "remote__real_fixture_observe", real_target | {
+            "schema_hash": real_tool["schema_hash"], "operation_key": "real_desktop_auto_requires_signature",
+            "arguments": {}, "continuation": "silent"})
+        ok(observed["status"] == "awaiting_approval", "Auto still requires signed approval for actual desktop operations")
+        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+
+        sibling = Identity(Ed25519PrivateKey.generate(), fingerprint)
+        code = (await admin.call("devices.pair_start", {"role": "provider"}))["code"]
+        sibling_id = await enroll(daemon.device_url(), sibling,
+            {"name": "Victus Fedora fixture", "platform": "fedora", "kind": "laptop", "pair_code": code})
+        for member in (device_id, sibling_id):
+            assert "__error__" not in await admin.call("mcp.provider.group", {
+                "device_id": member, "physical_id": "victus-fixture"})
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 10)
+        task = await launch()
+        async with connect(daemon.device_url(), proxy=None) as socket:
+            await authenticate(socket, sibling)
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 10)
+            ok((await studio())["state"] == "offline" and "remote__echo" not in await catalog(auth),
+               "the sibling OS retires the previous generation without redirecting the selected Windows target")
+        task = await launch()
+
+        await stop(task)
+        await admin.close()
+        daemon.stop()
+        daemon.start()
+        await daemon.wait_ready()
+        admin = await control(daemon)
+        auth = await admin.call("mcp.gateway.token", {"session_id": sid})
+        known = await call_raw(auth, "remote__list_devices")
+        ok(known["selected"] == target and "remote__echo" not in await catalog(auth),
+           "Core restart keeps the same permanent conversation and selected offline target without authorizing it")
+        task = await launch()
+        assert "remote__echo" in await catalog(auth)
+
+        fixture.version += 1
+        await until(studio, lambda device: device["manifest_hash"] != manifest, timeout=10)
+        ok("remote__echo" not in await catalog(auth) and "catalog_changed" in await call_raw(auth, "remote__echo", invocation),
+           "schema change withdraws tools and denies stale calls without another list")
+        group = {"agent": "exec", "group": f"device.{device_id}"}
+        assert "__error__" not in await admin.call("grants.set_agent", group | {"mode": "n"})
+        revoked_inventory = await call_raw(auth, "remote__list_devices")
+        ok(not revoked_inventory["devices"] and not revoked_inventory["selected"],
+           "live grant revocation removes device and target visibility")
+        assert "__error__" not in await admin.call("emergency.stop", {"reason": "Provider smoke fixture"})
+        await until(studio, lambda device: device["state"] == "offline", timeout=10)
+        ok(not (await studio())["online"], "emergency stop closes the enrolled provider channel")
+        await verify_identity(daemon.device_url(), identity)
+        ok(not (await studio())["online"], "an interrupted key rotation can verify its saved key during emergency stop")
+        revoke = await admin.call("devices.revoke", {"id": device_id})
+        assert "__error__" not in revoke, revoke
+        async with connect(daemon.device_url(), proxy=None) as socket:
+            try:
+                await authenticate(socket, identity)
+            except ConnectionClosedError as exc:
+                ok(exc.rcvd is not None and exc.rcvd.reason == "provider enrollment required",
+                   "revoked provider cannot authenticate again")
+            else:
+                ok(False, "revoked provider cannot authenticate again")
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        journal.close()
+        await phone.rpc.close()
+        await admin.close()
+
+
+async def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jarvisd", required=True)
+    parser.add_argument("--windows-engine", type=Path, help="Verify an actual packaged Windows engine over MCP")
+    parser.add_argument("--windows-real-desktop", action="store_true",
+                        help="Opt a disposable Windows desktop into the consent dialog and MCP screenshot test")
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args()
+    if args.windows_real_desktop and not args.windows_engine:
+        parser.error("--windows-real-desktop requires --windows-engine")
+    daemon = Daemon(args.jarvisd, "device-provider-smoke-", fake_codex=PROVIDER,
+                    extra_env={"JARVIS_ROLE": "server", "JARVIS_DEVICE_HEARTBEAT_MS": "600",
+                               **{k: os.environ[k] for k in ("QT_PLUGIN_PATH",) if k in os.environ}})
+    if args.windows_engine:
+        if sys.platform != "win32" or not args.windows_engine.is_file():
+            parser.error("Run --windows-engine on Windows with a packaged jarvis-engine.exe")
+        fixture = Path(daemon.home, "bin", "codex_fixture.py")
+        fixture.write_text(PROVIDER, encoding="utf-8")
+        fixture.with_name("codex.cmd").write_text(f'@"{sys.executable}" "{fixture}" %*\n', encoding="utf-8")
+        names = ("SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA")
+        daemon.extra_env.update({name: os.environ[name] for name in names if name in os.environ})
+        daemon.extra_env.update(PATH=os.pathsep.join((str(fixture.parent), os.environ["PATH"])),
+                                USERPROFILE=daemon.home, JARVIS_CONFIG_DIR=daemon.cfg,
+                                JARVIS_DATA_DIR=str(Path(daemon.home, "data")), JARVIS_DEVICE_HEARTBEAT_MS="5000")
+    daemon.start()
+    try:
+        await daemon.wait_ready()
+        if args.windows_engine:
+            await exercise_windows_package(daemon, args.windows_engine.resolve(), args.windows_real_desktop)
+        else:
+            await run(daemon)
+    finally:
+        daemon.stop()
+        daemon.log.close()
+    return finish(daemon, args.keep)
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

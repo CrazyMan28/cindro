@@ -130,11 +130,13 @@ const PAGE_TOOL_HANDLERS = {
     const url = new URL(p.url || "about:blank");
     if (!(url.href === "about:blank" || (webOrigin(url.href) && !url.username && !url.password)))
       throw new Error("New windows require an HTTP(S) URL or about:blank");
-    const window = await chrome.windows.create({ url: url.href, focused: p.focused !== false, incognito: false,
+    const window = await chrome.windows.create({ url: pairedChrome ? "about:blank" : url.href, focused: p.focused !== false, incognito: false,
       type: "normal" });
     const tab = window.tabs?.[0];
     if (tab?.id == null) throw new Error("The new browser window has no tab");
+    await addPairedTabUrl(tab.id, url.href);
     await waitForLoad(tab.id);
+    checkPairedNavigation(await chrome.tabs.get(tab.id), url.href);
     return { ...windowInfo(await chrome.windows.get(window.id, { populate: true })), tab_id: tab.id };
   },
 
@@ -168,7 +170,9 @@ const PAGE_TOOL_HANDLERS = {
       if (webOrigin(current.url) !== origin) throw new Error("The inspected tab changed origin");
       let sample = { matched: current.status === "complete", ready_state: current.status };
       if (p.state !== "loaded") {
-        const [frame] = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] },
+        const target = current.cindroDocumentId ? { tabId: tab.id, documentIds: [current.cindroDocumentId] } :
+          { tabId: tab.id, frameIds: [0] };
+        const [frame] = await chrome.scripting.executeScript({ target,
           func: samplePageState, args: [p.state, p.selector ?? null, origin] });
         if (!frame?.result) throw new Error("The browser did not return document readiness");
         sample = frame.result;

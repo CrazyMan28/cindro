@@ -70,8 +70,9 @@ connection generation changes, stale-scope rejection, and cancellation after
 both HTTP disconnect and local permission revocation. The measured local
 revocation interrupted the request in 0.36 seconds. Separate tests exercised
 concurrent captures. The [Core fleet smoke](../scripts/outpost_fleet_gateway_smoke.py)
-used real MCP calls to verify signed shell execution, stale approval refusal,
-and a one-use 640×480 image with no pixel data in the approval record.
+now checks that bots retain fleet inventory access while shell and capture remain
+available only to the operator on Core. Signed bot execution uses the paired
+[device provider](DEVICE_PROVIDERS.md) protocol.
 Windows amd64 and 386 test binaries cross-compiled. Physical Windows and
 Fedora execution remain to be verified.
 

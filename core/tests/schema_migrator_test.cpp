@@ -118,14 +118,15 @@ void expectCurrentSchema(Probe &p, const char *label)
         std::snprintf(buf, sizeof buf, "%s: %s", label, what);
         check(cond, buf);
     };
-    c(p.version("sessions") == 5, "sessions at v5 (stable teammate message IDs)");
+    c(p.version("sessions") == 6, "sessions at v6 (selected device provider environment)");
     c(p.version("memory") == 2, "memory at v2");
     c(p.version("scheduler") == 4, "scheduler at v4");
     c(p.version("work_queue") == 2, "work_queue at v2 (E06.02 task fabric)");
     c(p.version("audit") == 3, "audit at v3 (hash chain + actor)");
     c(p.col("sessions", "parent_session_id") && p.col("sessions", "agent") &&
           p.col("sessions", "goals") && p.col("sessions", "continuation_count") &&
-          p.col("sessions", "target_ref") && p.col("sessions", "standing_bot_id"),
+          p.col("sessions", "target_ref") && p.col("sessions", "standing_bot_id") &&
+          p.col("sessions", "provider_device_id") && p.col("sessions", "provider_environment"),
       "sessions has every later column");
     c(p.col("mcp_servers", "env"), "mcp_servers.env");
     c(p.col("plugins", "verified") && p.col("plugins", "granted_perms"), "plugins verified/granted_perms");
@@ -160,8 +161,8 @@ int main(int argc, char **argv)
         expectCurrentSchema(p, "fresh");
         check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_version")) == 5,
               "fresh: one schema_version row per component");
-        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 16,
-              "fresh: sixteen schema steps logged");
+        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 17,
+              "fresh: seventeen schema steps logged");
         check(p.str(QStringLiteral("SELECT description FROM schema_migrations WHERE component='sessions' AND version=1"))
                   .indexOf(QStringLiteral("adopted")) < 0,
               "fresh: baseline not marked as adopted");
@@ -184,7 +185,8 @@ int main(int argc, char **argv)
             const auto row = s.get(QStringLiteral("s-legacy-1"));
             check(row.has_value() && row->title == QStringLiteral("Legacy chat"),
                   "v0: legacy session row kept");
-            check(row && row->goals.isEmpty() && row->continuationCount == 0 && row->standingBotId.isEmpty(),
+            check(row && row->goals.isEmpty() && row->continuationCount == 0 && row->standingBotId.isEmpty() &&
+                      row->providerDeviceId.isEmpty() && row->providerEnvironment.isEmpty(),
                   "v0: new columns default on legacy rows");
         }
         check(openAll(path), "v0: every store opens the legacy DB");

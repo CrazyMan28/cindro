@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <limits>
 
 namespace jarvis {
 
@@ -35,7 +36,7 @@ QJsonObject DeviceRow::toJson() const
 namespace {
 const QStringList kKinds = {QStringLiteral("phone"), QStringLiteral("laptop"), QStringLiteral("pc"),
                             QStringLiteral("vm"), QStringLiteral("server")};
-const QStringList kRoles = {QStringLiteral("phone"), QStringLiteral("client")};
+const QStringList kRoles = {QStringLiteral("phone"), QStringLiteral("client"), QStringLiteral("provider")};
 } // namespace
 
 QByteArray DeviceRegistry::signWithIdentity(const QByteArray &message) const
@@ -87,6 +88,39 @@ bool DeviceRegistry::setCaps(const QString &id, const QJsonObject &caps, qint64 
         if (capsChanged)
             persist();
         return true;
+    }
+    return false;
+}
+
+bool DeviceRegistry::setProviderPhysicalId(const QString &id, const QString &physicalId)
+{
+    for (DeviceRow &row : m_devices) {
+        if (row.id != id || row.role != QStringLiteral("provider"))
+            continue;
+        const auto previous = row.machineId;
+        row.machineId = physicalId;
+        if (persist())
+            return true;
+        row.machineId = previous;
+        return false;
+    }
+    return false;
+}
+
+bool DeviceRegistry::setProviderReport(const QString &id, const QJsonObject &report, qint64 seen)
+{
+    for (DeviceRow &row : m_devices) {
+        if (row.id != id)
+            continue;
+        if (row.providerReport == report && seen - row.providerSeen < 60000)
+            return true;
+        const auto previous = row;
+        row.providerReport = report;
+        row.providerSeen = seen;
+        if (persist())
+            return true;
+        row = previous;
+        return false;
     }
     return false;
 }
@@ -143,8 +177,9 @@ void DeviceRegistry::load()
         DeviceRow r;
         r.id = o.value(QStringLiteral("id")).toString();
         r.name = o.value(QStringLiteral("name")).toString();
-        r.pubkey = QByteArray::fromBase64(
-            o.value(QStringLiteral("pubkey")).toString().toLatin1());
+        const auto keyField = o.value(QStringLiteral("role")) == QStringLiteral("provider")
+            ? QStringLiteral("provider_pubkey") : QStringLiteral("pubkey");
+        r.pubkey = QByteArray::fromBase64(o.value(keyField).toString().toLatin1());
         r.pairedAt = qint64(o.value(QStringLiteral("paired_at")).toDouble());
         r.lastSeen = qint64(o.value(QStringLiteral("last_seen")).toDouble());
         // v2 fields; a v1 file (no "version") has phones only.
@@ -158,6 +193,9 @@ void DeviceRegistry::load()
             r.role = QStringLiteral("phone");
         r.machineId = o.value(QStringLiteral("machine_id")).toString();
         r.caps = o.value(QStringLiteral("caps")).toObject();
+        r.providerReport = o.value(QStringLiteral("provider_report")).toObject();
+        r.providerSeen = o.value(QStringLiteral("provider_seen")).toInteger();
+        r.credentialRevision = qMax(qint64(0), o.value(QStringLiteral("credential_revision")).toInteger());
         if (!r.id.isEmpty() && r.pubkey.size() == crypto_sign_PUBLICKEYBYTES)
             m_devices.push_back(r);
     }
@@ -249,10 +287,62 @@ bool DeviceRegistry::revoke(const QString &id)
 {
     for (int i = 0; i < m_devices.size(); ++i) {
         if (m_devices[i].id == id) {
-            m_devices.remove(i);
-            persist();
-            return true;
+            const auto previous = m_devices.takeAt(i);
+            if (persist())
+                return true;
+            m_devices.insert(i, previous);
+            return false;
         }
+    }
+    return false;
+}
+
+bool DeviceRegistry::pairProvider(const QByteArray &pubkey, const QString &name, const QString &kind, const QString &platform)
+{
+    const QString id = fingerprintFor(pubkey);
+    if (pubkey.size() != crypto_sign_PUBLICKEYBYTES || get(id) || keyInUse(pubkey))
+        return false;
+    DeviceRow row;
+    row.id = id;
+    row.pubkey = pubkey;
+    row.name = name.isEmpty() ? QStringLiteral("Capability provider") : name;
+    row.kind = kKinds.contains(kind) ? kind : QStringLiteral("server");
+    row.platform = platform.left(24);
+    row.role = QStringLiteral("provider");
+    row.pairedAt = row.lastSeen = QDateTime::currentMSecsSinceEpoch();
+    m_devices.append(row);
+    if (persist())
+        return true;
+    m_devices.removeLast();
+    return false;
+}
+
+bool DeviceRegistry::keyInUse(const QByteArray &pubkey) const
+{
+    for (const auto &row : m_devices)
+        if (row.pubkey == pubkey)
+            return true;
+    return false;
+}
+
+bool DeviceRegistry::rotateProviderKey(const QString &id, qint64 revision, const QByteArray &pubkey)
+{
+    if (pubkey.size() != crypto_sign_PUBLICKEYBYTES || revision < 0 || id.isEmpty() || keyInUse(pubkey))
+        return false;
+    const auto reservedId = fingerprintFor(pubkey);
+    if (get(reservedId))
+        return false;
+    for (auto &row : m_devices) {
+        if (row.id != id || row.role != QStringLiteral("provider") || row.credentialRevision != revision ||
+            revision == std::numeric_limits<qint64>::max())
+            continue;
+        const auto previous = row;
+        row.pubkey = pubkey;
+        ++row.credentialRevision;
+        if (persist())
+            return true;
+        row = previous;
+        return false;
     }
     return false;
 }
@@ -292,7 +382,9 @@ bool DeviceRegistry::persist()
         QJsonObject o;
         o.insert(QStringLiteral("id"), r.id);
         o.insert(QStringLiteral("name"), r.name);
-        o.insert(QStringLiteral("pubkey"), QString::fromLatin1(r.pubkey.toBase64()));
+        // Older Core releases skip rows without the legacy phone/client key.
+        const auto keyField = r.role == QStringLiteral("provider") ? QStringLiteral("provider_pubkey") : QStringLiteral("pubkey");
+        o.insert(keyField, QString::fromLatin1(r.pubkey.toBase64()));
         o.insert(QStringLiteral("paired_at"), r.pairedAt);
         o.insert(QStringLiteral("last_seen"), r.lastSeen);
         o.insert(QStringLiteral("kind"), r.kind);
@@ -301,6 +393,12 @@ bool DeviceRegistry::persist()
         if (!r.machineId.isEmpty())
             o.insert(QStringLiteral("machine_id"), r.machineId);
         o.insert(QStringLiteral("caps"), r.caps);
+        if (!r.providerReport.isEmpty()) {
+            o.insert(QStringLiteral("provider_report"), r.providerReport);
+            o.insert(QStringLiteral("provider_seen"), r.providerSeen);
+        }
+        if (r.role == QStringLiteral("provider"))
+            o.insert(QStringLiteral("credential_revision"), r.credentialRevision);
         arr.append(o);
     }
     QJsonObject root;
@@ -315,8 +413,8 @@ bool DeviceRegistry::persist()
         m_lastError = QStringLiteral("cannot open devices.json for write: ") + f.errorString();
         return false;
     }
-    f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-    if (!f.commit()) {
+    const QByteArray data = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    if (!f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) || f.write(data) != data.size() || !f.commit()) {
         m_lastError = QStringLiteral("cannot commit devices.json: ") + f.errorString();
         return false;
     }

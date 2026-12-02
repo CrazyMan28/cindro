@@ -693,7 +693,7 @@ void ControlServer::onNewConnection()
         if (url.path() == QStringLiteral("/control/pair")) {
             const QString code = query.queryItemValue(QStringLiteral("code"));
             QJsonObject rsp;
-            if (!code.isEmpty() && m_pairing.consume(code)) {
+            if (!code.isEmpty() && m_pairing.consume(code, !providerPairCode(code))) {
                 rsp.insert(QStringLiteral("ok"), true);
                 rsp.insert(QStringLiteral("bearer"), McpRegistry::computerUseBearer());
                 rsp.insert(QStringLiteral("bearer_port"),
@@ -1966,12 +1966,19 @@ Response ControlServer::handleSettingsSet(const Request &req)
             m_agentDesktops.teardownAll();
 #endif
             m_desktopTaskOrigins.clear();
+            revokeRemoteCalls();
+            revokeRemoteLeases();
             // Global permission revocation invalidates existing authority, not
             // merely today's engine. A later off/on must never revive a signed
             // desktop command or an approved desktop-worker dispatch.
             QHash<QString, ActionRow> computerActions;
             const auto collect = [&computerActions](const ActionRow &action) {
-                if (action.terminal() || !action.tool.startsWith(QStringLiteral("computer_use__"))) return;
+                if (action.terminal()) return;
+                if (action.tool.startsWith(QStringLiteral("remote__"))) {
+                    computerActions.insert(action.id, action);
+                    return;
+                }
+                if (!action.tool.startsWith(QStringLiteral("computer_use__"))) return;
                 const QString tool = action.tool.mid(14);
                 static const QSet<QString> independentPhoneTools{QStringLiteral("call_user"),
                     QStringLiteral("twilio_call_and_wait"), QStringLiteral("notify_user"),
@@ -5625,6 +5632,8 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     // and onTurnFinished would otherwise replay the held turn / fire goal
     // auto-continue (the bug where "stopped" sessions kept working).
     m_userStopped.insert(sessionId);
+    revokeRemoteCalls({}, sessionId);
+    revokeRemoteLeases({}, sessionId);
     releaseWorkerDesktop(sessionId);
 #ifdef Q_OS_LINUX
     releaseDesktopTaskInput(sessionId);
@@ -5740,6 +5749,8 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
 
 bool ControlServer::deleteSession(const QString &sessionId, QString *err)
 {
+    revokeRemoteCalls({}, sessionId);
+    revokeRemoteLeases({}, sessionId);
     // E12.05: a deleted session gives back its browser profile and leaves no
     // stray per-session Chrome profile behind.
     m_profiles.release(sessionId);
@@ -7078,14 +7089,21 @@ Response ControlServer::lendResponse(const Request &req)
                                      QStringLiteral("a device can only change what it lends itself"));
     }
     QString err;
+    const auto previousLend = m_lend.get(id).revision;
     if (!m_lend.set(id, req.params.value(QStringLiteral("patch")).toObject(), &err))
         return Response::failure(req.id, QStringLiteral("bad_request"),
                                  err.isEmpty() ? m_lend.lastError() : err);
     m_audit.record(QStringLiteral("devices.lend.set"), true, QStringLiteral("medium"),
                    QStringLiteral("%1 lend -> %2").arg(id, QString::fromUtf8(QJsonDocument(
                        req.params.value(QStringLiteral("patch")).toObject()).toJson(QJsonDocument::Compact))));
+    if (m_lend.get(id).revision != previousLend) {
+        revokeRemoteCalls(id);
+        revokeRemoteLeases(id);
+        if (m_deviceReg.get(id)->role == QStringLiteral("provider"))
+            remoteDeviceChanged(id);
+    }
     rerouteWaitingTasks();
-    announceDevicesChanged(id, m_deviceLive.value(id).online ? QStringLiteral("online")
+    announceDevicesChanged(id, (m_deviceLive.value(id).online || m_deviceProviders.contains(id)) ? QStringLiteral("online")
                                                             : QStringLiteral("offline"));
     QJsonObject r;
     r.insert(QStringLiteral("lend"), m_lend.get(id).toJson());
@@ -8579,19 +8597,32 @@ Response ControlServer::handleDevicesPairStart(const Request &req)
     // that drives the full Contract A surface remotely — so ONLY the local admin
     // app may mint a client code (a phone or a client cannot mint one).
     const QString role = req.params.value(QStringLiteral("role")).toString(QStringLiteral("phone"));
-    if (role != QStringLiteral("phone") && role != QStringLiteral("client"))
+    if (role != QStringLiteral("phone") && role != QStringLiteral("client") && role != QStringLiteral("provider"))
         return Response::failure(req.id, QStringLiteral("bad_request"),
-                                 QStringLiteral("role must be phone or client"));
-    if (role == QStringLiteral("client") && currentActor() != QStringLiteral("admin"))
+                                 QStringLiteral("role must be phone, client or provider"));
+    if (role != QStringLiteral("phone") && currentActor() != QStringLiteral("admin"))
         return Response::failure(req.id, QStringLiteral("forbidden"),
                                  QStringLiteral("only the desktop app on the server can pair a client"));
-    const PairingCode pc = m_pairing.start(host, fp);
+    QJsonObject binding{{QStringLiteral("role"), role}};
+    if (req.params.contains(QStringLiteral("device_id"))) {
+        const auto device = m_deviceReg.get(req.params.value(QStringLiteral("device_id")).toString());
+        if (role != QStringLiteral("provider") || !m_config.isServer() || !device || device->role != role)
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Choose an enrolled provider to rotate"));
+        binding.insert(QStringLiteral("device_id"), device->id);
+        binding.insert(QStringLiteral("credential_revision"), device->credentialRevision);
+    }
+    const PairingCode pc = m_pairing.start(host, fp, PairingManager::kDefaultTtlMs, binding);
     // Forget roles of codes that can no longer be used.
     for (auto it = m_pairCodeRole.begin(); it != m_pairCodeRole.end();)
         it = m_pairing.isValid(it.key()) ? std::next(it) : m_pairCodeRole.erase(it);
     m_pairCodeRole.insert(pc.code, role);
     QJsonObject out = pc.toJson();
     out.insert(QStringLiteral("role"), role);
+    if (binding.contains(QStringLiteral("device_id")))
+        out.insert(QStringLiteral("device_id"), binding.value(QStringLiteral("device_id")));
+    if (role == QStringLiteral("provider"))
+        out.insert(QStringLiteral("provider_fingerprint"), QString::fromLatin1(
+            QCryptographicHash::hash(m_deviceReg.identityPublicKey(), QCryptographicHash::Sha256).toHex()));
     return Response::success(req.id, out);
 }
 
@@ -8606,6 +8637,7 @@ Response ControlServer::handleExtensionPairStart(const Request &req)
                          QString::number(m_config.devicePort);
     const QString fp = m_deviceReg.identityFingerprint();
     const PairingCode pc = m_pairing.start(host, fp);
+    m_pairCodeRole.remove(pc.code);
     QJsonObject out;
     out.insert(QStringLiteral("code"), pc.code);
     out.insert(QStringLiteral("expires_at"), pc.expiresAt);
@@ -8643,6 +8675,16 @@ Response ControlServer::handleDevicesRevoke(const Request &req)
     noteDeviceOffline(id);
     m_deviceLive.remove(id);
     m_lend.remove(id);
+    const auto grants = m_policy.grants();
+    const auto providerGroup = QStringLiteral("device.") + id;
+    for (auto it = grants.cbegin(); it != grants.cend(); ++it)
+        if (it.value().contains(providerGroup))
+            m_policy.revokeAgentGroup(it.key(), providerGroup);
+    if (m_toolPins.contains(QStringLiteral("device:") + id + QStringLiteral("/*"))) {
+        m_toolPins.remove(QStringLiteral("device:") + id + QStringLiteral("/*"));
+        saveToolPins();
+    }
+    notifyGatewayToolsChanged();
     for (auto it = m_pendingApprovals.begin(); it != m_pendingApprovals.end();) {
         if (it->payload.value(QStringLiteral("device_id")).toString() == id) {
             if (m_approvalStore.isOpen())
@@ -11721,8 +11763,11 @@ QJsonObject ControlServer::devicesOverview()
     for (const DeviceRow &row : m_deviceReg.list()) {
         QJsonObject o = row.toJson();
         const DeviceLive live = m_deviceLive.value(row.id);
-        o.insert(QStringLiteral("online"), live.online);
-        o.insert(QStringLiteral("state"), live.online ? QStringLiteral("online") : QStringLiteral("offline"));
+        const auto provider = m_deviceProviders.value(row.id);
+        const bool connected = live.online || !provider.generation.isEmpty();
+        o.insert(QStringLiteral("online"), connected);
+        o.insert(QStringLiteral("state"), !connected ? QStringLiteral("offline") :
+                 !provider.generation.isEmpty() && provider.report.isEmpty() ? QStringLiteral("connecting") : QStringLiteral("online"));
         if (live.lastHeartbeat > 0)
             o.insert(QStringLiteral("last_heartbeat"), live.lastHeartbeat);
         if (!live.resources.isEmpty())
@@ -12911,6 +12956,118 @@ Response ControlServer::outpostProxyAsync(const Request &req, const QString &htt
 }
 
 
+static QHash<QString, QString> fleetRouteGrants(const PolicyContext &ctx, const QString &botId)
+{
+    QHash<QString, QString> result;
+    const QString prefix = botId + QLatin1Char(':');
+    if (ctx.revoked.contains(prefix + QStringLiteral("*")))
+        return result;
+    const auto grants = ctx.grants.value(botId);
+    for (auto grant = grants.cbegin(); grant != grants.cend(); ++grant) {
+        if (grant.key().startsWith(QStringLiteral("fleet:")) && !ctx.revoked.contains(prefix + grant.key()) &&
+            (grant.value() == QStringLiteral("y") || grant.value() == QStringLiteral("a")))
+            result.insert(grant.key().mid(6), grant.value());
+    }
+    return result;
+}
+
+static bool fleetRouteAllowed(const PolicyContext &ctx, const BotRow &bot, const QJsonObject &machine)
+{
+    CanonicalAction action;
+    action.tool = QStringLiteral("fleet.route");
+    action.target = QStringLiteral("machine:") + machine.value(QStringLiteral("id")).toString();
+    action.actor = bot.id;
+    action.actorKind = QStringLiteral("agent");
+    action.actorDomain = bot.trustDomain;
+    action.dataDomain = machine.value(QStringLiteral("domain")).toString();
+    action.stage = bot.stage;
+    action.channel = QStringLiteral("gateway");
+    return !action.dataDomain.isEmpty() && PolicyEngine::decide(action, ctx).decision == QStringLiteral("allow");
+}
+
+QJsonArray ControlServer::remoteFleetInventory(const SessionRow &row)
+{
+    QJsonArray inventory;
+    if (m_outpostNestDepth > 0 || fleetRouteGrants(buildPolicyContext(), row.standingBotId).isEmpty())
+        return inventory;
+    bool reachable = false;
+    const auto fleet = outpostHttp(QStringLiteral("GET"), QStringLiteral("/api/fleet"), {}, &reachable, 1500);
+    const auto bot = m_team.bot(row.standingBotId);
+    if (!reachable || !bot || bot->archived || bot->kind == QStringLiteral("worker") ||
+        m_emergency.isEngaged() || m_policy.corrupt() || m_userStopped.contains(row.id))
+        return inventory;
+    const auto ctx = buildPolicyContext();
+    FleetRoute access;
+    access.nowMs = ctx.nowMs;
+    access.grants = fleetRouteGrants(ctx, bot->id);
+    QHash<QString, QString> routeTools;
+    for (const auto &server : m_mcp ? m_mcp->list() : QVector<McpServerRow>{}) {
+        if (m_config.isServer())
+            break; // legacy bearer-only execution is operator-only on Core
+        const QUrl endpoint(server.endpoint);
+        const auto host = endpoint.host();
+        if (!server.enabled || server.builtin || server.transport != QStringLiteral("http") ||
+            endpoint.port() != outpostPort().toInt() ||
+            (host != QStringLiteral("127.0.0.1") && host != QStringLiteral("localhost") && host != QStringLiteral("::1")))
+            continue;
+        for (const auto &capability : {QStringLiteral("exec"), QStringLiteral("screenshot")}) {
+            const auto tool = QStringLiteral("outpost_") + capability;
+            if (m_toolPins.value(server.id + QLatin1Char('/') + tool).toObject().value(QStringLiteral("state")) ==
+                QStringLiteral("approved"))
+                routeTools.insert(capability, McpRegistry::codexKey(server) + QStringLiteral("__") + tool);
+        }
+    }
+    for (const auto &item : fleet.value(QStringLiteral("machines")).toArray()) {
+        const auto machine = item.toObject();
+        const auto id = machine.value(QStringLiteral("id")).toString();
+        if (id.isEmpty() || !machine.value(QStringLiteral("enrolled")).toBool() || !allowsLauncherPreview(id) ||
+            fleetMachineGrant(machine, access).isEmpty() || !fleetRouteAllowed(ctx, *bot, machine))
+            continue;
+        const bool online = machine.value(QStringLiteral("status")) == QStringLiteral("online");
+        const bool connected = !machine.value(QStringLiteral("connection_generation")).toString().isEmpty() &&
+            !selectFleetMachine(QJsonArray{machine}, access).isEmpty();
+        const auto liveCapabilities = machine.value(QStringLiteral("caps")).toArray();
+        const auto reported = online ? liveCapabilities : machine.value(QStringLiteral("last_known_caps")).toArray();
+        bool ready = false;
+        QJsonArray tools;
+        QJsonArray capabilities;
+        for (const auto &value : reported) {
+            const auto capability = value.toString();
+            if (capability != QStringLiteral("exec") && capability != QStringLiteral("screenshot"))
+                continue;
+            capabilities.append(capability);
+            if (!routeTools.contains(capability))
+                continue;
+            CanonicalAction operation;
+            operation.tool = QStringLiteral("outpost.") + capability;
+            operation.target = QStringLiteral("machine:") + id;
+            operation.actor = botOf(row.id);
+            operation.actorDomain = agentDesktopDomain(row.id);
+            operation.dataDomain = machine.value(QStringLiteral("domain")).toString();
+            operation.task = m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
+            const bool permitted = (capability != QStringLiteral("screenshot") || m_settings.letJarvisUseComputer()) &&
+                decideAction(operation, row.id, true).decision != QStringLiteral("deny");
+            const bool callable = connected && permitted;
+            ready |= callable;
+            tools.append(QJsonObject{{QStringLiteral("name"), routeTools.value(capability)},
+                {QStringLiteral("state"), !online ? QStringLiteral("offline") : !permitted ? QStringLiteral("denied") :
+                    callable ? QStringLiteral("approval_required") : QStringLiteral("unavailable")}});
+        }
+        inventory.append(QJsonObject{{QStringLiteral("device_id"), id},
+            {QStringLiteral("name"), Redactor::redact(machine.value(QStringLiteral("name")).toString().left(80))},
+            {QStringLiteral("platform"), Redactor::redact(machine.value(QStringLiteral("os")).toString().left(64))},
+            {QStringLiteral("kind"), QStringLiteral("fleet")}, {QStringLiteral("route"), QStringLiteral("fleet__route")},
+            {QStringLiteral("operator_only"), m_config.isServer()},
+            {QStringLiteral("online"), online}, {QStringLiteral("state"), ready ? QStringLiteral("ready") :
+                online ? QStringLiteral("degraded") : QStringLiteral("offline")},
+            {QStringLiteral("last_seen"), machine.value(QStringLiteral("last_seen"))},
+            {QStringLiteral("environments"), QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("outpost")},
+                {QStringLiteral("type"), QStringLiteral("native")}, {QStringLiteral("capabilities"), capabilities},
+                {QStringLiteral("tools"), tools}}}}});
+    }
+    return inventory;
+}
+
 Response ControlServer::handleFleetRoute(const Request &req, const QString &sessionId)
 {
     const auto fail = [&](const QString &code, const QString &message) {
@@ -12927,6 +13084,8 @@ Response ControlServer::handleFleetRoute(const Request &req, const QString &sess
         return fail(QStringLiteral("forbidden"), QStringLiteral("Fleet routing requires an active bot with explicit grants"));
     FleetRoute request;
     request.capability = p.value(QStringLiteral("capability")).toString();
+    if (!sessionId.isEmpty() && request.capability == QStringLiteral("screenshot") && !m_settings.letJarvisUseComputer())
+        return fail(QStringLiteral("permission_denied"), QStringLiteral("Computer use is disabled in Settings"));
     request.requiredMachine = p.value(QStringLiteral("machine_id")).toString();
     request.affinity = p.value(QStringLiteral("affinity")).toString();
     request.group = p.value(QStringLiteral("group")).toString();
@@ -12946,14 +13105,7 @@ Response ControlServer::handleFleetRoute(const Request &req, const QString &sess
 
     const auto ctx = buildPolicyContext();
     request.nowMs = ctx.nowMs;
-    const auto grants = ctx.grants.value(botId);
-    const QString prefix = botId + QLatin1Char(':');
-    if (!ctx.revoked.contains(prefix + QStringLiteral("*"))) {
-        for (auto grant = grants.cbegin(); grant != grants.cend(); ++grant) {
-            if (grant.key().startsWith(QStringLiteral("fleet:")) && !ctx.revoked.contains(prefix + grant.key()))
-                request.grants.insert(grant.key().mid(6), grant.value());
-        }
-    }
+    request.grants = fleetRouteGrants(ctx, botId);
     const auto machines = payload.value(QStringLiteral("machines")).toArray();
     const QString machineName = p.value(QStringLiteral("machine")).toString();
     if (!machineName.isEmpty()) {
@@ -12965,17 +13117,8 @@ Response ControlServer::handleFleetRoute(const Request &req, const QString &sess
     QJsonArray candidates;
     for (const auto &item : machines) {
         const auto machine = item.toObject();
-        const QString domain = machine.value(QStringLiteral("domain")).toString();
-        CanonicalAction action;
-        action.tool = QStringLiteral("fleet.route");
-        action.target = QStringLiteral("machine:") + machine.value(QStringLiteral("id")).toString();
-        action.actor = botId;
-        action.actorKind = QStringLiteral("agent");
-        action.actorDomain = currentBot->trustDomain;
-        action.dataDomain = domain;
-        action.stage = currentBot->stage;
-        action.channel = QStringLiteral("gateway");
-        if (!domain.isEmpty() && PolicyEngine::decide(action, ctx).decision == QStringLiteral("allow"))
+        if (!machine.value(QStringLiteral("connection_generation")).toString().isEmpty() &&
+            allowsLauncherPreview(machine.value(QStringLiteral("id")).toString()) && fleetRouteAllowed(ctx, *currentBot, machine))
             candidates.append(machine);
     }
     const auto selected = selectFleetMachine(candidates, request);
@@ -15919,6 +16062,13 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
     // subagent wake, queue dispatch) all go through sendToSession, which now
     // refuses. The scheduler is paused before anything else can tick.
     m_emergency.engage(reason, origin, QJsonObject{});
+    revokeRemoteCalls();
+    for (const auto &id : m_deviceProviders.keys()) {
+        const auto provider = m_deviceProviders.value(id);
+        disconnectDeviceProvider(id, provider.generation);
+        if (provider.close)
+            provider.close();
+    }
     m_scheduler.setPaused(true);
 
     QJsonArray stoppedSessions;
@@ -16427,6 +16577,7 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
                                               {QStringLiteral("policy_rev"), rev},
                                               {QStringLiteral("shadow"), shadow},
                                               {QStringLiteral("verdict"), v.toJson()}});
+            scheduleActionPump();
             const auto replies = m_judgeReplies.take(jkey);
             for (const auto &reply : replies)
                 reply();
@@ -16571,6 +16722,7 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
                                  QStringLiteral("agents cannot change policy, grants or the mode"));
     QString err;
     bool ok = false;
+    const auto initialPolicyRevision = m_policy.rev();
     if (m == QStringLiteral("policy.rules.add")) {
         const auto r = PolicyRule::fromJson(p.value(QStringLiteral("rule")).toObject(), &err);
         ok = r && m_policy.addRule(*r, &err);
@@ -16634,13 +16786,13 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
             ok = m_policy.revokeAgentGroup(p.value(QStringLiteral("agent")).toString(),
                                            p.value(QStringLiteral("group")).toString());
         if (!ok)
-            err = QStringLiteral("no such grant");
+            err = m_policy.lastError().isEmpty() ? QStringLiteral("no such grant") : m_policy.lastError();
     } else if (m == QStringLiteral("grants.set_agent")) {
         ok = m_policy.setAgentGrant(p.value(QStringLiteral("agent")).toString(),
                                     p.value(QStringLiteral("group")).toString(),
                                     p.value(QStringLiteral("mode")).toString());
         if (!ok)
-            err = QStringLiteral("agent, group and mode (y|a|n) are required");
+            err = m_policy.lastError().isEmpty() ? QStringLiteral("agent, group and mode (y|a|n) are required") : m_policy.lastError();
     } else if (m == QStringLiteral("policy.mode.set")) {
         ok = m_policy.setMode(p.value(QStringLiteral("mode")).toString(), &err);
     } else if (m == QStringLiteral("policy.profile.set")) {
@@ -16651,6 +16803,12 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
                                  p.value(QStringLiteral("base")).toString(), gs, &err);
     } else if (m == QStringLiteral("policy.profile.remove")) {
         ok = m_policy.removeProfile(p.value(QStringLiteral("name")).toString(), &err);
+    }
+    if (!ok && m_policy.rev() != initialPolicyRevision) {
+        // Withdrawal that could not be saved still takes effect for the running Core.
+        onPolicyChanged(m);
+        return Response::failure(req.id, QStringLiteral("storage_error"),
+            QStringLiteral("Running access was withdrawn, but Core could not persist the change: %1").arg(err));
     }
     if (!ok)
         return Response::failure(req.id, QStringLiteral("bad_request"), err.isEmpty() ? m_policy.lastError() : err);
@@ -16799,6 +16957,8 @@ Response ControlServer::handlePolicyConsume(const Request &req)
 
 void ControlServer::onPolicyChanged(const QString &reason)
 {
+    revokeRemoteCalls();
+    revokeRemoteLeases();
     notifyGatewayToolsChanged();
 #ifdef Q_OS_LINUX
     for (const auto &sid : m_desktopInputScopes.keys()) releaseDesktopTaskInput(sid);
@@ -18395,7 +18555,8 @@ Response ControlServer::dispatchJudge(const Request &req)
 // E24: the per-session MCP gateway.
 bool ControlServer::isGatewayMethod(const QString &m)
 {
-    return m.startsWith(QStringLiteral("mcp.gateway.")) || m.startsWith(QStringLiteral("mcp.pins."))
+    return m.startsWith(QStringLiteral("mcp.gateway.")) || m.startsWith(QStringLiteral("mcp.pins.")) ||
+           m.startsWith(QStringLiteral("mcp.provider.")) || m == QStringLiteral("mcp.studio.devices")
            || m == QStringLiteral("mcp.studio.matrix") || m == QStringLiteral("mcp.studio.native");
 }
 
@@ -18425,14 +18586,15 @@ void ControlServer::loadToolPins()
         m_toolPins = QJsonDocument::fromJson(f.readAll()).object();
 }
 
-void ControlServer::saveToolPins()
+bool ControlServer::saveToolPins()
 {
     QSaveFile f(Config::configDir() + QStringLiteral("/mcp_tool_pins.json"));
     if (f.open(QIODevice::WriteOnly)) {
         f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-        f.write(QJsonDocument(m_toolPins).toJson(QJsonDocument::Indented));
-        f.commit();
+        const auto data = QJsonDocument(m_toolPins).toJson(QJsonDocument::Indented);
+        return f.write(data) == data.size() && f.commit();
     }
+    return false;
 }
 
 void ControlServer::startGateway()
@@ -18450,6 +18612,13 @@ void ControlServer::startGateway()
 
 void ControlServer::notifyGatewayToolsChanged(const QString &sessionId)
 {
+    if (sessionId.isEmpty()) {
+        for (auto *brain : std::as_const(m_brains))
+            if (auto *api = qobject_cast<ApiBrain *>(brain))
+                api->invalidateGatewayTools();
+    } else if (auto *api = qobject_cast<ApiBrain *>(m_brains.value(sessionId))) {
+        api->invalidateGatewayTools();
+    }
     const QByteArray event = "event: message\ndata: " + QJsonDocument(QJsonObject{
         {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
         {QStringLiteral("method"), QStringLiteral("notifications/tools/list_changed")}}).toJson(QJsonDocument::Compact) + "\n\n";
@@ -18968,6 +19137,8 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             }
         }
     }
+    for (const auto &tool : remoteDeviceTools(*row))
+        out.append(tool);
     if (!m_mcp || isManagedNativeWorker(*row))
         return out;
     bool pinsChanged = false;
@@ -18981,12 +19152,19 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
         const McpTestResult t = McpRegistry::test(resolveMcpUpstream(srv), 8000);
         const QString key = McpRegistry::codexKey(srv);
         if (key == QStringLiteral("team") || key == QStringLiteral("native") || key == QStringLiteral("fleet") ||
-            key == QStringLiteral("computer_use") || key == QStringLiteral("real_screen"))
+            key == QStringLiteral("computer_use") || key == QStringLiteral("real_screen") || key == QStringLiteral("remote"))
             continue;
+        const QUrl upstream(srv.endpoint);
+        const bool ownOutpost = srv.transport == QStringLiteral("http") &&
+            (upstream.host() == QStringLiteral("127.0.0.1") || upstream.host() == QStringLiteral("localhost") ||
+             upstream.host() == QStringLiteral("::1")) && upstream.port() == outpostPort().toInt();
         const bool firstListing = !m_toolPins.contains(srv.id + QStringLiteral("/*"));
         for (const QJsonValue &v : t.tools) {
             const QJsonObject tool = v.toObject();
             const QString name = tool.value(QStringLiteral("name")).toString();
+            if (ownOutpost && (name == QStringLiteral("outpost_revoke") ||
+                (m_config.isServer() && (name == QStringLiteral("outpost_exec") || name == QStringLiteral("outpost_screenshot")))))
+                continue;
             const QString pinKey = srv.id + QLatin1Char('/') + name;
             const QString h = ActionCanon::hash(QJsonObject{{QStringLiteral("name"), name},
                                                             {QStringLiteral("description"), tool.value(QStringLiteral("description"))},
@@ -19073,7 +19251,8 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         for (const auto &tool : tools) {
             const QString name = tool.toObject().value(QStringLiteral("name")).toString();
             if (name == QStringLiteral("render_widget") || name.startsWith(QStringLiteral("team__")) || name.startsWith(QStringLiteral("computer_use__")) ||
-                name.startsWith(QStringLiteral("real_screen__")) || name.startsWith(QStringLiteral("native__")))
+                name.startsWith(QStringLiteral("real_screen__")) || name.startsWith(QStringLiteral("native__")) ||
+                name.startsWith(QStringLiteral("remote__")))
                 native.append(name);
         }
         auto &diagnostics = m_sessionDiagnostics[sessionId];
@@ -19124,9 +19303,15 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     if (full.startsWith(QStringLiteral("native__"))) {
         if (params.contains(QStringLiteral("arguments")) && !params.value(QStringLiteral("arguments")).isObject())
             return toolText(QStringLiteral("Tool arguments must be an object."), true);
-        const auto encode = [toolText](const Response &result) {
+        const auto encode = [this, toolText, ok, full, sid = row->id](const Response &result) {
+            auto value = result.result;
+            QByteArray image;
+            if (result.ok && full == QStringLiteral("native__action_get")) {
+                const auto action = value.value(QStringLiteral("action")).toObject();
+                image = takeRemoteActionImage(sid, action.value(QStringLiteral("action_id")).toString());
+            }
             const QString text = result.ok
-                ? QString::fromUtf8(QJsonDocument(redactNativeToolResult(result.result)).toJson(QJsonDocument::Compact))
+                ? QString::fromUtf8(QJsonDocument(redactNativeToolResult(value)).toJson(QJsonDocument::Compact))
                 : QString::fromUtf8(QJsonDocument(QJsonObject{
                     {QStringLiteral("status"), QStringLiteral("rejected")},
                     {QStringLiteral("code"), result.errorCode},
@@ -19134,12 +19319,24 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
                   }).toJson(QJsonDocument::Compact));
             if (text.size() > 240000)
                 return toolText(QStringLiteral("The result is too large. Request fewer or more focused results."), true);
+            if (!image.isEmpty())
+                return ok(QJsonObject{{QStringLiteral("content"), QJsonArray{
+                    QJsonObject{{QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), text}},
+                    QJsonObject{{QStringLiteral("type"), QStringLiteral("image")}, {QStringLiteral("mimeType"), QStringLiteral("image/png")},
+                                {QStringLiteral("data"), QString::fromLatin1(image.toBase64())}}}}});
             return toolText(text, !result.ok);
         };
         const Response result = callNativeTool(*row, full, args, [reply, encode](const Response &result) {
             reply(encode(result));
         });
         return result.deferred ? QJsonObject{} : encode(result);
+    }
+    if (full.startsWith(QStringLiteral("remote__"))) {
+        if (params.contains(QStringLiteral("arguments")) && !params.value(QStringLiteral("arguments")).isObject())
+            return toolText(QStringLiteral("Tool arguments must be an object."), true);
+        const auto response = callRemoteDevice(*row, full.mid(8), args);
+        return toolText(response.ok ? QString::fromUtf8(QJsonDocument(response.result).toJson(QJsonDocument::Compact))
+                                     : response.errorCode + QStringLiteral(": ") + response.errorMessage, !response.ok);
     }
     const QString serverKey = full.section(QStringLiteral("__"), 0, 0);
     const QString tool = full.section(QStringLiteral("__"), 1);
@@ -19197,8 +19394,23 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     }
     if (serverKey == QStringLiteral("fleet") && tool == QStringLiteral("route")) {
         const Response response = handleFleetRoute(Request{0, QStringLiteral("fleet.route"), args}, sessionId);
-        return toolText(response.ok ? QString::fromUtf8(QJsonDocument(response.result).toJson(QJsonDocument::Compact))
-                                    : response.errorMessage, !response.ok);
+        if (!response.ok)
+            return toolText(response.errorMessage, true);
+        const auto selected = response.result.value(QStringLiteral("machine")).toObject();
+        QJsonObject machine;
+        for (const auto &key : {QStringLiteral("id"), QStringLiteral("name"), QStringLiteral("os"), QStringLiteral("status"),
+                                QStringLiteral("caps"), QStringLiteral("headroom"), QStringLiteral("requires_approval")})
+            if (selected.contains(key))
+                machine.insert(key, selected.value(key));
+        if (!m_settings.letJarvisUseComputer()) {
+            QJsonArray capabilities;
+            for (const auto &capability : machine.value(QStringLiteral("caps")).toArray())
+                if (capability != QStringLiteral("screenshot"))
+                    capabilities.append(capability);
+            machine.insert(QStringLiteral("caps"), capabilities);
+        }
+        return toolText(Redactor::redact(QString::fromUtf8(QJsonDocument(QJsonObject{
+            {QStringLiteral("machine"), machine}}).toJson(QJsonDocument::Compact))), false);
     }
     if (m_config.isServer() && serverKey == QStringLiteral("computer_use")) {
         if (params.contains(QStringLiteral("arguments")) && !params.value(QStringLiteral("arguments")).isObject())
@@ -19288,6 +19500,8 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     const bool fleetCapture = ownOutpost && tool == QStringLiteral("outpost_screenshot");
     if (ownOutpost && tool == QStringLiteral("outpost_revoke"))
         return toolText(QStringLiteral("Only the operator can revoke a paired machine."), true);
+    if (m_config.isServer() && (fleetExec || fleetCapture))
+        return toolText(QStringLiteral("Legacy Outpost execution requires the Core operator. Select a signed device provider for bot execution."), true);
     QJsonObject routeMachine;
     if (fleetExec || fleetCapture) {
         if (m_shuttingDown || m_userStopped.contains(sessionId))
@@ -19485,10 +19699,46 @@ Response ControlServer::dispatchGateway(const Request &req)
         return Response::success(req.id, QJsonObject{{QStringLiteral("url"), gatewayUrl(sid)},
                                                      {QStringLiteral("token"), gatewayToken(sid)}});
     }
+    if (m == QStringLiteral("mcp.studio.devices")) {
+        QJsonArray bots;
+        for (const auto &bot : m_team.bots(false, false))
+            bots.append(QJsonObject{{QStringLiteral("id"), bot.id}, {QStringLiteral("name"), bot.name}});
+        return Response::success(req.id, {{QStringLiteral("devices"), remoteDeviceInventory()},
+            {QStringLiteral("bots"), bots}, {QStringLiteral("can_approve"), actor == QStringLiteral("admin")}});
+    }
+    if (m == QStringLiteral("mcp.provider.approve"))
+        return approveDeviceProvider(req);
+    if (m == QStringLiteral("mcp.provider.rotate_start")) {
+        const auto id = p.value(QStringLiteral("device_id")).toString();
+        if (id.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Choose an enrolled provider to rotate"));
+        return handleDevicesPairStart({req.id, QStringLiteral("devices.pair_start"),
+            {{QStringLiteral("role"), QStringLiteral("provider")}, {QStringLiteral("device_id"), id}}});
+    }
+    if (m == QStringLiteral("mcp.provider.group")) {
+        const auto id = p.value(QStringLiteral("device_id")).toString();
+        const auto physical = p.value(QStringLiteral("physical_id"));
+        static const QRegularExpression valid(QStringLiteral("\\A[a-zA-Z0-9_-]{0,48}\\z"));
+        if (actor != QStringLiteral("admin"))
+            return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Use Core administration to group physical devices."));
+        if (!physical.isString() || !valid.match(physical.toString()).hasMatch() ||
+            !m_deviceReg.setProviderPhysicalId(id, physical.toString()))
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Use a valid provider ID and physical device label."));
+        const auto live = m_deviceProviders.value(id);
+        if (live.close) {
+            revokeRemoteCalls(id);
+            disconnectDeviceProvider(id, live.generation);
+            live.close();
+        }
+        m_audit.record(m, true, QStringLiteral("medium"), id + QLatin1Char(' ') + physical.toString());
+        return Response::success(req.id);
+    }
     if (m == QStringLiteral("mcp.pins.list"))
         return Response::success(req.id, QJsonObject{{QStringLiteral("pins"), m_toolPins}});
     if (m == QStringLiteral("mcp.pins.approve")) {
         const QString key = p.value(QStringLiteral("server_id")).toString() + QLatin1Char('/') + p.value(QStringLiteral("tool")).toString();
+        if (key.startsWith(QStringLiteral("device:")))
+            return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Approve the live device catalog in MCP Studio."));
         QJsonObject pin = m_toolPins.value(key).toObject();
         if (pin.isEmpty())
             return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("no such tool pin"));

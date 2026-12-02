@@ -110,13 +110,6 @@ bool explicitlyRequestedOrigin(const QString &request, const QString &origin)
     return false;
 }
 
-QString policyName(QString tool)
-{
-    const auto at = tool.indexOf(QLatin1Char('_'));
-    if (at >= 0)
-        tool[at] = QLatin1Char('.');
-    return tool;
-}
 QByteArray desktopGrant(const AgentDesktopInfo &desktop, const QString &tool, const QJsonObject &args,
     const QJsonObject &context = {}, const QByteArray &httpBody = {})
 {
@@ -156,6 +149,14 @@ Response failed(const char *code, const QString &message)
 {
     return Response::failure(0, QLatin1String(code), message);
 }
+}
+
+QString ControlServer::desktopPolicyName(QString tool)
+{
+    const auto at = tool.indexOf(QLatin1Char('_'));
+    if (at >= 0)
+        tool[at] = QLatin1Char('.');
+    return tool;
 }
 
 QStringList ControlServer::missingDesktopToolDependencies(const QJsonObject &tool) const
@@ -417,7 +418,7 @@ QJsonArray ControlServer::desktopToolMatrix()
                 else if (m_sessionProfile.value(row->id).chatOnly)
                     reason = QStringLiteral("This model is configured for chat only.");
                 else {
-                    auto action = nativeToolAction(*row, gatewayPhoneTool(name) ? QStringLiteral("phone.") + name : policyName(name), {});
+                    auto action = nativeToolAction(*row, gatewayPhoneTool(name) ? QStringLiteral("phone.") + name : desktopPolicyName(name), {});
                     action.target = gatewayPhoneTool(name) ? QStringLiteral("phone:user") : name.startsWith(QStringLiteral("agent_"))
                         ? QStringLiteral("bot:") + bot.id : QStringLiteral("desktop:agent");
                     action.dataDomain = bot.trustDomain;
@@ -632,7 +633,7 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
         });
         return Response::deferredReply(0);
     }
-    auto action = nativeToolAction(row, policyName(tool), args);
+    auto action = nativeToolAction(row, desktopPolicyName(tool), args);
     if (execution)
         action.source = execution->details.value(QStringLiteral("origin")).toString();
     action.target = QStringLiteral("desktop:agent");
@@ -821,9 +822,9 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
     if (execution)
         action.source = execution->details.value(QStringLiteral("origin")).toString();
     bool toolReview = false;
-    if (action.tool != policyName(tool)) {
+    if (action.tool != desktopPolicyName(tool)) {
         auto requestedTool = action;
-        requestedTool.tool = policyName(tool);
+        requestedTool.tool = desktopPolicyName(tool);
         requestedTool.verifiedDesktopScope = !sensitiveDesktopTool(tool) && (action.source == QStringLiteral("user") || inheritedUserTask);
         const auto requested = decideAction(requestedTool, row.id, true);
         if (requested.decision == QStringLiteral("deny"))
@@ -1447,7 +1448,7 @@ Response ControlServer::callGatewayWorkerTool(const SessionRow &row, const QStri
     for (const auto &key : schema.value(QStringLiteral("required")).toArray())
         if (!args.contains(key.toString()))
             return failed("bad_arguments", QStringLiteral("Missing required worker argument."));
-    auto canonical = nativeToolAction(row, policyName(tool), args);
+    auto canonical = nativeToolAction(row, desktopPolicyName(tool), args);
     canonical.target = QStringLiteral("bot:") + bot->id;
     canonical.task = execution ? execution->taskId : m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
     if (execution)

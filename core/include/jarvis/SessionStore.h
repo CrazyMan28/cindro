@@ -42,6 +42,8 @@ struct SessionRow {
     qint64 updated = 0; // unix ms
 
     QString standingBotId; // populated from the canonical mapping on reads
+    QString providerDeviceId;
+    QString providerEnvironment;
 
     QJsonObject toJson() const;
 };
@@ -163,6 +165,7 @@ public:
     // Persistent goal + auto-continuation bookkeeping (jarvis#76 item 9).
     bool setGoals(const QString &id, const QString &goals);
     bool setContinuationCount(const QString &id, int count);
+    bool setRemoteTarget(const QString &id, const QString &deviceId, const QString &environment);
     // Delete a session row and all of its events. Returns false on error;
     // returns true even if the row didn't exist (idempotent delete).
     bool deleteSession(const QString &id);

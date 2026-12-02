@@ -111,7 +111,12 @@ bool PolicyStore::save()
         m_lastError = f.errorString();
         return false;
     }
-    f.write(QJsonDocument(toJson()).toJson(QJsonDocument::Indented));
+    const auto bytes = QJsonDocument(toJson()).toJson(QJsonDocument::Indented);
+    if (f.write(bytes) != bytes.size()) {
+        m_lastError = f.errorString();
+        f.cancelWriting();
+        return false;
+    }
     if (!f.commit()) {
         m_lastError = f.errorString();
         return false;
@@ -228,23 +233,45 @@ int PolicyStore::pruneExpired(qint64 nowMs)
 
 bool PolicyStore::setAgentGrant(const QString &agent, const QString &group, const QString &mode)
 {
+    m_lastError.clear();
     if (agent.isEmpty() || group.isEmpty()
         || (mode != QStringLiteral("y") && mode != QStringLiteral("a") && mode != QStringLiteral("n")))
         return false;
+    const auto previousGrants = m_grants;
+    const auto previousGroups = m_grantedGroups;
+    const auto previousRevoked = m_revoked;
+    const bool wasCorrupt = m_corrupt;
     m_grants[agent][group] = mode;
     m_grantedGroups.insert(group);
-    m_revoked.remove(agent + QLatin1Char(':') + group);
-    bump();
-    return true;
+    if (mode == QStringLiteral("n"))
+        m_revoked.insert(agent + QLatin1Char(':') + group);
+    else
+        m_revoked.remove(agent + QLatin1Char(':') + group);
+    ++m_rev;
+    if (save())
+        return true;
+    m_corrupt = wasCorrupt;
+    if (mode != QStringLiteral("n")) {
+        m_grants = previousGrants;
+        m_grantedGroups = previousGroups;
+        m_revoked = previousRevoked;
+        --m_rev;
+    }
+    return false;
 }
 
 bool PolicyStore::revokeAgentGroup(const QString &agent, const QString &group)
 {
+    m_lastError.clear();
     if (agent.isEmpty() || group.isEmpty())
         return false;
     m_revoked.insert(agent + QLatin1Char(':') + group);
-    bump();
-    return true;
+    ++m_rev;
+    const bool wasCorrupt = m_corrupt;
+    if (save())
+        return true;
+    m_corrupt = wasCorrupt;
+    return false;
 }
 
 bool PolicyStore::setProfile(const QString &name, const QString &base, const QStringList &groups,

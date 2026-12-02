@@ -18,10 +18,13 @@ from __future__ import annotations
 import csv
 import difflib
 import html
+import hashlib
 import importlib
 import io
 import json
 import os
+from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -114,12 +117,14 @@ class _Clipboard:
 
 def clipboard_copy(text: str, which: str = "active") -> None:
     with _Clipboard() as cb:
+        _bw._check_input_permit()
         cb.EmptyClipboard()
         cb.SetClipboardData(_CF_UNICODETEXT, text)
 
 
 def clipboard_paste(which: str = "active") -> str:
     with _Clipboard() as cb:
+        _bw._check_input_permit()
         if not cb.IsClipboardFormatAvailable(_CF_UNICODETEXT):
             return ""
         data = cb.GetClipboardData(_CF_UNICODETEXT)
@@ -130,6 +135,7 @@ def clipboard_read_typed(mime_type: str, which: str) -> bytes:
     if mime_type.startswith("text/plain"):
         return clipboard_paste(which).encode()
     with _Clipboard() as cb:
+        _bw._check_input_permit()
         if mime_type == "text/html":
             fmt = cb.RegisterClipboardFormat("HTML Format")
             if not cb.IsClipboardFormatAvailable(fmt):
@@ -173,6 +179,7 @@ def clipboard_write_typed(mime_type: str, payload: bytes, which: str) -> None:
             output = io.BytesIO()
             image.convert("RGB").save(output, format="DIB")
     with _Clipboard() as cb:
+        _bw._check_input_permit()
         cb.EmptyClipboard()
         if png:
             cb.SetClipboardData(cb.RegisterClipboardFormat("PNG"), payload)
@@ -187,6 +194,7 @@ def clipboard_write_typed(mime_type: str, payload: bytes, which: str) -> None:
 def clipboard_set_table(rows: list[list], include_html: bool = False) -> dict:
     tsv = rows_to_tsv(rows)
     with _Clipboard() as cb:
+        _bw._check_input_permit()
         cb.EmptyClipboard()
         cb.SetClipboardData(_CF_UNICODETEXT, tsv)
         if include_html:
@@ -205,6 +213,7 @@ def clipboard_formats() -> list[str]:
              15: "CF_HDROP", 17: "CF_DIBV5"}
     out = []
     with _Clipboard() as cb:
+        _bw._check_input_permit()
         fmt = cb.EnumClipboardFormats(0)
         while fmt:
             try:
@@ -351,8 +360,10 @@ def _force_foreground(hwnd: int) -> bool:
     import ctypes
     u32 = ctypes.windll.user32
     k32 = ctypes.windll.kernel32
+    _bw._check_input_permit()
     if g.IsIconic(hwnd):
         g.ShowWindow(hwnd, _SW_RESTORE)
+    _bw._check_input_permit()
     try:
         g.SetForegroundWindow(hwnd)
     except Exception:
@@ -366,13 +377,17 @@ def _force_foreground(hwnd: int) -> bool:
     fg = g.GetForegroundWindow()
     fg_tid = u32.GetWindowThreadProcessId(fg, None) if fg else 0
     me = k32.GetCurrentThreadId()
+    _bw._check_input_permit()
     attached = bool(fg_tid) and fg_tid != me and u32.AttachThreadInput(me, fg_tid, True)
     try:
+        _bw._check_input_permit()
         u32.BringWindowToTop(hwnd)
+        _bw._check_input_permit()
         try:
             g.SetForegroundWindow(hwnd)
         except Exception:
             pass
+        _bw._check_input_permit()
         u32.SetFocus(hwnd)
     finally:
         if attached:
@@ -393,6 +408,7 @@ def activate(window_id) -> dict:
 
 def close(window_id) -> dict:
     hwnd = _resolve_hwnd(window_id)
+    _bw._check_input_permit()
     _mod("win32gui").PostMessage(hwnd, _WM_CLOSE, 0, 0)
     return {"closed": f"win:{hwnd}", "note": "apps with unsaved changes may show a confirm dialog"}
 
@@ -406,6 +422,7 @@ def set_state(window_id, action: str, x: int | None = None, y: int | None = None
     g = _mod("win32gui")
     hwnd = _resolve_hwnd(window_id)
     out = {"window": f"win:{hwnd}", "action": action}
+    _bw._check_input_permit()
     if action == "minimize":
         g.ShowWindow(hwnd, _SW_MINIMIZE)
     elif action in ("unminimize", "restore"):
@@ -422,6 +439,7 @@ def set_state(window_id, action: str, x: int | None = None, y: int | None = None
         ny = top if y is None else int(y)
         nw = (right - left) if w is None else int(w)
         nh = (bottom - top) if h is None else int(h)
+        _bw._check_input_permit()
         g.MoveWindow(hwnd, nx, ny, nw, nh, True)
         out["rect"] = {"x": nx, "y": ny, "w": nw, "h": nh}
     return out
@@ -492,6 +510,79 @@ def list_apps(filter_text: str | None = None) -> list[dict]:
     return out
 
 
+_PACKAGE_APP = re.compile(r"[A-Za-z0-9_.-]+_[a-z0-9]{13}![A-Za-z0-9_.-]+")
+
+
+def _machine_executable(path: str) -> Path | None:
+    try:
+        source = Path(path)
+        if not source.is_absolute():
+            return None
+        target = source.resolve(strict=True)
+        if target.suffix.casefold() != ".exe" or not target.is_file():
+            return None
+        roots = [Path(value).resolve(strict=True) for variable in
+                 ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")
+                 if (value := os.environ.get(variable)) and Path(value).is_dir()]
+        if any(target.is_relative_to(root) for root in roots):
+            return target
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def lent_applications(search: str | None = None) -> list[dict]:
+    """List packaged apps and direct machine-installed executable targets."""
+    out = {}
+    program_data = os.environ.get("ProgramData")
+    shortcut_root = (Path(program_data) / r"Microsoft\Windows\Start Menu\Programs").resolve() if program_data else None
+    for entry in [*list_apps(search), *_start_menu_lnks()]:
+        name, identifier = entry["name"], entry["id"]
+        if name.casefold() in out or (search and search.casefold() not in f"{name} {identifier}".casefold()):
+            continue
+        if _PACKAGE_APP.fullmatch(identifier):
+            kind, target = "aumid", identifier
+        else:
+            path = Path(identifier)
+            if path.suffix.casefold() == ".lnk" and shortcut_root and path.is_absolute():
+                try:
+                    if not path.resolve(strict=True).is_relative_to(shortcut_root):
+                        continue
+                    pythoncom = _mod("pythoncom")
+                    pythoncom.CoInitialize()
+                    try:
+                        shortcut = _mod("win32com.client").Dispatch("WScript.Shell").CreateShortcut(str(path))
+                        identifier = shortcut.TargetPath if not shortcut.Arguments else ""
+                        del shortcut
+                    finally:
+                        pythoncom.CoUninitialize()
+                except Exception:
+                    continue
+            executable = _machine_executable(identifier)
+            if executable is None:
+                continue
+            kind, target = "installed_executable", str(executable)
+        fingerprint = hashlib.sha256(json.dumps([name, kind, target], ensure_ascii=False).encode("utf-8")).hexdigest()
+        out[name.casefold()] = {"name": name, "app_ref": fingerprint, "kind": kind, "target": target}
+    return sorted(out.values(), key=lambda entry: entry["name"].casefold())
+
+
+def launch_lent_application(entry: dict, wait_for_window: bool) -> dict:
+    from windows_file_scope import pinned_path
+
+    before = {window["id"] for window in _host_windows()} if wait_for_window else set()
+    target = entry["target"]
+    if entry["kind"] == "aumid":
+        explorer = Path(os.environ["SystemRoot"]) / "explorer.exe"
+        _bw._check_input_permit()
+        subprocess.Popen([str(explorer), f"shell:AppsFolder\\{target}"], creationflags=_CREATE_NO_WINDOW)
+    else:
+        with pinned_path(Path(target), single_link=False):
+            _bw._check_input_permit()
+            subprocess.Popen([target], executable=target, cwd=str(Path(target).parent))
+    return _launch_result(entry["name"], entry["kind"], before, wait_for_window, 10.0)
+
+
 def match_app(app: str, apps: list[dict]) -> dict | None:
     """Exact name/id -> unique prefix -> unique substring -> close fuzzy match."""
     al = app.strip().lower()
@@ -515,34 +606,41 @@ def launch(app: str, wait_for_window: bool = True, timeout: float = 10.0,
     if which == "agent" and not _bw.in_sandbox():
         raise RuntimeError("which='agent' needs the isolated Windows agent box; "
                            "on the host only the real screen exists (which='active').")
-    before = {w["id"] for w in _host_windows()} if wait_for_window else set()
     entry = match_app(app, _all_apps()) if not os.path.exists(app) else None
     if entry is not None:
-        target = entry["id"]
-        label = entry["name"]
-        if os.path.exists(target):          # .lnk / .url / exe path
-            os.startfile(target)            # type: ignore[attr-defined]
-            via = "shortcut"
-        else:                               # AUMID (Store / registered app)
-            subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{target}"],
-                             creationflags=_CREATE_NO_WINDOW)
-            via = "aumid"
+        return launch_registered(entry, wait_for_window, timeout)
+    before = {w["id"] for w in _host_windows()} if wait_for_window else set()
+    # ShellExecute also resolves raw commands, paths, URLs and App Paths names.
+    try:
+        os.startfile(app)  # type: ignore[attr-defined]
+    except OSError as exc:
+        raise RuntimeError(
+            f"No installed app or command matches {app!r} ({exc}). "
+            "Use app_list to see installed applications.") from exc
+    return _launch_result(app, "shellexecute", before, wait_for_window, timeout)
+
+
+def launch_registered(entry: dict, wait_for_window: bool = True, timeout: float = 10.0) -> dict:
+    before = {w["id"] for w in _host_windows()} if wait_for_window else set()
+    target = entry["id"]
+    _bw._check_input_permit()
+    if os.path.exists(target):
+        os.startfile(target)  # type: ignore[attr-defined]
+        via = "shortcut"
     else:
-        # Raw command / path / URL. ShellExecute resolves "App Paths" names too
-        # (excel, winword, chrome, msedge, notepad, calc, ...).
-        label = app
-        try:
-            os.startfile(app)               # type: ignore[attr-defined]
-            via = "shellexecute"
-        except OSError as exc:
-            raise RuntimeError(
-                f"No installed app or command matches {app!r} ({exc}). "
-                "Use app_list to see installed applications.") from exc
+        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{target}"],
+                         creationflags=_CREATE_NO_WINDOW)
+        via = "aumid"
+    return _launch_result(entry["name"], via, before, wait_for_window, timeout)
+
+
+def _launch_result(label: str, via: str, before: set, wait_for_window: bool, timeout: float) -> dict:
     result = {"launched": label, "via": via, "which": "active", "new_windows": []}
     if wait_for_window:
         deadline = time.monotonic() + max(1.0, float(timeout))
         while time.monotonic() < deadline:
             time.sleep(0.4)
+            _bw._check_input_permit()
             new = [w for w in _host_windows() if w["id"] not in before]
             if new:
                 result["new_windows"] = new

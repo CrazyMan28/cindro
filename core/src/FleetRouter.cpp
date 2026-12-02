@@ -5,16 +5,16 @@
 #include <tuple>
 
 namespace jarvis {
-namespace {
 
-QString grantFor(const QJsonObject &machine, const FleetRoute &request)
+QString fleetMachineGrant(const QJsonObject &machine, const FleetRoute &request)
 {
     const auto groups = machine.value("groups").toArray();
     const QString production = QStringLiteral("production");
     if (machine.value("domain") == production || groups.contains(production)) {
         if (!request.group.isEmpty() && request.group != production)
             return {};
-        return request.grants.value(production);
+        const auto access = request.grants.value(production);
+        return access == QStringLiteral("y") || access == QStringLiteral("a") ? access : QString();
     }
     QString mode;
     for (const auto &group : groups) {
@@ -30,8 +30,6 @@ QString grantFor(const QJsonObject &machine, const FleetRoute &request)
     }
     return mode;
 }
-
-} // namespace
 
 bool isFleetGroup(const QString &group)
 {
@@ -56,8 +54,8 @@ QJsonObject selectFleetMachine(const QJsonArray &machines, const FleetRoute &rou
             (!route.capability.isEmpty() && !machine.value("caps").toArray().contains(route.capability)) ||
             (route.minimumHeadroom > 0 && headroom < route.minimumHeadroom))
             continue;
-        const QString access = grantFor(machine, route);
-        if (access != QStringLiteral("y") && access != QStringLiteral("a"))
+        const QString access = fleetMachineGrant(machine, route);
+        if (access.isEmpty())
             continue;
         const auto rank = std::make_tuple(id == route.affinity, headroom, id);
         if (chosen.isEmpty() || rank > best) {

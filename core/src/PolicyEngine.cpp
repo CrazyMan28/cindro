@@ -33,6 +33,7 @@ const AskRule kAskRules[] = {
     {"calendar\\.(event\\.)?(create|update|delete|move)", "R-ask-calendar", "Calendar changes ask you first"},
     {"workspace\\.request_root", "R-ask-root", "A new shared folder asks you first"},
     {"^permissions\\.request$", "R-ask-standing", "Creating a standing authorization needs your signed approval"},
+    {"^device\\.execute$", "R-ask-device", "Running a tool on a paired device needs signed approval"},
     {"desktop\\.real", "R-ask-realdesk", "Using your real screen asks you first"},
     // E20.02: the browser_* tools drive YOUR real Chrome through the extension
     // (the laptop's lent tool) — every one but the connection check asks you,
@@ -386,7 +387,7 @@ bool PolicyEngine::isMutation(const QString &tool)
 
 bool PolicyEngine::isRoutine(const QString &t)
 {
-    if (t == QStringLiteral("session.info") || t == QStringLiteral("desktop.screenshot") ||
+    if (t == QStringLiteral("device.status.read") || t == QStringLiteral("session.info") || t == QStringLiteral("desktop.screenshot") ||
         t == QStringLiteral("browser.tabs") || t == QStringLiteral("browser.snapshot") ||
         t == QStringLiteral("browser.screenshot") || t == QStringLiteral("browser.console") ||
         t == QStringLiteral("browser.downloads") || t == QStringLiteral("browser.visual_inspect") ||

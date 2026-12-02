@@ -7,7 +7,7 @@
     "default_title": "Computer Use Bridge — status"
   },
   "description": "Connects this browser to the local computer-use MCP server so AI agents can drive it.",
-  "permissions": ["tabs", "scripting", "storage", "alarms", "debugger", "downloads"],
+  "permissions": ["tabs", "scripting", "storage", "alarms", "debugger", "downloads", "webNavigation"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "sw.js" },
   "content_scripts": [

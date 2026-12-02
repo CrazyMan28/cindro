@@ -122,6 +122,7 @@ public:
     ~ApiBrain() override;
 
     void send(const QString &text, const QStringList &images = {}) override;
+    void invalidateGatewayTools();
     // E16.08 resume: rebuild the conversation from the persisted transcript
     // ([{role: user|assistant, text}]) after a daemon restart. Text turns only
     // (a tool_call without its result would desync the provider), consecutive

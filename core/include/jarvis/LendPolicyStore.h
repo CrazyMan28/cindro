@@ -30,9 +30,11 @@ struct DeviceLend {
     bool claude = false;
     bool exec = false;          // Outpost shell exec (default OFF for client laptops)
     QString real = QStringLiteral("never"); // never (default) | ask
+    qint64 revision = 0;       // monotonically increases across lending changes
     bool paused = false;        // "pause lending" — everything off until resumed
     QStringList apps;           // laptop apps a bot may open in the isolated desktop
     QStringList approvedDirs;   // folders readable via Outpost (empty = none)
+    QJsonObject providerEnvironments; // explicit per-provider environment lending
     QJsonObject phone;          // phone capability categories: off | ask | on
 
     QJsonObject toJson() const;

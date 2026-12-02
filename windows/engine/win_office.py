@@ -13,9 +13,12 @@ LAZILY so the module imports on Linux for the test-suite.
 from __future__ import annotations
 
 import datetime as _dt
+from contextvars import ContextVar
 import importlib
 import os
+from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 import backend_windows as _bw
 
@@ -25,6 +28,53 @@ _EXT_APP = {".xlsx": "excel", ".xlsm": "excel", ".xls": "excel", ".csv": "excel"
             ".docx": "word", ".doc": "word", ".rtf": "word", ".txt": "word",
             ".pptx": "powerpoint", ".ppt": "powerpoint"}
 _MAX_CELLS = 20_000
+workspace_scope = ContextVar("windows_office_workspace", default=None)
+workspace_opened_documents = ContextVar("windows_office_opened_documents", default=None)
+
+
+def _workspace_document(collection):
+    expected, check = workspace_scope.get()
+    opened = workspace_opened_documents.get()
+    if opened is not None:
+        item = opened.get(expected)
+        if item is None or check(item.FullName) != expected:
+            raise PermissionError("The Office document opened for this lease is no longer available")
+        return item
+    for index in range(1, collection.Count + 1):
+        item = collection.Item(index)
+        try:
+            path = check(item.FullName)
+        except (OSError, ValueError, PermissionError):
+            continue
+        if path == expected:
+            return item
+    raise PermissionError("Open the exact authorized Office document before using this operation")
+
+
+def _workspace_path(path, *, exists=True):
+    scope = workspace_scope.get()
+    return str(scope[1](path, exists=exists)) if scope is not None else path
+
+
+def _verify_workspace_range(rng):
+    scope = workspace_scope.get()
+    if scope is not None and scope[1](rng.Worksheet.Parent.FullName) != scope[0]:
+        raise PermissionError("Excel resolved a different workbook")
+
+
+def _workspace_export(path, write):
+    from windows_file_scope import pinned_path
+
+    destination = Path(_workspace_path(path, exists=False))
+    with pinned_path(destination.parent, directory=True), TemporaryDirectory(prefix=".cindro-office-", dir=destination.parent) as directory:
+        staged = Path(directory) / destination.name
+        _bw._check_input_permit()
+        write(str(staged))
+        if staged.is_symlink() or not staged.is_file() or staged.stat().st_nlink != 1:
+            raise PermissionError("Office did not produce a regular export")
+        # Publishing the finished file must fail if another process created
+        # the requested destination while Office generated the export.
+        os.link(staged, _workspace_path(str(destination), exists=False))
 
 
 def _com():
@@ -68,6 +118,7 @@ def _app(app: str, create: bool = True):
         raise RuntimeError(f"Microsoft {app.title()} (desktop) isn't installed here. "
                            "For Excel/Word/PowerPoint on the web, use the browser + "
                            "sheet_*/mouse/keyboard tools instead.")
+    _bw._check_input_permit()
     obj = _com().Dispatch(PROGIDS[app])
     obj.Visible = True
     return obj
@@ -115,7 +166,11 @@ def status() -> dict:
                     "powerpoint": "Presentations"}[app]
             try:
                 docs = getattr(obj, coll)
-                entry["documents"] = [docs.Item(i).FullName for i in range(1, docs.Count + 1)]
+                for i in range(1, docs.Count + 1):
+                    try:
+                        entry["documents"].append(_workspace_path(docs.Item(i).FullName))
+                    except (OSError, ValueError, PermissionError):
+                        continue
             except Exception:
                 pass
         out[app] = entry
@@ -123,17 +178,42 @@ def status() -> dict:
 
 
 def open_file(path: str) -> dict:
-    path = os.path.abspath(os.path.expandvars(os.path.expanduser(path)))
+    scoped = workspace_scope.get() is not None
+    if not scoped:
+        path = os.path.abspath(os.path.expandvars(os.path.expanduser(path)))
     app = _EXT_APP.get(os.path.splitext(path)[1].lower())
     if app is None:
         raise ValueError(f"don't know which Office app opens {path!r}")
     obj = _app(app)
-    if app == "excel":
-        obj.Workbooks.Open(path)
-    elif app == "word":
-        obj.Documents.Open(path)
-    else:
-        obj.Presentations.Open(path)
+    previous_security = obj.AutomationSecurity if scoped else None
+    if scoped:
+        collection = getattr(obj, {"excel": "Workbooks", "word": "Documents", "powerpoint": "Presentations"}[app])
+        for index in range(1, collection.Count + 1):
+            try:
+                current = _workspace_path(collection.Item(index).FullName)
+            except (OSError, PermissionError, ValueError):
+                continue
+            if os.path.normcase(current) == os.path.normcase(path):
+                raise PermissionError("Close the document in Office before opening it under this lease")
+        obj.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
+    try:
+        path = _workspace_path(path)
+        if app == "excel" and scoped:
+            document = obj.Workbooks.Open(path, UpdateLinks=0, ReadOnly=True)
+        elif app == "excel":
+            document = obj.Workbooks.Open(path)
+        elif app == "word":
+            document = obj.Documents.Open(path, ReadOnly=True) if scoped else obj.Documents.Open(path)
+        else:
+            document = obj.Presentations.Open(path, ReadOnly=-1) if scoped else obj.Presentations.Open(path)
+        opened = workspace_opened_documents.get()
+        if opened is not None:
+            if Path(_workspace_path(document.FullName)) != Path(path):
+                raise PermissionError("Office opened a different document")
+            opened[Path(path)] = document
+    finally:
+        if scoped:
+            obj.AutomationSecurity = previous_security
     return {"opened": path, "app": app}
 
 
@@ -141,8 +221,9 @@ def open_file(path: str) -> dict:
 # Excel (desktop)
 # ---------------------------------------------------------------------------
 def _sheet(sheet: str | None, book: str | None, create: bool = False):
-    xl = _app("excel", create=create)
-    wb = xl.Workbooks.Item(book) if book else xl.ActiveWorkbook
+    scoped = workspace_scope.get() is not None
+    xl = _app("excel", create=create and not scoped)
+    wb = _workspace_document(xl.Workbooks) if scoped else xl.Workbooks.Item(book) if book else xl.ActiveWorkbook
     if wb is None:
         if not create:
             raise RuntimeError("Excel has no open workbook")
@@ -155,6 +236,7 @@ def excel_read(range_: str | None = None, sheet: str | None = None,
                book: str | None = None, formulas: bool = False) -> dict:
     _xl, wb, ws = _sheet(sheet, book)
     rng = ws.Range(range_) if range_ else ws.UsedRange
+    _verify_workspace_range(rng)
     cells = int(rng.Count)
     if cells > _MAX_CELLS:
         raise RuntimeError(f"{rng.Address} has {cells} cells (> {_MAX_CELLS}); read a smaller range")
@@ -174,7 +256,15 @@ def excel_write(start: str, rows: list[list], sheet: str | None = None,
     _xl, wb, ws = _sheet(sheet, book, create=True)
     data = pad_rows(rows)
     rng = ws.Range(start).Resize(len(data), len(data[0]))
-    rng.Formula = tuple(tuple(r) for r in data)
+    _verify_workspace_range(rng)
+    _bw._check_input_permit()
+    if workspace_scope.get() is None:
+        rng.Formula = tuple(tuple(r) for r in data)
+    else:
+        # Treat workspace input as literal data. A formula could execute
+        # linked workbook or external operations beyond this document.
+        rng.Value = tuple(tuple("'" + cell if isinstance(cell, str) and cell.startswith(("=", "+", "-", "@"))
+                                else cell for cell in row) for row in data)
     return {"book": wb.Name, "sheet": ws.Name, "address": rng.Address.replace("$", ""),
             "rows": len(data), "cols": len(data[0])}
 
@@ -188,12 +278,16 @@ def excel_run(action: str, arg: str | None = None, sheet: str | None = None,
         wb = xl.Workbooks.Add()
         return {"action": action, "book": wb.Name}
     xl, wb, ws = _sheet(sheet, book)
+    _bw._check_input_permit()
     if action == "save":
         wb.Save()
     elif action == "save_as":
         if not arg:
             raise ValueError("save_as needs arg=<path>")
-        wb.SaveAs(os.path.abspath(os.path.expanduser(arg)))
+        if workspace_scope.get() is None:
+            wb.SaveAs(os.path.abspath(os.path.expanduser(arg)))
+        else:
+            _workspace_export(arg, wb.SaveCopyAs)
     elif action == "recalc":
         xl.Calculate()
     elif action == "autofit":
@@ -209,8 +303,10 @@ def excel_run(action: str, arg: str | None = None, sheet: str | None = None,
         return {"action": action, "book": wb.Name,
                 "sheets": [wb.Worksheets.Item(i).Name for i in range(1, wb.Worksheets.Count + 1)]}
     elif action == "select":
+        rng = ws.Range(arg)
+        _verify_workspace_range(rng)
         ws.Activate()
-        ws.Range(arg).Select()
+        rng.Select()
     else:
         raise ValueError(f"unknown excel action {action!r}")
     return {"action": action, "book": wb.Name, "sheet": ws.Name}
@@ -220,6 +316,9 @@ def excel_run(action: str, arg: str | None = None, sheet: str | None = None,
 # Word
 # ---------------------------------------------------------------------------
 def _doc(doc: str | None, create: bool = False):
+    if workspace_scope.get() is not None:
+        wd = _app("word", create=False)
+        return wd, _workspace_document(wd.Documents)
     wd = _app("word", create=create)
     if doc:
         return wd, wd.Documents.Item(doc)
@@ -239,6 +338,7 @@ def word_read(doc: str | None = None, max_chars: int = 20_000) -> dict:
 
 def word_insert(text: str, where: str = "end", doc: str | None = None) -> dict:
     wd, d = _doc(doc, create=True)
+    _bw._check_input_permit()
     if where == "end":
         d.Content.InsertAfter(text)
     elif where == "start":
@@ -259,6 +359,7 @@ def word_find_replace(find: str, replace: str, doc: str | None = None,
     # Find.Execute(FindText, MatchCase, MatchWholeWord, MatchWildcards,
     #   MatchSoundsLike, MatchAllWordForms, Forward, Wrap=wdFindContinue(1),
     #   Format, ReplaceWith, Replace=wdReplaceAll(2))
+    _bw._check_input_permit()
     rng.Find.Execute(find, match_case, whole_word, False, False, False, True, 1,
                      False, replace, 2)
     return {"document": d.Name, "replaced_approx": count}
@@ -270,7 +371,15 @@ def word_save_as(path: str, fmt: str = "docx", doc: str | None = None) -> dict:
     if fmt not in codes:
         raise ValueError(f"format must be one of {sorted(codes)}")
     path = os.path.abspath(os.path.expanduser(path))
-    d.SaveAs2(path, codes[fmt])
+    if workspace_scope.get() is None:
+        d.SaveAs2(path, codes[fmt])
+    elif fmt == "pdf":
+        _workspace_export(path, lambda staged: d.ExportAsFixedFormat(staged, 17))
+    else:
+        def write_copy(staged):
+            d.SaveAs2(staged, codes[fmt])
+            d.Close(False)  # close the staged copy before publishing its final name
+        _workspace_export(path, write_copy)
     return {"saved": path, "format": fmt}
 
 
@@ -278,6 +387,9 @@ def word_save_as(path: str, fmt: str = "docx", doc: str | None = None) -> dict:
 # PowerPoint
 # ---------------------------------------------------------------------------
 def _pres(pres: str | None, create: bool = False):
+    if workspace_scope.get() is not None:
+        pp = _app("powerpoint", create=False)
+        return pp, _workspace_document(pp.Presentations)
     pp = _app("powerpoint", create=create)
     if pres:
         return pp, pp.Presentations.Item(pres)
@@ -315,10 +427,13 @@ def ppt_add_slide(title: str = "", body: str = "", layout: int = 2,
     """layout: 1 title, 2 title+content (default), 11 title only, 12 blank."""
     _pp, p = _pres(pres, create=True)
     idx = int(index) if index else p.Slides.Count + 1
+    _bw._check_input_permit()
     s = p.Slides.Add(idx, int(layout))
     if title and s.Shapes.Count >= 1:
+        _bw._check_input_permit()
         s.Shapes.Item(1).TextFrame.TextRange.Text = title
     if body and s.Shapes.Count >= 2:
+        _bw._check_input_permit()
         s.Shapes.Item(2).TextFrame.TextRange.Text = body
     return {"presentation": p.Name, "slide": idx}
 
@@ -328,6 +443,7 @@ def ppt_set_text(slide: int, shape: str, text: str, pres: str | None = None) -> 
     s = p.Slides.Item(int(slide))
     key = int(shape) if str(shape).isdigit() else shape
     sh = s.Shapes.Item(key)
+    _bw._check_input_permit()
     sh.TextFrame.TextRange.Text = text
     return {"presentation": p.Name, "slide": int(slide), "shape": sh.Name}
 
@@ -338,5 +454,8 @@ def ppt_export(path: str, fmt: str = "pptx", pres: str | None = None) -> dict:
     if fmt not in codes:
         raise ValueError(f"format must be one of {sorted(codes)}")
     path = os.path.abspath(os.path.expanduser(path))
-    p.SaveAs(path, codes[fmt])
+    if workspace_scope.get() is None:
+        p.SaveAs(path, codes[fmt])
+    else:
+        _workspace_export(path, lambda staged: p.SaveCopyAs(staged, codes[fmt]))
     return {"saved": path, "format": fmt}
