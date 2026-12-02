@@ -95,9 +95,9 @@ class Selection:
                 time_left = deadline - time.monotonic()
                 if time_left <= 0:
                     break
-                _, ready, _ = select.select([], [descriptor], [], time_left)
+                _, ready, _ = select.select([], [descriptor], [], min(.05, time_left))
                 if not ready:
-                    break
+                    continue
                 try:
                     contents = contents[os.write(descriptor, contents):]
                 except BlockingIOError:

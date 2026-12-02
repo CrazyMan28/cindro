@@ -217,6 +217,13 @@ def activate(app):
         label.set_valign(Gtk.Align.END)
         label.set_margin_bottom(80)
         overlay.add_overlay(label)
+    reset = Gtk.Button(label="Clear text")
+    reset.set_size_request(100, 100)
+    reset.set_halign(Gtk.Align.CENTER)
+    reset.set_valign(Gtk.Align.END)
+    reset.set_margin_bottom(80)
+    reset.connect("clicked", lambda _button: (field.set_text(""), field.grab_focus()))
+    overlay.add_overlay(reset)
     drag = Gtk.DragSource(actions=Gdk.DragAction.COPY)
     drag.set_content(Gdk.ContentProvider.new_for_value(Gdk.FileList.new_from_list([Gio.File.new_for_path(str(source_path))])))
     source.add_controller(drag)
@@ -288,6 +295,13 @@ def test_real_sway_gtk_input_watchdog_and_unicode(private_desktop, tmp_path, mon
                     break
                 time.sleep(.03)
             assert mapped, "GTK4 input fixture did not map and focus its Wayland window"
+            probe_x = 480
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline and '"motion"' not in path.read_text():
+                basic_input.move(probe_x, 300, coord_space="desktop")
+                probe_x = 481 if probe_x == 480 else 480
+                time.sleep(.05)
+            assert '"motion"' in path.read_text(), "GTK4 did not receive the initial Wayland pointer motion"
             advanced_input.mouse_click_ex(500, 300, clicks=2, modifiers="shift", coord_space="desktop")
             events = _wait_events(path, lambda ev: any(e[0] == "down" and e[1] == 2 for e in ev))
             assert any(e[0] == "down" and e[4] & 1 for e in events)
@@ -304,8 +318,9 @@ def test_real_sway_gtk_input_watchdog_and_unicode(private_desktop, tmp_path, mon
             advanced_input.type_text_paced(text, delay_ms=1)
             _wait_events(path, lambda ev: ["text", text] in ev)
             assert not clipboard.formats()
-            basic_input.key_press("ctrl+a")
-            basic_input.key_press("backspace")
+            before = len(path.read_text().splitlines())
+            advanced_input.mouse_click_ex(800, 860, coord_space="desktop")
+            _wait_events(path, lambda ev: ["text", ""] in ev[before:])
 
             clipboard.set_table([["Old", "clipboard"]], include_html=True)
             old_formats = set(clipboard.formats())

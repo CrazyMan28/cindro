@@ -115,6 +115,8 @@ def temporary_text(info):
     """Preserve effective clipboard formats around a checked private paste."""
     from computer_use_mcp.desktop_control import assert_bot_access, input_guard
 
+    if info.kind != "agent":
+        raise PermissionError("Temporary selections require the private Wayland desktop")
     with input_guard():
         deadline = time.monotonic() + 3
         formats = _capture(info, "--list-types", deadline=deadline).decode().splitlines()
@@ -152,7 +154,8 @@ def temporary_text(info):
                     pass
                 finally:
                     last.finished.set()
-                    last.closed.wait(.5)
+                    if not last.closed.wait(.75):
+                        raise TimeoutError("The temporary clipboard did not close")
 
 
 def read_format(mime_type: str) -> bytes:

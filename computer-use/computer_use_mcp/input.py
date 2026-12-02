@@ -440,11 +440,12 @@ def type_text(text: str, method: str = "auto") -> dict:
             return {"typed_chars": typed, "method": "vkbd", "which": "agent"}
         # Wayland data-control transfers Unicode exactly, unlike a US physical
         # keymap. Only this desktop's clipboard and focused application see it.
+        shortcut = vkbd.resolve_combo(_clipboard_paste_combo())
         with held_input.keyboard(agent) as keyboard:
             if keyboard.pressed:
                 raise ValueError("Release held keys before typing text")
             clipboard.copy(text, "agent")
-            keyboard.combo(vkbd.resolve_combo(_clipboard_paste_combo()))
+            keyboard.combo(shortcut)
         return {"typed_chars": len(text), "method": "clipboard", "which": "agent"}
     # Forked KWin: type on the agent's OWN jarvis seat so the text lands where the
     # agent clicked, never the user's focus (no mixing). ASCII only here; non-ASCII
